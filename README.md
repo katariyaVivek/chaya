@@ -2,30 +2,55 @@
 
 # Chaya
 
-**A native Android browser that finds the media on a page, and saves it.**
+**Save the videos, posts and pictures you watch, on Android and Windows.**
 
-Open a page → Chaya finds the video → tap → saved, under the video's real name. It handles direct
-files, HLS/DASH streams with a quality picker, and links from YouTube, Instagram, TikTok, X and Pinterest, with
-pause, resume and retry throughout.
+Paste a link, or just browse: Chaya finds the media on the page and saves it under its real name. It handles direct
+files, HLS/DASH streams with a quality picker, and links from YouTube, Instagram, TikTok, X and Pinterest, with pause,
+resume and retry throughout. On Windows it goes further with what you saved: subtitles made on your PC, translation
+with your own AI model, highlights, clips cut on the words, and export for any editor.
 
 > Chaya (Sanskrit): light and shadow, speed. The interface follows: **fluid, assured, soft**: calm
 > surfaces, confident motion, zero clutter.
 
 [![Build APK](https://github.com/katariyaVivek/chaya/actions/workflows/build.yml/badge.svg)](https://github.com/katariyaVivek/chaya/actions/workflows/build.yml)
+[![Chaya for Windows](https://github.com/katariyaVivek/chaya/actions/workflows/desktop.yml/badge.svg)](https://github.com/katariyaVivek/chaya/actions/workflows/desktop.yml)
 ![Latest release](https://img.shields.io/github/v/release/katariyaVivek/chaya)
+
+[![Chaya for Windows: watch the film (1:44)](docs/media/chaya-for-windows.jpg)](docs/media/chaya-for-windows.mp4)
 
 ## Download
 
+- **Windows:** `Chaya-Windows-VERSION-setup.exe` from the newest `windows-v*` release on
+  [Releases](https://github.com/katariyaVivek/chaya/releases). It installs for you alone (no administrator), and
+  Chaya then offers its own updates in its settings. The installer is not code-signed yet, so the first time
+  Windows SmartScreen asks before running it: choose *More info*, then *Run anyway*.
 - **Android:** `app-release.apk` from the newest `v*` release on
   [Releases](https://github.com/katariyaVivek/chaya/releases/latest); allow installs from unknown apps when asked.
   (`app-release-x86_64.apk` beside it is for emulators and Intel Chromebooks.)
-- **Windows:** `Chaya-Windows-VERSION-setup.exe` from the newest `windows-v*` release on
-  [Releases](https://github.com/katariyaVivek/chaya/releases). It installs for you alone (no administrator), and
-  Chaya then offers its own updates in its settings. See the [code signing policy](#code-signing-policy).
 
 ---
 
-## What it does
+## Chaya for Windows
+
+| | |
+|---|---|
+| **Save from a link** | Paste a YouTube, Instagram, TikTok, X or Pinterest link and pick a quality, up to 4K, or the sound alone. Picture and sound that arrive apart are joined into one MP4. A whole Instagram or X account saves as one ZIP |
+| **Browse** | A built-in browser with tabs. What a page's players load is found and named, the main video first, each with its own Download; HLS and DASH streams are saved as MP4. Ads and trackers are blocked on the PC |
+| **Downloads** | Up to three at once, with pause, resume and retry; one that is interrupted carries on where it stopped |
+| **Library** | Everything saved, as a list or a grid, by day: videos, pictures, posts, sounds and ZIPs. Your own videos on the PC can join it, left where they are |
+| **Subtitles** | Made on your PC by whisper.cpp, on the graphics card where there is one. Nothing is uploaded. Correct a line's words, or move the lines to where they are said |
+| **Translate** | With your own AI model (OpenAI, Anthropic, Gemini, Mistral, Groq, OpenRouter, or Ollama and LM Studio on the PC). Two languages on screen at once, each with its own colour, size and font |
+| **Highlights** | Your AI model finds the moments that stand on their own; they are marked on the seek bar and become clips in one click |
+| **Clips** | Pick lines in the transcript or drag across a timeline of picture, words, sound and chapters. A clip's edges snap to the words |
+| **Export** | MP4 with the subtitles burned in (Outline, Box, Large, Highlight, Karaoke, Pop, One at a time), fitted into 10, 25 or 50 MB, with even loudness if you like; a GIF; subtitle files; or a project for Final Cut Pro, DaVinci Resolve or Premiere Pro |
+| **Search** | Find any line said in any saved video, and play it from there |
+| **Anywhere** | Copy a link anywhere in Windows and press Ctrl+Alt+D: Chaya saves it |
+
+It is a Tauri 2 app: the window is web content drawn with its own design system
+([`desktop/design`](desktop/design/README.md)), and the work is done in Rust. More in
+[`desktop/README.md`](desktop/README.md).
+
+## Chaya for Android
 
 | | |
 |---|---|
@@ -43,11 +68,17 @@ pause, resume and retry throughout.
   document; cross-origin iframes cannot call native code.
 - Media-type checks are **same-origin, redirect-free and opt-in**, so your cookies cannot be sent
   elsewhere.
-- Diagnostics stay on the phone (addresses scrubbed before logging); your sign-in on a video site is
+- Diagnostics stay on the device (addresses scrubbed before logging); your sign-in on a video site is
   used **only when you tap to allow it**, and the temporary copy is deleted right after.
 - The ad blocker's lists are fetched weekly from easylist.to with nothing about you attached;
-  blocked requests never leave the phone.
+  blocked requests never leave the device.
 - No analytics, no ads, no account, no server. Details in [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md).
+
+On its own, Chaya only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists from
+easylist.to (about once a week), sending nothing about you. Everything else it sends, it sends because you asked: a
+link you look up, to the site it belongs to; a speech model, from Hugging Face, the first time you make subtitles;
+and, only if you set one up, a video's title and subtitles to the AI service you chose. The privacy policy says what
+each sends, and to whom.
 
 ---
 
@@ -58,14 +89,17 @@ pause, resume and retry throughout.
   of starting over.
 - **Failures are classified.** Network, HTTP status, storage full, unsupported, could-not-combine:
   each has a plain message and decides whether *Retry* is offered.
-- **Two-file downloads that survive anything.** Picture, then sound, then a lossless `MediaMuxer`
-  join. What is left to do is worked out from the files present, so pause, a killed app and a
-  failed join all recover without downloading again.
+- **Two-file downloads that survive anything.** Picture, then sound, then a lossless join. What is left to do is
+  worked out from the files present, so pause, a killed app and a failed join all recover without downloading again.
+- **One engine, two apps.** The same pinned yt-dlp and gallery-dl look links up on both: inside the phone through
+  Chaquopy, and as a program the Windows installer carries.
 - **Tests at every level.** JVM and Robolectric tests, MockWebServer transfers over real HTTP, a
   Media3 stream pipeline served locally, pytest for the Python engine, on-device tests for yt-dlp,
-  QuickJS and the join, and an emulator walkthrough that uploads screenshots.
-- **A design system in code.** OKLCH-derived palette (warm Porcelain light, Violet Charcoal dark),
-  spring-only motion tokens, one component vocabulary. See [`DESIGN.md`](DESIGN.md).
+  QuickJS and the join, `cargo test` for the Windows core, and walkthroughs on an emulator and on Windows that
+  upload screenshots.
+- **A design system in code.** On Android, an OKLCH-derived palette with spring-only motion tokens
+  ([`DESIGN.md`](DESIGN.md)); on Windows, warm amber light under frosted glass
+  ([`desktop/design`](desktop/design/README.md)).
 
 How it fits together: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -93,9 +127,15 @@ app/src/main/java/com/chaya/app/
 ├── diagnostics/   event log, crash reports, local insights
 ├── downloads/     Downloads screen
 └── ui/            theme, sheets, player, navigation
-app/src/main/python/chaya_engine/   yt-dlp wrapper run through Chaquopy
+app/src/main/python/chaya_engine/   yt-dlp wrapper, shared by both apps
 app/src/main/assets/detection/      the injected page scanner
 app/src/main/assets/adblock/        EasyList and EasyPrivacy as shipped
+desktop/
+├── core/          Chaya for Windows' work in plain Rust: links, downloads, streams, subtitles, clips, export
+├── app/           the Tauri app: the window (ui/) and its commands (src-tauri/)
+├── design/        the Windows design system: tokens, components, motion, the mark
+└── engine/        puts together the engine, ffmpeg and whisper.cpp the installer carries
+docs/promo/        the source of the film above, rendered from the real window
 ```
 
 ## Licence
@@ -117,31 +157,8 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
   EasyList authors, used under the
   [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) licence.
 - The Geist fonts the Windows app uses are under the SIL Open Font License (`desktop/design/fonts/OFL-Geist.txt`).
-
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/).
-
-What is signed: Chaya for Windows' own program and its installer, built from this repository's source by GitHub
-Actions ([`desktop.yml`](.github/workflows/desktop.yml)) when a `windows-v*` release is tagged. The open-source
-programs the installer carries from others (Python, yt-dlp, gallery-dl, QuickJS-ng, FFmpeg, whisper.cpp; see
-[Licence](#licence)) are included as their own projects publish them or as `desktop/engine/` builds them,
-unmodified, and are not signed with Chaya's certificate. Until signing is in place, the installer is unsigned and
-Windows SmartScreen asks before it runs.
-
-Team roles:
-
-- Committers and reviewers: [katariyaVivek](https://github.com/katariyaVivek) (the maintainer). Every change goes in
-  through a pull request on GitHub, with CI's tests and the Windows tour run on it.
-- Approvers: [katariyaVivek](https://github.com/katariyaVivek), who approves each release before it is signed.
-
-Privacy policy: [PRIVACY_POLICY.md](PRIVACY_POLICY.md). Chaya has no account, no analytics and no server of its own.
-On its own it only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists from
-easylist.to (about once a week), sending nothing about you. Everything else it sends, it sends because you asked: a
-link you look up, to the site it belongs to; a speech model, from Hugging Face, the first time you make subtitles;
-and, only if you set one up, a video's title and subtitles to the AI service you chose. The privacy policy says what
-each sends, and to whom.
+- The film in [`docs/media/`](docs/media/) shows *Tears of Steel* and *Sintel*, © Blender Foundation, under
+  [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/), and photos from Unsplash.
 
 ## Docs
 
@@ -150,13 +167,17 @@ each sends, and to whom.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the app works, and where its tests live |
 | [`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md) | Toolchain, commands, CI, releases, a manual check |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is merged, released and next |
-| [`PRODUCT.md`](PRODUCT.md) · [`DESIGN.md`](DESIGN.md) | Product register and design system |
+| [`desktop/README.md`](desktop/README.md) | Chaya for Windows: building it, and everything it does in detail |
+| [`PRODUCT.md`](PRODUCT.md) · [`DESIGN.md`](DESIGN.md) · [`desktop/design`](desktop/design/README.md) | Product register and the two design systems |
 | [`LIMITATIONS.md`](LIMITATIONS.md) · [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) | Scope and privacy |
+| [`docs/promo/`](docs/promo/README.md) | How the film is made |
 | [`CLAUDE.md`](CLAUDE.md) | Guide for coding agents |
 | [`docs/history/`](docs/history/README.md) | Finished plans and research |
 
 ## Build from source
 
-JDK 17, Android SDK 36, Gradle 8.14.3 and Python 3.13, then
-`gradle testDebugUnitTest assembleDebug`. There is no checked-in wrapper; see
-[`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md).
+- **Android:** JDK 17, Android SDK 36, Gradle 8.14.3 and Python 3.13, then
+  `gradle testDebugUnitTest assembleDebug`. There is no checked-in wrapper; see
+  [`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md).
+- **Windows:** Rust, Node 22 and Python 3.13, then `npm ci` and `npm run build` in `desktop/app`; see
+  [`desktop/README.md`](desktop/README.md#building-on-windows).

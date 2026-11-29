@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Chaya for Windows — promo stage</title>
+<style>
+@font-face { font-family: 'Cabinet'; src: url('/app/design/fonts/CabinetGrotesk-Variable.ttf') format('truetype'); font-weight: 100 900; }
+@font-face { font-family: 'Geist'; src: url('/app/design/fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; }
+@font-face { font-family: 'GeistMono'; src: url('/app/design/fonts/GeistMono-Variable.woff2') format('woff2'); font-weight: 100 900; }
+:root { --amber: #F2B25A; --shadow: #B9792F; --ink: #0B0B0D; --text: #F2F1EE; --muted: #8A8883; }
+html, body { margin: 0; background: #000; overflow: hidden; }
+#stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #050506; color: var(--text); font-family: 'Geist', sans-serif; }
+#stage * { box-sizing: border-box; }
+canvas.fx { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; }
+.app-wrap { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #0B0B0D;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.07), 0 40px 120px rgb(0 0 0 / 0.65); }
+.app-frame { border: 0; display: block; background: #0B0B0D; }
+.layer { position: absolute; inset: 0; pointer-events: none; }
+.cursor { position: absolute; left: 0; top: 0; z-index: 50; pointer-events: none; filter: drop-shadow(0 3px 6px rgb(0 0 0 / 0.45)); transform-origin: 8px 4px; }
+.cursor svg { display: block; }
+.cursor-ring { position: absolute; left: 8px; top: 4px; width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgb(242 178 90 / 0.9); box-shadow: 0 0 18px rgb(242 178 90 / 0.6); opacity: 0; }
+.words { position: absolute; white-space: nowrap; letter-spacing: -0.02em; line-height: 1.08; z-index: 40; color: var(--text); text-shadow: 0 2px 30px rgb(0 0 0 / 0.5); }
+.words span { display: inline-block; will-change: transform, filter, opacity; }
+.words em { font-style: normal; color: var(--amber); }
+.font-display { font-family: 'Cabinet', 'Geist', sans-serif; }
+.font-ui { font-family: 'Geist', sans-serif; }
+.font-mono { font-family: 'GeistMono', monospace; }
+.vignette { position: absolute; inset: 0; z-index: 45; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgb(0 0 0 / 0.55) 100%); }
+.fade { position: absolute; inset: 0; z-index: 60; background: #000; pointer-events: none; opacity: 0; }
+.words.muted { color: #9a978f; }
+.words.muted2 { color: #8f8c86; }
+.words.eyebrow { color: var(--amber); letter-spacing: 0.22em; text-shadow: 0 0 18px rgb(242 178 90 / 0.45); }
+.keycap { position: absolute; height: 140px; border-radius: 26px; z-index: 36; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(#2a2926, #1c1b19); border: 2px solid rgb(242 178 90 / 0.3); color: #F2F1EE; font: 600 52px 'Geist', sans-serif; }
+.keyplus { position: absolute; z-index: 36; color: #8a8883; font: 300 64px 'Geist', sans-serif; width: 40px; text-align: center; }
+.wall { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.plate { position: absolute; width: 800px; height: 500px; border-radius: 14px; object-fit: cover; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08), 0 30px 80px rgb(0 0 0 / 0.6); }
+.flat .words, .flat .scrim, .flat .cursor, .flat canvas.fx, .flat .keycap, .flat .keyplus { display: none !important; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="/data.js"></script>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
