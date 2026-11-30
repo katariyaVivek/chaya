@@ -16,6 +16,10 @@ cp "$root/desktop/design/fonts/Geist-Variable.woff2" "$root/desktop/design/fonts
   "$root/desktop/design/fonts/OFL-Geist.txt" "$out/fonts/"
 cp "$root/docs/brand/chaya-icon.svg" "$out/"
 cp "$root/docs/media/chaya-for-windows.jpg" "$root/docs/media/chaya-for-windows.mp4" "$out/media/"
+# The newest releases, written into the page, when the caller fetched GitHub's list of them (the Website workflow does)
+if [ -n "${RELEASES_JSON:-}" ]; then
+  node "$here/stamp.mjs" "$RELEASES_JSON" "$out/index.html"
+fi
 # Served as it is: no Jekyll
 touch "$out/.nojekyll"
 echo "Built $out"

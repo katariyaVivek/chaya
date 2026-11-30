@@ -102,21 +102,135 @@ function reveal() {
   items.forEach((el) => seen.observe(el));
 }
 
-/* ---------- The stage: a download from Save to Saved, and the mark following it ---------- */
+/* ---------- The stage: the window saves a video, then the phone does, and the mark follows each ---------- */
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const easeInOut = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+const CHECK = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 
-function stageDemo() {
-  const stage = document.querySelector('.stage');
-  const button = stage?.querySelector('[data-demo="button"]');
-  if (!stage || !button) return;
+function tween(ms, step) {
+  return new Promise((done) => {
+    const t0 = performance.now();
+    const frame = (t) => {
+      const k = Math.min(1, (t - t0) / ms);
+      step(k);
+      if (k < 1) requestAnimationFrame(frame);
+      else done();
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+/** The window's Save: a pill, a ring counting up, a check, Saved, and the new row in Downloads. */
+function windowDemo(stage) {
+  const win = stage.querySelector('.win');
+  const button = win?.querySelector('[data-demo="button"]');
+  if (!button) return null;
   const label = button.querySelector('[data-demo="label"]');
   const arc = button.querySelector('[data-demo="arc"]');
   const pct = button.querySelector('[data-demo="pct"]');
-  const rows = stage.querySelector('[data-demo="rows"]');
+  const rows = win.querySelector('[data-demo="rows"]');
   const other = rows.querySelector('.row .row__bar i');
   const otherPct = rows.querySelector('.row .row__state');
+  const start = parseFloat(other.style.width) || 64;
+  let added = null;
+
+  const state = (s) => (button.dataset.state = s);
+  const progress = (p) => {
+    arc.style.strokeDashoffset = String(100 - 100 * p);
+    pct.textContent = `${Math.min(99, Math.floor(p * 100))}%`;
+  };
+
+  return {
+    // Hidden at a phone's width, where the stage shows the phone alone
+    get shown() {
+      return getComputedStyle(win).display !== 'none';
+    },
+    async save(onProgress) {
+      state('progress');
+      await tween(3800, (k) => {
+        const p = easeInOut(k);
+        progress(p);
+        onProgress(p);
+        const o = Math.min(100, start + k * 18);
+        other.style.width = `${o}%`;
+        otherPct.textContent = `${Math.floor(o)}%`;
+      });
+      state('done');
+    },
+    saved() {
+      state('saved');
+      label.textContent = 'Saved';
+      added = document.createElement('div');
+      added.className = 'row row--new';
+      added.innerHTML =
+        '<span class="row__pic pic-a"></span><div><div class="row__name">Golden hour in Lisbon, a slow walk by the river</div>' +
+        '<div class="row__meta">Saved · 1080p · 412 MB</div></div><span class="row__state">Open</span>';
+      rows.querySelector('.rows__head').after(added);
+    },
+    reset() {
+      added?.remove();
+      added = null;
+      state('idle');
+      label.textContent = 'Save';
+      progress(0);
+      other.style.width = `${start}%`;
+      otherPct.textContent = `${Math.floor(start)}%`;
+    },
+  };
+}
+
+/** The phone's: the sheet of what the page holds comes up, Download is tapped, the line fills, Saved, the sheet goes. */
+function phoneDemo(stage) {
+  const sheet = stage.querySelector('[data-phone="sheet"]');
+  const button = sheet?.querySelector('[data-phone="button"]');
+  if (!button) return null;
+  const label = button.querySelector('[data-phone="label"]');
+  const line = button.querySelector('[data-phone="line"]');
+  const meta = sheet.querySelector('[data-phone="meta"]');
+  const size = 38;
+
+  const state = (s) => (button.dataset.state = s);
+  return {
+    async open() {
+      sheet.dataset.open = 'true';
+      await sleep(900);
+    },
+    async save(onProgress) {
+      button.classList.add('is-pressed');
+      await sleep(160);
+      button.classList.remove('is-pressed');
+      state('progress');
+      await tween(3400, (k) => {
+        const p = easeInOut(k);
+        const shown = Math.min(99, Math.floor(p * 100));
+        line.style.width = `${p * 100}%`;
+        label.textContent = `${shown}%`;
+        meta.textContent = `${Math.round(p * size)} / ${size} MB`;
+        onProgress(p);
+      });
+      state('saved');
+      label.innerHTML = `${CHECK}Saved to Movies`;
+      meta.textContent = `1080p · ${size} MB`;
+    },
+    async close() {
+      sheet.dataset.open = 'false';
+      await sleep(450);
+    },
+    reset() {
+      state('idle');
+      label.textContent = 'Download';
+      line.style.width = '0';
+      meta.textContent = `1080p · ${size} MB`;
+    },
+  };
+}
+
+function stageDemo() {
+  const stage = document.querySelector('.stage');
+  if (!stage) return;
+  const win = windowDemo(stage);
+  const phone = phoneDemo(stage);
   const sun = stage.querySelector(':scope > .mark');
   const mark = sun ? mountMark(sun, { blink: true }) : null;
   let saved = 0;
@@ -127,67 +241,41 @@ function stageDemo() {
     visible = e.isIntersecting;
     if (visible && wakeUp) wakeUp();
   }).observe(stage);
-
-  const whenVisible = () => (visible && !document.hidden ? Promise.resolve() : new Promise((r) => (wakeUp = r)));
   document.addEventListener('visibilitychange', () => !document.hidden && visible && wakeUp?.());
+  const whenVisible = () => (visible && !document.hidden ? Promise.resolve() : new Promise((r) => (wakeUp = r)));
 
-  const state = (s) => (button.dataset.state = s);
-  const progress = (p) => {
-    arc.style.strokeDashoffset = String(100 - 100 * p);
-    pct.textContent = `${Math.min(99, Math.floor(p * 100))}%`;
-  };
-
-  function tween(ms, step) {
-    return new Promise((done) => {
-      const t0 = performance.now();
-      const frame = (t) => {
-        const k = Math.min(1, (t - t0) / ms);
-        step(k);
-        if (k < 1) requestAnimationFrame(frame);
-        else done();
-      };
-      requestAnimationFrame(frame);
-    });
-  }
+  // The mark follows whichever download is going, and settles when it is saved
+  const follow = (p) => mark?.set({ mode: 'saving', p, saved });
+  const settle = () => mark?.set({ mode: 'idle', p: 1, saved: ++saved });
 
   async function once() {
-    state('idle');
-    label.textContent = 'Save';
-    progress(0);
-    await sleep(1400);
-    await whenVisible();
-
-    state('progress');
-    const start = parseFloat(other.style.width) || 64;
-    await tween(3800, (k) => {
-      const p = easeInOut(k);
-      progress(p);
-      mark?.set({ mode: 'saving', p, saved });
-      const o = Math.min(100, start + k * 18);
-      other.style.width = `${o}%`;
-      otherPct.textContent = `${Math.floor(o)}%`;
-    });
-    state('done');
-    saved += 1;
-    mark?.set({ mode: 'idle', p: 1, saved });
-    await sleep(900);
-
-    state('saved');
-    label.textContent = 'Saved';
-    const row = document.createElement('div');
-    row.className = 'row row--new';
-    row.innerHTML =
-      '<span class="row__pic pic-a"></span><div><div class="row__name">Golden hour in Lisbon, a slow walk by the river</div>' +
-      '<div class="row__meta">Saved · 1080p · 412 MB</div></div><span class="row__state">Open</span>';
-    rows.querySelector('.rows__head').after(row);
-    await sleep(3200);
-    row.remove();
-    other.style.width = `${start}%`;
-    otherPct.textContent = `${Math.floor(start)}%`;
+    if (win?.shown) {
+      await sleep(1200);
+      await whenVisible();
+      await win.save(follow);
+      settle();
+      await sleep(900);
+      win.saved();
+      await sleep(1200);
+    }
+    if (phone) {
+      await whenVisible();
+      await phone.open();
+      await phone.save(follow);
+      settle();
+      await sleep(2200);
+      await phone.close();
+      phone.reset();
+    }
+    await sleep(win?.shown ? 1600 : 900);
+    win?.reset();
   }
 
   (async () => {
     // With reduced motion the stage stands still, as the app's mark does: nothing here is information
+    if (reduced()) return;
+    phone?.reset();
+    if (phone) await phone.close();
     while (!reduced()) {
       await whenVisible();
       await once();
