@@ -32,3 +32,24 @@ export function readableSize(bytes) {
   const mb = bytes / (1024 * 1024);
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 }
+
+const attr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+/**
+ * The page with each app's newest release written in: its version (data-ver), its file (data-get), its notes
+ * (data-notes) and its size (data-size). An app with no release found keeps what the page says. The Website workflow
+ * does this as it publishes, so the page names the newest releases even with no script.
+ */
+export function stamp(html, latest) {
+  let out = html;
+  for (const os of ['android', 'windows']) {
+    const r = latest?.[os];
+    if (!r) continue;
+    out = out
+      .replace(new RegExp(`(data-ver="${os}">)[^<]*`, 'g'), (_, open) => open + attr(r.version))
+      .replace(new RegExp(`(data-size="${os}">)[^<]*`, 'g'), (_, open) => open + attr(readableSize(r.size)))
+      .replace(new RegExp(`href="[^"]*"(\\s+data-get="${os}")`, 'g'), (_, rest) => `href="${attr(r.url)}"${rest}`)
+      .replace(new RegExp(`href="[^"]*"(\\s+data-notes="${os}")`, 'g'), (_, rest) => `href="${attr(r.notes)}"${rest}`);
+  }
+  return out;
+}

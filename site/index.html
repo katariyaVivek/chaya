@@ -105,11 +105,14 @@
               <div class="phone__video pic-d"></div>
               <div class="phone__lines"><i></i><i></i><i></i></div>
             </div>
-            <div class="sheet">
+            <div class="sheet" data-phone="sheet" data-open="true">
               <div class="sheet__grab"></div>
               <div class="sheet__title">1 video on this page</div>
-              <div class="sheet__item"><span class="sheet__pic pic-d"></span><div><div class="sheet__title">Studio session, take 3</div><div class="sheet__meta num">1080p · 38 MB</div></div></div>
-              <div class="sheet__btn">Download</div>
+              <div class="sheet__item"><span class="sheet__pic pic-d"></span><div><div class="sheet__title">Studio session, take 3</div><div class="sheet__meta num" data-phone="meta">1080p · 38 MB</div></div></div>
+              <div class="sheet__btn" data-phone="button" data-state="idle">
+                <span class="sheet__label" data-phone="label">Download</span>
+                <span class="sheet__track"><i data-phone="line"></i></span>
+              </div>
             </div>
           </div>
         </div>

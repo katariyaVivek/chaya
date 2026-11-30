@@ -20,7 +20,7 @@ Windows version (Tauri 2, in `desktop/`) has started.
 | [`docs/PLAN.md`](docs/PLAN.md) | The working plan for what is being built now, step by step, with [`docs/vimpo-reference.md`](docs/vimpo-reference.md) |
 | [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md) | Design tokens and product register; UI work must follow them |
 | [`desktop/design/README.md`](desktop/design/README.md) | The Windows app's own design system (tokens, components, motion); desktop UI work follows it |
-| [`site/README.md`](site/README.md) | The download website, published to GitHub Pages; update its version links with each release |
+| [`site/README.md`](site/README.md) | The download website, published to GitHub Pages; it writes in each new release itself when one goes out |
 | [`LIMITATIONS.md`](LIMITATIONS.md), [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) | Scope and privacy promises; a change that affects either must update it |
 
 `docs/history/` is background only; do not treat it as current. `aloha-core-study/` is a gitignored

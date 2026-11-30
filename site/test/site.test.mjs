@@ -1,12 +1,12 @@
-// Chaya's website: its marks are the resting mark the constants draw, its links name the newest releases, and the
-// newest release is read rightly from GitHub's list. Run with: node --test site/test
+// Chaya's website: its marks are the resting mark the constants draw, the newest release is read rightly from
+// GitHub's list, and publishing writes it into the page. Run with: node --test site/test
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { markMarkup } from '../../desktop/design/chaya-mark.js';
-import { newest, readableSize } from '../releases.js';
+import { newest, readableSize, stamp } from '../releases.js';
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const html = readFileSync(at('../index.html'), 'utf8');
@@ -22,27 +22,43 @@ test("every mark on the page is the resting mark, as chaya-mark.js draws it", ()
   }
 });
 
-/** The newest version that has release notes in docs/releases, for 'android' or 'windows'. */
-function newestNotes(app) {
-  const versions = readdirSync(at('../../docs/releases'))
-    .map((f) => f.match(new RegExp(`^${app}-(\\d+)\\.(\\d+)\\.(\\d+)\\.md$`)))
-    .filter(Boolean)
-    .map((m) => m.slice(1).map(Number))
-    .sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
-  return versions.at(-1).join('.');
-}
-
-test("without a script, the page names the newest release of each app", () => {
-  const android = newestNotes('android');
-  const windows = newestNotes('windows');
-  for (const [, app, version] of html.matchAll(/data-ver="(\w+)">([^<]*)</g)) {
-    assert.equal(version, app === 'android' ? android : windows, `a data-ver="${app}" says ${version}`);
-  }
-  assert.ok(html.includes(`releases/tag/v${android}" data-notes="android"`));
-  assert.ok(html.includes(`releases/download/windows-v${windows}/Chaya-Windows-${windows}-setup.exe" data-get="windows"`));
-  assert.ok(html.includes(`releases/tag/windows-v${windows}" data-notes="windows"`));
+test("without a script, the page's links still lead somewhere real", () => {
   // Android's button always fetches the newest APK, whatever the page says
   assert.ok(html.includes('releases/latest/download/app-release.apk" data-get="android"'));
+  // Windows' names one installer, its version the same as the page says
+  const [, written] = html.match(/data-ver="windows">([^<]*)</);
+  assert.ok(html.includes(`releases/download/windows-v${written}/Chaya-Windows-${written}-setup.exe" data-get="windows"`));
+  assert.ok(html.includes(`releases/tag/windows-v${written}" data-notes="windows"`));
+});
+
+test("publishing writes each app's newest release into the page: versions, files, notes and sizes", () => {
+  const latest = {
+    android: { version: '0.9.1', url: 'https://example.test/v0.9.1/app-release.apk', size: 97 * 1024 * 1024, notes: 'https://example.test/v0.9.1' },
+    windows: { version: '1.2.0', url: 'https://example.test/windows-v1.2.0/Chaya-Windows-1.2.0-setup.exe', size: 30 * 1024 * 1024, notes: 'https://example.test/windows-v1.2.0' },
+  };
+  const out = stamp(html, latest);
+  const versions = (os, page) => [...page.matchAll(new RegExp(`data-ver="${os}">([^<]*)<`, 'g'))].map((m) => m[1]);
+  assert.ok(versions('android', html).length >= 3 && versions('windows', html).length >= 3);
+  assert.deepEqual(new Set(versions('android', out)), new Set(['0.9.1']));
+  assert.deepEqual(new Set(versions('windows', out)), new Set(['1.2.0']));
+  assert.ok(out.includes(`href="${latest.android.url}" data-get="android"`));
+  assert.ok(out.includes(`href="${latest.windows.url}" data-get="windows"`));
+  assert.ok(out.includes(`href="${latest.android.notes}" data-notes="android"`));
+  assert.ok(out.includes(`href="${latest.windows.notes}" data-notes="windows"`));
+  assert.ok(out.includes('data-size="android">97 MB<'));
+  assert.ok(out.includes('data-size="windows">30 MB<'));
+  // Nothing else moves: the marks and the rest of the page are as written
+  assert.equal(out.replace(/data-(ver|size)="\w+">[^<]*/g, '').replace(/href="[^"]*"(\s+data-(get|notes))/g, '$1'),
+    html.replace(/data-(ver|size)="\w+">[^<]*/g, '').replace(/href="[^"]*"(\s+data-(get|notes))/g, '$1'));
+});
+
+test('an app with no release found keeps what the page says', () => {
+  assert.equal(stamp(html, { android: null, windows: null }), html);
+});
+
+test('a release field cannot break out of its attribute', () => {
+  const out = stamp('<a href="x" data-get="android">', { android: { version: '1', url: 'https://e.test/a"b<c', size: 1, notes: '' } });
+  assert.equal(out, '<a href="https://e.test/a&quot;b&lt;c" data-get="android">');
 });
 
 test('the files the build copies are there', () => {
