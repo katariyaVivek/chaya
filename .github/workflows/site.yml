@@ -1,0 +1,79 @@
+name: Website
+
+# Chaya's website (site/): one page to download Chaya for Android and Windows. Checks that its marks are the ones
+# chaya-mark.js draws and that it names the newest releases, then, on main, publishes it to GitHub Pages. Plain Node,
+# a few seconds. Pages must be set to deploy from GitHub Actions (Settings > Pages > Source) once.
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'desktop/design/chaya-mark.js'
+      - 'desktop/design/fonts/**'
+      - 'docs/releases/**'
+      - 'docs/brand/chaya-icon.svg'
+      - '.github/workflows/site.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'site/**'
+      - 'desktop/design/chaya-mark.js'
+      - 'desktop/design/fonts/**'
+      - 'docs/releases/**'
+      - 'docs/brand/chaya-icon.svg'
+      - 'docs/media/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test
+        working-directory: site
+        run: npm test
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Put the site together
+        run: site/build.sh "$RUNNER_TEMP/site"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

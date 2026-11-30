@@ -20,6 +20,9 @@ with your own AI model, highlights, clips cut on the words, and export for any e
 
 ## Download
 
+The easiest way is [Chaya's website](https://katariyavivek.github.io/chaya/) (`site/`, published from `main`): it picks the right file for
+your computer or phone. Or straight from the releases:
+
 - **Windows:** `Chaya-Windows-VERSION-setup.exe` from the newest `windows-v*` release on
   [Releases](https://github.com/katariyaVivek/chaya/releases). It installs for you alone (no administrator), and
   Chaya then offers its own updates in its settings. The installer is not code-signed yet, so the first time
