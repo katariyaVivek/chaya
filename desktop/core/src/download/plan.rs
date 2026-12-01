@@ -5,12 +5,12 @@ use std::path::Path;
 
 use crate::formats;
 use crate::lookup::can_save;
-use crate::media::{Format, Media};
+use crate::media::{Format, LookupFrom, Media};
 use crate::subtitles;
 
 use super::http::Source;
-use super::manager::{Kind, NewDownload};
-use super::names;
+use super::manager::{Fresh, Kind, NewDownload, Task};
+use super::{names, pieces};
 
 /// The choice that saves a whole post.
 pub const WHOLE_POST: &str = "post";
@@ -29,6 +29,7 @@ pub fn plan(
     let base = |choice: String, kind, file_name, source| NewDownload {
         title: media.title.clone(),
         page_url: page_url.to_string(),
+        lookup_from: Some(media.lookup_from.clone().unwrap_or(LookupFrom::Link { sign_in: false })),
         choice,
         kind,
         file_name,
@@ -76,15 +77,6 @@ pub fn plan(
         (false, None) => (Kind::Video, None),
     };
     let name = names::file_name(&media.title, label, &ext);
-    let source_of = |f: &Format| Source {
-        url: f.url.clone(),
-        headers: f.headers.clone(),
-        expected_size: f.size_bytes,
-        stream: f.is_savable_stream(),
-        fragments: f.fragments.clone(),
-        // A link's file needs no sign-in of the browser's; a stream found on a page asks for it (`browser`).
-        session: false,
-    };
     let mut download = base(found.label.clone(), kind, name, source_of(&found.file));
     download.sound = found.audio_to_merge.as_ref().map(source_of);
     // A video's subtitles from the site, in its own language, saved beside it; the sound alone has nothing to show
@@ -93,6 +85,63 @@ pub fn plan(
         download.subtitles = subtitles::to_save(media, &found.file.headers);
     }
     Some(vec![download])
+}
+
+/// Finds the tracks the person chose, even when another format now wins at the same quality.
+pub fn fresh(media: &Media, task: &Task, can_join: impl Fn(&Format) -> bool, streams: bool) -> Option<Fresh> {
+    if task.group.is_some() {
+        let plan = plan(media, WHOLE_POST, &task.page_url, Path::new(""), can_join, streams)?
+            .into_iter()
+            .find(|plan| plan.choice == task.choice)?;
+        return Some(Fresh { source: plan.source, sound: None, subtitles: None });
+    }
+    let format_id = task.source.format_id.as_ref();
+    let sound_id = task.sound.as_ref().and_then(|sound| sound.format_id.as_ref());
+    let audio_only = task.kind == Kind::Audio;
+    let has_id = |id: &String, audio| {
+        media.formats.iter().any(|format| format.is_audio_only() == audio && format.format_id.as_ref() == Some(id))
+    };
+    let file_found = format_id.is_some_and(|id| has_id(id, audio_only));
+    let sound_found = sound_id.is_some_and(|id| has_id(id, true));
+    let mut media = media.clone();
+    media.formats.retain(|format| {
+        let (id, found) = match (audio_only, format.is_audio_only()) {
+            (true, false) => return false,
+            (false, true) => (sound_id, sound_found),
+            _ => (format_id, file_found),
+        };
+        // If the answer lost an id, only a format without its own id may stand in for it.
+        id.is_none_or(|id| if found { format.format_id.as_ref() == Some(id) } else { format.format_id.is_none() })
+    });
+    let found = formats::choices(&media, can_join).into_iter().find(|choice| {
+        choice.is_audio_only == audio_only
+            && choice.needs_merge() == task.sound.is_some()
+            && (file_found || choice.label == task.choice)
+            && can_save(choice, streams)
+    })?;
+    Some(Fresh {
+        source: source_of(&found.file),
+        sound: found.audio_to_merge.as_ref().map(source_of),
+        subtitles: (task.kind == Kind::Video).then(|| subtitles::to_save(&media, &found.file.headers)).flatten(),
+    })
+}
+
+fn source_of(format: &Format) -> Source {
+    let version = url::Url::parse(&format.url).ok().filter(pieces::is_googlevideo).and_then(|url| {
+        url.query_pairs().find(|(key, value)| key == "lmt" && !value.is_empty()).map(|(_, value)| value.into_owned())
+    });
+    Source {
+        url: format.url.clone(),
+        headers: format.headers.clone(),
+        expected_size: format.size_bytes,
+        format_id: format.format_id.clone(),
+        exact_size: format.exact_size,
+        version,
+        stream: format.is_savable_stream(),
+        fragments: format.fragments.clone(),
+        // A stream found on a page can ask for the browser's sign-in.
+        ..Source::default()
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +154,67 @@ mod tests {
 
     fn zoo() -> Media {
         parse(include_str!("../../../../app/src/test/resources/platform/youtube_me_at_the_zoo.json")).unwrap()
+    }
+
+    #[test]
+    fn a_retry_picks_the_old_picture_and_sound_ids_even_if_the_quality_label_and_ranking_change() {
+        let media = zoo();
+        let choice = plan(&media, "240p", "u", Path::new("D"), |_| true, true).unwrap().remove(0);
+        let mut task: Task = serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+        task.choice = choice.choice;
+        task.source = choice.source;
+        task.sound = choice.sound;
+        let mut media = media;
+        let picture = media.formats.iter_mut().find(|f| f.id == "133").unwrap();
+        picture.fps = Some(60.0);
+        let mut other = picture.clone();
+        other.id = "other-picture".into();
+        other.format_id = Some(other.id.clone());
+        other.fps = Some(30.0);
+        media.formats.push(other);
+
+        let sound = media.formats.iter().find(|f| f.id == "140").unwrap();
+        let mut other = sound.clone();
+        other.id = "other-sound".into();
+        other.format_id = Some(other.id.clone());
+        other.language_preference = Some(100);
+        media.formats.push(other);
+        let selected = fresh(&media, &task, |_| true, true).unwrap();
+
+        assert_eq!(selected.source.format_id.as_deref(), Some("133"));
+        assert_eq!(selected.sound.unwrap().format_id.as_deref(), Some("140"));
+
+        media.formats.retain(|f| f.id != "133");
+        assert!(fresh(&media, &task, |_| true, true).is_none(), "a known id cannot be replaced by the label");
+        let other = media.formats.iter_mut().find(|f| f.id == "other-picture").unwrap();
+        other.format_id = None;
+        let selected = fresh(&media, &task, |_| true, true).unwrap();
+        assert_eq!(selected.source.format_id, None, "the same choice is used when the fresh id is absent");
+        let other = media.formats.iter_mut().find(|f| f.id == "other-picture").unwrap();
+        other.format_id = Some(other.id.clone());
+
+        task.source.format_id = None;
+        let selected = fresh(&media, &task, |_| true, true).unwrap();
+        assert_eq!(selected.source.format_id.as_deref(), Some("other-picture"), "an old task can use its label");
+        assert_eq!(selected.sound.unwrap().format_id.as_deref(), Some("140"));
+    }
+
+    #[test]
+    fn only_yt_dlps_id_and_exact_size_and_youtubes_last_modified_time_name_the_track() {
+        let media = parse(r#"{"media":{"formats":[
+            {"url":"https://rr1.googlevideo.com/file?expire=100&lmt=25","format_id":"18","filesize":123,"filesize_approx":456},
+            {"url":"https://googlevideo.com.example/file?lmt=25","filesize_approx":456}
+        ]}}"#).unwrap();
+        let source = source_of(&media.formats[0]);
+        assert_eq!(source.format_id.as_deref(), Some("18"));
+        assert_eq!(source.exact_size, Some(123));
+        assert_eq!(source.version.as_deref(), Some("25"));
+
+        let source = source_of(&media.formats[1]);
+        assert_eq!(source.format_id, None);
+        assert_eq!(source.exact_size, None);
+        assert_eq!(source.expected_size, Some(456));
+        assert_eq!(source.version, None);
     }
 
     #[test]
@@ -228,6 +338,21 @@ mod tests {
         assert!(plans[0].source.url.ends_with("/index.m3u8"));
         assert_eq!(plans[0].sound, None);
         assert!(plans[0].source.fragments.is_empty(), "its playlist lists its pieces");
+    }
+
+    #[test]
+    fn a_stream_choice_keeps_the_playlist_and_referrer_the_engine_was_given() {
+        let mut media = zoo();
+        let origin = LookupFrom::Stream {
+            url: "https://cdn.example/master.m3u8".into(),
+            referer: "https://example.com/player".into(),
+            sign_in: true,
+        };
+        media.lookup_from = Some(origin.clone());
+
+        let plans = plan(&media, "Audio only", "https://example.com/", Path::new("D"), NEVER, true).unwrap();
+
+        assert_eq!(plans[0].lookup_from, Some(origin));
     }
 
     #[test]

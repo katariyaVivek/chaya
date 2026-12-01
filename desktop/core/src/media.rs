@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::chapters::{self, Chapter};
@@ -14,6 +14,8 @@ use crate::chapters::{self, Chapter};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Format {
     pub id: String,
+    /// yt-dlp's format id, when it gave one.
+    pub format_id: Option<String>,
     pub url: String,
     pub ext: Option<String>,
     pub protocol: Option<String>,
@@ -26,6 +28,8 @@ pub struct Format {
     pub bitrate_kbps: Option<f64>,
     pub audio_bitrate_kbps: Option<f64>,
     pub size_bytes: Option<u64>,
+    /// The actual file size, when yt-dlp gave one.
+    pub exact_size: Option<u64>,
     pub note: Option<String>,
     pub language: Option<String>,
     /// Headers the file's server expects (referer, user agent...), applied when downloading.
@@ -129,6 +133,14 @@ pub struct SubtitleTrack {
     pub automatic: bool,
 }
 
+/// Where the app can look again when a download's address expires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LookupFrom {
+    Link { sign_in: bool },
+    Stream { url: String, referer: String, sign_in: bool },
+}
+
 /// Everything known about a link: what it is and what it can be saved as. A post with pictures has
 /// `items`, every picture and video in it, and no `formats`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,6 +154,7 @@ pub struct Media {
     pub extractor: Option<String>,
     pub is_live: bool,
     pub formats: Vec<Format>,
+    pub lookup_from: Option<LookupFrom>,
     pub items: Vec<PostItem>,
     /// The language spoken in the video, when the site says.
     pub language: Option<String>,
@@ -244,6 +257,7 @@ pub fn parse(json: &str) -> Result<Media, Failure> {
         page_url: text(media, "webpage_url"),
         extractor: text(media, "extractor_key"),
         is_live: media.get("is_live").and_then(Value::as_bool).unwrap_or(false),
+        lookup_from: None,
         formats: list("formats").iter().filter_map(Value::as_object).filter_map(format).collect(),
         items: list("items").iter().filter_map(Value::as_object).filter_map(item).collect(),
         language: text(media, "language"),
@@ -262,8 +276,11 @@ fn subtitle_track(t: &Map<String, Value>) -> Option<SubtitleTrack> {
 
 fn format(f: &Map<String, Value>) -> Option<Format> {
     let url = text(f, "url")?;
+    let format_id = text(f, "format_id");
     Some(Format {
-        id: text(f, "format_id").unwrap_or_else(|| url.clone()),
+        id: format_id.clone().unwrap_or_else(|| url.clone()),
+        format_id,
+        exact_size: f.get("filesize").and_then(Value::as_u64),
         ext: text(f, "ext"),
         protocol: text(f, "protocol"),
         width: integer(f, "width"),

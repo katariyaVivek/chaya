@@ -24,19 +24,19 @@ use chaya_core::chapters::Chapter;
 use chaya_core::download::archive::{Account, ListRequest, Lister};
 use chaya_core::download::error::DownloadError;
 use chaya_core::download::join::Joiner;
-use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, TaskView};
-use chaya_core::download::plan::plan;
+use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, Task, TaskView};
+use chaya_core::download::plan::{fresh, plan};
 use chaya_core::engine::{AnswerCache, Engine};
 use chaya_core::library;
 use chaya_core::links::{self, Link};
 use chaya_core::lookup::{Lookup, SignIn};
-use chaya_core::media::{Failure, FailureKind, Format, Media};
-use chaya_core::session::{self, CookieFile};
+use chaya_core::media::{Failure, FailureKind, Format, LookupFrom, Media};
+use chaya_core::session::{self, CookieFile, SessionCookie};
 use chaya_core::subtitles::{self, Track};
 use chaya_core::video::Videos;
 use chaya_core::{serve, video};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_opener::OpenerExt;
 
 /// What the address bar holds: a video or post, an account, another page, or words.
@@ -52,18 +52,31 @@ struct Lookups {
     answers: Arc<Mutex<AnswerCache>>,
 }
 
+enum Answer {
+    Reuse,
+    Replace,
+    Refresh,
+}
+
 impl Lookups {
     /// What the engine found at `url`: a kept answer when there is one and `fresh` is false.
     async fn media(&self, url: String, fresh: bool) -> Result<Media, Failure> {
-        self.answer(url.clone(), fresh, move |engine| engine.look_up(&url)).await
+        let answer = if fresh { Answer::Replace } else { Answer::Reuse };
+        self.answer(url.clone(), answer, move |engine| engine.look_up(&url)).await
     }
 
-    /// What the engine found at the address of a stream found on the page at `referer`, kept as `url`'s answer.
     /// What the engine found at `url` with the person's sign-in for its site, which they chose; the cookie file is
     /// deleted as soon as the lookup ends. The answer is kept as `url`'s, for the download that follows.
     async fn signed_in_media(&self, url: String, cookies: CookieFile) -> Result<Media, Failure> {
-        self.answer(url.clone(), true, move |engine| {
-            let media = engine.look_up_signed_in(&url, cookies.path());
+        self.signed_in_answer(url, cookies, Answer::Replace).await
+    }
+
+    async fn signed_in_answer(&self, url: String, cookies: CookieFile, answer: Answer) -> Result<Media, Failure> {
+        self.answer(url.clone(), answer, move |engine| {
+            let media = engine.look_up_signed_in(&url, cookies.path()).map(|mut media| {
+                media.lookup_from = Some(LookupFrom::Link { sign_in: true });
+                media
+            });
             drop(cookies);
             media
         })
@@ -72,12 +85,22 @@ impl Lookups {
 
     /// With `cookies`, the browser's sign-in for the stream (`session::CookieFile`), kept until this returns.
     async fn stream_media(&self, url: String, referer: String, cookies: Option<CookieFile>) -> Result<Media, Failure> {
-        let key = url.clone();
-        self.answer(key, false, move |engine| {
-            let media = engine.look_up_stream(&url, &referer, cookies.as_ref().map(CookieFile::path));
-            // The file is deleted here, as soon as the lookup ends, whether it worked or not.
-            drop(cookies);
-            media
+        self.stream_answer(url, referer, cookies, Answer::Reuse).await
+    }
+
+    async fn stream_answer(
+        &self,
+        url: String,
+        referer: String,
+        cookies: Option<CookieFile>,
+        answer: Answer,
+    ) -> Result<Media, Failure> {
+        // The same playlist can be opened on different pages, or with and without the browser's cookies.
+        let key = format!("stream {} {url} {referer}", cookies.is_some());
+        self.answer(key, answer, move |engine| {
+            let mut media = engine.look_up_stream(&url, &referer, cookies.as_ref().map(CookieFile::path))?;
+            media.lookup_from = Some(LookupFrom::Stream { url, referer, sign_in: cookies.is_some() });
+            Ok(media)
         })
         .await
     }
@@ -85,7 +108,7 @@ impl Lookups {
     async fn answer(
         &self,
         url: String,
-        fresh: bool,
+        answer: Answer,
         look: impl FnOnce(&Engine) -> Result<Media, Failure> + Send + 'static,
     ) -> Result<Media, Failure> {
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
@@ -93,13 +116,15 @@ impl Lookups {
         tauri::async_runtime::spawn_blocking(move || {
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
-            if !fresh {
+            if matches!(answer, Answer::Reuse) {
                 if let Some(media) = answers.lock().unwrap_or_else(PoisonError::into_inner).get(&url, Instant::now()) {
                     return Ok(media);
                 }
             }
             let media = look(&engine)?;
-            answers.lock().unwrap_or_else(PoisonError::into_inner).put(&url, media.clone(), Instant::now());
+            if !matches!(answer, Answer::Refresh) {
+                answers.lock().unwrap_or_else(PoisonError::into_inner).put(&url, media.clone(), Instant::now());
+            }
             Ok(media)
         })
         .await
@@ -127,13 +152,7 @@ async fn look_up(
     };
     let use_sign_in = use_sign_in.unwrap_or(false);
     let answer = if use_sign_in {
-        let cookies = browser::site_sign_in(&app, link.platform).await;
-        // Signed out since the offer was made: the site asks for a sign-in again.
-        let file = session::is_signed_in(link.platform, &cookies)
-            .then(|| app.path().app_cache_dir().ok())
-            .flatten()
-            .and_then(|dir| CookieFile::write(&dir.join("sign-in"), &cookies, "").ok().flatten());
-        match file {
+        match sign_in_for_lookup(&app, link.platform).await {
             Some(file) => lookups.signed_in_media(link.url, file).await,
             None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
         }
@@ -149,6 +168,15 @@ async fn look_up(
             Lookup::failed_with(&failure, SignIn::after(link.platform, failure.kind, use_sign_in, signed_in))
         }
     })
+}
+
+async fn sign_in_for_lookup(app: &AppHandle, platform: links::Platform) -> Option<CookieFile> {
+    let cookies = browser::site_sign_in(app, platform).await;
+    if !session::is_signed_in(platform, &cookies) {
+        return None;
+    }
+    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    CookieFile::write(&folder, &cookies, "").ok().flatten()
 }
 
 struct Downloads {
@@ -412,24 +440,59 @@ fn remove_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, V
 /// Tries a failed download again. The sites' addresses expire, so the link is looked up again first for a
 /// fresh one (both halves' for a joined download); if that lookup fails, the old addresses are tried.
 #[tauri::command]
-async fn retry_download(id: u64, lookups: State<'_, Lookups>, downloads: State<'_, Downloads>) -> Result<(), ()> {
-    let Some(task) = downloads.manager.get(id) else { return Ok(()) };
-    // An account's ZIP carries on from its folder; there is no link to look up again.
-    if task.account.is_some() {
-        downloads.manager.retry(id, None);
-        return Ok(());
-    }
-    let fresh: Option<Fresh> = match lookups.media(task.page_url.clone(), true).await {
-        Ok(media) => {
-            let choice = if task.group.is_some() { chaya_core::download::plan::WHOLE_POST } else { &task.choice };
-            plan(&media, choice, &task.page_url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)
-                .and_then(|plans| plans.into_iter().find(|p| p.choice == task.choice))
-                .map(|p| Fresh { source: p.source, sound: p.sound, subtitles: p.subtitles })
+fn retry_download(id: u64, downloads: State<'_, Downloads>) {
+    downloads.manager.retry(id);
+}
+
+async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fresh> {
+    let lookups = app.state::<Lookups>();
+    let media = match task.lookup_from()? {
+        LookupFrom::Link { sign_in } => {
+            let link = links::match_media(&task.page_url)?;
+            if sign_in {
+                let file = sign_in_for_lookup(&app, link.platform).await?;
+                lookups.signed_in_answer(link.url, file, Answer::Refresh).await
+            } else {
+                // The new answer belongs to this download. The card still has the answer it showed.
+                lookups.answer(link.url.clone(), Answer::Refresh, move |engine| engine.look_up(&link.url)).await
+            }
         }
-        Err(_) => None,
-    };
-    downloads.manager.retry(id, fresh);
-    Ok(())
+        LookupFrom::Stream { url, referer, sign_in } => {
+            let cookies = if sign_in { Some(sign_in_for_stream(&app, &url).await?) } else { None };
+            lookups.stream_answer(url, referer, cookies, Answer::Refresh).await
+        }
+    }
+    .ok()?;
+    fresh(&media, &task, |_| joins, joins)
+}
+
+/// Reads only the cookies the browser sends to this stream, even when its original tab has closed.
+async fn sign_in_for_stream(app: &AppHandle, url: &str) -> Option<CookieFile> {
+    let url = Url::parse(url).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
+    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let webview = app.webviews().into_iter().find(|(label, _)| label.starts_with("page-")).map(|(_, view)| view);
+        let webview = webview.or_else(|| app.get_webview("main"))?;
+        let host = url.host_str()?.to_string();
+        let cookies = webview
+            .cookies_for_url(url)
+            .ok()?
+            .iter()
+            .map(|c| SessionCookie {
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                secure: c.secure().unwrap_or(false),
+                http_only: c.http_only().unwrap_or(false),
+                expires: c.expires_datetime().map(|t| t.unix_timestamp()),
+                ..SessionCookie::default()
+            })
+            .collect::<Vec<_>>();
+        CookieFile::write(&folder, &cookies, &host).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere).
@@ -536,6 +599,8 @@ pub fn run() {
             manager.set_session(Some(Arc::new(move |url: &str| browser::session_headers(&browser, url))));
             let joiner = Joiner::find(&engine_dir);
             let joins = joiner.is_some();
+            let handle = app.handle().clone();
+            manager.set_refresh(Arc::new(move |task| Box::pin(refresh_download(handle.clone(), task, joins))));
             app.manage(clips::Ffmpeg(joiner.as_ref().map(|j| j.ffmpeg.clone())));
             manager.set_joiner(joiner);
             // gallery-dl keeps its own cache, apart from yt-dlp's.
