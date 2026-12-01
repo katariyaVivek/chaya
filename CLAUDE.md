@@ -1,128 +1,82 @@
 # CLAUDE.md
 
-Guidance for coding agents working in this repository. `AGENTS.md` points here; keep this the one
-copy.
+Guidance for coding agents in this repository (`AGENTS.md` points here; keep this the one copy).
 
 ## What this is
 
-Chaya is a native Android app (Kotlin, Jetpack Compose, one `:app` module): a WebView browser that
-detects the media on a page and downloads it, plus links from YouTube, Instagram, TikTok, X and Pinterest
-looked up by yt-dlp running inside the app. It is a working app with releases, not a plan. A
-Windows version (Tauri 2, in `desktop/`) has started.
+Chaya downloads the media on a page and from links (YouTube, Instagram, TikTok, X, Pinterest, looked up by yt-dlp
+running inside the app). Two apps, both released: Android (Kotlin, Jetpack Compose, one `:app` module, a WebView
+browser) and Windows (Tauri 2, in `desktop/`). They share the Python engine, `chaya_engine`.
 
 ## Read first
 
 | Doc | For |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the app is put together, package by package, and where each kind of test lives |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is released, merged and next; start here when resuming |
+| [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) | How agents work here: verify first, who does what, review, using Codex |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How each app is put together, its state machines, and where each kind of test lives |
 | [`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md) | Toolchain, commands, CI workflows, releases |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is released, merged, and next; start here when resuming |
-| [`docs/PLAN.md`](docs/PLAN.md) | The working plan for what is being built now, step by step, with [`docs/vimpo-reference.md`](docs/vimpo-reference.md) |
-| [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md) | Design tokens and product register; UI work must follow them |
-| [`desktop/design/README.md`](desktop/design/README.md) | The Windows app's own design system (tokens, components, motion); desktop UI work follows it |
-| [`site/README.md`](site/README.md) | The download website, published to GitHub Pages; it writes in each new release itself when one goes out |
-| [`LIMITATIONS.md`](LIMITATIONS.md), [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) | Scope and privacy promises; a change that affects either must update it |
+| [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md), [`desktop/design/README.md`](desktop/design/README.md) | Design and product rules; UI work follows them (the last for Windows) |
+| [`LIMITATIONS.md`](LIMITATIONS.md), [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) | Scope and privacy promises; a change that affects either updates it |
 
-`docs/history/` is background only; do not treat it as current. `aloha-core-study/` is a gitignored
-local checkout of Aloha Browser's source, used for that research; it is not in the repository.
+`docs/history/` is background, not current.
 
 ## Commands
 
 ```sh
-python3 scripts/verify.py     # sets up, then CI's checks for what changed, one answer; run before every push
-gradle testDebugUnitTest      # all JVM/Robolectric tests
-gradle assembleDebug
-gradle lintDebug              # Android Lint; a finding not in app/lint-baseline.xml fails
-python -m pytest app/src/test/python
-cd desktop && cargo test --workspace   # Chaya for Windows (desktop/README.md)
+python3 scripts/verify.py                 # sets itself up, runs CI's checks for what changed, one answer
+gradle testDebugUnitTest --tests 'com.chaya.app.download.*'   # one part, while working
+cd desktop && cargo test -p chaya-core    # Chaya for Windows' core
 ```
 
-There is no checked-in wrapper jar; CI calls `gradle` directly. Building needs JDK 17, Android SDK
-platform 36, Gradle 8.14.3 and Python 3.13 (Chaquopy). Versions are in `gradle/libs.versions.toml`.
+There is no Gradle wrapper; call `gradle`. Run `scripts/verify.py` before every push. If it cannot reach
+`dl.google.com` (some cloud proxies block it), the Android checks cannot run here: say so, and let CI run them.
 
 ## Working rules
 
-- **Tests come with the change.** Bug fixes get a test that fails without the fix. Network code is
-  tested against MockWebServer, not the internet. Work that only a device can check (Python,
-  QuickJS, `MediaMuxer`) gets an `androidTest` and runs on the `ui-check` label.
-- **A state is one value.** Something that is in one of several states gets an enum or sealed type, not
-  another flag beside the others; ask its properties (`DownloadState.isActive`) instead of listing states
-  again. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#state-machines) lists every state machine and the
-  layers kept apart on purpose.
-- **Room migrations are explicit.** Bump the version, add a `Migration` and a migration test; never
-  destructive migration.
-- **Privacy boundaries are features.** Keep: the per-navigation bridge capability, redirect-free
-  same-origin content-type checks only after the person opts in, URLs scrubbed before logging,
-  nothing uploaded, sign-in cookies used only when the person chooses and deleted afterwards.
-- **Stacked PRs.** Larger work goes up as a stack, merged in order. To update a PR, merge its base
-  branch into it; do not rebase or force-push shared branches. A fix that belongs low in the stack
-  goes into the lowest PR that needs it and is then merged upward, one branch at a time.
-- **Commit messages** say what changed for the person using the app and why, in plain sentences,
-  and name what verified it.
-- **One PR per piece of work**, merged once every check is green. Add the `ui-check` label to any PR
-  that touches the browser, downloads or anything only a device can show: it runs the instrumented
-  tests and the emulator walkthrough, which have caught real bugs (#28, #32).
-- **Warnings fail the build.** Kotlin warnings are errors (`allWarningsAsErrors`), and so is any Android Lint
-  finding not in `app/lint-baseline.xml`. Fix a warning rather than suppress it; fixing a baselined finding means
-  taking it out of the baseline too, so the list only shrinks.
-- **CI is the Android build.** Some cloud containers' proxies block `dl.google.com`, so the Android Gradle plugin
-  cannot be fetched and Lint cannot run; check with `curl -sI https://dl.google.com/android/maven2/`. Where it answers,
-  the SDK installs from `commandlinetools-linux-*_latest.zip` (`sdkmanager "platforms;android-36"`, `sdk.dir` in the
-  gitignored `local.properties`), and `gradle --max-workers=2` keeps Maven Central from answering 429. Where it does
-  not, pure-Kotlin code can still be compiled and tested with a scratch Kotlin/JVM Gradle project whose source set
-  points at the repo's files; keep such code free of Android imports so this stays possible.
-- **Chaya for Windows** (`desktop/`) is Tauri 2. Code that does not need the window goes in
-  `desktop/core`, plain Rust, tested with `cargo test`. Its UI follows `desktop/design`.
-- **`chaya_engine` is shared.** The phone runs it through Chaquopy; Windows runs it as a program
-  (`chaya_engine/cli.py`, `desktop/engine/`). A change to it must keep both working.
-- **pytest rewrites tracked `.pyc` files** under `__pycache__/`; run
-  `git checkout -- '*__pycache__*'` before committing.
-
-## Chaya's mark
-
-The two suns: an amber sun, its shadow-twin, one line of light through both. Its rules, in full in
-[`desktop/design/README.md`](desktop/design/README.md) (Mark):
-
-- **One source.** Its geometry is the named constants in `desktop/design/chaya-mark.js`; no stored path strings.
-  The sidebar's resting markup in `desktop/app/ui/index.html` is what `markMarkup()` writes (a test checks), and
-  the icon files come from `desktop/app/scripts/icons.mjs`. Change the constants, then regenerate both.
-- **The silhouette stays.** Every state shows two suns. A state may tuck the twin, draw or flatten the line, but
-  never hides the twin, merges the two, or changes a sun's size.
-- **At rest it is complete**, with no script: the line across, the twin out. Motion is eased out with no overshoot,
-  a pure function of time, drawn by setting attributes, not rebuilding markup; none at all with reduced motion.
-- **Its motion means something:** progress draws the line and brings the twin out; a stream is a light crossing
-  the sun; paused holds; offline is calm; finishing settles it. Its state comes from `ui/mark-state.js`, one value.
-- **Its colours are its own** (`--mark-light`, `--mark-shadow`, the same in both themes), the twin always the
-  darker, as a shadow is. It is the one filled amber shape; the interface's accent stays light, never paint.
-- **Not Claude's mark.** A single disc with a line through its middle reads as Claude's; keep the twin in view.
-- The phone's launcher icon is this mark too, written from the same constants by `docs/brand/android-icon.mjs`.
+- **Tests come with the change.** A bug fix gets a test that fails without it: run the test once with the fix taken
+  out and see it fail. Test every way in (first start, resume, Try again, restored after a restart), not only the one
+  the bug came through. Network code is tested against a local server (MockWebServer, `testserver.rs`), never the
+  internet. What only a device can check (Python, QuickJS, `MediaMuxer`) gets an `androidTest`.
+- **A state is one value.** An enum or sealed type, not another flag beside the others; ask its properties
+  (`DownloadState.isActive`) rather than listing states.
+- **Work that waits re-checks before it acts.** A lookup or callback that resumes after waiting acts only if the
+  download is still in the run it started in; the person's pause or cancel stands. Store what a restart would need
+  before anything depends on it.
+- **Room migrations are explicit:** bump the version, add a `Migration` and a migration test; never destructive.
+- **Privacy boundaries are features.** Keep: the per-navigation bridge capability, same-origin content-type checks
+  only after the person opts in, URLs scrubbed before logging, nothing uploaded, sign-in cookies used only when the
+  person chooses and deleted afterwards.
+- **Warnings fail the build:** Kotlin warnings, clippy, and any Lint finding not in `app/lint-baseline.xml`. Fix
+  rather than suppress; a fixed baselined finding leaves the baseline too.
+- **`chaya_engine` is shared:** the phone runs it through Chaquopy, Windows as a program (`chaya_engine/cli.py`). A
+  change keeps both working. On Windows, code that needs no window goes in `desktop/core` (plain Rust).
+- **PRs:** one per piece of work, merged when every check is green. Larger work goes up as a stack, merged in order;
+  update a PR by merging its base into it, never by rebasing or force-pushing a shared branch. Add `ui-check` to a PR
+  that touches the browser, downloads or anything only a device shows (it runs the emulator walkthrough).
+- **Commit messages** say what changed for the person using the app and why, in plain sentences, and what verified it.
+- **Chaya's mark** (the two suns) has its own rules in [`desktop/design/README.md`](desktop/design/README.md#mark). Its
+  geometry lives only in `desktop/design/chaya-mark.js`: change the constants, then regenerate the markup and icons.
+  Every state shows both suns; never one disc with a line through it, which reads as Claude's mark.
 
 ## Things that have bitten us
 
-- Media3's `DownloadManager.currentDownloads` leaves out completed and failed downloads; look those
-  up in `downloadIndex`. Used without a `DownloadService`, the manager also starts paused.
-- Media3 recognises HLS only by the exact type `application/x-mpegURL`; given
-  `application/vnd.apple.mpegurl` it treats the address as one plain file. Pass every stream type
-  through `StreamMime.forMedia3` before it reaches Media3.
-- `HttpDownloader` must keep a call registered until its body is read, or pause/cancel during the
-  transfer do nothing.
-- Every WebView must handle `onRenderProcessGone`, including the throwaway one a page's popup gets.
-  Otherwise one renderer crash ends the whole app, with no Java crash report.
-- LeakCanary's root view watcher reads its own resources through every dialog, and WebView's dialogs (a
-  `<select>` list, a date picker) carry WebView's resources, so debug builds closed on any drop-down. Debug
-  builds install LeakCanary without it (`app/src/debug/.../LeakWatching.kt`).
-- `minSdk` is 26 and core library desugaring is off, so a newer `java.time` call (`LocalDate.ofInstant` is API 34)
-  crashes older phones while every test passes: Robolectric runs on the desktop JVM, the emulators on API 34.
-  Lint's `NewApi` check is what catches it.
-- The phone compiles regexes with ICU, not the JVM the unit tests run on, and ICU refuses some of Java's syntax:
-  `Regex("(?U)\\s+")` passed every test and closed the app on the first download that touched subtitles.
-  `AndroidRegexTest` reads the sources for it; for Unicode white space use `Subtitles.isSpace`, not `(?U)`.
-- Kotlin's inlined functions report line numbers beyond the end of the file in stack traces;
-  find the real call site, not the reported line.
-- The cloud emulator's legacy SwiftShader GL translator (`-gpu guest` falls back to it on our system image, and
-  `swiftshader_indirect` is the action's default) segfaults on a RenderThread while Android draws video, and the
-  emulator vanishes with no app crash. CI's emulators use `-gpu lavapipe` (ANGLE); a vanished emulator's cause is
-  in the kernel log (`fatal signal`), which the emulator check prints.
-- Gradle parallel project execution stays off (Chaquopy + KSP fail on a project lock).
-- quickjs-kt requires compileSdk 36 and a Kotlin compiler that reads 2.4 metadata; KSP 2.3 needs
-  AGP 8.13 or newer. Upgrade these together.
+- 1,021 passing tests missed a download that waited forever after its first refusal (#169): every test reached it
+  through Try again. Test each way in.
+- A test that writes a partial file before a download starts must use the name Chaya gives it; a file already there
+  makes Chaya pick "Clip (2).mp4" and the test checks nothing (#168).
+- `minSdk` is 26 with no desugaring: a newer `java.time` call (`LocalDate.ofInstant`, API 34) passes every test and
+  crashes older phones. Lint's `NewApi` catches it.
+- The phone compiles regexes with ICU, which refuses some Java syntax: `Regex("(?U)\\s+")` passed every test and
+  closed the app. `AndroidRegexTest` checks the sources; use `Subtitles.isSpace` for Unicode white space.
+- Every WebView handles `onRenderProcessGone`, the throwaway popup one too, or one renderer crash ends the app.
+- Media3: `currentDownloads` leaves out completed and failed downloads (read `downloadIndex`); without a
+  `DownloadService` the manager starts paused; HLS is recognised only as `application/x-mpegURL`, so pass stream types
+  through `StreamMime.forMedia3`.
+- `HttpDownloader` keeps a call registered until its body is read, or pause and cancel do nothing.
+- Debug builds install LeakCanary without its root view watcher, which closed the app on any WebView drop-down
+  (`LeakWatching.kt`).
+- Gradle's parallel project execution stays off (Chaquopy and KSP fail on a project lock). quickjs-kt, compileSdk 36,
+  Kotlin 2.4, KSP 2.3 and AGP 8.13+ are upgraded together.
+- CI's emulators use `-gpu lavapipe`: SwiftShader segfaults while Android draws video and the emulator vanishes with
+  no app crash; the cause is in the kernel log the emulator check prints.
