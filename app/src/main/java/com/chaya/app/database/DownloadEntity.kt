@@ -7,6 +7,8 @@ import com.chaya.app.download.DownloadError
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.HeaderCodec
+import com.chaya.app.download.LookupSource
+import com.chaya.app.download.TrackIdentity
 
 @Entity(tableName = "downloads")
 data class DownloadEntity(
@@ -59,6 +61,29 @@ data class DownloadEntity(
     /** The post a picture or video came from, shared by its siblings, so the library shows them as one (v7+). */
     @ColumnInfo(name = "group_key")
     val groupKey: String? = null,
+    /** The link this was looked up from; null for a file saved from a page (v8+). */
+    @ColumnInfo(name = "lookup_url")
+    val lookupUrl: String? = null,
+    /** Whether that lookup used the browser's sign-in; null without a [lookupUrl] (v8+). */
+    @ColumnInfo(name = "lookup_sign_in")
+    val lookupSignIn: Boolean? = null,
+    /** What the person chose, for finding it again when the site gave no format ids (v8+). */
+    @ColumnInfo(name = "lookup_choice")
+    val lookupChoice: String? = null,
+    /** Which file the picture (or the only file) is: the site's format id, exact size and encode time (v8+). */
+    @ColumnInfo(name = "picture_format_id")
+    val pictureFormatId: String? = null,
+    @ColumnInfo(name = "picture_exact_size")
+    val pictureExactSize: Long? = null,
+    @ColumnInfo(name = "picture_version")
+    val pictureVersion: String? = null,
+    /** The same for the separate sound file (v8+). */
+    @ColumnInfo(name = "sound_format_id")
+    val soundFormatId: String? = null,
+    @ColumnInfo(name = "sound_exact_size")
+    val soundExactSize: Long? = null,
+    @ColumnInfo(name = "sound_version")
+    val soundVersion: String? = null,
 ) {
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {
@@ -86,6 +111,15 @@ data class DownloadEntity(
         audioUrl = audioUrl,
         audioRequestHeaders = HeaderCodec.decode(audioRequestHeaders),
         groupKey = groupKey,
+        lookup = lookupUrl?.let {
+            LookupSource(
+                url = it,
+                usedSignIn = lookupSignIn == true,
+                choice = lookupChoice,
+                picture = TrackIdentity(pictureFormatId, pictureExactSize, pictureVersion),
+                sound = if (audioUrl != null) TrackIdentity(soundFormatId, soundExactSize, soundVersion) else null,
+            )
+        },
     )
 
     companion object {
@@ -105,6 +139,7 @@ data class DownloadEntity(
                 "UNSUPPORTED_FORMAT" -> DownloadError.UnsupportedFormat
                 "COMBINE" -> DownloadError.CouldNotCombine(RuntimeException(legacyMessage ?: "combine"))
                 "CANCELLED" -> DownloadError.Cancelled
+                "REFUSED_AGAIN" -> DownloadError.RefusedAgain
                 "LISTING" -> DownloadError.Listing(legacyMessage ?: "Couldn't list what to save", canRetry = code != 0)
                 else -> DownloadError.Unknown(RuntimeException(legacyMessage ?: "unknown"))
             }
@@ -119,6 +154,7 @@ data class DownloadEntity(
             DownloadError.UnsupportedFormat -> Triple("UNSUPPORTED_FORMAT", null, error.userMessage)
             is DownloadError.CouldNotCombine -> Triple("COMBINE", null, error.userMessage)
             DownloadError.Cancelled -> Triple("CANCELLED", null, error.userMessage)
+            DownloadError.RefusedAgain -> Triple("REFUSED_AGAIN", null, error.userMessage)
             // The code column, otherwise unused here, keeps whether retrying could help.
             is DownloadError.Listing -> Triple("LISTING", if (error.retryable) 1 else 0, error.userMessage)
             is DownloadError.Unknown -> Triple("UNKNOWN", null, error.userMessage)
@@ -149,6 +185,15 @@ data class DownloadEntity(
             audioUrl = task.audioUrl,
             audioRequestHeaders = HeaderCodec.encode(task.audioRequestHeaders),
             groupKey = task.groupKey,
+            lookupUrl = task.lookup?.url,
+            lookupSignIn = task.lookup?.usedSignIn,
+            lookupChoice = task.lookup?.choice,
+            pictureFormatId = task.lookup?.picture?.formatId,
+            pictureExactSize = task.lookup?.picture?.exactSize,
+            pictureVersion = task.lookup?.picture?.version,
+            soundFormatId = task.lookup?.sound?.formatId,
+            soundExactSize = task.lookup?.sound?.exactSize,
+            soundVersion = task.lookup?.sound?.version,
             )
         }
     }

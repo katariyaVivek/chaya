@@ -31,6 +31,10 @@ data class PlatformFormat(
     val languagePreference: Int? = null,
     /** "SDR", "HDR10", "HLG" and so on; null when unknown. */
     val dynamicRange: String? = null,
+    /** yt-dlp's own `format_id`; null when it gave none ([id] is then made up from the address, and is no identity). */
+    val formatId: String? = null,
+    /** yt-dlp's exact `filesize`; null when it had only an estimate (`filesize_approx`), which is no identity. */
+    val exactSize: Long? = null,
 ) {
     // yt-dlp writes "none" for a missing track. Anything else, including unknown, counts as present:
     // simple extractors often leave the codecs out of a file that has both.
@@ -220,6 +224,8 @@ data class PlatformMedia(
                 headers = headers,
                 languagePreference = f.int("language_preference"),
                 dynamicRange = f.str("dynamic_range"),
+                formatId = f.str("format_id"),
+                exactSize = f.lng("filesize"),
             )
         }
 

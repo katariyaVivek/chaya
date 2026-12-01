@@ -12,6 +12,9 @@ sealed class DownloadError(
     val userMessage: String,
     val retryable: Boolean,
 ) {
+    /** The site refused the address (401 or 403): for a download looked up from a link, a fresh lookup may fix it. */
+    open val isDenied: Boolean get() = false
+
     /** Lost connectivity, DNS failure, or socket timeout. */
     data class Network(val cause: Throwable) : DownloadError(
         "Connection lost — check your network",
@@ -28,7 +31,17 @@ sealed class DownloadError(
             else -> "Download failed (HTTP $code)"
         },
         retryable = code == 429 || code >= 500,
-    )
+    ) {
+        override val isDenied: Boolean get() = code == 401 || code == 403
+    }
+
+    /** A fresh address, looked up after the first denial, was refused too. */
+    object RefusedAgain : DownloadError(
+        "The site refused it again — try again in a little while",
+        retryable = false,
+    ) {
+        override val isDenied: Boolean get() = true
+    }
 
     /** Disk filled mid-download. */
     object StorageFull : DownloadError(
@@ -69,6 +82,7 @@ sealed class DownloadError(
             if (throwable is java.util.concurrent.CancellationException) return Cancelled
             // Before the join check: a join that ran out of room says so deep in its cause chain.
             if (isStorageFull(throwable)) return StorageFull
+            if (throwable is RefusedAgainException) return RefusedAgain
             if (throwable is CombineException) return CouldNotCombine(throwable)
             if (throwable is ArchiveListingException) {
                 return Listing(throwable.message ?: "Couldn't list what to save", throwable.retryable)
@@ -118,3 +132,6 @@ sealed class DownloadError(
         }
     }
 }
+
+/** A looked-up download was denied again with the fresh address it was just given. */
+class RefusedAgainException : java.io.IOException("The site refused it again")

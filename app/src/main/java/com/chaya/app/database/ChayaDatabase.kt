@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, HistoryEntity::class, BookmarkEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -67,6 +67,38 @@ abstract class ChayaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the link a download was looked up from and which file each of its tracks is, so a download whose address
+         * has expired can be looked up again. A video saved from a link before this keeps working: the page it came from
+         * (the link it was looked up from) is its source, with no identity, so a retry finds the same quality again and starts its files over.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN lookup_url TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN lookup_sign_in INTEGER")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN lookup_choice TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN picture_format_id TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN picture_exact_size INTEGER")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN picture_version TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN sound_format_id TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN sound_exact_size INTEGER")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN sound_version TEXT")
+                // What the old guess called "its own request" (a sound file or engine headers) came from a lookup of pageUrl.
+                db.execSQL(
+                    "UPDATE downloads SET lookup_url = pageUrl, lookup_sign_in = 0 WHERE pageUrl IS NOT NULL AND pageUrl != '' " +
+                        "AND (audio_url IS NOT NULL OR (request_headers IS NOT NULL AND request_headers != '')) " +
+                        // An item of a post (a picture, say) has no quality or sound to find again, and a lookup of a post
+                        // answers with its items, so it is left without a lookup: a refused address is final for it.
+                        "AND (audio_url IS NOT NULL OR quality_height IS NOT NULL OR mimeType LIKE 'audio/%')",
+                )
+                // No ids were kept, so the choice is found again by its picture size (or as the sound alone); its bytes restart.
+                db.execSQL(
+                    "UPDATE downloads SET lookup_choice = CASE WHEN quality_height IS NOT NULL THEN quality_height || 'p' " +
+                        "WHEN mimeType LIKE 'audio/%' THEN 'Audio only' ELSE 'Video' END WHERE lookup_url IS NOT NULL",
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: ChayaDatabase? = null
 
@@ -78,7 +110,7 @@ abstract class ChayaDatabase : RoomDatabase() {
                     "chaya.db"
                 )
                     // Explicit migration chain — never wipe user history on upgrade.
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .build().also { INSTANCE = it }
             }
         }

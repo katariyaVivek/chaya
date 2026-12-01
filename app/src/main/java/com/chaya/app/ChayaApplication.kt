@@ -15,6 +15,7 @@ import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
 import com.chaya.app.platform.PlatformEngine
 import com.chaya.app.platform.ProfileLister
+import com.chaya.app.platform.LinkRelookup
 import com.chaya.app.platform.WebViewSignIn
 import com.chaya.app.ui.theme.ThemeSettings
 import kotlinx.coroutines.CoroutineScope
@@ -196,6 +197,7 @@ class ChayaApplication : Application() {
             this, dao, eventLog = eventLog,
             archiveLister = ProfileLister(platformEngine, WebViewSignIn(this)),
             subtitles = subtitles,
+            relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
         )
         // Restore persisted downloads from Room
         appScope.launch {

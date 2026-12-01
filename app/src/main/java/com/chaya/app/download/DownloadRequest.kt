@@ -31,4 +31,6 @@ data class DownloadRequest(
     val subtitles: SubtitleSource? = null,
     /** The video's chapters as the site named them, kept with it for the player's seek bar. */
     val chapters: List<Chapter> = emptyList(),
+    /** The link this was looked up from, so an expired address can be looked up again; null for a file saved from a page. */
+    val lookup: LookupSource? = null,
 )

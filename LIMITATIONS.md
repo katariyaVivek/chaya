@@ -34,6 +34,14 @@ These are deliberate scope decisions, not open bugs.
   once they pass a check, so a site's change is usually handled within days of yt-dlp's fix, without
   a new APK. It can be turned off under Downloads › ⋮ › Diagnostics.
 - Pause, resume and retry, with a reason shown when something fails.
+- **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
+  Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),
+  Chaya looks the link up once more by itself and carries on from the same format; a second refusal fails it with a
+  message, and *Try again* looks the link up again too. What was already saved is kept only when the new address is
+  shown to be the same file (the site's format id, exact size and, for YouTube, encode time all match, and a sample
+  of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
+  download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
+  your sign-in only if the first one did.
 - **Blocking ads and trackers** in the browser with EasyList, EasyPrivacy and uBlock Origin's own
   lists: requests to ad and tracking servers are stopped, ad boxes are hidden, pop-ups and pages sending
   themselves to ad sites or app stores are refused, and the lists' scriptlets run at the start of each page (most

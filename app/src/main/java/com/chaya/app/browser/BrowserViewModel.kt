@@ -704,7 +704,7 @@ class BrowserViewModel @JvmOverloads constructor(
         }
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
         if (choice.file.isDirectFile) {
-            downloadManager.startDownload(choice.toDownloadRequest(found.media, pageUrl = found.match.url))
+            downloadManager.startDownload(choice.toDownloadRequest(found.media, pageUrl = found.match.url, usedSignIn = found.usedSignIn))
         } else {
             val subtitles = if (choice.isAudioOnly) null else found.media.subtitlesToSave(choice.file.url, choice.file.headers)
             downloadManager.startDownload(streamMediaFor(found, choice), subtitles, found.media.chapters)
@@ -725,6 +725,7 @@ class BrowserViewModel @JvmOverloads constructor(
         chosen.forEach { index ->
             val request = post.items[index].toDownloadRequest(
                 post.media, number = index + 1, count = post.items.size, pageUrl = post.match.url,
+                usedSignIn = post.usedSignIn,
             )
             downloadManager.startDownload(request)
         }

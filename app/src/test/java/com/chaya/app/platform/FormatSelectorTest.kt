@@ -493,6 +493,8 @@ internal object PlatformFormatFixtures {
         languagePreference: Int? = null,
         dynamicRange: String? = null,
         headers: Map<String, String> = emptyMap(),
+        formatId: String? = null,
+        exactSize: Long? = null,
     ) = PlatformFormat(
         id = id,
         url = url,
@@ -511,5 +513,7 @@ internal object PlatformFormatFixtures {
         headers = headers,
         languagePreference = languagePreference,
         dynamicRange = dynamicRange,
+        formatId = formatId,
+        exactSize = exactSize,
     )
 }
