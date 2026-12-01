@@ -29,7 +29,8 @@ local checkout of Aloha Browser's source, used for that research; it is not in t
 ## Commands
 
 ```sh
-gradle testDebugUnitTest      # all JVM/Robolectric tests; run before every push
+python3 scripts/verify.py     # sets up, then CI's checks for what changed, one answer; run before every push
+gradle testDebugUnitTest      # all JVM/Robolectric tests
 gradle assembleDebug
 gradle lintDebug              # Android Lint; a finding not in app/lint-baseline.xml fails
 python -m pytest app/src/test/python

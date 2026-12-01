@@ -25,6 +25,24 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 ## Tests
 
+One command runs, for what a change touches, the checks CI runs, setting up first what they need (the Android SDK,
+the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles against) and giving one answer:
+
+```sh
+python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit
+python3 scripts/verify.py --list     # which areas, and why; runs nothing
+python3 scripts/verify.py --all      # every area
+python3 scripts/verify.py --setup    # only set up (a cloud environment's setup script runs this)
+```
+
+It picks the areas with CI's own path rules (a test checks they still match the workflows), retries a failing Android
+test class once and names it flaky if it then passes, keeps each check's output in `build/verify/<check>.log`, and the
+summary in `build/verify/summary.json`. On Linux it also compiles the Windows app (`cargo clippy --workspace`) with
+empty stand-ins for the `engine/` and `dist/` folders CI assembles on Windows; it removes them afterwards. Exit 0 is
+all passed, 1 a check failed, 2 a check could not run here.
+
+The suites one at a time:
+
 ```sh
 gradle testDebugUnitTest                      # JVM + Robolectric (no device)
 gradle testDebugUnitTest --tests 'com.chaya.app.download.*'
@@ -56,6 +74,7 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 | `emulator-check.yml` | `ui-check` label on a PR, or manual | `walkthrough.py` drives the debug build and, beside it, the release build (R8-shrunk, debug-signed), including a link looked up by the engine; screenshots, screen text and logs are uploaded as `emulator-evidence-debug` and `-release`. If the emulator itself stops answering (adb refused, no app crash), the walkthrough leaves `evidence/emulator-gone` and the job walks through once more on a fresh emulator, keeping the first walk's evidence as `evidence-first-walk/`; any other failure fails at once |
 | `desktop.yml` | PRs touching `desktop/` | Chaya for Windows: `chaya-core` tests and the window's clip rules (`node --test`) on Linux, then lint, tests and the NSIS installer on Windows, uploaded as `chaya-windows-installer`; once the tour has seen it start, a PR's installer is also published on the `windows-test` prerelease (`Chaya-Windows-test-setup.exe`), replaced by the next PR's, to try a change before it is merged |
 | `desktop-design.yml` | PRs touching `desktop/design/` | the desktop design system's tests (`npm test`) |
+| `verify.yml` | PRs touching `scripts/` or a workflow | the verification kit's own tests (`scripts/tests`), including that its path rules still match the workflows' |
 
 ## Chaya for Windows
 
