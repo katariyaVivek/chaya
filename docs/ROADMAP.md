@@ -181,9 +181,11 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
 4. **Time YouTube's three pieces at once on a phone** (#38). Compare a long YouTube download with
    one piece at a time. If YouTube limits speed by address rather than by connection, change
    `HttpDownloader.PIECES_AT_ONCE`.
-5. **A fresh address after a 403.** A YouTube download refused twice fails and keeps what it has,
-   but Retry asks with the same, possibly expired, address. Asking the engine again first would
-   let Retry carry on by itself.
+5. **A fresh address after a 403.** Done, on both apps. A download from a link remembers the link and each
+   track's identity (yt-dlp's format id, its exact size, YouTube's `lmt`); Try again, and the first refusal while it
+   runs, look the link up again. Saved bytes are kept only when the identity matches and the last 64 KiB saved are
+   served again byte for byte, so two files are never joined into one. A second refusal ends it with its own message.
+   Left: a device walkthrough of an expired YouTube download (the lookup itself has not run on a phone in a test).
 6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
 7. Ads inside YouTube's own videos need uBlock Origin's scriptlets, which the blocker does not run.
