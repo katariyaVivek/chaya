@@ -659,14 +659,19 @@ class DownloadManager(
         // A refresh still storing the fresh addresses it gave this download finishes that first, so this run never
         // fetches from an address the store does not hold yet; then it starts from the task as that refresh left it.
         handovers[asked.id]?.await()
-        val t = find(asked.id)?.takeIf { it.state.canResume } ?: return
-        val file = ensureFileFor(t)
-        val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
-            .let { it.copy(downloadedBytes = partialBytes(it)) }
-        apply(resumed)
-        // Asked again by the person: a denial after this one gets its own automatic refresh again.
-        refreshed.remove(t.id)
-        val run = newRun(t.id)
+        // Taking the download is one step under its lock: read it, see it can resume, mark it downloading and begin a
+        // run. A second tap of Try again that read it before this one marked it then finds it downloading and stops,
+        // instead of later writing its older copy (the expired address) over the fresh one this run's refresh stored.
+        val (t, resumed, run) = synchronized(lockOf(asked.id)) {
+            val t = find(asked.id)?.takeIf { it.state.canResume } ?: return
+            val file = ensureFileFor(t)
+            val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
+                .let { it.copy(downloadedBytes = partialBytes(it)) }
+            apply(resumed)
+            // Asked again by the person: a denial after this one gets its own automatic refresh again.
+            refreshed.remove(t.id)
+            Triple(t, resumed, newRun(t.id))
+        }
         if (lookUpFirst) {
             when (val result = refreshAddresses(resumed, run, afterLookUp = { refreshed.add(t.id) })) {
                 is Refresh.Done -> return
