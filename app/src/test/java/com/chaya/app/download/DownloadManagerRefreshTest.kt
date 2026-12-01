@@ -91,7 +91,7 @@ class DownloadManagerRefreshTest {
     private fun url(path: String) = server.url(path).toString()
 
     private fun manager(
-        downloader: HttpDownloader = HttpDownloader(chunkBytesFor = { null }),
+        downloader: MediaDownloader = HttpDownloader(chunkBytesFor = { null }),
         relookup: Relookup?,
     ) = DownloadManager(
         context, dao, downloader, relookup = relookup,
@@ -465,6 +465,90 @@ class DownloadManagerRefreshTest {
         assertEquals(listOf("/old", "/new"), seen.map { it.first })
         assertEquals(url("/new"), done.url)
         assertArrayEquals(fresh, File(done.filePath!!).readBytes())
+    }
+
+    // ---- runs that have ended, and what is stored ---- //
+
+    /** A downloader that only notes what it was asked, so a test decides when, and how, each transfer ends. */
+    private class HeldDownloader(private val onStart: (url: String) -> Unit = {}) : MediaDownloader {
+        val starts: MutableList<Pair<String, (Result<File>) -> Unit>> = Collections.synchronizedList(mutableListOf())
+
+        override fun start(
+            taskId: Long,
+            url: String,
+            saveFile: File,
+            userAgent: String?,
+            cookies: String?,
+            referer: String?,
+            fromBytes: Long,
+            onMeta: ((suggestedName: String?) -> Unit)?,
+            onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+            onComplete: (Result<File>) -> Unit,
+        ) {
+            onStart(url)
+            starts += url to onComplete
+        }
+
+        override fun cancel(taskId: Long) = Unit
+    }
+
+    private fun linkRequest() = DownloadRequest(
+        url = url("/old"), headers = mapOf("User-Agent" to "test"), pageUrl = PAGE, fileName = "clip.mp4",
+        mimeType = "video/mp4", title = "Clip", expectedBytes = 4000L,
+        lookup = LookupSource(PAGE, choice = "720p", picture = oldIdentity),
+    )
+
+    private suspend fun awaitStarts(held: HeldDownloader, count: Int) {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (held.starts.size < count) {
+            if (System.currentTimeMillis() > deadline) throw AssertionError("Only ${held.starts.size} transfers started")
+            delay(20)
+        }
+    }
+
+    @Test
+    fun `a refusal from a run the person has since paused and started again is not looked up, and changes nothing`() = runBlocking {
+        val held = HeldDownloader()
+        val manager = manager(downloader = held, relookup = { _, _ -> lookups.incrementAndGet(); FreshTracks(freshTrack("/new"), null) })
+        manager.restore()
+        manager.startDownload(linkRequest())
+        awaitStarts(held, 1)
+        manager.pauseDownload(1)
+        awaitTask(manager) { it.state == DownloadState.PAUSED }
+        manager.resumeDownload(1)
+        awaitStarts(held, 2)
+
+        // The first run's transfer answers late, with a refusal.
+        held.starts[0].second(Result.failure(java.io.IOException("HTTP 403")))
+        delay(300)
+
+        assertEquals("an ended run's refusal is not looked up again", 0, lookups.get())
+        assertEquals(2, held.starts.size)
+        val task = manager.downloads.value.single()
+        assertEquals(DownloadState.DOWNLOADING, task.state)
+        assertEquals(url("/old"), task.url)
+    }
+
+    @Test
+    fun `fresh addresses are stored before the fresh file's first byte is asked for`() = runBlocking {
+        var storedWhenAsked: String? = null
+        lateinit var held: HeldDownloader
+        held = HeldDownloader { asked ->
+            if (asked == url("/new")) storedWhenAsked = runBlocking { dao.getById(1)?.url }
+        }
+        val manager = manager(
+            downloader = held,
+            relookup = { _, _ -> FreshTracks(freshTrack("/new", oldIdentity.copy(formatId = "other")), null) },
+        )
+        manager.restore()
+        manager.startDownload(linkRequest())
+        awaitStarts(held, 1)
+
+        held.starts[0].second(Result.failure(java.io.IOException("HTTP 403")))
+        awaitStarts(held, 2)
+
+        assertEquals(url("/new"), held.starts[1].first)
+        assertEquals("the store held the fresh address when the transfer began", url("/new"), storedWhenAsked)
     }
 
     private companion object {

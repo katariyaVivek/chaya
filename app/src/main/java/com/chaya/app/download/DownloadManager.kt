@@ -338,10 +338,15 @@ class DownloadManager(
     }
 
     fun pauseDownload(id: Long) {
-        val t = find(id) ?: return
-        if (t.state != DownloadState.DOWNLOADING) return
+        val before = find(id) ?: return
+        if (before.state != DownloadState.DOWNLOADING) return
         if (stopSavingAsFile(id)) return
-        newRun(id)
+        // The task is read again once the run has ended: a refresh that was giving it fresh addresses finishes first,
+        // and the pause keeps what that refresh gave it instead of putting the expired address back.
+        val t = synchronized(lockOf(id)) {
+            newRun(id)
+            find(id)
+        } ?: return
 
         if (t.isArchive) {
             // Paused before the listing is told to stop: a listing that ends sees the pause and does not restart.
@@ -414,10 +419,14 @@ class DownloadManager(
     }
 
     fun cancelDownload(id: Long) {
-        val t = find(id) ?: return
-        if (!t.state.isActive) return
+        val before = find(id) ?: return
+        if (!before.state.isActive) return
         if (stopSavingAsFile(id)) return
-        newRun(id)
+        // Read again once the run has ended, as a pause does, so a refresh that finished in between keeps its addresses.
+        val t = synchronized(lockOf(id)) {
+            newRun(id)
+            find(id)
+        } ?: return
         if (t.isArchive) {
             // As with a pause: the state first, so a listing that ends sees the cancel and does not restart.
             apply(t.copy(state = DownloadState.CANCELLED))
@@ -626,6 +635,7 @@ class DownloadManager(
     private fun startSingleFile(t: DownloadTask) {
         val file = t.filePath?.let(::File) ?: return
         val headers = headersFor(t.url, t.requestHeaders, t.pageUrl)
+        val run = runOf(t.id)
         downloader.start(
             taskId = t.id,
             url = t.url,
@@ -638,14 +648,18 @@ class DownloadManager(
             onComplete = { result ->
                 result.fold(
                     onSuccess = { completeTask(t.id) },
-                    onFailure = { transferFailed(t.id, it) },
+                    onFailure = { transferFailed(t.id, run, it) },
                 )
             },
         )
     }
 
     /** Picks an interrupted engine task up where it stopped. */
-    private suspend fun resumeEngineTask(t: DownloadTask, lookUpFirst: Boolean = false) {
+    private suspend fun resumeEngineTask(asked: DownloadTask, lookUpFirst: Boolean = false) {
+        // A refresh still storing the fresh addresses it gave this download finishes that first, so this run never
+        // fetches from an address the store does not hold yet; then it starts from the task as that refresh left it.
+        handovers[asked.id]?.await()
+        val t = find(asked.id)?.takeIf { it.state.canResume } ?: return
         val file = ensureFileFor(t)
         val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
             .let { it.copy(downloadedBytes = partialBytes(it)) }
@@ -670,6 +684,9 @@ class DownloadManager(
 
     /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
     private val refreshed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** Downloads given fresh addresses that are not stored yet; done once they are. A resume waits for it. */
+    private val handovers = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
 
     /**
      * Which run of a download is current. A pause, cancel, delete or start by the person begins a new run, so a lookup
@@ -730,16 +747,18 @@ class DownloadManager(
      * A transfer of a looked-up download failed. A first denial (401 or 403) looks the link up again once and carries
      * on; a second one, with the fresh address, fails the download. Anything else fails it as it is.
      */
-    private fun transferFailed(id: Long, error: Throwable) {
+    private fun transferFailed(id: Long, run: Long, error: Throwable) {
+        // A transfer of a run the person has since paused, cancelled or restarted: what happened since owns the task.
+        if (runOf(id) != run) return
         val task = find(id)
         val denied = DownloadError.from(error).isDenied
         when {
-            task?.lookup == null || relookup == null || !denied -> failTask(id, error)
-            !refreshed.add(id) -> failTask(id, RefusedAgainException())
+            // Failed only if the person has not paused or cancelled it since: their choice stands.
+            task?.lookup == null || relookup == null || !denied -> failRun(id, run, error)
+            !refreshed.add(id) -> failRun(id, run, RefusedAgainException())
             else -> scope.launch {
                 val current = find(id)
-                if (current == null || current.state != DownloadState.DOWNLOADING) return@launch
-                val run = runOf(id)
+                if (current == null || !stillRunning(id, run)) return@launch
                 when (val result = refreshAddresses(current, run)) {
                     Refresh.Done, Refresh.Stale -> Unit
                     is Refresh.Failed -> failRun(id, run, result.error)
@@ -782,6 +801,10 @@ class DownloadManager(
             decisions += files to !savedBytesAreSame(t, source.picture, fresh.picture, files)
         }
         var outcome: Refresh = Refresh.Stale
+        var updated: DownloadTask? = null
+        // This refresh's own marker: completed by this refresh whatever else is handed over meanwhile, so whoever waits
+        // on it is never left waiting.
+        val handover = CompletableDeferred<Unit>()
         withRun(t.id, run) {
             for ((files, rejected) in decisions) {
                 if (rejected && !files.all(::discard)) {
@@ -789,21 +812,32 @@ class DownloadManager(
                     return@withRun
                 }
             }
-            val updated = t.copy(
+            updated = t.copy(
                 url = fresh.picture.url,
                 requestHeaders = fresh.picture.headers,
                 audioUrl = fresh.sound?.url,
                 audioRequestHeaders = fresh.sound?.headers.orEmpty(),
                 lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
             ).let { it.copy(downloadedBytes = partialBytes(it)) }
-            afterLookUp()
-            apply(updated)
-            transfer(updated)
-            // What is stored is whatever the task is by then, so a pause right after is not overwritten.
-            scope.launch { find(t.id)?.let { dao.update(DownloadEntity.fromTask(it)) } }
-            outcome = Refresh.Done
+                .also {
+                    afterLookUp()
+                    apply(it)
+                    handovers[t.id] = handover
+                }
         }
-        return outcome
+        val given = updated ?: return outcome
+        // The fresh addresses and their identity are stored before a byte of the fresh file arrives, by this run or by
+        // a resume that came meanwhile (it waits for [handovers]). Stopped at any point (Android may end the app), what
+        // is kept on disk and what is stored always belong to the same file: rejected bytes are already gone, and kept
+        // bytes were shown to be the fresh file. What is stored is whatever the task is by now, so a pause that came
+        // meanwhile is not overwritten.
+        try {
+            dao.update(DownloadEntity.fromTask(find(t.id) ?: given))
+        } finally {
+            handovers.remove(t.id, handover)
+            handover.complete(Unit)
+        }
+        return if (withRun(t.id, run) { transfer(find(t.id) ?: given) }) Refresh.Done else Refresh.Stale
     }
 
     /**
@@ -864,6 +898,7 @@ class DownloadManager(
     ) {
         val part = File("${whole.path}$PART_SUFFIX")
         val headers = headersFor(url, requestHeaders, t.pageUrl)
+        val run = runOf(t.id)
         downloader.start(
             taskId = t.id,
             url = url,
@@ -879,7 +914,7 @@ class DownloadManager(
                         if (part.renameTo(whole)) runTracks(t.id)
                         else failTask(t.id, IOException("Couldn't keep the downloaded file"))
                     },
-                    onFailure = { transferFailed(t.id, it) },
+                    onFailure = { transferFailed(t.id, run, it) },
                 )
             },
         )
