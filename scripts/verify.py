@@ -200,6 +200,15 @@ def android_sdk() -> Path | None:
     return Path('/opt/android-sdk') if Path('/opt/android-sdk').exists() else None
 
 
+def newest_command_line_tools(listing: str) -> str:
+    """The newest Linux command-line tools archive Google's repository listing names. The listing keeps old builds
+    too, in no particular order, so the highest build number wins."""
+    names = re.findall(r'<url>(commandlinetools-linux-(\d+)_latest\.zip)</url>', listing)
+    if not names:
+        raise RuntimeError("Google's repository listing names no command-line tools for Linux")
+    return max(names, key=lambda found: int(found[1]))[0]
+
+
 def setup_android() -> str:
     sdk = android_sdk() or Path(os.environ.get('CHAYA_ANDROID_SDK', '/opt/android-sdk'))
     if (sdk / 'platforms' / 'android-36').exists() and (sdk / 'build-tools' / '36.0.0').exists():
@@ -209,18 +218,22 @@ def setup_android() -> str:
         if not manager.exists():
             say('  fetching the Android command-line tools')
             listing = urllib.request.urlopen('https://dl.google.com/android/repository/repository2-3.xml', timeout=60).read()
-            names = re.findall(rb'<url>(commandlinetools-linux-\d+_latest\.zip)</url>', listing)
-            if not names:
-                raise RuntimeError("Google's repository listing names no command-line tools for Linux")
-            archive = CACHE / names[-1].decode()
+            name = newest_command_line_tools(listing.decode('utf-8', 'replace'))
+            archive = CACHE / name
             CACHE.mkdir(parents=True, exist_ok=True)
-            urllib.request.urlretrieve(f'https://dl.google.com/android/repository/{archive.name}', archive)
+            urllib.request.urlretrieve(f'https://dl.google.com/android/repository/{name}', archive)
+            unpacked = CACHE / 'cmdline-tools-unpacked'
+            shutil.rmtree(unpacked, ignore_errors=True)
             with zipfile.ZipFile(archive) as tools:
-                tools.extractall(sdk / 'cmdline-tools')
+                tools.extractall(unpacked)
+            # The archive holds one folder ("cmdline-tools" today, "tools" in older builds): it becomes "latest".
+            (top,) = list(unpacked.iterdir())
+            (sdk / 'cmdline-tools').mkdir(parents=True, exist_ok=True)
             shutil.rmtree(sdk / 'cmdline-tools' / 'latest', ignore_errors=True)
-            (sdk / 'cmdline-tools' / 'cmdline-tools').rename(sdk / 'cmdline-tools' / 'latest')
+            shutil.move(str(top), sdk / 'cmdline-tools' / 'latest')
             for tool in (sdk / 'cmdline-tools' / 'latest' / 'bin').iterdir():
                 tool.chmod(0o755)
+            shutil.rmtree(unpacked, ignore_errors=True)
             archive.unlink()
         say('  installing ' + ', '.join(SDK_PACKAGES))
         subprocess.run([str(manager), f'--sdk_root={sdk}', '--licenses'], input='y\n' * 20, text=True,

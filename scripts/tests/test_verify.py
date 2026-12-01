@@ -108,3 +108,13 @@ def test_the_app_placeholders_go_again_even_when_the_check_fails(tmp_path, monke
         verify.with_app_placeholders(check)
     assert not (tmp_path / 'desktop' / 'app' / 'dist').exists()
     assert not (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').exists()
+
+
+def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_keeps():
+    listing = ('<url>commandlinetools-linux-11076708_latest.zip</url>'
+               '<url>commandlinetools-mac-13114758_latest.zip</url>'
+               '<url>commandlinetools-linux-13114758_latest.zip</url>'
+               '<url>commandlinetools-linux-6200805_latest.zip</url>')
+    assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
+    with pytest.raises(RuntimeError):
+        verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')
