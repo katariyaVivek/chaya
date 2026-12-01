@@ -18,16 +18,25 @@ draft early, with `ui-check` where CLAUDE.md asks for it, and let CI report whil
 ## 2. Who does what
 
 Route work by how hard it is to get right, not by what a model costs. A cheap model that needs four rounds of review
-costs more than a strong one that needs one.
+costs more than a strong one that needs one: Sonnet, given #169's concurrency code, needed three rounds and then the
+work back.
+
+The owner's plans set the second rule: Claude Pro, with limited Opus use and no Fable, and a ChatGPT plan for Codex.
+So the main chat does the hard work itself rather than spawning Claude subagents, and anything delegated goes to
+Codex, whose use does not count against Claude's.
 
 | Work | Who |
 |---|---|
-| Design; anything with state, concurrency, ordering, migrations or one-way doors (data loss) | the strongest model, itself |
-| Bounded work a test decides: parsers, ports between the apps, mechanical refactors, copy, docs, test scaffolding | a cheaper delegate, given the failing tests |
-| Review of a design or a diff | a different model from the one that wrote it (Codex works well): fresh eyes find what the author's own reasoning hides |
+| Design; anything with state, concurrency, ordering, migrations or one-way doors (data loss) | the main chat, itself |
+| Bounded work a test decides: parsers, ports between the apps, mechanical refactors, copy, docs, test scaffolding | Codex (`codex exec`, a fast model at medium effort), given the failing tests; never state or concurrency |
+| Review of a design or a diff | Codex at high effort: a different model from the one that wrote it finds what the author's own reasoning hides |
+
+pstack's model rule (`~/.claude/rules/pstack-models.md`, written by the environment's setup script) follows the same
+plan: every role is `inherit-parent`, so pstack never spawns a weaker Claude model; it has no role for Codex, so the
+main chat runs Codex by hand.
 
 Work runs in parallel only when it touches separate files and lands as separate PRs (the phone and Windows halves of
-one change are a good split). Each delegate works in its own worktree and never pushes; the orchestrator verifies and
+one change are a good split). Each delegate works in its own worktree and never pushes; the main chat verifies and
 pushes.
 
 ## 3. Design before code, for anything risky
@@ -49,7 +58,7 @@ new test is run once with its fix taken out and seen to fail; "it would fail" is
   fails. Check each claim in the code before acting on it: reviews and failing tests are sometimes wrong: all four
   of #168's first test failures were broken test setups, not bugs.
 - Reject what conflicts with a decision already made, and say why (the two apps behave the same on purpose).
-- Two rounds. If must-fix problems remain after the second, the work goes back to the strongest model, which fixes it
+- Two rounds. If must-fix problems remain after the second, the work comes back to the main chat, which fixes it
   itself rather than relaying another round.
 - A problem older than the change is noted in the PR and becomes its own piece of work, not more scope.
 
