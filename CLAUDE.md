@@ -14,6 +14,7 @@ Windows version (Tauri 2, in `desktop/`) has started.
 
 | Doc | For |
 |---|---|
+| [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) | How agents work here: verify first, who does what, design and review, using Codex; read before delegating |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the app is put together, package by package, and where each kind of test lives |
 | [`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md) | Toolchain, commands, CI workflows, releases |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is released, merged, and next; start here when resuming |
@@ -42,9 +43,15 @@ platform 36, Gradle 8.14.3 and Python 3.13 (Chaquopy). Versions are in `gradle/l
 
 ## Working rules
 
-- **Tests come with the change.** Bug fixes get a test that fails without the fix. Network code is
+- **Tests come with the change.** Bug fixes get a test that fails without the fix: run it once with the fix taken
+  out and see it fail, rather than reasoning that it would. Test every way in to the behaviour (a first start, a
+  resume, Try again, tasks restored after a restart), not only the one the bug was found through. Network code is
   tested against MockWebServer, not the internet. Work that only a device can check (Python,
   QuickJS, `MediaMuxer`) gets an `androidTest` and runs on the `ui-check` label.
+- **Work that waits re-checks before it acts.** A lookup, a callback or a coroutine that resumes after waiting (on the
+  network, Python, the disk) acts only if the download is still in the run it started in: the person may have paused,
+  cancelled or started it again meanwhile, and their choice stands. What a restart would need (a fresh address and its
+  identity) is stored before anything depends on it.
 - **A state is one value.** Something that is in one of several states gets an enum or sealed type, not
   another flag beside the others; ask its properties (`DownloadState.isActive`) instead of listing states
   again. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#state-machines) lists every state machine and the
@@ -67,8 +74,8 @@ platform 36, Gradle 8.14.3 and Python 3.13 (Chaquopy). Versions are in `gradle/l
   taking it out of the baseline too, so the list only shrinks.
 - **CI is the Android build.** Some cloud containers' proxies block `dl.google.com`, so the Android Gradle plugin
   cannot be fetched and Lint cannot run; check with `curl -sI https://dl.google.com/android/maven2/`. Where it answers,
-  the SDK installs from `commandlinetools-linux-*_latest.zip` (`sdkmanager "platforms;android-36"`, `sdk.dir` in the
-  gitignored `local.properties`), and `gradle --max-workers=2` keeps Maven Central from answering 429. Where it does
+  `python3 scripts/verify.py --setup` installs the SDK (and writes `sdk.dir` in the gitignored `local.properties`), and
+  `gradle --max-workers=2` keeps Maven Central from answering 429. Where it does
   not, pure-Kotlin code can still be compiled and tested with a scratch Kotlin/JVM Gradle project whose source set
   points at the repo's files; keep such code free of Android imports so this stays possible.
 - **Chaya for Windows** (`desktop/`) is Tauri 2. Code that does not need the window goes in
@@ -98,6 +105,12 @@ The two suns: an amber sun, its shadow-twin, one line of light through both. Its
 - The phone's launcher icon is this mark too, written from the same constants by `docs/brand/android-icon.mjs`.
 
 ## Things that have bitten us
+
+- Passing tests are not proof that a race is gone: 1,021 tests passed on a download that, refused at its first
+  request, then waited forever (#169), because every test of the refresh reached it through Try again. Test each way in.
+- A test that writes a partial file before a download starts must use the name Chaya gives that download: a file
+  already there makes Chaya pick "Clip (2).mp4", so the test's bytes are never read and the check it meant to exercise
+  never runs (four Windows tests in #168 failed for that reason, not the code's).
 
 - Media3's `DownloadManager.currentDownloads` leaves out completed and failed downloads; look those
   up in `downloadIndex`. Used without a `DownloadService`, the manager also starts paused.
