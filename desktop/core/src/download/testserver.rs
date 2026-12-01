@@ -21,6 +21,8 @@ pub struct Behaviour {
     pub chunk_delay: Duration,
     /// Answer a range with an end ("bytes=a-b") with the whole file, as a server that serves no pieces does.
     pub refuse_pieces: bool,
+    /// Answer a range with an end ("bytes=a-b") with this status.
+    pub bounded_range_status: Option<u16>,
     /// Answer requests for this path, and only this one, with 403.
     pub refuse_path: Option<String>,
 }
@@ -111,6 +113,9 @@ fn serve(
         let (start, end) = r.trim().split_once('-')?;
         Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()))
     });
+    if let Some(status) = behaviour.bounded_range_status.filter(|_| range.is_some_and(|(_, end)| end.is_some())) {
+        return write!(stream, "HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    }
     let range = range.filter(|(_, end)| !behaviour.ignore_range && !(behaviour.refuse_pieces && end.is_some()));
     let total = body.len();
     let end = range.and_then(|(_, end)| end).map_or(total, |end| (end + 1).min(total));

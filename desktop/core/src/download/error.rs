@@ -12,6 +12,10 @@ pub enum DownloadError {
     Network,
     /// The server answered with an error status.
     Http(u16),
+    /// The site refused the download again after its address was looked up.
+    RefusedAgain,
+    /// The lookup could not replace the address, and the old address was refused.
+    OldAddressRefused,
     /// The disk filled up.
     StorageFull,
     /// The file could not be written (no permission, a folder that is gone).
@@ -46,6 +50,10 @@ impl DownloadError {
             DownloadError::Network => "The connection was lost. Check your network and try again.".into(),
             DownloadError::Http(401 | 403 | 410) => {
                 "The site refused the download. Its address may have expired.".into()
+            }
+            DownloadError::RefusedAgain => "The site refused the download again.".into(),
+            DownloadError::OldAddressRefused => {
+                "Chaya couldn't look up the link again. The site refused the old address.".into()
             }
             DownloadError::Http(404) => "The site no longer has this file.".into(),
             DownloadError::Http(429) => "The site is asking for fewer downloads. Try again in a while.".into(),
@@ -88,6 +96,10 @@ impl DownloadError {
                 | DownloadError::NoSuchAccount
                 | DownloadError::NothingToSave
         )
+    }
+
+    pub fn refused(self) -> bool {
+        matches!(self, DownloadError::Http(401 | 403))
     }
 
     /// Whether the download's address may have expired, so Retry should look the link up again.
@@ -143,6 +155,7 @@ mod tests {
         for error in [
             DownloadError::Network,
             DownloadError::Http(403),
+            DownloadError::OldAddressRefused,
             DownloadError::Http(404),
             DownloadError::Http(429),
             DownloadError::Http(502),
