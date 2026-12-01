@@ -385,13 +385,8 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             checks.append(lambda: plain_check('android-lint', [*GRADLE, 'lintDebug']))
         return checks
     if area == 'engine':
-        def engine_tests() -> Result:
-            result = plain_check('engine-tests', [py, '-m', 'pytest', 'app/src/test/python', '-q'],
-                                 reader=pytest_counts)
-            # pytest rewrites the tracked .pyc files; put them back (CLAUDE.md).
-            run_quiet(['git', 'checkout', '--', '*__pycache__*'], cwd=ROOT)
-            return result
-        return [engine_tests]
+        return [lambda: plain_check('engine-tests', [py, '-m', 'pytest', 'app/src/test/python', '-q'],
+                                    reader=pytest_counts)]
     if area == 'desktop':
         desktop = ROOT / 'desktop'
         checks = [
