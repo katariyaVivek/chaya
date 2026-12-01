@@ -205,6 +205,7 @@ class ChayaDatabaseMigrationTest {
                     requestHeaders = cursor.getString(0),
                     audioUrl = cursor.getString(1),
                     audioRequestHeaders = cursor.getString(2),
+                    lookupUrl = "https://site.example/watch",
                 )
                 val task = entity.toTask()
 
@@ -260,6 +261,78 @@ class ChayaDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun `migrate 7 to 8 gives a download that came from a link its source and leaves a plain file without one`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            // Row 1: a plain file saved from a page. Row 2: a picture and sound the engine found for a link.
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://site.example/page' WHERE id = 1")
+            db.execSQL(
+                "UPDATE downloads SET pageUrl = 'https://www.youtube.com/watch?v=abc', " +
+                    "audio_url = 'https://cdn.example/audio', request_headers = 'User-Agent: UA' WHERE id = 2",
+            )
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query(
+                "SELECT id, lookup_url, lookup_sign_in, lookup_choice, picture_format_id, picture_exact_size, " +
+                    "picture_version, sound_format_id, sound_exact_size, sound_version FROM downloads ORDER BY id",
+            ).use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertTrue("a plain file has nothing to look up", cursor.isNull(1))
+                assertTrue(cursor.moveToNext())
+                assertEquals("https://www.youtube.com/watch?v=abc", cursor.getString(1))
+                assertEquals(0, cursor.getInt(2))
+                // Nothing says which file it was, so a retry will start its files over.
+                (3..9).forEach { assertTrue(cursor.isNull(it)) }
+            }
+            db.query("SELECT fileName, downloaded_bytes FROM downloads WHERE id = 2").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("b.mp4", cursor.getString(0))
+                assertEquals(100L, cursor.getLong(1))
+            }
+        }
+    }
+
+    @Test
+    fun `a task's lookup source and track identities survive being stored and read back`() {
+        val lookup = com.chaya.app.download.LookupSource(
+            url = "https://www.youtube.com/watch?v=abc",
+            usedSignIn = true,
+            choice = "720p",
+            picture = com.chaya.app.download.TrackIdentity("137", 1234L, "1700000000"),
+            sound = com.chaya.app.download.TrackIdentity("140", 99L, "1700000001"),
+        )
+        val task = com.chaya.app.download.DownloadTask(
+            id = 1, url = "u", pageUrl = "p", fileName = "a.mp4", mimeType = null, audioUrl = "a", lookup = lookup,
+        )
+
+        val back = DownloadEntity.fromTask(task).toTask()
+
+        assertEquals(lookup, back.lookup)
+        assertTrue(back.hasOwnRequest)
+        assertNull(DownloadEntity.fromTask(task.copy(lookup = null)).toTask().lookup)
+    }
+
+    @Test
+    fun `a denied address is offered another try only for a download looked up from a link`() {
+        val denied = DownloadError.HttpStatus(403)
+        val plain = com.chaya.app.download.DownloadTask(id = 1, url = "u", pageUrl = null, fileName = "a", mimeType = null, error = denied)
+        val looked = plain.copy(lookup = com.chaya.app.download.LookupSource("https://www.youtube.com/watch?v=abc"))
+
+        assertFalse(plain.canTryAgain)
+        assertTrue(looked.canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.HttpStatus(401)).canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.RefusedAgain).canTryAgain)
+        // Other final errors stay final, and other failures keep their button either way.
+        assertFalse(looked.copy(error = DownloadError.HttpStatus(404)).canTryAgain)
+        assertFalse(looked.copy(error = DownloadError.StorageFull).canTryAgain)
+        assertTrue(plain.copy(error = DownloadError.Network(RuntimeException("x"))).canTryAgain)
+    }
+
     /**
      * Room itself opens an old v2 file through the whole chain and checks every table against what the app
      * expects; a migration that left a table a different shape fails here, as it would on a phone.
@@ -270,7 +343,7 @@ class ChayaDatabaseMigrationTest {
         val database = Room.databaseBuilder(RuntimeEnvironment.getApplication(), ChayaDatabase::class.java, file.absolutePath)
             .addMigrations(
                 ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
-                ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+                ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7, ChayaDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()
@@ -329,6 +402,7 @@ class ChayaDatabaseMigrationTest {
             DownloadError.UnsupportedFormat,
             DownloadError.CouldNotCombine(RuntimeException("x")),
             DownloadError.Cancelled,
+            DownloadError.RefusedAgain,
             DownloadError.Unknown(RuntimeException("x")),
         )) {
             val (kind, code, message) = DownloadEntity.encodeError(original)

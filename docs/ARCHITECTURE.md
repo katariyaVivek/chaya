@@ -181,6 +181,15 @@ faster than APKs ship, so the app fetches newer releases itself.
   thrown away and both tracks kept, and a resume while it still runs lets it finish instead of
   starting a second. The card says which half is on its way (*Picture*, *Sound*), then *Joining
   picture and sound*. Only H.264 pictures are joined for now.
+- A download looked up from a link keeps a `LookupSource` (the link, whether the lookup used the sign-in, the choice
+  made, and per track a `TrackIdentity`: yt-dlp's `format_id`, exact `filesize`, and a googlevideo address's `lmt`;
+  an invented id or an estimated size is absent). After a first 401/403 (or on *Try again*) `DownloadManager`
+  asks `Relookup` (`LinkRelookup`) for the same format by id, and a track's saved bytes are kept only when old and
+  fresh identity are both whole and equal and `MediaDownloader.holdsSameBytes` (the last 64 KiB held, asked of the
+  fresh address, compared byte for byte) agrees; otherwise the track's file and piece log are deleted. A 416 counts
+  as "already whole" only without a piece log. A second denial ends in `DownloadError.RefusedAgain`;
+  `DownloadTask.canTryAgain` is what the screen asks. Tests: `DownloadManagerRefreshTest`,
+  `HttpDownloaderResumeTest`, `LinkRelookupTest`, `ChayaDatabaseMigrationTest` (7 to 8).
 - Failures are classified by `DownloadError` (network, HTTP status, storage full, unsupported,
   could not combine, …), which decides the message and whether *Retry* is offered. A 50 MB
   free-space check runs before starting.
@@ -320,7 +329,7 @@ Settings › AI model is `AiModelScreen`, from the Library's ⋮.
 
 ## Storage (`database/`)
 
-Room, currently schema version 7. Every version change has an explicit migration; destructive
+Room, currently schema version 8. Every version change has an explicit migration; destructive
 migration is never used. Progress is kept in memory and only state changes are written.
 
 - `downloads`: one row per download. Since v7, `group_key` (the post's address and title) ties the

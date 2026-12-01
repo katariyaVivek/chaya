@@ -33,6 +33,8 @@ sealed interface LinkState {
         override val match: PlatformMatch,
         override val media: PlatformMedia,
         val choices: List<PlatformChoice>,
+        /** Whether this lookup used the browser's sign-in; a downloaded video's refresh uses it only then. */
+        val usedSignIn: Boolean = false,
     ) : Answer {
         val best: PlatformChoice get() = choices.first()
     }
@@ -41,6 +43,7 @@ sealed interface LinkState {
     data class FoundPost(
         override val match: PlatformMatch,
         override val media: PlatformMedia,
+        val usedSignIn: Boolean = false,
     ) : Answer {
         val items: List<PostItem> get() = media.items
     }
@@ -166,8 +169,8 @@ class PlatformLinks(
             val media = finder.find(match.url, cookies)
             val choices = FormatSelector.choices(media, canJoin)
             when {
-                media.items.isNotEmpty() -> LinkState.FoundPost(match, media).also { remember(it) }
-                choices.isNotEmpty() -> LinkState.Found(match, media, choices).also { remember(it) }
+                media.items.isNotEmpty() -> LinkState.FoundPost(match, media, cookies != null).also { remember(it) }
+                choices.isNotEmpty() -> LinkState.Found(match, media, choices, cookies != null).also { remember(it) }
                 media.isLive -> failed(match, PlatformException.Kind.LIVE)
                 else -> failed(match, PlatformException.Kind.NO_FORMAT)
             }

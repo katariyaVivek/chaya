@@ -1,0 +1,209 @@
+package com.chaya.app.download
+
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * What a download does with the bytes it already has when the server answers a resume: "416, the file is whole" counts
+ * only when nothing says the file's length is a lie (a file fetched in pieces has its full length before it has its
+ * bytes), and the spot check that compares a range the file holds with what a fresh address serves for it.
+ */
+class HttpDownloaderResumeTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var tempDir: File
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        tempDir = Files.createTempDirectory("chaya-resume").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        tempDir.deleteRecursively()
+    }
+
+    private fun bytes(size: Int, salt: Int = 0) = ByteArray(size) { ((it * 7 + salt) % 251).toByte() }
+
+    /** Serves [body] at every path with ranges, answering 416 as a server does for a range past the end. */
+    private fun serve(body: ByteArray) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) } ?: return MockResponse().setBody(Buffer().write(body))
+                val start = match.groupValues[1].toLong()
+                if (start >= body.size) {
+                    return MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */${body.size}")
+                }
+                val end = minOf(match.groupValues[2].toLongOrNull() ?: (body.size - 1L), body.size - 1L)
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $start-$end/${body.size}")
+                    .setBody(Buffer().write(body, start.toInt(), (end - start + 1).toInt()))
+            }
+        }
+    }
+
+    private fun download(downloader: HttpDownloader, file: File, fromBytes: Long): Result<File> {
+        val done = CountDownLatch(1)
+        var result: Result<File>? = null
+        downloader.start(
+            taskId = 1, url = server.url("/file").toString(), saveFile = file, userAgent = null, cookies = null,
+            referer = null, fromBytes = fromBytes, onProgress = { _, _ -> },
+            onComplete = { result = it; done.countDown() },
+        )
+        assertTrue("the download never ended", done.await(10, TimeUnit.SECONDS))
+        return result!!
+    }
+
+    // ---- 416 ---- //
+
+    @Test
+    fun `a 416 whose total equals the length here is a file that is whole, with no piece log`() {
+        val body = bytes(1000)
+        serve(body)
+        val file = File(tempDir, "whole.bin").also { it.writeBytes(body) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 1000)
+
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertArrayEquals(body, file.readBytes())
+        assertEquals(listOf("bytes=1000-"), requests)
+    }
+
+    @Test
+    fun `a 416 whose total is not the length here is a failure, not a finished file`() {
+        serve(bytes(900))
+        val file = File(tempDir, "longer.bin").also { it.writeBytes(bytes(1000)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 1000)
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("416"))
+    }
+
+    @Test
+    fun `a pieced download whose file already has its full length still fetches the pieces it lacks`() {
+        val body = bytes(40_000)
+        serve(body)
+        // A pieced download sets the file to its full length before the pieces arrive: here only two are whole.
+        val file = File(tempDir, "pieced.bin")
+        file.writeBytes(ByteArray(40_000).also { body.copyInto(it, endIndex = 8192) })
+        PieceLog.load(file, 4096, 0).apply {
+            begin(40_000)
+            markDone(0)
+            markDone(1)
+        }
+
+        val result = download(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file, fromBytes = 40_000)
+
+        // The pieces still missing are fetched; the file is whole because they arrived, not because of its length.
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertArrayEquals(body, file.readBytes())
+        assertFalse(PieceLog.fileFor(file).exists())
+        assertTrue("a missing piece was asked for", requests.any { it.startsWith("bytes=8192-") })
+    }
+
+    @Test
+    fun `a 416 with a piece log present fails rather than completing, even for a file the length of the total`() {
+        // The server refuses every range, as one does for a file that changed under the record.
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */40000")
+        }
+        val file = File(tempDir, "pieced.bin")
+        file.writeBytes(ByteArray(40_000))
+        PieceLog.load(file, 4096, 0).apply {
+            begin(40_000)
+            markDone(0)
+        }
+
+        val result = download(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file, fromBytes = 40_000)
+
+        assertTrue("two bytes of a pieced file that is mostly zeros are not a finished download", result.isFailure)
+    }
+
+    // ---- the spot check ---- //
+
+    private fun check(downloader: HttpDownloader, file: File) =
+        downloader.holdsSameBytes(server.url("/fresh").toString(), file, "ua", null, null)
+
+    @Test
+    fun `the spot check passes when the fresh address serves the same bytes for the range held`() {
+        val body = bytes(5000)
+        serve(body)
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(3000)) }
+
+        assertTrue(check(HttpDownloader(chunkBytesFor = { null }), file))
+        assertEquals(listOf("bytes=0-2999"), requests)
+    }
+
+    @Test
+    fun `the spot check asks only for the last 64 KiB of what is held`() {
+        val body = bytes(200_000)
+        serve(body)
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(150_000)) }
+
+        assertTrue(check(HttpDownloader(chunkBytesFor = { null }), file))
+        assertEquals(listOf("bytes=${150_000 - 64 * 1024}-149999"), requests)
+    }
+
+    @Test
+    fun `the spot check fails on one differing byte`() {
+        val body = bytes(5000)
+        serve(body.copyOf().also { it[2999] = (it[2999] + 1).toByte() })
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(3000)) }
+
+        assertFalse(check(HttpDownloader(chunkBytesFor = { null }), file))
+    }
+
+    @Test
+    fun `the spot check fails when the server answers anything but 206 for that range`() {
+        val body = bytes(5000)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setBody(Buffer().write(body))
+        }
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(3000)) }
+
+        assertFalse(check(HttpDownloader(chunkBytesFor = { null }), file))
+    }
+
+    @Test
+    fun `the spot check of a pieced file reads the end of its last whole piece, never the gaps`() {
+        val body = bytes(40_000)
+        serve(body)
+        val file = File(tempDir, "p.bin")
+        // Pieces 0 and 1 are really there; the rest of the file is zeros that no piece log vouches for.
+        java.io.RandomAccessFile(file, "rw").use {
+            it.setLength(40_000)
+            it.seek(0)
+            it.write(body, 0, 8192)
+        }
+        PieceLog.load(file, 4096, 0).apply {
+            begin(40_000)
+            markDone(0)
+            markDone(1)
+        }
+
+        assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
+        assertEquals(listOf("bytes=0-8191"), requests)
+    }
+}

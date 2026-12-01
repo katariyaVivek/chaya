@@ -90,6 +90,8 @@ class DownloadManager(
     private val streamExporter: StreamExporter? = null,
     /** Where a site's subtitles are kept with its videos; null in tests that have none to keep. */
     private val subtitles: SubtitleStore? = null,
+    /** Looks a download's link up again when its address has expired; null where that is not offered. */
+    private val relookup: Relookup? = null,
 ) {
     /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] joins it. */
     private val backgroundJob = SupervisorJob()
@@ -277,6 +279,7 @@ class DownloadManager(
                 audioUrl = request.audioUrl,
                 audioRequestHeaders = request.audioHeaders,
                 groupKey = request.groupKey,
+                lookup = request.lookup,
             )
 
             val copies = if (request.audioUrl != null) 2 else 1
@@ -375,7 +378,8 @@ class DownloadManager(
             } else if (!checkStorageForResume(t)) {
                 return@launch
             } else if (t.hasOwnRequest) {
-                resumeEngineTask(t)
+                // Tried again after a failure: the address may have expired, so look the link up first.
+                resumeEngineTask(t, lookUpFirst = t0.state == DownloadState.FAILED)
             } else {
                 val file = ensureFileFor(t)
                 val from = partialBytes(t)
@@ -463,6 +467,7 @@ class DownloadManager(
             return
         }
         savingAsFile.remove(id)?.cancel()
+        refreshed.remove(id)
         downloader.cancel(id)
         streamDownloader?.deleteStream(id)
         if (t != null) {
@@ -630,19 +635,115 @@ class DownloadManager(
             onComplete = { result ->
                 result.fold(
                     onSuccess = { completeTask(t.id) },
-                    onFailure = { failTask(t.id, it) },
+                    onFailure = { transferFailed(t.id, it) },
                 )
             },
         )
     }
 
     /** Picks an interrupted engine task up where it stopped. */
-    private fun resumeEngineTask(t: DownloadTask) {
+    private suspend fun resumeEngineTask(t: DownloadTask, lookUpFirst: Boolean = false) {
         val file = ensureFileFor(t)
         val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
             .let { it.copy(downloadedBytes = partialBytes(it)) }
         apply(resumed)
-        transfer(resumed)
+        // Asked again by the person: a denial after this one gets its own automatic refresh again.
+        refreshed.remove(t.id)
+        val current = if (lookUpFirst) refreshAddresses(resumed)?.also { refreshed.add(t.id) } ?: resumed else resumed
+        // Paused, cancelled or removed while the link was looked up: the person's choice stands.
+        if (find(t.id)?.state != DownloadState.DOWNLOADING) return
+        if (current !== resumed) {
+            apply(current)
+            dao.update(DownloadEntity.fromTask(current))
+        }
+        transfer(current)
+    }
+
+    /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
+    private val refreshed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * A transfer of a looked-up download failed. A first denial (401 or 403) looks the link up again once and carries
+     * on; a second one, with the fresh address, fails the download. Anything else fails it as it is.
+     */
+    private fun transferFailed(id: Long, error: Throwable) {
+        val task = find(id)
+        val denied = DownloadError.from(error).isDenied
+        when {
+            task?.lookup == null || relookup == null || !denied -> failTask(id, error)
+            !refreshed.add(id) -> failTask(id, RefusedAgainException())
+            else -> scope.launch {
+                val current = find(id)
+                if (current == null || current.state != DownloadState.DOWNLOADING) return@launch
+                val fresh = refreshAddresses(current)
+                if (fresh == null) {
+                    failTask(id, error)
+                    return@launch
+                }
+                if (find(id)?.state != DownloadState.DOWNLOADING) return@launch
+                apply(fresh)
+                dao.update(DownloadEntity.fromTask(fresh))
+                transfer(fresh)
+            }
+        }
+    }
+
+    /**
+     * Looks [t]'s link up again and gives it the fresh addresses, or null when that cannot be done (no link, the lookup
+     * failed, or the same choice is not there), so the old addresses are used as they were. Each track keeps what it
+     * has saved only if it is shown to be the same file as the fresh one ([keepsSavedBytes]); a track that is not starts
+     * over, and does not change what the other track does.
+     */
+    private suspend fun refreshAddresses(t: DownloadTask): DownloadTask? {
+        val source = t.lookup ?: return null
+        val path = t.filePath ?: return null
+        val fresh = try {
+            relookup?.find(source, wantSound = t.audioUrl != null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return null
+
+        if (t.audioUrl != null) {
+            val sound = fresh.sound ?: return null
+            keepsSavedBytes(t, source.picture, fresh.picture, listOf(File("$path$PICTURE_SUFFIX"), File("$path$PICTURE_SUFFIX$PART_SUFFIX")))
+            keepsSavedBytes(t, source.sound ?: TrackIdentity(), sound, listOf(File("$path$SOUND_SUFFIX"), File("$path$SOUND_SUFFIX$PART_SUFFIX")))
+        } else {
+            keepsSavedBytes(t, source.picture, fresh.picture, listOf(File(path)))
+        }
+        val updated = t.copy(
+            url = fresh.picture.url,
+            requestHeaders = fresh.picture.headers,
+            audioUrl = fresh.sound?.url,
+            audioRequestHeaders = fresh.sound?.headers.orEmpty(),
+            lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
+        )
+        return updated.copy(downloadedBytes = partialBytes(updated))
+    }
+
+    /**
+     * Decides whether the bytes saved in [files] (a track's whole file and its part) are carried on from [fresh]'s address,
+     * and throws them away, with their piece logs, when not: the saved identity and the fresh one must both have a format
+     * id, an exact size and a version, all equal, and then a range the files hold must read the same from the fresh address.
+     * The cheap comparison decides first; the byte check runs only when it passes. Whole files are never hashed.
+     */
+    private fun keepsSavedBytes(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
+        val held = files.filter { it.exists() }
+        if (held.isEmpty()) return true
+        val headers = headersFor(fresh.url, fresh.headers, t.pageUrl)
+        val keep = saved.sameFileAs(fresh.identity) && held.all {
+            downloader.holdsSameBytes(fresh.url, it, headers.userAgent, headers.cookies, headers.referer)
+        }
+        if (!keep) files.forEach(::discard)
+        return keep
+    }
+
+    /** Deletes a partial file and the record of its pieces. */
+    private fun discard(file: File) {
+        file.delete()
+        PieceLog.fileFor(file).delete()
+        File(PieceLog.fileFor(file).path + ".tmp").delete()
     }
 
     /**
@@ -695,7 +796,7 @@ class DownloadManager(
                         if (part.renameTo(whole)) runTracks(t.id)
                         else failTask(t.id, IOException("Couldn't keep the downloaded file"))
                     },
-                    onFailure = { failTask(t.id, it) },
+                    onFailure = { transferFailed(t.id, it) },
                 )
             },
         )
@@ -1122,6 +1223,7 @@ class DownloadManager(
     // ------------------------------------------------------------------ //
 
     private fun completeTask(id: Long) {
+        refreshed.remove(id)
         scope.launch {
             val t = find(id) ?: return@launch
             val exported = runCatching { exportToPublicStorage(t) }.getOrNull()

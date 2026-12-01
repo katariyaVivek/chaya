@@ -33,6 +33,8 @@ data class DownloadTask(
     val step: DownloadStep? = null,
     /** What became of saving a stream as a file, when there is something to say (re-encoded, or why not); not stored. */
     val saveNote: String? = null,
+    /** The link this was looked up from, kept so an expired address can be looked up again; null for a file saved from a page. */
+    val lookup: LookupSource? = null,
 ) {
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {
@@ -51,6 +53,16 @@ data class DownloadTask(
         get() = state == DownloadState.COMPLETED && isStream && filePath == null && exportedUri == null
 
     /** Started from engine results, so it brings its own headers instead of this browser's session. */
-    val hasOwnRequest: Boolean
-        get() = audioUrl != null || requestHeaders.isNotEmpty()
+    val hasOwnRequest: Boolean get() = lookup != null
+
+    /**
+     * A failed download offers "Try again" when the error says it could help, and also after a denied address when it was
+     * looked up from a link: a fresh lookup gives a new address. A plain file saved from a page has nothing to look up,
+     * so a denial there is final.
+     */
+    val canTryAgain: Boolean
+        get() {
+            val failure = error ?: return true
+            return failure.retryable || (failure.isDenied && lookup != null)
+        }
 }

@@ -147,6 +147,13 @@ class HttpDownloader(
                 response.use { resp ->
                     if (call.isCanceled() || transfer.cancelled) return
 
+                    if (resp.code == 416 && fromBytes > 0 && isWhole(resp, saveFile, fromBytes)) {
+                        // Asked for bytes past the end of a file that is all here: nothing is left to fetch.
+                        onProgress(fromBytes, fromBytes)
+                        onComplete(Result.success(saveFile))
+                        return
+                    }
+
                     if (!resp.isSuccessful) {
                         onComplete(Result.failure(IOException("HTTP ${resp.code}: ${resp.message}")))
                         return
@@ -244,6 +251,71 @@ class HttpDownloader(
                 }
             }
         })
+    }
+
+    /**
+     * Whether a 416 answer to a request from [localLength] means the file is whole: the server's total equals the
+     * length here, and no piece log exists for it. A file fetched in pieces is set to its full length before the
+     * pieces arrive, so its length proves nothing.
+     */
+    private fun isWhole(answer: Response, saveFile: File, localLength: Long): Boolean {
+        if (PieceLog.fileFor(saveFile).exists()) return false
+        val total = answer.header("Content-Range")?.substringAfterLast('/', "")?.toLongOrNull() ?: return false
+        return total == localLength && saveFile.exists() && saveFile.length() == localLength
+    }
+
+    override fun holdsSameBytes(
+        url: String,
+        saveFile: File,
+        userAgent: String?,
+        cookies: String?,
+        referer: String?,
+    ): Boolean {
+        val held = heldTail(url, saveFile) ?: return true // nothing held, nothing to mix up
+        val request = Request.Builder().url(url)
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=${held.first}-${held.last}")
+            .also { builder ->
+                userAgent?.let { builder.header("User-Agent", it) }
+                cookies?.let { builder.header("Cookie", it) }
+                if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+            }
+            .build()
+        return try {
+            client.newCall(request).execute().use { reply ->
+                if (reply.code != 206 || contentRangeStart(reply.header("Content-Range")) != held.first) return false
+                val expected = (held.last - held.first + 1).toInt()
+                val fresh = reply.body?.source()?.readByteArray(expected.toLong()) ?: return false
+                val local = ByteArray(expected)
+                RandomAccessFile(saveFile, "r").use {
+                    it.seek(held.first)
+                    it.readFully(local)
+                }
+                fresh.contentEquals(local)
+            }
+        } catch (e: IOException) {
+            false
+        }
+    }
+
+    /**
+     * The range of [saveFile] to compare: the last [MediaDownloader.SPOT_CHECK_BYTES] of the bytes held. A file fetched
+     * in pieces has gaps, so it is the end of its last whole piece. Null when nothing is held.
+     */
+    private fun heldTail(url: String, saveFile: File): LongRange? {
+        if (!saveFile.exists()) return null
+        val length = saveFile.length()
+        val end = if (PieceLog.fileFor(saveFile).exists()) {
+            val pieceBytes = chunkBytesFor(url) ?: return null
+            val log = PieceLog.load(saveFile, pieceBytes, length)
+            val last = log.done.maxOrNull() ?: return null
+            minOf((last + 1) * pieceBytes, log.total ?: length, length)
+        } else {
+            length
+        }
+        if (end <= 0) return null
+        val start = maxOf(0L, end - MediaDownloader.SPOT_CHECK_BYTES)
+        return start until end
     }
 
     /** Silently stop the transfer for [taskId]. Partial file is preserved. */

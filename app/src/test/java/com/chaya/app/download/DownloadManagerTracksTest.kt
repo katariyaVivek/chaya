@@ -430,6 +430,7 @@ class DownloadManagerTracksTest {
         thumbnailUrl = "https://i.ytimg.com/vi/x/hq.jpg",
         qualityHeight = 240,
         expectedBytes = expectedBytes,
+        lookup = LookupSource(PAGE),
     )
 
     private data class Headers(val userAgent: String?, val cookies: String?, val referer: String?)

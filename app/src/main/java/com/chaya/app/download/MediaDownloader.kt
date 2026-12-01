@@ -35,4 +35,23 @@ interface MediaDownloader {
      * and the partial file is kept for a later resume.
      */
     fun cancel(taskId: Long)
+
+    /**
+     * Whether the bytes already in [saveFile] are the same as the ones [url] serves at the same place: asks for
+     * one range the file already holds (its last [SPOT_CHECK_BYTES], or all it has when fewer) and compares them
+     * byte for byte. False on any difference, on any answer but 206 for exactly that range, and on failure; the
+     * default (a downloader that cannot check) says they are not, so the file starts over.
+     */
+    fun holdsSameBytes(
+        url: String,
+        saveFile: File,
+        userAgent: String?,
+        cookies: String?,
+        referer: String?,
+    ): Boolean = false
+
+    companion object {
+        /** How much of a partial file is compared with a fresh address before it is carried on. */
+        const val SPOT_CHECK_BYTES = 64 * 1024
+    }
 }

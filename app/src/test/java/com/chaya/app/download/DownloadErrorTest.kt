@@ -113,4 +113,18 @@ class DownloadErrorTest {
         assertEquals(DownloadError.Cancelled, error)
         assertFalse(error.retryable)
     }
+
+    @Test
+    fun `only a 401 or 403 is a denied address, and a second denial says so`() {
+        assertTrue(DownloadError.from(IOException("HTTP 403: Forbidden")).isDenied)
+        assertTrue(DownloadError.from(IOException("HTTP 401: Unauthorized")).isDenied)
+        assertFalse(DownloadError.from(IOException("HTTP 404: Not Found")).isDenied)
+        assertFalse(DownloadError.from(IOException("HTTP 503: Unavailable")).isDenied)
+        assertFalse(DownloadError.Network(IOException()).isDenied)
+
+        val again = DownloadError.from(RefusedAgainException())
+        assertEquals(DownloadError.RefusedAgain, again)
+        assertTrue(again.isDenied)
+        assertFalse(again.retryable)
+    }
 }
