@@ -204,7 +204,7 @@ class HttpDownloaderResumeTest {
         }
 
         assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
-        assertEquals("inside the last whole piece only", listOf("bytes=4096-8191"), requests)
+        assertEquals("back across the whole pieces that run on", listOf("bytes=0-8191"), requests)
     }
 
     // ---- the same 416, with and without a piece log ---- //
@@ -310,5 +310,33 @@ class HttpDownloaderResumeTest {
 
         assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
         assertEquals(listOf("bytes=8192-12287"), requests)
+    }
+
+    @Test
+    fun `the spot check does not trust a file whose piece log is unreadable, even when its bytes read the same`() {
+        val body = bytes(40_000)
+        serve(body)
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body) } // every byte right, but nothing vouches for them
+        PieceLog.fileFor(file).writeText("garbage that is not a record")
+
+        assertFalse(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
+        assertTrue("the record is left for the transfer to act on", PieceLog.fileFor(file).exists())
+    }
+
+    @Test
+    fun `the spot check reaches back across whole pieces when the last one is short`() {
+        val body = bytes(40_000)
+        serve(body)
+        val file = File(tempDir, "p.bin")
+        // Pieces 8 and 9 (the last is 3136 bytes) are real; piece 7 is a gap.
+        file.writeBytes(ByteArray(40_000).also { body.copyInto(it, 32_768, 32_768, 40_000) })
+        PieceLog.load(file, 4096, 0).apply {
+            begin(40_000)
+            markDone(8)
+            markDone(9)
+        }
+
+        assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
+        assertEquals(listOf("bytes=32768-39999"), requests)
     }
 }

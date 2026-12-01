@@ -299,6 +299,27 @@ class ChayaDatabaseMigrationTest {
     }
 
     @Test
+    fun `migrate 7 to 8 gives an item of a post no lookup, since a lookup finds posts by item and not by quality`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            db.execSQL(
+                "UPDATE downloads SET pageUrl = 'https://www.instagram.com/p/abc/', mimeType = 'image/jpeg', " +
+                    "request_headers = 'Referer: https://www.instagram.com/' WHERE id = 1",
+            )
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query("SELECT lookup_url, lookup_choice FROM downloads WHERE id = 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.isNull(0))
+                assertTrue(cursor.isNull(1))
+            }
+        }
+    }
+
+    @Test
     fun `migrate 7 to 8 keeps the picture size or the sound-only kind as the choice to find again`() {
         migratedFromV2(
             ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,

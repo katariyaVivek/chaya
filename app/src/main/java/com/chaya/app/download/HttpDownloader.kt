@@ -297,6 +297,8 @@ class HttpDownloader(
         referer: String?,
         expectedTotal: Long?,
     ): Boolean {
+        // A record that exists but cannot be used says nothing about which bytes are there: not verifiable.
+        if (PieceLog.fileFor(saveFile).exists() && !recordUsable(saveFile, chunkBytesFor(url))) return false
         val held = heldTail(url, saveFile) ?: return true // nothing held, nothing to mix up
         val request = Request.Builder().url(url)
             .header("Accept-Encoding", "identity")
@@ -340,9 +342,12 @@ class HttpDownloader(
             val pieceBytes = chunkBytesFor(url) ?: return null
             val log = PieceLog.load(saveFile, pieceBytes, length)
             val last = log.done.maxOrNull() ?: return null
-            // Only inside the highest whole piece: the piece before it may still be a gap.
-            floor = last * pieceBytes
-            minOf((last + 1) * pieceBytes, log.total ?: length, length)
+            // Only inside whole pieces that run on without a gap, back from the highest one, up to the window.
+            val end = minOf((last + 1) * pieceBytes, log.total ?: length, length)
+            var first = last
+            while (first > 0 && (first - 1) in log.done && end - first * pieceBytes < MediaDownloader.SPOT_CHECK_BYTES) first--
+            floor = first * pieceBytes
+            end
         } else {
             length
         }

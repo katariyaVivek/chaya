@@ -49,7 +49,11 @@ class LinkRelookup(
             val identity = TrackIdentity(version = TrackIdentity.versionOf(item.url))
             return FreshTracks(FreshTrack(item.url, item.headers, identity), null)
         }
-        val choice = FormatSelector.choices(media, canJoin).firstOrNull { it.label == label || (!it.isAudioOnly && it.quality?.let { q -> "${q}p" } == label) }
+        val choices = FormatSelector.choices(media, canJoin)
+        // The label as it was; failing that (a download kept from before ids, with no frame rate in its label) the
+        // same picture size.
+        val choice = choices.firstOrNull { it.label == label }
+            ?: choices.firstOrNull { !it.isAudioOnly && it.quality?.let { q -> "${q}p" } == label }
             ?: return null
         if ((choice.audioToMerge != null) != wantSound) return null
         return FreshTracks(choice.file.toFresh(), choice.audioToMerge?.toFresh())

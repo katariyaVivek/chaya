@@ -86,7 +86,10 @@ abstract class ChayaDatabase : RoomDatabase() {
                 // What the old guess called "its own request" (a sound file or engine headers) came from a lookup of pageUrl.
                 db.execSQL(
                     "UPDATE downloads SET lookup_url = pageUrl, lookup_sign_in = 0 WHERE pageUrl IS NOT NULL AND pageUrl != '' " +
-                        "AND (audio_url IS NOT NULL OR (request_headers IS NOT NULL AND request_headers != ''))",
+                        "AND (audio_url IS NOT NULL OR (request_headers IS NOT NULL AND request_headers != '')) " +
+                        // An item of a post (a picture, say) has no quality or sound to find again, and a lookup of a post
+                        // answers with its items, so it is left without a lookup: a refused address is final for it.
+                        "AND (audio_url IS NOT NULL OR quality_height IS NOT NULL OR mimeType LIKE 'audio/%')",
                 )
                 // No ids were kept, so the choice is found again by its picture size (or as the sound alone); its bytes restart.
                 db.execSQL(

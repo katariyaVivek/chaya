@@ -443,6 +443,30 @@ class DownloadManagerRefreshTest {
         assertTrue(failed.error != null)
     }
 
+    // ---- the normal start, not Try again ---- //
+
+    @Test
+    fun `a new download looked up from a link that is refused at once is looked up again and finishes with the fresh file`() = runBlocking {
+        val fresh = bytes(4000, salt = 11)
+        bodies["/new"] = fresh
+        val manager = manager(relookup = { _, _ -> lookups.incrementAndGet(); FreshTracks(freshTrack("/new"), null) })
+        manager.restore()
+
+        manager.startDownload(
+            DownloadRequest(
+                url = url("/old"), headers = mapOf("User-Agent" to "test"), pageUrl = PAGE, fileName = "clip.mp4",
+                mimeType = "video/mp4", title = "Clip", expectedBytes = 4000L,
+                lookup = LookupSource(PAGE, choice = "720p", picture = oldIdentity),
+            ),
+        )
+        val done = awaitTask(manager) { it.state == DownloadState.COMPLETED }
+
+        assertEquals(1, lookups.get())
+        assertEquals(listOf("/old", "/new"), seen.map { it.first })
+        assertEquals(url("/new"), done.url)
+        assertArrayEquals(fresh, File(done.filePath!!).readBytes())
+    }
+
     private companion object {
         const val TIMEOUT_MS = 15_000L
         const val PAGE = "https://www.youtube.com/watch?v=jNQXAC9IVRw"

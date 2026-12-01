@@ -653,15 +653,11 @@ class DownloadManager(
         // Asked again by the person: a denial after this one gets its own automatic refresh again.
         refreshed.remove(t.id)
         val run = newRun(t.id)
-        var current = resumed
         if (lookUpFirst) {
-            when (val result = refreshAddresses(resumed, run)) {
-                is Refresh.Fresh -> {
-                    refreshed.add(t.id)
-                    current = result.task
-                }
+            when (val result = refreshAddresses(resumed, run, afterLookUp = { refreshed.add(t.id) })) {
+                is Refresh.Done -> return
                 is Refresh.Failed -> {
-                    if (stillRunning(t.id, run)) failTask(t.id, result.error)
+                    failRun(t.id, run, result.error)
                     return
                 }
                 Refresh.Stale -> return
@@ -669,12 +665,7 @@ class DownloadManager(
             }
         }
         // Paused, cancelled or removed while the link was looked up: the person's choice stands.
-        if (!stillRunning(t.id, run)) return
-        if (current !== resumed) {
-            apply(current)
-            dao.update(DownloadEntity.fromTask(current))
-        }
-        transfer(current)
+        withRun(t.id, run) { transfer(resumed) }
     }
 
     /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
@@ -682,19 +673,48 @@ class DownloadManager(
 
     /**
      * Which run of a download is current. A pause, cancel, delete or start by the person begins a new run, so a lookup
-     * that was asked for by an earlier run, and answers after the person has moved on, changes nothing.
+     * that was asked for by an earlier run, and answers after the person has moved on, changes nothing. A download that
+     * has never been paused or resumed is in run 0.
      */
     private val runs = ConcurrentHashMap<Long, Long>()
 
-    private fun newRun(id: Long): Long = runs.merge(id, 1L, Long::plus) ?: 1L
+    /** Held while a run is checked and acted on, and while the person ends it, so the two cannot interleave. */
+    private val runLocks = ConcurrentHashMap<Long, Any>()
 
-    private fun stillRunning(id: Long, run: Long): Boolean =
-        runs[id] == run && find(id)?.state == DownloadState.DOWNLOADING
+    private fun lockOf(id: Long): Any = runLocks.getOrPut(id) { Any() }
+
+    private fun runOf(id: Long): Long = runs[id] ?: 0L
+
+    private fun newRun(id: Long): Long = synchronized(lockOf(id)) { runs.merge(id, 1L, Long::plus) ?: 1L }
+
+    /** Does [action] only if the download is still DOWNLOADING in [run], and without a pause or cancel in between. */
+    private fun withRun(id: Long, run: Long, action: () -> Unit): Boolean = synchronized(lockOf(id)) {
+        if (runOf(id) == run && find(id)?.state == DownloadState.DOWNLOADING) {
+            action()
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun stillRunning(id: Long, run: Long): Boolean = synchronized(lockOf(id)) {
+        runOf(id) == run && find(id)?.state == DownloadState.DOWNLOADING
+    }
+
+    /** Fails the download for [error], unless the person has paused, cancelled or restarted it meanwhile. */
+    private fun failRun(id: Long, run: Long, error: Throwable) {
+        withRun(id, run) {
+            val failed = find(id)?.copy(state = DownloadState.FAILED, error = DownloadError.from(error), updatedAt = System.currentTimeMillis())
+                ?: return@withRun
+            apply(failed)
+            scope.launch { dao.update(DownloadEntity.fromTask(failed)) }
+        }
+    }
 
     /** How a refresh of a download's addresses ended. */
     private sealed interface Refresh {
-        /** The task with its fresh addresses; the saved bytes are already kept or cleared. */
-        class Fresh(val task: DownloadTask) : Refresh
+        /** The fresh addresses were given to the task and its transfer started, in the same step. */
+        data object Done : Refresh
 
         /** No fresh addresses (no link, the lookup failed, or the same choice is not there): use the old ones. */
         data object Unavailable : Refresh
@@ -719,28 +739,24 @@ class DownloadManager(
             else -> scope.launch {
                 val current = find(id)
                 if (current == null || current.state != DownloadState.DOWNLOADING) return@launch
-                val run = runs[id] ?: 0L
+                val run = runOf(id)
                 when (val result = refreshAddresses(current, run)) {
-                    is Refresh.Fresh -> {
-                        apply(result.task)
-                        dao.update(DownloadEntity.fromTask(result.task))
-                        transfer(result.task)
-                    }
-                    is Refresh.Failed -> if (stillRunning(id, run)) failTask(id, result.error)
-                    Refresh.Unavailable -> if (stillRunning(id, run)) failTask(id, error)
-                    Refresh.Stale -> Unit
+                    Refresh.Done, Refresh.Stale -> Unit
+                    is Refresh.Failed -> failRun(id, run, result.error)
+                    Refresh.Unavailable -> failRun(id, run, error)
                 }
             }
         }
     }
 
     /**
-     * Looks [t]'s link up again for the run [run] and gives it the fresh addresses. Each track keeps what it has saved
-     * only if it is shown to be the same file as the fresh one ([savedBytesAreSame]); a track that is not starts over,
-     * and does not change what the other track does. Nothing is deleted or changed unless the download is still in the
-     * same run, after the lookup and the byte checks.
+     * Looks [t]'s link up again for the run [run], gives it the fresh addresses and starts its transfer. Each track keeps
+     * what it has saved only if it is shown to be the same file as the fresh one ([savedBytesAreSame]); a track that is
+     * not starts over, and does not change what the other track does. Nothing is deleted or changed unless the download
+     * is still in the same run, and the check, the deleting and the start of the transfer are one step that a pause or
+     * cancel cannot come between. [afterLookUp] runs in that step, once the addresses are fresh.
      */
-    private suspend fun refreshAddresses(t: DownloadTask, run: Long): Refresh {
+    private suspend fun refreshAddresses(t: DownloadTask, run: Long, afterLookUp: () -> Unit = {}): Refresh {
         val source = t.lookup ?: return Refresh.Unavailable
         val path = t.filePath ?: return Refresh.Unavailable
         val fresh = try {
@@ -765,20 +781,29 @@ class DownloadManager(
             val files = listOf(File(path))
             decisions += files to !savedBytesAreSame(t, source.picture, fresh.picture, files)
         }
-        if (!stillRunning(t.id, run)) return Refresh.Stale
-        for ((files, rejected) in decisions) {
-            if (rejected && !files.all(::discard)) {
-                return Refresh.Failed(IOException("Couldn't clear what was saved of the old file"))
+        var outcome: Refresh = Refresh.Stale
+        withRun(t.id, run) {
+            for ((files, rejected) in decisions) {
+                if (rejected && !files.all(::discard)) {
+                    outcome = Refresh.Failed(IOException("Couldn't clear what was saved of the old file"))
+                    return@withRun
+                }
             }
+            val updated = t.copy(
+                url = fresh.picture.url,
+                requestHeaders = fresh.picture.headers,
+                audioUrl = fresh.sound?.url,
+                audioRequestHeaders = fresh.sound?.headers.orEmpty(),
+                lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
+            ).let { it.copy(downloadedBytes = partialBytes(it)) }
+            afterLookUp()
+            apply(updated)
+            transfer(updated)
+            // What is stored is whatever the task is by then, so a pause right after is not overwritten.
+            scope.launch { find(t.id)?.let { dao.update(DownloadEntity.fromTask(it)) } }
+            outcome = Refresh.Done
         }
-        val updated = t.copy(
-            url = fresh.picture.url,
-            requestHeaders = fresh.picture.headers,
-            audioUrl = fresh.sound?.url,
-            audioRequestHeaders = fresh.sound?.headers.orEmpty(),
-            lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
-        )
-        return Refresh.Fresh(updated.copy(downloadedBytes = partialBytes(updated)))
+        return outcome
     }
 
     /**
