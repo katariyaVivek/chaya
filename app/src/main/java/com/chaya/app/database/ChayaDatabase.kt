@@ -70,7 +70,7 @@ abstract class ChayaDatabase : RoomDatabase() {
         /**
          * Adds the link a download was looked up from and which file each of its tracks is, so a download whose address
          * has expired can be looked up again. A video saved from a link before this keeps working: the page it came from
-         * (the link it was looked up from) is its source, with no identity, so a retry starts its files over.
+         * (the link it was looked up from) is its source, with no identity, so a retry finds the same quality again and starts its files over.
          */
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -87,6 +87,11 @@ abstract class ChayaDatabase : RoomDatabase() {
                 db.execSQL(
                     "UPDATE downloads SET lookup_url = pageUrl, lookup_sign_in = 0 WHERE pageUrl IS NOT NULL AND pageUrl != '' " +
                         "AND (audio_url IS NOT NULL OR (request_headers IS NOT NULL AND request_headers != ''))",
+                )
+                // No ids were kept, so the choice is found again by its picture size (or as the sound alone); its bytes restart.
+                db.execSQL(
+                    "UPDATE downloads SET lookup_choice = CASE WHEN quality_height IS NOT NULL THEN quality_height || 'p' " +
+                        "WHEN mimeType LIKE 'audio/%' THEN 'Audio only' ELSE 'Video' END WHERE lookup_url IS NOT NULL",
                 )
             }
         }

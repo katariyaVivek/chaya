@@ -49,7 +49,8 @@ class LinkRelookup(
             val identity = TrackIdentity(version = TrackIdentity.versionOf(item.url))
             return FreshTracks(FreshTrack(item.url, item.headers, identity), null)
         }
-        val choice = FormatSelector.choices(media, canJoin).firstOrNull { it.label == label } ?: return null
+        val choice = FormatSelector.choices(media, canJoin).firstOrNull { it.label == label || (!it.isAudioOnly && it.quality?.let { q -> "${q}p" } == label) }
+            ?: return null
         if ((choice.audioToMerge != null) != wantSound) return null
         return FreshTracks(choice.file.toFresh(), choice.audioToMerge?.toFresh())
     }

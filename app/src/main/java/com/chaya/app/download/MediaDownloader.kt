@@ -39,7 +39,7 @@ interface MediaDownloader {
     /**
      * Whether the bytes already in [saveFile] are the same as the ones [url] serves at the same place: asks for
      * one range the file already holds (its last [SPOT_CHECK_BYTES], or all it has when fewer) and compares them
-     * byte for byte. False on any difference, on any answer but 206 for exactly that range, and on failure; the
+     * byte for byte. The answer must be exactly that range (and [expectedTotal] long when it is known). False on any difference, on any answer but 206 for exactly that range, and on failure; the
      * default (a downloader that cannot check) says they are not, so the file starts over.
      */
     fun holdsSameBytes(
@@ -48,6 +48,7 @@ interface MediaDownloader {
         userAgent: String?,
         cookies: String?,
         referer: String?,
+        expectedTotal: Long? = null,
     ): Boolean = false
 
     companion object {

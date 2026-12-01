@@ -286,13 +286,34 @@ class ChayaDatabaseMigrationTest {
                 assertTrue(cursor.moveToNext())
                 assertEquals("https://www.youtube.com/watch?v=abc", cursor.getString(1))
                 assertEquals(0, cursor.getInt(2))
-                // Nothing says which file it was, so a retry will start its files over.
-                (3..9).forEach { assertTrue(cursor.isNull(it)) }
+                // No picture size and not audio: found again as "Video". Nothing says which file it was, so no identity.
+                assertEquals("Video", cursor.getString(3))
+                (4..9).forEach { assertTrue(cursor.isNull(it)) }
             }
             db.query("SELECT fileName, downloaded_bytes FROM downloads WHERE id = 2").use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("b.mp4", cursor.getString(0))
                 assertEquals(100L, cursor.getLong(1))
+            }
+        }
+    }
+
+    @Test
+    fun `migrate 7 to 8 keeps the picture size or the sound-only kind as the choice to find again`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://p/1', audio_url = 'a', quality_height = 720 WHERE id = 1")
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://p/2', audio_url = 'a', mimeType = 'audio/mp4' WHERE id = 2")
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query("SELECT lookup_choice FROM downloads ORDER BY id").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("720p", cursor.getString(0))
+                assertTrue(cursor.moveToNext())
+                assertEquals("Audio only", cursor.getString(0))
             }
         }
     }

@@ -187,7 +187,7 @@ class HttpDownloaderResumeTest {
     }
 
     @Test
-    fun `the spot check of a pieced file reads the end of its last whole piece, never the gaps`() {
+    fun `the spot check of a pieced file reads inside its last whole piece, never the gaps`() {
         val body = bytes(40_000)
         serve(body)
         val file = File(tempDir, "p.bin")
@@ -204,6 +204,111 @@ class HttpDownloaderResumeTest {
         }
 
         assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
-        assertEquals(listOf("bytes=0-8191"), requests)
+        assertEquals("inside the last whole piece only", listOf("bytes=4096-8191"), requests)
+    }
+
+    // ---- the same 416, with and without a piece log ---- //
+
+    private fun refuseEveryRange(total: Long) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request.getHeader("Range").orEmpty()
+                return MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */$total")
+            }
+        }
+    }
+
+    @Test
+    fun `the same 416 completes a file with no piece log and fails one that has a piece log`() {
+        refuseEveryRange(1000)
+        val pieced = HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3)
+
+        val plain = File(tempDir, "plain.bin").also { it.writeBytes(ByteArray(1000)) }
+        assertTrue("no record: the length says whole", download(pieced, plain, fromBytes = 1000).isSuccess)
+
+        val withLog = File(tempDir, "logged.bin").also { it.writeBytes(ByteArray(1000)) }
+        PieceLog.load(withLog, 4096, 0).apply {
+            begin(1000)
+            markDone(0)
+        }
+        assertTrue("a record: the length proves nothing", download(pieced, withLog, fromBytes = 1000).isFailure)
+    }
+
+    @Test
+    fun `an unreadable piece log makes the file start over instead of looking like a plain whole file`() {
+        val body = bytes(40_000)
+        serve(body)
+        val file = File(tempDir, "p.bin").also { it.writeBytes(ByteArray(40_000)) } // full length, no bytes vouched for
+        PieceLog.fileFor(file).writeText("garbage that is not a record")
+
+        val result = download(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file, fromBytes = 40_000)
+
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertArrayEquals("every piece was fetched, none trusted", body, file.readBytes())
+    }
+
+    @Test
+    fun `a 206 that starts somewhere other than where the file stopped is not appended`() {
+        val body = bytes(1000)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                if (range == null) return MockResponse().setBody(Buffer().write(body))
+                // Answers from the start whatever was asked.
+                return MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-999/1000").setBody(Buffer().write(body))
+            }
+        }
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(400)) }
+
+        val result = download(HttpDownloader(chunkBytesFor = { null }), file, fromBytes = 400)
+
+        assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
+        assertArrayEquals(body, file.readBytes())
+        assertEquals(listOf("bytes=400-", ""), requests)
+    }
+
+    // ---- what the spot check accepts ---- //
+
+    private fun answerWith(contentRange: String, body: ByteArray) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request.getHeader("Range").orEmpty()
+                return MockResponse().setResponseCode(206).setHeader("Content-Range", contentRange).setBody(Buffer().write(body))
+            }
+        }
+    }
+
+    @Test
+    fun `the spot check needs the answer's range to be exactly the range asked for`() {
+        val body = bytes(5000)
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(3000)) }
+        val downloader = HttpDownloader(chunkBytesFor = { null })
+
+        answerWith("bytes 0-2999/5000", body.copyOf(3000))
+        assertTrue(downloader.holdsSameBytes(server.url("/f").toString(), file, null, null, null, expectedTotal = 5000))
+        answerWith("bytes 0-2999/5000", body.copyOf(3000))
+        assertFalse("another total than the file is known to have", downloader.holdsSameBytes(server.url("/f").toString(), file, null, null, null, expectedTotal = 6000))
+        answerWith("bytes 0-3999/5000", body.copyOf(3000))
+        assertFalse("a range that ends elsewhere", downloader.holdsSameBytes(server.url("/f").toString(), file, null, null, null))
+        answerWith("bytes 0-2999/5000", body.copyOf(4000))
+        assertFalse("more bytes than the range", downloader.holdsSameBytes(server.url("/f").toString(), file, null, null, null))
+        answerWith("bytes 0-2999/5000", body.copyOf(2000))
+        assertFalse("fewer bytes than the range", downloader.holdsSameBytes(server.url("/f").toString(), file, null, null, null))
+    }
+
+    @Test
+    fun `the spot check of a pieced file stays inside its highest whole piece, even when the piece before it is a gap`() {
+        val body = bytes(40_000)
+        serve(body)
+        val file = File(tempDir, "p.bin")
+        file.writeBytes(ByteArray(40_000).also { body.copyInto(it, 8192, 8192, 12288) }) // only piece 2 is real
+        PieceLog.load(file, 4096, 0).apply {
+            begin(40_000)
+            markDone(2)
+        }
+
+        assertTrue(check(HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3), file))
+        assertEquals(listOf("bytes=8192-12287"), requests)
     }
 }

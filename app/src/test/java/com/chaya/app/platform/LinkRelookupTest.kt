@@ -156,6 +156,20 @@ class LinkRelookupTest {
     }
 
     @Test
+    fun `a download migrated without ids is found again by its picture size, and its bytes restart`() = runBlocking {
+        val bare = picture.copy(formatId = null, exactSize = null, url = "https://cdn.example/v")
+        val bareSound = sound.copy(formatId = null, exactSize = null, url = "https://cdn.example/a")
+        val finder = Finder { media(bare.copy(fps = 60.0), bareSound) } // now labelled "1080p60"
+        // What the 7 to 8 migration leaves: the size it was saved at, no ids.
+        val source = LookupSource(page, choice = "1080p", picture = TrackIdentity(), sound = TrackIdentity())
+
+        val found = relookup(finder).find(source, wantSound = true)!!
+
+        assertEquals("https://cdn.example/v", found.picture.url)
+        assertFalse(source.picture.sameFileAs(found.picture.identity))
+    }
+
+    @Test
     fun `a post's item is found again by its number`() = runBlocking {
         val items = listOf(
             PostItem("https://cdn.example/one.jpg", false, "jpg", 1, 1),

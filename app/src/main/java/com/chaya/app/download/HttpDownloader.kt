@@ -105,8 +105,17 @@ class HttpDownloader(
             requestBuilder.header("Referer", referer)
         }
         val chunkBytes = chunkBytesFor(url)
+        // A record of pieces that cannot be used (unreadable, another piece size, or not fetched in pieces any more)
+        // leaves a file whose length proves nothing, since pieces are written at their place beyond a gap: start over.
+        val from = if (PieceLog.fileFor(saveFile).exists() && !recordUsable(saveFile, chunkBytes)) {
+            saveFile.delete()
+            PieceLog.fileFor(saveFile).delete()
+            0L
+        } else {
+            fromBytes
+        }
         // Several pieces at once need a record of which are whole; one after another, the file's length says it.
-        val pieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, fromBytes) }
+        val pieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, from) }
         // The headers every piece is asked with; each gets its own Range.
         val base = requestBuilder.build()
         // The first piece missing: where a download several at a time starts.
@@ -114,8 +123,8 @@ class HttpDownloader(
         when {
             pieces != null && firstPiece != null ->
                 requestBuilder.header("Range", rangeFrom(firstPiece * pieces.pieceBytes, pieces.pieceBytes, pieces.total))
-            chunkBytes != null -> requestBuilder.header("Range", rangeFrom(fromBytes, chunkBytes, total = null))
-            fromBytes > 0 -> requestBuilder.header("Range", "bytes=$fromBytes-")
+            chunkBytes != null -> requestBuilder.header("Range", rangeFrom(from, chunkBytes, total = null))
+            from > 0 -> requestBuilder.header("Range", "bytes=$from-")
         }
 
         val call = client.newCall(requestBuilder.build())
@@ -147,9 +156,9 @@ class HttpDownloader(
                 response.use { resp ->
                     if (call.isCanceled() || transfer.cancelled) return
 
-                    if (resp.code == 416 && fromBytes > 0 && isWhole(resp, saveFile, fromBytes)) {
+                    if (resp.code == 416 && from > 0 && isWhole(resp, saveFile, from)) {
                         // Asked for bytes past the end of a file that is all here: nothing is left to fetch.
-                        onProgress(fromBytes, fromBytes)
+                        onProgress(from, from)
                         onComplete(Result.success(saveFile))
                         return
                     }
@@ -169,9 +178,21 @@ class HttpDownloader(
                         pieces.delete()
                     }
 
+                    if (resp.code == 206 && contentRangeStart(resp.header("Content-Range")) != from) {
+                        // Not the bytes asked for: they cannot be appended to what is here.
+                        if (from == 0L) {
+                            onComplete(Result.failure(IOException("The server answered a different range than asked for")))
+                        } else {
+                            saveFile.delete()
+                            PieceLog.fileFor(saveFile).delete()
+                            start(taskId, url, saveFile, userAgent, cookies, referer, 0L, onMeta, onProgress, onComplete)
+                        }
+                        return
+                    }
+
                     // Server ignored our Range header and returned the whole body —
                     // restart from zero instead of corrupting the partial file.
-                    val resumed = resp.code == 206 && fromBytes > 0
+                    val resumed = resp.code == 206 && from > 0
                     // Fetching in pieces only makes sense once the server has shown it honours ranges.
                     val pieceBytes = chunkBytes.takeIf { resp.code == 206 }
 
@@ -194,7 +215,7 @@ class HttpDownloader(
                     onMeta?.invoke(parseContentDisposition(resp.header("Content-Disposition")))
 
                     val append = resumed
-                    var downloaded = if (resumed) fromBytes else 0L
+                    var downloaded = if (resumed) from else 0L
 
                     val buffer = ByteArray(64 * 1024)
                     var lastReportBytes = downloaded
@@ -264,12 +285,17 @@ class HttpDownloader(
         return total == localLength && saveFile.exists() && saveFile.length() == localLength
     }
 
+    /** Whether the piece record beside [saveFile] can be trusted: fetched in pieces here, and readable. */
+    private fun recordUsable(saveFile: File, chunkBytes: Long?): Boolean =
+        chunkBytes != null && piecesAtOnce > 1 && PieceLog.isReadable(saveFile, chunkBytes)
+
     override fun holdsSameBytes(
         url: String,
         saveFile: File,
         userAgent: String?,
         cookies: String?,
         referer: String?,
+        expectedTotal: Long?,
     ): Boolean {
         val held = heldTail(url, saveFile) ?: return true // nothing held, nothing to mix up
         val request = Request.Builder().url(url)
@@ -283,9 +309,13 @@ class HttpDownloader(
             .build()
         return try {
             client.newCall(request).execute().use { reply ->
-                if (reply.code != 206 || contentRangeStart(reply.header("Content-Range")) != held.first) return false
+                val header = reply.header("Content-Range")
+                if (reply.code != 206 || contentRangeStart(header) != held.first || contentRangeEnd(header) != held.last) return false
+                if (expectedTotal != null && contentRangeTotal(header) != expectedTotal) return false
                 val expected = (held.last - held.first + 1).toInt()
-                val fresh = reply.body?.source()?.readByteArray(expected.toLong()) ?: return false
+                val source = reply.body?.source() ?: return false
+                val fresh = source.readByteArray(expected.toLong())
+                if (!source.exhausted()) return false // more than the range asked for
                 val local = ByteArray(expected)
                 RandomAccessFile(saveFile, "r").use {
                     it.seek(held.first)
@@ -305,16 +335,19 @@ class HttpDownloader(
     private fun heldTail(url: String, saveFile: File): LongRange? {
         if (!saveFile.exists()) return null
         val length = saveFile.length()
+        var floor = 0L
         val end = if (PieceLog.fileFor(saveFile).exists()) {
             val pieceBytes = chunkBytesFor(url) ?: return null
             val log = PieceLog.load(saveFile, pieceBytes, length)
             val last = log.done.maxOrNull() ?: return null
+            // Only inside the highest whole piece: the piece before it may still be a gap.
+            floor = last * pieceBytes
             minOf((last + 1) * pieceBytes, log.total ?: length, length)
         } else {
             length
         }
-        if (end <= 0) return null
-        val start = maxOf(0L, end - MediaDownloader.SPOT_CHECK_BYTES)
+        if (end <= floor) return null
+        val start = maxOf(floor, end - MediaDownloader.SPOT_CHECK_BYTES)
         return start until end
     }
 
@@ -513,6 +546,10 @@ class HttpDownloader(
         /** The file's size from a `Content-Range: bytes a-b/total` header, when it gives one. */
         internal fun contentRangeTotal(header: String?): Long? =
             header?.substringAfterLast('/', "")?.toLongOrNull()?.takeIf { it > 0 }
+
+        /** Where a `Content-Range: bytes a-b/total` answer ends (its last byte). */
+        internal fun contentRangeEnd(header: String?): Long? =
+            header?.let { Regex("""bytes\s+\d+-(\d+)""").find(it)?.groupValues?.get(1)?.toLongOrNull() }
 
         /** Where a `Content-Range: bytes a-b/total` answer starts. */
         internal fun contentRangeStart(header: String?): Long? =

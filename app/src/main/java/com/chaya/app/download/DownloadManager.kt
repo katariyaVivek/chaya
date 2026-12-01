@@ -341,6 +341,7 @@ class DownloadManager(
         val t = find(id) ?: return
         if (t.state != DownloadState.DOWNLOADING) return
         if (stopSavingAsFile(id)) return
+        newRun(id)
 
         if (t.isArchive) {
             // Paused before the listing is told to stop: a listing that ends sees the pause and does not restart.
@@ -416,6 +417,7 @@ class DownloadManager(
         val t = find(id) ?: return
         if (!t.state.isActive) return
         if (stopSavingAsFile(id)) return
+        newRun(id)
         if (t.isArchive) {
             // As with a pause: the state first, so a listing that ends sees the cancel and does not restart.
             apply(t.copy(state = DownloadState.CANCELLED))
@@ -468,6 +470,7 @@ class DownloadManager(
         }
         savingAsFile.remove(id)?.cancel()
         refreshed.remove(id)
+        newRun(id)
         downloader.cancel(id)
         streamDownloader?.deleteStream(id)
         if (t != null) {
@@ -649,9 +652,24 @@ class DownloadManager(
         apply(resumed)
         // Asked again by the person: a denial after this one gets its own automatic refresh again.
         refreshed.remove(t.id)
-        val current = if (lookUpFirst) refreshAddresses(resumed)?.also { refreshed.add(t.id) } ?: resumed else resumed
+        val run = newRun(t.id)
+        var current = resumed
+        if (lookUpFirst) {
+            when (val result = refreshAddresses(resumed, run)) {
+                is Refresh.Fresh -> {
+                    refreshed.add(t.id)
+                    current = result.task
+                }
+                is Refresh.Failed -> {
+                    if (stillRunning(t.id, run)) failTask(t.id, result.error)
+                    return
+                }
+                Refresh.Stale -> return
+                Refresh.Unavailable -> Unit
+            }
+        }
         // Paused, cancelled or removed while the link was looked up: the person's choice stands.
-        if (find(t.id)?.state != DownloadState.DOWNLOADING) return
+        if (!stillRunning(t.id, run)) return
         if (current !== resumed) {
             apply(current)
             dao.update(DownloadEntity.fromTask(current))
@@ -661,6 +679,32 @@ class DownloadManager(
 
     /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
     private val refreshed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Which run of a download is current. A pause, cancel, delete or start by the person begins a new run, so a lookup
+     * that was asked for by an earlier run, and answers after the person has moved on, changes nothing.
+     */
+    private val runs = ConcurrentHashMap<Long, Long>()
+
+    private fun newRun(id: Long): Long = runs.merge(id, 1L, Long::plus) ?: 1L
+
+    private fun stillRunning(id: Long, run: Long): Boolean =
+        runs[id] == run && find(id)?.state == DownloadState.DOWNLOADING
+
+    /** How a refresh of a download's addresses ended. */
+    private sealed interface Refresh {
+        /** The task with its fresh addresses; the saved bytes are already kept or cleared. */
+        class Fresh(val task: DownloadTask) : Refresh
+
+        /** No fresh addresses (no link, the lookup failed, or the same choice is not there): use the old ones. */
+        data object Unavailable : Refresh
+
+        /** The person paused, cancelled or restarted the download meanwhile; nothing was changed. */
+        data object Stale : Refresh
+
+        /** Saved bytes that are not the fresh file could not be cleared, so the download cannot safely go on. */
+        class Failed(val error: Throwable) : Refresh
+    }
 
     /**
      * A transfer of a looked-up download failed. A first denial (401 or 403) looks the link up again once and carries
@@ -675,42 +719,57 @@ class DownloadManager(
             else -> scope.launch {
                 val current = find(id)
                 if (current == null || current.state != DownloadState.DOWNLOADING) return@launch
-                val fresh = refreshAddresses(current)
-                if (fresh == null) {
-                    failTask(id, error)
-                    return@launch
+                val run = runs[id] ?: 0L
+                when (val result = refreshAddresses(current, run)) {
+                    is Refresh.Fresh -> {
+                        apply(result.task)
+                        dao.update(DownloadEntity.fromTask(result.task))
+                        transfer(result.task)
+                    }
+                    is Refresh.Failed -> if (stillRunning(id, run)) failTask(id, result.error)
+                    Refresh.Unavailable -> if (stillRunning(id, run)) failTask(id, error)
+                    Refresh.Stale -> Unit
                 }
-                if (find(id)?.state != DownloadState.DOWNLOADING) return@launch
-                apply(fresh)
-                dao.update(DownloadEntity.fromTask(fresh))
-                transfer(fresh)
             }
         }
     }
 
     /**
-     * Looks [t]'s link up again and gives it the fresh addresses, or null when that cannot be done (no link, the lookup
-     * failed, or the same choice is not there), so the old addresses are used as they were. Each track keeps what it
-     * has saved only if it is shown to be the same file as the fresh one ([keepsSavedBytes]); a track that is not starts
-     * over, and does not change what the other track does.
+     * Looks [t]'s link up again for the run [run] and gives it the fresh addresses. Each track keeps what it has saved
+     * only if it is shown to be the same file as the fresh one ([savedBytesAreSame]); a track that is not starts over,
+     * and does not change what the other track does. Nothing is deleted or changed unless the download is still in the
+     * same run, after the lookup and the byte checks.
      */
-    private suspend fun refreshAddresses(t: DownloadTask): DownloadTask? {
-        val source = t.lookup ?: return null
-        val path = t.filePath ?: return null
+    private suspend fun refreshAddresses(t: DownloadTask, run: Long): Refresh {
+        val source = t.lookup ?: return Refresh.Unavailable
+        val path = t.filePath ?: return Refresh.Unavailable
         val fresh = try {
             relookup?.find(source, wantSound = t.audioUrl != null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
-        } ?: return null
+        }
+        if (!stillRunning(t.id, run)) return Refresh.Stale
+        if (fresh == null) return Refresh.Unavailable
 
+        // (the files of a track, whether they are rejected)
+        val decisions = mutableListOf<Pair<List<File>, Boolean>>()
         if (t.audioUrl != null) {
-            val sound = fresh.sound ?: return null
-            keepsSavedBytes(t, source.picture, fresh.picture, listOf(File("$path$PICTURE_SUFFIX"), File("$path$PICTURE_SUFFIX$PART_SUFFIX")))
-            keepsSavedBytes(t, source.sound ?: TrackIdentity(), sound, listOf(File("$path$SOUND_SUFFIX"), File("$path$SOUND_SUFFIX$PART_SUFFIX")))
+            val sound = fresh.sound ?: return Refresh.Unavailable
+            val picture = listOf(File("$path$PICTURE_SUFFIX"), File("$path$PICTURE_SUFFIX$PART_SUFFIX"))
+            val soundFiles = listOf(File("$path$SOUND_SUFFIX"), File("$path$SOUND_SUFFIX$PART_SUFFIX"))
+            decisions += picture to !savedBytesAreSame(t, source.picture, fresh.picture, picture)
+            decisions += soundFiles to !savedBytesAreSame(t, source.sound ?: TrackIdentity(), sound, soundFiles)
         } else {
-            keepsSavedBytes(t, source.picture, fresh.picture, listOf(File(path)))
+            val files = listOf(File(path))
+            decisions += files to !savedBytesAreSame(t, source.picture, fresh.picture, files)
+        }
+        if (!stillRunning(t.id, run)) return Refresh.Stale
+        for ((files, rejected) in decisions) {
+            if (rejected && !files.all(::discard)) {
+                return Refresh.Failed(IOException("Couldn't clear what was saved of the old file"))
+            }
         }
         val updated = t.copy(
             url = fresh.picture.url,
@@ -719,31 +778,30 @@ class DownloadManager(
             audioRequestHeaders = fresh.sound?.headers.orEmpty(),
             lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
         )
-        return updated.copy(downloadedBytes = partialBytes(updated))
+        return Refresh.Fresh(updated.copy(downloadedBytes = partialBytes(updated)))
     }
 
     /**
-     * Decides whether the bytes saved in [files] (a track's whole file and its part) are carried on from [fresh]'s address,
-     * and throws them away, with their piece logs, when not: the saved identity and the fresh one must both have a format
-     * id, an exact size and a version, all equal, and then a range the files hold must read the same from the fresh address.
-     * The cheap comparison decides first; the byte check runs only when it passes. Whole files are never hashed.
+     * Whether the bytes saved in [files] (a track's whole file and its part) are the same file as [fresh]'s: the saved
+     * identity and the fresh one must both have a format id, an exact size and a version, all equal, and then a range
+     * the files hold must read the same from the fresh address. The cheap comparison decides first; the byte check runs
+     * only when it passes. Whole files are never hashed. Nothing saved means nothing to reject.
      */
-    private fun keepsSavedBytes(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
+    private fun savedBytesAreSame(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
         val held = files.filter { it.exists() }
         if (held.isEmpty()) return true
         val headers = headersFor(fresh.url, fresh.headers, t.pageUrl)
-        val keep = saved.sameFileAs(fresh.identity) && held.all {
-            downloader.holdsSameBytes(fresh.url, it, headers.userAgent, headers.cookies, headers.referer)
+        return saved.sameFileAs(fresh.identity) && held.all {
+            downloader.holdsSameBytes(fresh.url, it, headers.userAgent, headers.cookies, headers.referer, fresh.identity.exactSize)
         }
-        if (!keep) files.forEach(::discard)
-        return keep
     }
 
-    /** Deletes a partial file and the record of its pieces. */
-    private fun discard(file: File) {
-        file.delete()
-        PieceLog.fileFor(file).delete()
-        File(PieceLog.fileFor(file).path + ".tmp").delete()
+    /** Deletes a partial file and the record of its pieces; false if any is still there. */
+    private fun discard(file: File): Boolean {
+        val record = PieceLog.fileFor(file)
+        val leftovers = listOf(file, record, File(record.path + ".tmp"))
+        leftovers.forEach { it.delete() }
+        return leftovers.none { it.exists() }
     }
 
     /**

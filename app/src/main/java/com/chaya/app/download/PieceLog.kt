@@ -116,6 +116,9 @@ internal class PieceLog private constructor(
             return PieceLog(record, pieceBytes, total, done).doneBytes()
         }
 
+        /** Whether the record beside [saveFile] exists and reads as one fetched in [pieceBytes] pieces. */
+        fun isReadable(saveFile: File, pieceBytes: Long): Boolean = read(fileFor(saveFile), saveFile, pieceBytes) != null
+
         private fun read(record: File, saveFile: File, pieceBytes: Long): Pair<Long?, Set<Int>>? {
             if (!record.exists() || !saveFile.exists()) return null
             val lines = runCatching { record.readLines() }.getOrNull() ?: return null

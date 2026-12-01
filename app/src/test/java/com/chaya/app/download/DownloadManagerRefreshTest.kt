@@ -47,6 +47,7 @@ class DownloadManagerRefreshTest {
     private val seen = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
     private val bodies = mutableMapOf<String, ByteArray>()
     private val lookups = AtomicInteger()
+    private val slowPaths = mutableSetOf<String>()
 
     @Before
     fun setUp() {
@@ -64,12 +65,14 @@ class DownloadManagerRefreshTest {
                 val body = bodies[path] ?: return MockResponse().setResponseCode(403)
                 val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
                     ?: return MockResponse().setBody(Buffer().write(body))
+                val slow = path in slowPaths
                 val start = match.groupValues[1].toInt()
                 if (start >= body.size) return MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */${body.size}")
                 val end = minOf(match.groupValues[2].toIntOrNull() ?: (body.size - 1), body.size - 1)
                 return MockResponse().setResponseCode(206)
                     .setHeader("Content-Range", "bytes $start-$end/${body.size}")
                     .setBody(Buffer().write(body, start, end - start + 1))
+                    .also { if (slow) it.throttleBody(1000, 300, java.util.concurrent.TimeUnit.MILLISECONDS) }
             }
         }
         server.start()
@@ -347,6 +350,97 @@ class DownloadManagerRefreshTest {
         assertEquals(1, lookups.get())
         assertEquals(listOf("bytes=1000-"), seen.map { it.second })
         assertArrayEquals(whole, File(done.filePath!!).readBytes())
+    }
+
+    // ---- a pause or cancel while the link is looked up ---- //
+
+    private suspend fun markFailed() =
+        dao.update(dao.getById(1)!!.copy(state = DownloadState.FAILED, errorKind = "HTTP", errorCode = 403))
+
+    @Test
+    fun `pausing while the link is looked up leaves the saved bytes alone, whatever the lookup then says`() = runBlocking {
+        val partial = bytes(1500, salt = 1)
+        pausedSingleFile(partial)
+        markFailed()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<FreshTracks?>()
+        val manager = manager(relookup = { _, _ -> started.complete(Unit); gate.await() })
+        manager.restore()
+        manager.resumeDownload(1)
+        started.await()
+
+        manager.pauseDownload(1)
+        // A different file than the one saved: had the run not ended, the saved bytes would be thrown away.
+        gate.complete(FreshTracks(freshTrack("/new", oldIdentity.copy(formatId = "other")), null))
+        delay(600)
+
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+        assertArrayEquals(partial, savedFile.readBytes())
+        assertTrue("nothing was asked of the site", seen.isEmpty())
+    }
+
+    @Test
+    fun `a failed refresh does not turn a paused download into a failed one`() = runBlocking {
+        pausedSingleFile(bytes(1500, salt = 1))
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<FreshTracks?>()
+        val manager = manager(relookup = { _, _ -> started.complete(Unit); gate.await() })
+        manager.restore()
+        manager.resumeDownload(1) // /old answers 403, so the link is looked up
+        started.await()
+
+        manager.pauseDownload(1)
+        gate.complete(null)
+        delay(600)
+
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+        assertNull(manager.downloads.value.single().error)
+    }
+
+    @Test
+    fun `a lookup asked for by an earlier run changes nothing once the person has paused and started again`() = runBlocking {
+        val whole = bytes(4000, salt = 2)
+        bodies["/old"] = whole
+        slowPaths += "/old"
+        pausedSingleFile(whole.copyOf(1000))
+        markFailed()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<FreshTracks?>()
+        val manager = manager(relookup = { _, _ -> started.complete(Unit); gate.await() })
+        manager.restore()
+        manager.resumeDownload(1)
+        started.await()
+        manager.pauseDownload(1)
+        awaitTask(manager) { it.state == DownloadState.PAUSED }
+        manager.resumeDownload(1) // a new run, fetching from the address it has
+        awaitTask(manager) { it.state == DownloadState.DOWNLOADING }
+
+        gate.complete(FreshTracks(freshTrack("/new", oldIdentity.copy(formatId = "other")), null))
+        val done = awaitTask(manager) { it.state == DownloadState.COMPLETED }
+
+        assertEquals("the old run's answer was ignored", url("/old"), done.url)
+        assertTrue(seen.none { it.first == "/new" })
+        assertArrayEquals(whole, File(done.filePath!!).readBytes())
+    }
+
+    @Test
+    fun `saved bytes that cannot be cleared stop the download instead of being carried on`() = runBlocking {
+        pausedSingleFile(bytes(100, salt = 1))
+        // The partial file cannot be deleted: it is a folder with something in it.
+        savedFile.delete()
+        savedFile.mkdirs()
+        File(savedFile, "stuck").writeText("x")
+        markFailed()
+        bodies["/new"] = bytes(4000, salt = 3)
+        val manager = manager(relookup = { _, _ -> FreshTracks(freshTrack("/new", oldIdentity.copy(formatId = "other")), null) })
+        manager.restore()
+
+        manager.resumeDownload(1)
+        val failed = awaitTask(manager) { it.state == DownloadState.FAILED && it.error !is DownloadError.HttpStatus }
+        delay(300)
+
+        assertTrue(seen.isEmpty())
+        assertTrue(failed.error != null)
     }
 
     private companion object {
