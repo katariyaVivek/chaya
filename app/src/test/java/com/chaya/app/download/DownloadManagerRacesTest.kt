@@ -142,13 +142,13 @@ class DownloadManagerRacesTest {
     }
 
     @Test
-    fun `the download service is asked for again once a new download is listed`() = runBlocking {
+    fun `the download service is asked for once a new download is listed`() = runBlocking {
         val app = shadowOf(RuntimeEnvironment.getApplication())
         manager.restore()
         dao.holdInsert()
         manager.startDownload(request(withSound = false))
         dao.awaitInsertEntered()
-        // Asked for before anything was listed, the service finds nothing to show and may stop itself.
+        // Asked for before anything is listed, the service would find nothing to show and could stop itself.
         generateSequence { app.nextStartedService }.count()
 
         dao.releaseInsert()
@@ -256,6 +256,8 @@ class DownloadManagerRacesTest {
         downloader.finish(picture, VIDEO)
         downloader.finish(awaitStart(3), AUDIO)
         awaitTask(looked) { it.step == DownloadStep.Joining }
+        // The old join has its tracks open before anything happens to them.
+        withTimeout(TIMEOUT_MS) { while (merger.reads.isEmpty()) delay(10) }
 
         looked.pauseDownload(1)
         secondTap.countDown()
@@ -290,6 +292,11 @@ class DownloadManagerRacesTest {
 
         assertEquals(DownloadState.COMPLETED, done.state)
         assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+        assertEquals(
+            "the old join read the old tracks; the fresh ones got a join of their own",
+            listOf("joined ${VIDEO.size} + ${AUDIO.size}", "joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}"),
+            merger.reads.toList(),
+        )
     }
 
     @Test
@@ -472,8 +479,12 @@ private class RaceMerger : MediaMerger {
     var failNext: Exception? = null
     val ended = AtomicInteger()
 
+    /** What each join read, in order, recorded as soon as it starts. */
+    val reads = CopyOnWriteArrayList<String>()
+
     override fun merge(picture: File, sound: File, output: File) {
         val read = "joined ${picture.length()} + ${sound.length()}"
+        reads += read
         try {
             hold?.await(10, TimeUnit.SECONDS)
             failNext?.let {
