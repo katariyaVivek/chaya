@@ -4,6 +4,7 @@ import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -81,8 +82,9 @@ class SpeechLanesTest {
         val progress = SpeechProgress(folder.newFolder())
         val second = CompletableDeferred<Unit>()
         val listened = Collections.synchronizedList(mutableListOf<Long>())
-        val kept = mutableListOf<List<SubtitleLine>>()
-        val finished = mutableListOf<Making>()
+        // Written by the making's thread, read here.
+        val kept = Collections.synchronizedList(mutableListOf<List<SubtitleLine>>())
+        val finished = Collections.synchronizedList(mutableListOf<Making>())
         var hold = true
         val jobs = SpeechJobs(
             scope = CoroutineScope(Dispatchers.IO),
@@ -127,6 +129,8 @@ class SpeechLanesTest {
         listened.clear()
         jobs.start(5, engine, 600_000)
         withTimeout(10_000) { jobs.states.first { it[5] == Making.Idle && kept.isNotEmpty() } }
+        // The making shows Idle a moment before it is announced as finished: wait for the announcement too.
+        withTimeout(10_000) { while (finished.isEmpty()) delay(10) }
         assertEquals(1, listened.size)
         assertEquals("the first piece's lines kept, the second's after them", 2, kept.single().size)
         assertNull("nothing left to carry on from", progress.load(5))
@@ -162,6 +166,42 @@ class SpeechLanesTest {
         jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 600_000)
         withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
         assertEquals("OpenAI heard both pieces itself", listOf(1L, 1L, 2L, 2L), sent)
+    }
+
+    /**
+     * Started again with another service the moment the first one's refusal shows, while that making is still ending
+     * (here, while it is announced): the new making waits its turn and runs, rather than the tap being dropped.
+     */
+    @Test
+    fun `a making started as the last one ends is not lost`() = runBlocking {
+        var refuse = true
+        val announcing = CompletableDeferred<Unit>()
+        val announced = java.util.concurrent.CountDownLatch(1)
+        val jobs = SpeechJobs(
+            scope = CoroutineScope(Dispatchers.IO),
+            models = SpeechModels(folder.newFolder()),
+            decode = { _, onPiece ->
+                onPiece(FloatArray(10), 0)
+                true
+            },
+            listen = { _, _, _, _, _ -> null },
+            listenCloud = { _, _, _ -> if (refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()) },
+            keep = { _, _, _ -> true },
+            progress = SpeechProgress(folder.newFolder()),
+            onFinished = { _, _ ->
+                announcing.complete(Unit)
+                announced.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            },
+        )
+        jobs.start(9, Engine.Cloud(CloudSpeech.GROQ), 300_000)
+        withTimeout(10_000) { announcing.await() }
+        assertTrue(jobs.states.value[9] is Making.Failed)
+
+        refuse = false
+        jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 300_000)
+        announced.countDown()
+        val done = withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
+        assertEquals("the tap on OpenAI was dropped", Making.Idle, done[9])
     }
 
     @Test
