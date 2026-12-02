@@ -675,6 +675,7 @@ class DownloadManager(
         // A refresh still storing the fresh addresses it gave this download finishes that first, so this run never
         // fetches from an address the store does not hold yet; then it starts from the task as that refresh left it.
         handovers[asked.id]?.await()
+        beforeResumeTakes(asked.id)
         // Taking the download is one step under its lock: read it, see it can resume, mark it downloading and begin a
         // run. A second tap of Try again that read it before this one marked it then finds it downloading and stops,
         // instead of later writing its older copy (the expired address) over the fresh one this run's refresh stored.
@@ -708,6 +709,13 @@ class DownloadManager(
 
     /** Downloads given fresh addresses that are not stored yet; done once they are. A resume waits for it. */
     private val handovers = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+
+    /**
+     * Called by a resume once it has waited for [handovers] and before it takes the download's lock. Tests hold a
+     * resume here: nothing else runs in that moment, and a refresh can hand fresh addresses over in it.
+     */
+    @VisibleForTesting
+    internal var beforeResumeTakes: (Long) -> Unit = {}
 
     /**
      * Which run of a download is current. A pause, cancel, delete or start by the person begins a new run, so a lookup
