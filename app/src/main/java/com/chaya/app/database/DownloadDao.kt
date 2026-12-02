@@ -23,14 +23,6 @@ interface DownloadDao {
     @Query("SELECT COALESCE(MAX(id), 0) FROM downloads")
     suspend fun getMaxId(): Long
 
-    @Query("UPDATE downloads SET fileName = :name, file_path = :path, updated_at = :now WHERE id = :id")
-    suspend fun updateNameAndPath(
-        id: Long,
-        name: String,
-        path: String,
-        now: Long = System.currentTimeMillis()
-    )
-
     /** Ids are explicit — REPLACE lets us upsert rows safely. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(task: DownloadEntity)
