@@ -167,7 +167,10 @@ class DownloadManagerRacesTest {
         dao.awaitInsertEntered()
         delay(SETTLE_MS)
         if (target.downloads.value.isNotEmpty()) {
+            // The person's pause or removal reaches Room first, then the held insert: the order that brought a row back.
+            val before = dao.otherWrites.get()
             act()
+            withTimeout(TIMEOUT_MS) { while (dao.otherWrites.get() == before) delay(10) }
             dao.releaseInsert()
         } else {
             dao.releaseInsert()
@@ -369,7 +372,7 @@ class DownloadManagerRacesTest {
     }
 }
 
-/** Room's own DAO, except that a test can hold the next insert until it lets it go. */
+/** Room's own DAO, except that a test can hold the next insert until it lets it go, and see other writes arrive. */
 private class HeldInsertDao(private val real: DownloadDao) : DownloadDao by real {
     @Volatile
     private var hold: CompletableDeferred<Unit>? = null
@@ -385,12 +388,30 @@ private class HeldInsertDao(private val real: DownloadDao) : DownloadDao by real
 
     suspend fun awaitInsertEntered() = withTimeout(10_000L) { entered.await() }
 
+    /** Writes other than inserts that have reached Room. */
+    val otherWrites = AtomicInteger()
+
     override suspend fun insert(task: DownloadEntity) {
         hold?.let {
             entered.complete(Unit)
             it.await()
         }
         real.insert(task)
+    }
+
+    override suspend fun update(task: DownloadEntity) {
+        real.update(task)
+        otherWrites.incrementAndGet()
+    }
+
+    override suspend fun updateState(id: Long, state: DownloadState, now: Long) {
+        real.updateState(id, state, now)
+        otherWrites.incrementAndGet()
+    }
+
+    override suspend fun delete(id: Long) {
+        real.delete(id)
+        otherWrites.incrementAndGet()
     }
 }
 
