@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
@@ -127,20 +128,50 @@ class DownloadManagerRacesTest {
         assertEquals(DownloadState.PAUSED, rows.getById(1)!!.state)
     }
 
+    @Test
+    fun `a download refused for want of space, removed as soon as it is listed, does not come back`() = runBlocking {
+        val full = newManager(freeBytes = { 0L })
+        full.restore()
+        dao.holdInsert()
+        full.startDownload(request(withSound = false))
+
+        actAsSoonAsListed(full) { full.deleteTask(1) }
+        delay(SETTLE_MS)
+
+        assertNull("its row is back, so a restart lists it again", rows.getById(1))
+    }
+
+    @Test
+    fun `the download service is asked for again once a new download is listed`() = runBlocking {
+        val app = shadowOf(RuntimeEnvironment.getApplication())
+        manager.restore()
+        dao.holdInsert()
+        manager.startDownload(request(withSound = false))
+        dao.awaitInsertEntered()
+        // Asked for before anything was listed, the service finds nothing to show and may stop itself.
+        generateSequence { app.nextStartedService }.count()
+
+        dao.releaseInsert()
+        awaitTask { it.state == DownloadState.DOWNLOADING }
+        delay(SETTLE_MS)
+
+        assertEquals(DownloadService::class.java.name, app.nextStartedService?.component?.className)
+    }
+
     /**
      * Acts on the new download at the first moment the person could: once it is listed. Before the fix it was listed
      * while its row was still being stored, so [act] ran then and the store went on after it; now it is listed only once
      * stored and started.
      */
-    private suspend fun actAsSoonAsListed(act: () -> Unit) {
+    private suspend fun actAsSoonAsListed(target: DownloadManager = manager, act: () -> Unit) {
         dao.awaitInsertEntered()
         delay(SETTLE_MS)
-        if (manager.downloads.value.isNotEmpty()) {
+        if (target.downloads.value.isNotEmpty()) {
             act()
             dao.releaseInsert()
         } else {
             dao.releaseInsert()
-            awaitTask { true }
+            awaitTask(target) { true }
             act()
         }
     }
@@ -186,15 +217,22 @@ class DownloadManagerRacesTest {
 
     // ---- the join ---- //
 
-    @Test
-    fun `a join from before a pause does not finish a download that has since been looked up again`() = runBlocking {
-        // Try again is tapped twice; the second tap's work is held (at its space check) until the first run is joining.
+    /**
+     * A download joining its first picture and sound, paused, then looked up again by the second of two Try again taps,
+     * whose work was held (at its space check) until now: both tracks are another file, so they start over. Returns the
+     * manager, the held join, and the fresh picture's transfer.
+     */
+    private suspend fun joinOvertakenByLookup(): Triple<DownloadManager, CountDownLatch, RaceDownloader.Start> {
         val spaceChecks = AtomicInteger()
+        val bothTapped = CountDownLatch(1)
         val secondTap = CountDownLatch(1)
         val lookups = AtomicInteger()
         val looked = newManager(
             freeBytes = {
-                if (spaceChecks.incrementAndGet() == 3) secondTap.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                when (spaceChecks.incrementAndGet()) {
+                    2 -> bothTapped.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    3 -> secondTap.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                }
                 Long.MAX_VALUE
             },
             relookup = { _, _ -> if (lookups.incrementAndGet() == 1) FIRST_LOOKUP else SECOND_LOOKUP },
@@ -206,8 +244,10 @@ class DownloadManagerRacesTest {
 
         val join = CountDownLatch(1)
         merger.hold = join
+        // Both taps find it failed: neither tap's work can go on until both have been made.
         looked.resumeDownload(1)
         looked.resumeDownload(1)
+        bothTapped.countDown()
         val picture = awaitStart(2)
         assertEquals(FIRST_LOOKUP.picture.url, picture.url)
         downloader.finish(picture, VIDEO)
@@ -216,13 +256,47 @@ class DownloadManagerRacesTest {
 
         looked.pauseDownload(1)
         secondTap.countDown()
-        // The second tap looks the link up again: both tracks are another file now, so they start over.
         val fresh = awaitStart(4)
         assertEquals(SECOND_LOOKUP.picture.url, fresh.url)
+        return Triple(looked, join, fresh)
+    }
+
+    @Test
+    fun `a join from before a pause does not finish a download that has since been looked up again`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
 
         join.countDown()
         awaitJoinsEnded(1)
         assertEquals("the old join finished it", DownloadState.DOWNLOADING, looked.downloads.value.single().state)
+
+        downloader.finish(fresh, FRESH_VIDEO)
+        downloader.finish(awaitStart(5), FRESH_AUDIO)
+        val done = awaitTask(looked) { it.state == DownloadState.COMPLETED }
+        assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+    }
+
+    @Test
+    fun `fresh tracks that finish while an old join runs are joined themselves, not replaced by the old join`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
+        downloader.finish(fresh, FRESH_VIDEO)
+        downloader.finish(awaitStart(5), FRESH_AUDIO)
+        delay(SETTLE_MS)
+
+        join.countDown()
+        val done = awaitTask(looked) { it.state != DownloadState.DOWNLOADING }
+
+        assertEquals(DownloadState.COMPLETED, done.state)
+        assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+    }
+
+    @Test
+    fun `an old join that fails does not fail a download that has since been looked up again`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
+        merger.failNext = CombineException("the old files went away")
+
+        join.countDown()
+        awaitJoinsEnded(1)
+        assertEquals(DownloadState.DOWNLOADING, looked.downloads.value.single().state)
 
         downloader.finish(fresh, FRESH_VIDEO)
         downloader.finish(awaitStart(5), FRESH_AUDIO)
@@ -365,16 +439,27 @@ private class RaceDownloader : MediaDownloader {
     }
 }
 
-/** Stands in for the muxer: a join can be held, and it writes what it joined, read once the hold is let go. */
+/**
+ * Stands in for the muxer: it reads the tracks as they are when it starts (as the real one holds them open), a join
+ * can be held, and the next join can be made to fail.
+ */
 private class RaceMerger : MediaMerger {
     @Volatile
     var hold: CountDownLatch? = null
+
+    @Volatile
+    var failNext: Exception? = null
     val ended = AtomicInteger()
 
     override fun merge(picture: File, sound: File, output: File) {
+        val read = "joined ${picture.length()} + ${sound.length()}"
         try {
             hold?.await(10, TimeUnit.SECONDS)
-            output.writeText("joined ${picture.length()} + ${sound.length()}")
+            failNext?.let {
+                failNext = null
+                throw it
+            }
+            output.writeText(read)
         } finally {
             ended.incrementAndGet()
         }
