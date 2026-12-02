@@ -197,11 +197,11 @@ class DownloadManager(
     // ------------------------------------------------------------------ //
 
     fun startDownload(media: DetectedMedia) {
-        ensureServiceRunning()
         scope.launch {
             val id = nextId()
             val (ua, ck) = sessionHeaders(media.url)
             if (isStream(media.url, media.mimeType)) {
+                ensureServiceRunning()
                 startStream(id, media, ua, ck, null)
             } else if (!checkStorageForNewDownload(id, media)) {
                 return@launch
@@ -259,7 +259,6 @@ class DownloadManager(
      * space check allows for both.
      */
     fun startDownload(request: DownloadRequest) {
-        ensureServiceRunning()
         scope.launch {
             val id = nextId()
             val saveFile = resolveFileName(saveDir, sanitizeKeepingExtension(request.fileName))
@@ -290,16 +289,14 @@ class DownloadManager(
                     error = DownloadError.StorageFull,
                     filePath = null,
                 )
-                append(failed)
                 dao.insert(DownloadEntity.fromTask(failed))
+                append(failed)
                 return@launch
             }
 
-            append(task)
-            dao.insert(DownloadEntity.fromTask(task))
+            storeThenStart(task) { transfer(task) }
             keepSubtitles(id, request.subtitles)
             keepChapters(id, request.chapters)
-            transfer(task)
         }
     }
 
@@ -327,8 +324,8 @@ class DownloadManager(
             )
             if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
                 val failed = task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull)
-                append(failed)
                 dao.insert(DownloadEntity.fromTask(failed))
+                append(failed)
                 return@launch
             }
             append(task)
@@ -479,7 +476,11 @@ class DownloadManager(
         }
         savingAsFile.remove(id)?.cancel()
         refreshed.remove(id)
-        newRun(id)
+        // One step, so a join that ends in between cannot see its files gone while its run still goes on.
+        synchronized(lockOf(id)) {
+            trackSets.merge(id, 1L, Long::plus)
+            newRun(id)
+        }
         downloader.cancel(id)
         streamDownloader?.deleteStream(id)
         if (t != null) {
@@ -567,26 +568,41 @@ class DownloadManager(
             thumbnailUrl = media.thumbnailUrl,
             qualityHeight = media.qualityHeight,
         )
-        append(task)
-        dao.insert(DownloadEntity.fromTask(task))
+        storeThenStart(task) {
+            downloader.start(
+                taskId = id,
+                url = task.url,
+                saveFile = saveFile,
+                userAgent = ua,
+                cookies = ck,
+                referer = media.requestPage,
+                fromBytes = fromBytes,
+                onMeta = { suggested -> onServerFileName(id, suggested) },
+                onProgress = { d, total -> progress(id, d, total) },
+                onComplete = { result ->
+                    result.fold(
+                        onSuccess = { finishFile(id) },
+                        onFailure = { failTask(id, it) }
+                    )
+                }
+            )
+        }
+    }
 
-        downloader.start(
-            taskId = id,
-            url = task.url,
-            saveFile = saveFile,
-            userAgent = ua,
-            cookies = ck,
-            referer = media.requestPage,
-            fromBytes = fromBytes,
-            onMeta = { suggested -> onServerFileName(id, suggested) },
-            onProgress = { d, total -> progress(id, d, total) },
-            onComplete = { result ->
-                result.fold(
-                    onSuccess = { finishFile(id) },
-                    onFailure = { failTask(id, it) }
-                )
-            }
-        )
+    /**
+     * Stores a new download, then lists it and starts its transfer in one step under its lock. The person can pause,
+     * resume or remove only what is listed, so nothing they do comes before its row is stored (a removal that reached
+     * Room first used to be undone by the insert), and a pause or removal that finds it waits until [start] has run,
+     * then stops it. Nothing else knows the download yet, so there is no run to check.
+     */
+    private suspend fun storeThenStart(task: DownloadTask, start: () -> Unit) {
+        dao.insert(DownloadEntity.fromTask(task))
+        synchronized(lockOf(task.id)) {
+            append(task)
+            start()
+        }
+        // Asked for once the download is listed: asked for before, it found nothing to show and could stop itself.
+        ensureServiceRunning()
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -811,6 +827,9 @@ class DownloadManager(
         // on it is never left waiting.
         val handover = CompletableDeferred<Unit>()
         withRun(t.id, run) {
+            // A join of the tracks about to be thrown away, still running, must not keep its result: marked before the
+            // first file goes, so a discard that fails halfway has marked them too.
+            if (decisions.any { (_, rejected) -> rejected }) trackSets.merge(t.id, 1L, Long::plus)
             for ((files, rejected) in decisions) {
                 if (rejected && !files.all(::discard)) {
                     outcome = Refresh.Failed(IOException("Couldn't clear what was saved of the old file"))
@@ -916,8 +935,13 @@ class DownloadManager(
             onComplete = { result ->
                 result.fold(
                     onSuccess = {
-                        if (part.renameTo(whole)) runTracks(t.id)
-                        else failTask(t.id, IOException("Couldn't keep the downloaded file"))
+                        // Only in this transfer's run: a success can arrive after a pause it was too late to see, and
+                        // a later run owns the files by then. The whole ".part" is left; that run asks for the rest of
+                        // it, the server has nothing left to send (416), and that run renames it.
+                        withRun(t.id, run) {
+                            if (part.renameTo(whole)) runTracks(t.id)
+                            else failTask(t.id, IOException("Couldn't keep the downloaded file"))
+                        }
                     },
                     onFailure = { transferFailed(t.id, run, it) },
                 )
@@ -925,57 +949,92 @@ class DownloadManager(
         )
     }
 
-    /** Downloads whose picture and sound are being joined right now, so a resume does not start a second join. */
-    private val joining: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    /**
+     * A join of a download's picture and sound under way: the set of track files it read ([tracks], see [trackSets])
+     * and the run that last asked for it ([askedBy]), whose result it is. Both, and its place in [joins], change only
+     * under the download's lock.
+     */
+    private class Join(val tracks: Long, var askedBy: Long)
+
+    /** The join under way for each download, so a resume asks the running one rather than starting a second. */
+    private val joins = ConcurrentHashMap<Long, Join>()
+
+    /**
+     * Which set of track files each download has: a new number whenever its tracks are thrown away (a refresh found
+     * them to be another file, or the download was removed), so a join can tell that the files it read are gone.
+     */
+    private val trackSets = ConcurrentHashMap<Long, Long>()
+
+    private fun trackSetOf(id: Long): Long = trackSets[id] ?: 0L
 
     /**
      * Joins the two finished tracks into the saved file, tidies up, and completes the task. A join cannot be stopped
      * halfway, so a pause or cancel during it takes effect when it ends: the joined file is thrown away and both
-     * tracks stay, so a resume repeats only the join. Resumed while the join still runs, that join carries on.
+     * tracks stay, so a resume repeats only the join. Resumed while the join still runs, that join carries on, now for
+     * the resume's run. A join whose tracks were thrown away meanwhile (a Try again looked the link up and fetched
+     * other files) is not kept, and the files there now get their own join once they are whole.
      */
     private fun joinTracks(id: Long, picture: File, sound: File) {
         setStep(id, DownloadStep.Joining)
-        if (!joining.add(id)) return
-        scope.launch {
-            try {
-                joinNow(id, picture, sound)
-            } finally {
-                joining.remove(id)
+        synchronized(lockOf(id)) {
+            joins[id]?.let {
+                it.askedBy = runOf(id)
+                return
             }
+            val join = Join(trackSetOf(id), runOf(id))
+            joins[id] = join
+            scope.launch { joinNow(id, join, picture, sound) }
         }
     }
 
-    private fun joinNow(id: Long, picture: File, sound: File) {
-        val t = find(id) ?: return
-        val output = File(t.filePath ?: return)
+    private fun joinNow(id: Long, join: Join, picture: File, sound: File) {
+        val output = find(id)?.filePath?.let(::File)
+        if (output == null) {
+            synchronized(lockOf(id)) { joins.remove(id, join) }
+            return
+        }
         val joined = File("${output.path}$JOINING_SUFFIX")
-        try {
+        val failure = try {
             merger.merge(picture, sound, joined)
-            // Paused, cancelled or removed while it was joined: the person's choice stands.
-            if (find(id)?.state != DownloadState.DOWNLOADING) {
-                joined.delete()
-                return
-            }
-            output.delete()
-            if (!joined.renameTo(output)) throw CombineException("Couldn't keep the combined file")
+            null
         } catch (e: CancellationException) {
             joined.delete()
+            synchronized(lockOf(id)) { joins.remove(id, join) }
             throw e
         } catch (e: Exception) {
-            // The two tracks stay on disk, so a retry only repeats the join.
-            joined.delete()
-            failTask(id, e)
-            return
+            e
         }
-        picture.delete()
-        sound.delete()
-        val current = find(id) ?: run {
-            output.delete() // removed just as it was joined
-            return
+        // The result, the end of this join and a join of newer files are one step: a pause, resume or Try again cannot
+        // come between them, so none is lost and none is overwritten.
+        synchronized(lockOf(id)) {
+            joins.remove(id, join)
+            val current = stillRunning(id, join.askedBy) && trackSetOf(id) == join.tracks
+            when {
+                !current -> {
+                    joined.delete()
+                    // Asked for by a run that is still going, of tracks that are other files now: join those instead.
+                    if (stillRunning(id, join.askedBy)) runTracks(id)
+                }
+                failure != null -> {
+                    // The two tracks stay on disk, so a retry only repeats the join.
+                    joined.delete()
+                    failRun(id, join.askedBy, failure)
+                }
+                else -> {
+                    output.delete()
+                    if (joined.renameTo(output)) {
+                        picture.delete()
+                        sound.delete()
+                        val length = output.length()
+                        find(id)?.let { apply(it.copy(downloadedBytes = length, totalBytes = length)) }
+                        completeTask(id)
+                    } else {
+                        joined.delete()
+                        failRun(id, join.askedBy, CombineException("Couldn't keep the combined file"))
+                    }
+                }
+            }
         }
-        val length = output.length()
-        apply(current.copy(downloadedBytes = length, totalBytes = length))
-        completeTask(id)
     }
 
     /** The engine's headers for [url] when it gave any; otherwise this browser's own session, as for any page download. */
@@ -1398,8 +1457,8 @@ class DownloadManager(
             thumbnailUrl = media.thumbnailUrl,
             qualityHeight = media.qualityHeight,
         )
-        append(task)
         dao.insert(DownloadEntity.fromTask(task))
+        append(task)
         return false
     }
 
@@ -1484,7 +1543,13 @@ class DownloadManager(
      */
     private fun ensureServiceRunning() {
         val intent = Intent(context, DownloadService::class.java)
-        ContextCompat.startForegroundService(context, intent)
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (e: IllegalStateException) {
+            // Android 12 and later refuse a foreground service to an app that has just gone to the background
+            // (ForegroundServiceStartNotAllowedException). The download goes on; it has no notification until the next.
+            eventLog?.record(ChayaEvent.CaughtException("download service", e::class.simpleName ?: "IllegalStateException"))
+        }
     }
 
     /** Fresh UA + WebView session cookies for the given URL. */
