@@ -13,6 +13,7 @@ import com.chaya.app.streaming.StreamExporter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,24 @@ class DownloadManagerStreamSaveTest {
         }
     }
 
+    /** Room, except that a test can hold one download's next updates until it lets them go. */
+    private class HoldingDao(private val real: DownloadDao) : DownloadDao by real {
+        @Volatile
+        var holdId: Long? = null
+        val gate = CompletableDeferred<Unit>()
+        val held = CompletableDeferred<Unit>()
+
+        override suspend fun update(task: DownloadEntity) {
+            if (task.id == holdId) {
+                held.complete(Unit)
+                gate.await()
+            }
+            real.update(task)
+        }
+    }
+
+    private lateinit var holding: HoldingDao
+
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
@@ -78,12 +97,15 @@ class DownloadManagerStreamSaveTest {
         dao = db.downloadDao()
         exporter = FakeExporter()
         eventLog = EventLog(context)
-        manager = DownloadManager(context, dao, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = exporter)
+        holding = HoldingDao(dao)
+        manager = DownloadManager(context, holding, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = exporter)
         File(context.filesDir, "downloads").listFiles()?.forEach { it.deleteRecursively() }
     }
 
     @After
     fun tearDown() {
+        holding.gate.complete(Unit)
+        exporter.gate?.complete(Unit)
         runBlocking { manager.drainBackgroundWork() }
         db.close()
     }
@@ -227,6 +249,45 @@ class DownloadManagerStreamSaveTest {
         assertTrue(task().canSaveAsFile)
         assertFalse(exporter.exports.single().exists())
         assertEquals(emptyList<Long>(), exporter.removed.toList())
+    }
+
+    /**
+     * Saving as MP4 stopped, and started again while the stopped one's write to Room waits behind another download's:
+     * that write does not store the new saving's passing state, so the stream, all in the cache, is still listed as
+     * finished after a restart (Play, not Resume).
+     */
+    @Test
+    fun `a stopped save's late write does not store the next save's passing state`() = runBlocking {
+        val other = DownloadTask(
+            id = 2,
+            url = "https://cdn.example/other/master.m3u8",
+            pageUrl = "https://cdn.example/other",
+            fileName = "Other.mp4",
+            mimeType = "application/x-mpegURL",
+            state = DownloadState.COMPLETED,
+            downloadedBytes = 5_000_000,
+        )
+        dao.insert(DownloadEntity.fromTask(other))
+        stream(state = DownloadState.COMPLETED)
+
+        // Another download's write holds Room: its save finds no room, so it stays in the cache and is stored.
+        holding.holdId = 2
+        freeSpace = 0L
+        manager.saveAsFile(2)
+        withTimeout(10_000) { holding.held.await() }
+        freeSpace = Long.MAX_VALUE
+
+        exporter.gate = CompletableDeferred()
+        manager.saveAsFile(1)
+        assertTrue(awaitUntil { task().step is DownloadStep.SavingAsMp4 })
+        manager.pauseDownload(1)
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED })
+        manager.saveAsFile(1)
+        assertTrue(awaitUntil { task().step is DownloadStep.SavingAsMp4 })
+
+        holding.gate.complete(Unit)
+        delay(300)
+        assertEquals(DownloadState.COMPLETED, dao.getById(1)!!.state)
     }
 
     @Test

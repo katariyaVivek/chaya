@@ -2,8 +2,8 @@
 
 `DownloadRefresh.tla` is a TLA+ model of a looked-up download in `DownloadManager`: its first store, its runs, the
 fresh addresses it is handed after a 403, the step from a finished picture to its sound and on to the join, while the
-person pauses, resumes, taps Try again (twice) or removes it, late successes and refusals arrive, Room is written, and
-Android ends the app at any point. TLC checks every interleaving against eight rules, for one file
+person pauses, resumes, taps Try again (twice) or removes it, late successes and refusals arrive, Room's writes land
+in any order, and Android ends the app at any point. TLC checks every interleaving against eight rules, for one file
 (`DownloadRefresh.cfg`) and for a picture and a sound (`DownloadRefreshTracks.cfg`):
 
 | Rule | What it means for the person |
@@ -26,23 +26,32 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -c
 java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
 ```
 
-Each ends with "No error has been found" (about 54,000 and 150,000 distinct states, a few seconds each). A rule that breaks prints the
-shortest sequence of steps that breaks it; replay that against the code before trusting either.
+Each ends with "No error has been found" (about 235,000 and 621,000 distinct states, a few seconds each). A rule that
+breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
 
-Left out: a failure to delete rejected bytes or to join, cancel (removal stands in for it), streams and archives.
+Left out: a failure to delete rejected bytes, to join or to write to Room, cancel (removal stands in for it), streams
+and archives.
 Bounds: three runs, one ended app, two taps of Resume or Try again in flight.
 
-What the model takes as one step that the code does not yet do in one (found in review of #172; each is its own piece
-of work, and the model should lose the simplification when the code is fixed):
+What the model takes as one step that the code does not yet do in one (found in review of #172 and #173; each is its
+own piece of work, and the model should lose the simplification when the code is fixed):
 
-- `ResumeTake` checks the hand-over marker and takes the run at once; `resumeEngineTask` awaits the marker before it
-  takes the lock, so a resume can slip in between.
-- A queued Room write stores the task as it is when it runs; `failRun` and others store a copy made earlier.
 - A pause stops a transfer at once; `HttpDownloader` can still write the buffer it had read, and a 206 for the wrong
   range starts the transfer again from inside the old one.
-- Finishing (`completeTask`) is part of the join's step; in the code it is a coroutine (the gallery copy, then Room),
-  and a restart restores from the row, while the model restores the state in memory.
+- Finishing (`completeTask`) is part of the join's step; in the code it is a coroutine (the gallery copy, then Room)
+  that applies the copy it read before the gallery copy, and a restart restores from the row, while the model restores
+  the state in memory. Room holds only the address here, so the model checks what a restart resumes from, not whether
+  it shows Paused or Failed.
 - A single file's success, and the 416 that finishes a whole `.part` asked for again, are assumed to behave.
+- Removal cancels the transfer, then takes the download off the list; a resume already on its way can take it in
+  between and start a transfer nothing stops.
+- A refused transfer's callback checks its run, then marks the run's one automatic refresh as used, in two steps; a
+  pause and resume in between let an old refusal use up the new run's refresh, so its first 403 fails it.
+
+Not modelled, and older than #173 (each its own piece of work): a file from a page, and an archive, are resumed
+without a lock or a run, so a tap that finds no space can fail one another tap has just resumed; a Room write that
+throws ends the app; archives, streams and the person's own videos are listed before they are stored, so a removal in
+that moment can come back after a restart.
 
 Found with it: two taps of Try again could both take the download, and the later one could write its older copy,
 with the expired address, over the fresh address the first had just stored; a restart then resumed fresh bytes from
@@ -62,3 +71,24 @@ Found when the first store and the two tracks were added (each path replayed in 
   for it, and only if the tracks it read are still the ones there; otherwise the tracks there now get their own join.
   (Codex's review found the second half, with fresh tracks that finish while the old join still runs; `JoinedIsCurrent`
   now catches it.)
+
+Found when the resume's wait and Room's writes were modelled as the code has them (#173, each replayed in
+`DownloadManagerRacesTest`):
+
+- A resume waited for fresh addresses to be stored, then took the download's lock in a separate step. Two taps of
+  Resume both got past the wait; the first resumed, was refused, and its refresh handed the fresh address over; the
+  person paused; the second then resumed it and fetched the fresh file while Room still held the expired address. (Two
+  taps of Try again did the same when the second lookup found nothing.) A resume now looks for addresses waiting to be
+  stored under the lock, and waits again if there are; one that finds another tap's run going stops, as before, rather
+  than waiting and resuming the download over a pause or cancel that came later (Codex's review). A resume is stored
+  as it takes the download, so a restart lists it as paused, not as the failure it was (with no Try again when the
+  failure was a full phone).
+- Room's writes were launched coroutines that landed in any order, and `failRun` stored the copy it had made. A
+  failure's write that landed after Try again had stored the fresh address put the expired one back; a pause's write
+  did the same, and Resume after a restart then fetched the expired file onto fresh bytes. Every write of a download
+  now stores it as it is in memory, read and written one at a time (`persist`), the refresh's store too. Storing what
+  is in memory made three more things matter, each found by Codex's review and replayed: a pause or cancel now changes
+  the download as it is once its transfer is stopped (a success then may have renamed the file), a tap that finds no
+  space fails the download as it is and only if no other tap has resumed it, and a download being saved as MP4 is not
+  stored until the saving ends (its row keeps what it was). Not in the model: a cancel's write landing after the
+  download finished, now covered by the same change.

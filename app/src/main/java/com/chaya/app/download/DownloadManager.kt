@@ -44,6 +44,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
@@ -187,7 +189,7 @@ class DownloadManager(
             val exported = runCatching { exportToPublicStorage(t) }.getOrNull()
             val fixed = t.copy(exportedUri = exported)
             apply(fixed)
-            dao.update(DownloadEntity.fromTask(fixed))
+            persist(id)
             eventLog?.record(ChayaEvent.CaughtException("reattached", "task $id found its file again"))
         }
     }
@@ -347,16 +349,17 @@ class DownloadManager(
 
         if (t.isArchive) {
             // Paused before the listing is told to stop: a listing that ends sees the pause and does not restart.
-            apply(t.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(t)))
+            changeNow(id) { it.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(it)) }
             stopArchive(t)
-            scope.launch { dao.update(DownloadEntity.fromTask(find(id) ?: t)) }
+            scope.launch { persist(id) }
         } else if (isStream(t.url, t.mimeType)) {
             // Media3 will report back via onStreamPaused.
             streamDownloader?.pauseStream(id)
         } else {
             downloader.cancel(id)
-            apply(t.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(t)))
-            scope.launch { dao.update(DownloadEntity.fromTask(find(id) ?: t)) }
+            // The task as it is once the transfer is stopped: a success that came meanwhile may have renamed its file.
+            changeNow(id) { it.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(it)) }
+            scope.launch { persist(id) }
         }
     }
 
@@ -426,16 +429,17 @@ class DownloadManager(
         } ?: return
         if (t.isArchive) {
             // As with a pause: the state first, so a listing that ends sees the cancel and does not restart.
-            apply(t.copy(state = DownloadState.CANCELLED))
+            changeNow(id) { it.copy(state = DownloadState.CANCELLED, updatedAt = System.currentTimeMillis()) }
             stopArchive(t)
-            scope.launch { dao.updateState(id, DownloadState.CANCELLED) }
+            scope.launch { persist(id) }
             return
         }
         downloader.cancel(id)
         if (isStream(t.url, t.mimeType)) streamDownloader?.stopStream(id)
 
-        apply(t.copy(state = DownloadState.CANCELLED))
-        scope.launch { dao.updateState(id, DownloadState.CANCELLED) }
+        // As with a pause, the task as it is once the transfer is stopped.
+        changeNow(id) { it.copy(state = DownloadState.CANCELLED, updatedAt = System.currentTimeMillis()) }
+        scope.launch { persist(id) }
     }
 
     fun cancelAll() {
@@ -672,22 +676,7 @@ class DownloadManager(
 
     /** Picks an interrupted engine task up where it stopped. */
     private suspend fun resumeEngineTask(asked: DownloadTask, lookUpFirst: Boolean = false) {
-        // A refresh still storing the fresh addresses it gave this download finishes that first, so this run never
-        // fetches from an address the store does not hold yet; then it starts from the task as that refresh left it.
-        handovers[asked.id]?.await()
-        // Taking the download is one step under its lock: read it, see it can resume, mark it downloading and begin a
-        // run. A second tap of Try again that read it before this one marked it then finds it downloading and stops,
-        // instead of later writing its older copy (the expired address) over the fresh one this run's refresh stored.
-        val (t, resumed, run) = synchronized(lockOf(asked.id)) {
-            val t = find(asked.id)?.takeIf { it.state.canResume } ?: return
-            val file = ensureFileFor(t)
-            val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
-                .let { it.copy(downloadedBytes = partialBytes(it)) }
-            apply(resumed)
-            // Asked again by the person: a denial after this one gets its own automatic refresh again.
-            refreshed.remove(t.id)
-            Triple(t, resumed, newRun(t.id))
-        }
+        val (t, resumed, run) = takeForResume(asked.id) ?: return
         if (lookUpFirst) {
             when (val result = refreshAddresses(resumed, run, afterLookUp = { refreshed.add(t.id) })) {
                 is Refresh.Done -> return
@@ -703,11 +692,73 @@ class DownloadManager(
         withRun(t.id, run) { transfer(resumed) }
     }
 
+    /**
+     * Takes download [id] for a tap of Resume or Try again: the task as it was, the task resumed, and the new run; null
+     * if it cannot be resumed now (another tap took it, or it was removed). A refresh still storing the fresh addresses
+     * it gave the download finishes that first, so the run never fetches from an address Room does not hold yet, and
+     * starts from the task as that refresh left it. Taking it is one step under its lock: it can resume, no addresses
+     * are waiting to be stored, it is marked downloading, a run begins, and Room is told. A tap that finds another tap's
+     * run going stops there, rather than waiting for that run's addresses and resuming the download after a pause or
+     * cancel that came later; fresh addresses handed over between the wait and the lock (by a run since paused) send it
+     * back to wait for them.
+     */
+    private suspend fun takeForResume(id: Long): Triple<DownloadTask, DownloadTask, Long>? {
+        while (true) {
+            handovers[id]?.await()
+            beforeResumeTakes(id)
+            val taken = synchronized(lockOf(id)) {
+                val t = find(id)?.takeIf { it.state.canResume } ?: return null
+                if (handovers.containsKey(id)) return@synchronized null // handed over since the wait: wait for it too
+                val file = ensureFileFor(t)
+                val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
+                    .let { it.copy(downloadedBytes = partialBytes(it)) }
+                apply(resumed)
+                // Asked again by the person: a denial after this one gets its own automatic refresh again.
+                refreshed.remove(t.id)
+                Triple(t, resumed, newRun(t.id))
+            }
+            if (taken != null) {
+                // Stored, so a restart lists it as resumable (paused) rather than as whatever it was before, a failure
+                // with no Try again among them.
+                scope.launch { persist(id) }
+                return taken
+            }
+        }
+    }
+
     /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
     private val refreshed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
     /** Downloads given fresh addresses that are not stored yet; done once they are. A resume waits for it. */
     private val handovers = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
+
+    /**
+     * Called by a resume once it has waited for [handovers] and before it takes the download's lock. Tests hold a
+     * resume here: nothing else runs in that moment, and a refresh can hand fresh addresses over in it.
+     */
+    @VisibleForTesting
+    internal var beforeResumeTakes: (Long) -> Unit = {}
+
+    /** Held while a download's row is read and written, so its writes land one at a time. */
+    private val rowWrites = Mutex()
+
+    /**
+     * Stores download [id] in Room as it is now in memory; a removed one is not stored, nor one being saved as MP4,
+     * whose row keeps what it was until the saving ends. A change to a download is made in memory first, then stored
+     * with this, never by storing a copy made earlier: writes are launched and could land in any order, and a late copy
+     * put an expired address back over fresh bytes (or a cancel over a finished download). Read under the lock, each
+     * write reads the download after every write that landed before it, so the last to land holds the last change.
+     */
+    private suspend fun persist(id: Long) {
+        rowWrites.withLock {
+            find(id)?.takeUnless { it.step is DownloadStep.SavingAsMp4 }?.let { dao.update(DownloadEntity.fromTask(it)) }
+        }
+    }
+
+    /** Changes download [id] as it is now, under its lock. */
+    private fun changeNow(id: Long, change: (DownloadTask) -> DownloadTask) {
+        synchronized(lockOf(id)) { find(id)?.let { apply(change(it)) } }
+    }
 
     /**
      * Which run of a download is current. A pause, cancel, delete or start by the person begins a new run, so a lookup
@@ -745,7 +796,7 @@ class DownloadManager(
             val failed = find(id)?.copy(state = DownloadState.FAILED, error = DownloadError.from(error), updatedAt = System.currentTimeMillis())
                 ?: return@withRun
             apply(failed)
-            scope.launch { dao.update(DownloadEntity.fromTask(failed)) }
+            scope.launch { persist(id) }
         }
     }
 
@@ -854,9 +905,9 @@ class DownloadManager(
         // a resume that came meanwhile (it waits for [handovers]). Stopped at any point (Android may end the app), what
         // is kept on disk and what is stored always belong to the same file: rejected bytes are already gone, and kept
         // bytes were shown to be the fresh file. What is stored is whatever the task is by now, so a pause that came
-        // meanwhile is not overwritten.
+        // meanwhile is not overwritten, and no write launched before it can land after it with the expired address.
         try {
-            dao.update(DownloadEntity.fromTask(find(t.id) ?: given))
+            persist(t.id)
         } finally {
             handovers.remove(t.id, handover)
             handover.complete(Unit)
@@ -1386,7 +1437,7 @@ class DownloadManager(
             updatedAt = System.currentTimeMillis(),
         )
         apply(kept)
-        dao.update(DownloadEntity.fromTask(kept))
+        persist(id)
     }
 
     /** Stops a stream being saved as a file, if one is; it stays in the cache, still playable. */
@@ -1417,7 +1468,7 @@ class DownloadManager(
                 updatedAt = System.currentTimeMillis()
             )
             apply(finished)
-            dao.update(DownloadEntity.fromTask(finished))
+            persist(id)
         }
     }
 
@@ -1430,7 +1481,7 @@ class DownloadManager(
                 updatedAt = System.currentTimeMillis()
             )
             apply(failed)
-            dao.update(DownloadEntity.fromTask(failed))
+            persist(id)
         }
     }
 
@@ -1468,13 +1519,14 @@ class DownloadManager(
      */
     private suspend fun checkStorageForResume(t: DownloadTask): Boolean {
         if (freeBytes(saveDir) >= MIN_FREE_BYTES_TO_START) return true
-        val failed = t.copy(
-            state = DownloadState.FAILED,
-            error = DownloadError.StorageFull,
-            updatedAt = System.currentTimeMillis(),
-        )
-        apply(failed)
-        dao.update(DownloadEntity.fromTask(failed))
+        // Failed as it is now, and only while it still waits to be resumed: another tap may have resumed it meanwhile,
+        // with fresh addresses, and the copy this tap read before then must not put the old ones back.
+        synchronized(lockOf(t.id)) {
+            val now = find(t.id)?.takeIf { it.state.canResume } ?: return false
+            val failed = now.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull)
+            apply(failed.copy(updatedAt = System.currentTimeMillis()))
+        }
+        persist(t.id)
         return false
     }
 
@@ -1610,9 +1662,8 @@ class DownloadManager(
         if (!old.renameTo(newFile)) return
         PieceLog.fileFor(old).delete()
 
-        val updated = current.copy(fileName = newFile.name, filePath = newFile.absolutePath)
-        apply(updated)
-        scope.launch { dao.updateNameAndPath(id, newFile.name, newFile.absolutePath) }
+        apply(current.copy(fileName = newFile.name, filePath = newFile.absolutePath, updatedAt = System.currentTimeMillis()))
+        scope.launch { persist(id) }
     }
 
     private fun obtainStreamDownloader(): StreamDownloader =
@@ -1632,8 +1683,8 @@ class DownloadManager(
 
             override fun onStreamPaused(taskId: Long) {
                 val t = find(taskId) ?: return
-                apply(t.copy(state = DownloadState.PAUSED))
-                scope.launch { dao.updateState(taskId, DownloadState.PAUSED) }
+                apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
+                scope.launch { persist(taskId) }
             }
         }).also { streamDownloader = it }
 

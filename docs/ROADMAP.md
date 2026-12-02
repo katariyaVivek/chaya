@@ -185,7 +185,14 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    track's identity (yt-dlp's format id, its exact size, YouTube's `lmt`); Try again, and the first refusal while it
    runs, look the link up again. Saved bytes are kept only when the identity matches and the last 64 KiB saved are
    served again byte for byte, so two files are never joined into one. A second refusal ends it with its own message.
-   Left: a device walkthrough of an expired YouTube download (the lookup itself has not run on a phone in a test).
+   (#168 for Windows, #169 for Android.) Then the races around it on Android, each found with the TLA+ model in
+   [`models/download-refresh/`](models/download-refresh/README.md) and replayed as a test before it was fixed: a
+   pause, removal or Try again now stands through a new download's first store, a finished picture and a join
+   ([#172](https://github.com/katariyaVivek/chaya/pull/172)); a second tap of Resume waits until fresh addresses are
+   stored, and Room's writes of a download land one at a time, each storing it as it is then, so a late write never
+   puts an expired address back over fresh bytes ([#173](https://github.com/katariyaVivek/chaya/pull/173)).
+   Left: a device walkthrough of an expired YouTube download (the lookup itself has not run on a phone in a test), and
+   what the model's README lists as still simplified (a pause that stops a transfer at once, finishing as one step).
 6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
 7. Ads inside YouTube's own videos need uBlock Origin's scriptlets, which the blocker does not run.

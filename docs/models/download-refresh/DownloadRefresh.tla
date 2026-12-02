@@ -26,23 +26,28 @@ VARIABLES state,     \* "downloading" | "paused" | "failed" | "done" | "removed"
           resumers,  \* resumeDownload coroutines in flight
           handover,  \* fresh addresses published in memory, not yet stored
           refreshed, \* the one automatic refresh of this run is used
-          dbWrite,   \* a write of the in-memory task to Room (or its removal) is queued
+          writes,    \* Room writes launched, not landed yet, in any order: persist(id) before it reads the task
+                     \* ("now"), persist(id) once it has read it and holds the write lock ("copy"), or the removal
           starting,  \* the first start: "insert" (not stored, not shown), "show" (stored, not shown), "over"
           removed,   \* ghost: the person removed it, and the app has not been restarted since
           crashes
 
 vars == <<state, run, mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover,
-          refreshed, dbWrite, starting, removed, crashes>>
+          refreshed, writes, starting, removed, crashes>>
 
 Resumable == {"paused", "failed"}
 None == [tr \in Tracks |-> "none"]
 No == [tr \in Tracks |-> FALSE]
+Now == [kind |-> "now", addr |-> "none"]        \* persist(id): stores the task as it is when it holds the write lock
+Copy == [kind |-> "copy", addr |-> mem]         \* what such a write read, on its way to Room
+Writing == \E w \in writes : w.kind = "copy"      \* a write holds the lock (rowWrites): it has read, not landed
+Delete == [kind |-> "delete", addr |-> "none"]
 
 Init == /\ state = "downloading" /\ run = 0
         /\ mem = "old" /\ db = "none" /\ disk = None /\ full = No /\ whole = No
         /\ xfers = {} /\ cbs = {} /\ done = {} /\ joining = {} /\ gen = 0 /\ output = None
         /\ refreshes = {} /\ resumers = {}
-        /\ handover = FALSE /\ refreshed = FALSE /\ dbWrite = FALSE
+        /\ handover = FALSE /\ refreshed = FALSE /\ writes = {}
         /\ starting = "insert" /\ removed = FALSE /\ crashes = 0
 
 StillRunning(r) == run = r /\ state = "downloading"
@@ -69,34 +74,34 @@ Shown == starting = "over"   \* the person can only pause, resume or remove what
 Insert == /\ starting = "insert"
           /\ db' = "old" /\ starting' = "show"
           /\ UNCHANGED <<state, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover,
-                         refreshed, dbWrite, removed, crashes>>
+                         refreshed, writes, removed, crashes>>
 
 StartFirst == \* synchronized(lockOf(id)) { append(task); transfer(task) }
   /\ starting = "show" /\ starting' = "over"
   /\ Go(run, "old", whole)
   /\ UNCHANGED <<state, run, mem, db, disk, full, whole, cbs, done, refreshes, resumers, handover, refreshed,
-                 dbWrite, removed, crashes>>
+                 writes, removed, crashes>>
 
 (* ---- the site ---- *)
   /\ UNCHANGED <<gen, output>>
 Write(t) == /\ t \in xfers /\ ~full[t.tr]
             /\ disk' = [disk EXCEPT ![t.tr] = Appended(@, t.addr)]
             /\ UNCHANGED <<state, run, mem, db, full, whole, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover,
-                           refreshed, dbWrite, starting, removed, crashes>>
+                           refreshed, writes, starting, removed, crashes>>
 
 Refused(t) == /\ t \in xfers
               /\ xfers' = xfers \ {t}
               /\ cbs' = cbs \cup {t.run}
               /\ UNCHANGED <<state, run, mem, db, disk, full, whole, done, joining, gen, output, refreshes, resumers, handover,
-                             refreshed, dbWrite, starting, removed, crashes>>
+                             refreshed, writes, starting, removed, crashes>>
 
 Finish(t) == \* every byte is there; HttpDownloader calls onComplete(success) after its last cancel check
   /\ t \in xfers /\ disk[t.tr] = t.addr
   /\ xfers' = xfers \ {t} /\ full' = [full EXCEPT ![t.tr] = TRUE]
   /\ IF TwoTracks
      THEN /\ done' = done \cup {[run |-> t.run, tr |-> t.tr]}
-          /\ UNCHANGED <<state, refreshed, dbWrite>>
-     ELSE /\ state' = "done" /\ refreshed' = FALSE /\ dbWrite' = TRUE    \* completeTask: no run check
+          /\ UNCHANGED <<state, refreshed, writes>>
+     ELSE /\ state' = "done" /\ refreshed' = FALSE /\ writes' = writes \cup {Now}  \* completeTask: no run check
           /\ UNCHANGED done
   /\ UNCHANGED <<run, mem, db, disk, whole, cbs, joining, gen, output, refreshes, resumers, handover, starting, removed, crashes>>
 
@@ -104,13 +109,13 @@ Finish(t) == \* every byte is there; HttpDownloader calls onComplete(success) af
 TrackDone(c) ==
   /\ c \in done /\ done' = done \ {c}
   /\ IF ~StillRunning(c.run)
-     THEN /\ NoGo /\ UNCHANGED <<state, dbWrite, whole>> \* the ".part" stays; the next run fetches from its length (416)
+     THEN /\ NoGo /\ UNCHANGED <<state, writes, whole>> \* the ".part" stays; the next run fetches from its length (416)
      ELSE IF whole[c.tr] \/ disk[c.tr] = "none"
-     THEN /\ state' = "failed" /\ dbWrite' = TRUE /\ NoGo  \* no ".part" to rename: failTask
+     THEN /\ state' = "failed" /\ writes' = writes \cup {Now} /\ NoGo  \* no ".part" to rename: failTask
           /\ UNCHANGED whole
      ELSE /\ whole' = [whole EXCEPT ![c.tr] = TRUE]
           /\ Go(c.run, mem, whole')
-          /\ UNCHANGED <<state, dbWrite>>
+          /\ UNCHANGED <<state, writes>>
   /\ UNCHANGED <<run, mem, db, disk, full, cbs, refreshes, resumers, handover, refreshed, starting, removed, crashes>>
   /\ UNCHANGED <<gen, output>>
 
@@ -118,12 +123,12 @@ Join == \* joinNow, then under lockOf(id): keep the result only for the run that
         \* tracks it read are still there (same gen); otherwise a run that still wants a join gets one of the tracks now
   /\ \E j \in joining :
        IF StillRunning(j.run) /\ j.gen = gen
-       THEN /\ state' = "done" /\ dbWrite' = TRUE /\ refreshed' = FALSE /\ output' = j.reads
+       THEN /\ state' = "done" /\ writes' = writes \cup {Now} /\ refreshed' = FALSE /\ output' = j.reads
             /\ joining' = {} /\ UNCHANGED xfers
        ELSE IF StillRunning(j.run)
        THEN /\ GoWith(j.run, mem, whole, {})           \* runTracks: join what is there now
-            /\ UNCHANGED <<state, dbWrite, refreshed, output>>
-       ELSE /\ joining' = {} /\ UNCHANGED <<xfers, state, dbWrite, refreshed, output>>
+            /\ UNCHANGED <<state, writes, refreshed, output>>
+       ELSE /\ joining' = {} /\ UNCHANGED <<xfers, state, writes, refreshed, output>>
   /\ UNCHANGED <<run, mem, db, disk, full, whole, cbs, done, gen, refreshes, resumers, handover, starting,
                  removed, crashes>>
 
@@ -132,14 +137,14 @@ Callback(r) ==
   /\ r \in cbs
   /\ cbs' = cbs \ {r}
   /\ IF run # r
-     THEN UNCHANGED <<state, refreshes, refreshed, dbWrite>>
+     THEN UNCHANGED <<state, refreshes, refreshed, writes>>
      ELSE IF refreshed
      THEN /\ state' = IF StillRunning(r) THEN "failed" ELSE state          \* failRun: RefusedAgain
-          /\ dbWrite' = (dbWrite \/ StillRunning(r))
+          /\ writes' = IF StillRunning(r) THEN writes \cup {Now} ELSE writes
           /\ UNCHANGED <<refreshes, refreshed>>
      ELSE /\ refreshed' = TRUE
           /\ refreshes' = refreshes \cup {[run |-> r, phase |-> "lookup", retry |-> FALSE, addr |-> mem, keep |-> No]}
-          /\ UNCHANGED <<state, dbWrite>>
+          /\ UNCHANGED <<state, writes>>
   /\ UNCHANGED <<run, mem, db, disk, full, whole, xfers, done, joining, gen, output, resumers, handover, starting, removed, crashes>>
 
 (* ---- refreshAddresses(t, run) ---- *)
@@ -147,17 +152,17 @@ LookupAnswers(f, found) ==   \* the lookup returns; then the stillRunning check 
   /\ f \in refreshes /\ f.phase = "lookup"
   /\ IF ~StillRunning(f.run)
      THEN /\ refreshes' = refreshes \ {f}
-          /\ UNCHANGED <<state, xfers, joining, dbWrite>>
+          /\ UNCHANGED <<state, xfers, joining, writes>>
      ELSE IF ~found
      THEN /\ refreshes' = refreshes \ {f}
           /\ IF f.retry
              THEN /\ Go(f.run, f.addr, whole)                 \* Unavailable: withRun { transfer(resumed) }
-                  /\ UNCHANGED <<state, dbWrite>>
-             ELSE /\ state' = "failed" /\ dbWrite' = TRUE                      \* Unavailable: failRun
+                  /\ UNCHANGED <<state, writes>>
+             ELSE /\ state' = "failed" /\ writes' = writes \cup {Now}          \* Unavailable: failRun
                   /\ NoGo
      ELSE /\ refreshes' = (refreshes \ {f}) \cup
                 {[f EXCEPT !.phase = "checked", !.keep = [tr \in Tracks |-> disk[tr] \in {"none", "fresh"}]]}
-          /\ UNCHANGED <<state, xfers, joining, dbWrite>>
+          /\ UNCHANGED <<state, xfers, joining, writes>>
   /\ UNCHANGED <<gen, output, run, mem, db, disk, full, whole, cbs, done, resumers, handover, refreshed, starting, removed, crashes>>
 
 Publish(f) ==   \* withRun: discard each rejected track (its whole file and its part), apply the fresh task, mark it
@@ -172,32 +177,32 @@ Publish(f) ==   \* withRun: discard each rejected track (its whole file and its 
           /\ refreshes' = (refreshes \ {f}) \cup {[f EXCEPT !.phase = "published"]}
      ELSE /\ refreshes' = refreshes \ {f}
           /\ UNCHANGED <<disk, full, whole, mem, handover, refreshed, gen>>
-  /\ UNCHANGED <<state, run, db, xfers, cbs, done, joining, output, resumers, dbWrite, starting, removed, crashes>>
+  /\ UNCHANGED <<state, run, db, xfers, cbs, done, joining, output, resumers, writes, starting, removed, crashes>>
 
-Store(f) ==     \* dao.update(find(id)), then the marker is completed
-  /\ f \in refreshes /\ f.phase = "published"
+Store(f) ==     \* persist(id), waited for, then the marker is completed
+  /\ f \in refreshes /\ f.phase = "published" /\ ~Writing
   /\ db' = (IF db = "none" THEN "none" ELSE mem) /\ handover' = FALSE
   /\ refreshes' = (refreshes \ {f}) \cup {[f EXCEPT !.phase = "stored"]}
-  /\ UNCHANGED <<state, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, resumers, refreshed, dbWrite, starting,
+  /\ UNCHANGED <<state, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, resumers, refreshed, writes, starting,
                  removed, crashes>>
 
 StartFresh(f) == \* withRun { transfer(find(id)) }
   /\ f \in refreshes /\ f.phase = "stored"
   /\ refreshes' = refreshes \ {f}
   /\ IF StillRunning(f.run) THEN Go(f.run, mem, whole) ELSE NoGo
-  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, cbs, done, resumers, handover, refreshed, dbWrite, starting,
+  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, cbs, done, resumers, handover, refreshed, writes, starting,
                  removed, crashes>>
 
 (* ---- the person ---- *)
   /\ UNCHANGED <<gen, output>>
 Pause == /\ Shown /\ state = "downloading"
-         /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ dbWrite' = TRUE
+         /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ writes' = writes \cup {Now}
          /\ UNCHANGED <<mem, db, disk, full, whole, cbs, done, joining, gen, output, refreshes, resumers, handover, refreshed,
                         starting, removed, crashes>>
 
 Remove == \* deleteTask: a new run, the transfer cancelled, its files deleted, the row deleted
   /\ Shown /\ state # "removed"
-  /\ state' = "removed" /\ run' = run + 1 /\ xfers' = {} /\ dbWrite' = TRUE /\ removed' = TRUE
+  /\ state' = "removed" /\ run' = run + 1 /\ xfers' = {} /\ writes' = writes \cup {Delete} /\ removed' = TRUE
   /\ disk' = None /\ full' = No /\ whole' = No /\ gen' = gen + 1 /\ output' = None
   /\ UNCHANGED <<mem, db, cbs, done, joining, refreshes, resumers, handover, refreshed, starting, crashes>>
 
@@ -206,16 +211,26 @@ TapResume(k) ==  \* resumeDownload: canResume checked, a coroutine launched; Try
   /\ ~\E x \in resumers : x.id = k
   /\ resumers' = resumers \cup {[id |-> k, phase |-> "await", retry |-> (state = "failed"), addr |-> mem, myRun |-> 0]}
   /\ UNCHANGED <<state, run, mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, refreshed,
-                 dbWrite, starting, removed, crashes>>
+                 writes, starting, removed, crashes>>
 
-ResumeTake(x) == \* resumeEngineTask: under lockOf(id), check canResume, apply DOWNLOADING and newRun as one step
+ResumeAwait(x) == \* takeForResume: handovers[id]?.await(), outside the lock
   /\ x \in resumers /\ x.phase = "await" /\ ~handover
-  /\ IF state \in Resumable
-     THEN /\ state' = "downloading" /\ run' = run + 1 /\ refreshed' = FALSE
+  /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "take"]}
+  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, refreshed,
+                 writes, starting, removed, crashes>>
+
+ResumeTake(x) == \* then under lockOf(id): not resumable, it stops; addresses handed over since the wait send it back to
+                 \* wait; otherwise it is marked downloading, a run begins, and Room is told (persist), as one step
+  /\ x \in resumers /\ x.phase = "take"
+  /\ IF state \notin Resumable
+     THEN /\ resumers' = resumers \ {x}
+          /\ UNCHANGED <<state, run, refreshed, writes>>
+     ELSE IF handover
+     THEN /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "await"]}
+          /\ UNCHANGED <<state, run, refreshed, writes>>
+     ELSE /\ state' = "downloading" /\ run' = run + 1 /\ refreshed' = FALSE /\ writes' = writes \cup {Now}
           /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "ran", !.addr = mem, !.myRun = run + 1]}
-     ELSE /\ resumers' = resumers \ {x}
-          /\ UNCHANGED <<state, run, refreshed>>
-  /\ UNCHANGED <<mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, dbWrite, starting,
+  /\ UNCHANGED <<mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, starting,
                  removed, crashes>>
 
 ResumeGo(x) ==   \* Try again looks up first; Resume transfers within its run
@@ -226,14 +241,20 @@ ResumeGo(x) ==   \* Try again looks up first; Resume transfers within its run
           /\ NoGo
      ELSE /\ IF StillRunning(x.myRun) THEN Go(x.myRun, x.addr, whole) ELSE NoGo
           /\ UNCHANGED refreshes
-  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, cbs, done, handover, refreshed, dbWrite, starting, removed,
+  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, cbs, done, handover, refreshed, writes, starting, removed,
                  crashes>>
 
 (* ---- Room, and Android ending the app ---- *)
   /\ UNCHANGED <<gen, output>>
-DbWrite == \* dao.update or dao.delete; an update of a row not stored yet changes nothing
-  /\ dbWrite /\ dbWrite' = FALSE
-  /\ db' = IF db = "none" \/ state = "removed" THEN "none" ELSE mem
+Snap(w) == \* persist(id): under its lock, one write at a time, the task is read (find(id)); it lands later
+  /\ w \in writes /\ w.kind = "now" /\ ~Writing
+  /\ writes' = (writes \ {w}) \cup {Copy}
+  /\ UNCHANGED <<state, run, mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover,
+                 refreshed, starting, removed, crashes>>
+
+DbWrite(w) == \* dao.update or dao.delete lands; an update of a row that is not there changes nothing
+  /\ w \in writes /\ w.kind # "now" /\ writes' = writes \ {w}
+  /\ db' = IF db = "none" \/ w.kind = "delete" THEN "none" ELSE w.addr
   /\ UNCHANGED <<state, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover, refreshed,
                  starting, removed, crashes>>
 
@@ -243,7 +264,7 @@ Crash == /\ crashes < MaxCrashes /\ crashes' = crashes + 1
                      ELSE IF state \in {"downloading", "removed"} THEN "paused" ELSE state
          /\ run' = 0 /\ xfers' = {} /\ cbs' = {} /\ done' = {} /\ joining' = {}
          /\ refreshes' = {} /\ resumers' = {}
-         /\ handover' = FALSE /\ refreshed' = FALSE /\ dbWrite' = FALSE /\ starting' = "over" /\ removed' = FALSE
+         /\ handover' = FALSE /\ refreshed' = FALSE /\ writes' = {} /\ starting' = "over" /\ removed' = FALSE
          /\ UNCHANGED <<db, disk, full, whole>>
          /\ UNCHANGED <<gen, output>>
 
@@ -255,8 +276,8 @@ Step == \/ Insert \/ StartFirst
         \/ \E f \in refreshes : (\E b \in BOOLEAN : LookupAnswers(f, b)) \/ Publish(f) \/ Store(f) \/ StartFresh(f)
         \/ Pause \/ Remove
         \/ \E k \in 1..2 : TapResume(k)
-        \/ \E x \in resumers : ResumeTake(x) \/ ResumeGo(x)
-        \/ DbWrite
+        \/ \E x \in resumers : ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x)
+        \/ \E w \in writes : Snap(w) \/ DbWrite(w)
         \/ Crash
 
 (* ---- the rules ---- *)
@@ -265,7 +286,7 @@ PauseStands      == state # "downloading" => xfers = {}          \* paused, fail
 OneTransfer      == Cardinality(xfers) <= 1
 DiskMatchesStore == \A tr \in Tracks : disk[tr] \in {"none", db} \* a restart resumes these bytes from the stored address
 WholeIsWhole     == \A tr \in Tracks : whole[tr] => full[tr]     \* a track is renamed whole only once all of it is there
-RemovedStaysGone == (removed /\ ~dbWrite /\ starting = "over") => db = "none" \* a removed download does not come back
+RemovedStaysGone == (removed /\ writes = {} /\ starting = "over") => db = "none" \* a removed download does not come back
 \* A finished download's file is joined from the tracks of the address it holds. (Checked before any restart: restore
 \* is modelled from memory, not from the row, so a lost write of the finished state is outside this model.)
 JoinedIsCurrent  == (TwoTracks /\ state = "done" /\ crashes = 0) => \A tr \in Tracks : output[tr] = mem
