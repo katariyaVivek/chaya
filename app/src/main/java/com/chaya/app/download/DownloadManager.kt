@@ -295,11 +295,9 @@ class DownloadManager(
                 return@launch
             }
 
-            append(task)
-            dao.insert(DownloadEntity.fromTask(task))
+            storeThenStart(task) { transfer(task) }
             keepSubtitles(id, request.subtitles)
             keepChapters(id, request.chapters)
-            transfer(task)
         }
     }
 
@@ -479,6 +477,7 @@ class DownloadManager(
         }
         savingAsFile.remove(id)?.cancel()
         refreshed.remove(id)
+        joinRuns.remove(id)
         newRun(id)
         downloader.cancel(id)
         streamDownloader?.deleteStream(id)
@@ -567,26 +566,39 @@ class DownloadManager(
             thumbnailUrl = media.thumbnailUrl,
             qualityHeight = media.qualityHeight,
         )
-        append(task)
-        dao.insert(DownloadEntity.fromTask(task))
+        storeThenStart(task) {
+            downloader.start(
+                taskId = id,
+                url = task.url,
+                saveFile = saveFile,
+                userAgent = ua,
+                cookies = ck,
+                referer = media.requestPage,
+                fromBytes = fromBytes,
+                onMeta = { suggested -> onServerFileName(id, suggested) },
+                onProgress = { d, total -> progress(id, d, total) },
+                onComplete = { result ->
+                    result.fold(
+                        onSuccess = { finishFile(id) },
+                        onFailure = { failTask(id, it) }
+                    )
+                }
+            )
+        }
+    }
 
-        downloader.start(
-            taskId = id,
-            url = task.url,
-            saveFile = saveFile,
-            userAgent = ua,
-            cookies = ck,
-            referer = media.requestPage,
-            fromBytes = fromBytes,
-            onMeta = { suggested -> onServerFileName(id, suggested) },
-            onProgress = { d, total -> progress(id, d, total) },
-            onComplete = { result ->
-                result.fold(
-                    onSuccess = { finishFile(id) },
-                    onFailure = { failTask(id, it) }
-                )
-            }
-        )
+    /**
+     * Stores a new download, then lists it and starts its transfer in one step under its lock. The person can pause,
+     * resume or remove only what is listed, so nothing they do comes before its row is stored (a removal that reached
+     * Room first used to be undone by the insert), and a pause or removal that finds it waits until [start] has run,
+     * then stops it. Nothing else knows the download yet, so there is no run to check.
+     */
+    private suspend fun storeThenStart(task: DownloadTask, start: () -> Unit) {
+        dao.insert(DownloadEntity.fromTask(task))
+        synchronized(lockOf(task.id)) {
+            append(task)
+            start()
+        }
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
@@ -916,8 +928,13 @@ class DownloadManager(
             onComplete = { result ->
                 result.fold(
                     onSuccess = {
-                        if (part.renameTo(whole)) runTracks(t.id)
-                        else failTask(t.id, IOException("Couldn't keep the downloaded file"))
+                        // Only in this transfer's run: a success can arrive after a pause it was too late to see, and
+                        // a later run owns the files by then. The whole ".part" is left; that run asks for the rest of
+                        // it, the server has nothing left to send (416), and that run renames it.
+                        withRun(t.id, run) {
+                            if (part.renameTo(whole)) runTracks(t.id)
+                            else failTask(t.id, IOException("Couldn't keep the downloaded file"))
+                        }
                     },
                     onFailure = { transferFailed(t.id, run, it) },
                 )
@@ -928,13 +945,18 @@ class DownloadManager(
     /** Downloads whose picture and sound are being joined right now, so a resume does not start a second join. */
     private val joining: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
+    /** The run that last asked for a download's picture and sound to be joined: the run a join's result belongs to. */
+    private val joinRuns = ConcurrentHashMap<Long, Long>()
+
     /**
      * Joins the two finished tracks into the saved file, tidies up, and completes the task. A join cannot be stopped
      * halfway, so a pause or cancel during it takes effect when it ends: the joined file is thrown away and both
-     * tracks stay, so a resume repeats only the join. Resumed while the join still runs, that join carries on.
+     * tracks stay, so a resume repeats only the join. Resumed while the join still runs, that join carries on, now for
+     * the resume's run; a Try again that looks the link up and fetches other files does not ask for it, so it is not.
      */
     private fun joinTracks(id: Long, picture: File, sound: File) {
         setStep(id, DownloadStep.Joining)
+        joinRuns[id] = runOf(id)
         if (!joining.add(id)) return
         scope.launch {
             try {
@@ -951,13 +973,19 @@ class DownloadManager(
         val joined = File("${output.path}$JOINING_SUFFIX")
         try {
             merger.merge(picture, sound, joined)
-            // Paused, cancelled or removed while it was joined: the person's choice stands.
-            if (find(id)?.state != DownloadState.DOWNLOADING) {
-                joined.delete()
-                return
+            // Kept only in the run that last asked for this join, as one step a pause or cancel cannot come between:
+            // paused, cancelled or removed meanwhile, or looked up again and fetching other files, that stands.
+            val run = joinRuns[id]
+            val kept = run != null && withRun(id, run) {
+                output.delete()
+                if (!joined.renameTo(output)) throw CombineException("Couldn't keep the combined file")
+                picture.delete()
+                sound.delete()
+                val length = output.length()
+                find(id)?.let { apply(it.copy(downloadedBytes = length, totalBytes = length)) }
+                completeTask(id)
             }
-            output.delete()
-            if (!joined.renameTo(output)) throw CombineException("Couldn't keep the combined file")
+            if (!kept) joined.delete()
         } catch (e: CancellationException) {
             joined.delete()
             throw e
@@ -965,17 +993,7 @@ class DownloadManager(
             // The two tracks stay on disk, so a retry only repeats the join.
             joined.delete()
             failTask(id, e)
-            return
         }
-        picture.delete()
-        sound.delete()
-        val current = find(id) ?: run {
-            output.delete() // removed just as it was joined
-            return
-        }
-        val length = output.length()
-        apply(current.copy(downloadedBytes = length, totalBytes = length))
-        completeTask(id)
     }
 
     /** The engine's headers for [url] when it gave any; otherwise this browser's own session, as for any page download. */
