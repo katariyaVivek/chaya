@@ -454,6 +454,7 @@ class DownloadManagerRacesTest {
         assertEquals(FRESH_ONE.picture.url, fresh.url)
         downloader.write(fresh, FRESH_PREFIX)
         assertStoredAndRestoredWith(FRESH_ONE.picture)
+        assertResumedAfterTheRestartFrom(FRESH_ONE.picture.url)
     }
 
     @Test
@@ -479,10 +480,15 @@ class DownloadManagerRacesTest {
         downloader.write(fresh, FRESH_PREFIX)
         assertStoredAndRestoredWith(FRESH_ONE.picture)
 
-        // Resumed after the restart, it goes on from the address its bytes came from, after them.
+        assertResumedAfterTheRestartFrom(FRESH_ONE.picture.url)
+    }
+
+    /** Resumed after the restart, it goes on from the address its bytes came from, after them. */
+    private suspend fun assertResumedAfterTheRestartFrom(url: String) {
+        val before = downloader.starts.size
         managers.last().resumeDownload(1)
-        val after = awaitStart(4)
-        assertEquals(FRESH_ONE.picture.url, after.url)
+        val after = awaitStart(before + 1)
+        assertEquals(url, after.url)
         assertEquals(FRESH_PREFIX.size.toLong(), after.fromBytes)
     }
 
@@ -503,6 +509,97 @@ class DownloadManagerRacesTest {
         delay(SETTLE_MS)
 
         assertEquals("a restart lists a finished download as cancelled", DownloadState.COMPLETED, rows.getById(1)!!.state)
+    }
+
+    /**
+     * The second of two taps of Resume reaches the lock while the first tap's run is going and its fresh address is
+     * not stored yet. It stops there, as it did before it could wait: waiting, it would resume the download after a
+     * cancel that came later.
+     */
+    @Test
+    fun `a second tap that finds the first tap's run going does not resume after a later cancel`() = runBlocking {
+        val taps = TwoTaps()
+        val resumed = newManager(freeBytes = taps.space, relookup = { _, _ -> FRESH_ONE })
+        resumed.restore()
+        resumed.startDownload(request(withSound = false))
+        awaitStart(1)
+        resumed.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        resumed.beforeResumeTakes = taps.holdSecond
+        taps.tapTwice { resumed.resumeDownload(1) }
+        taps.awaitSecondHeld()
+        dao.holdUpdates { true }
+        awaitStart(2).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        awaitTask(resumed) { it.url == FRESH_ONE.picture.url }
+        taps.releaseSecond() // it finds the first tap's run downloading
+        delay(SETTLE_MS)
+
+        resumed.cancelDownload(1)
+        dao.releaseUpdates()
+        delay(SETTLE_MS)
+
+        assertNothingStartedAfterTheLastCancel()
+        assertEquals(DownloadState.CANCELLED, resumed.downloads.value.single().state)
+    }
+
+    @Test
+    fun `two taps of Resume where one finds no space leave a download a restart can resume`() = runBlocking {
+        val checks = AtomicInteger()
+        val secondGoes = CountDownLatch(1)
+        val looked = newManager(
+            freeBytes = {
+                when (checks.incrementAndGet()) {
+                    2 -> 0L // the first tap finds the phone full
+                    3 -> secondGoes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS).let { Long.MAX_VALUE }
+                    else -> Long.MAX_VALUE
+                }
+            },
+        )
+        looked.restore()
+        looked.startDownload(request(withSound = false))
+        awaitStart(1)
+        looked.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        looked.resumeDownload(1)
+        looked.resumeDownload(1)
+        awaitRow { it.state == DownloadState.FAILED } // no space: failed, with nothing to try again
+        secondGoes.countDown() // the other tap finds room and resumes it
+        awaitStart(2)
+        delay(SETTLE_MS)
+
+        val restarted = newManager()
+        restarted.restore()
+        assertEquals("a restart lists it failed, with no Resume or Try again", DownloadState.PAUSED, restarted.downloads.value.single().state)
+    }
+
+    @Test
+    fun `a cancel as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { cancelDownload(1) }
+
+    @Test
+    fun `a pause as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { pauseDownload(1) }
+
+    /**
+     * A file from a page whose server suggests a name: its success arrives while the person's pause or cancel stops the
+     * transfer, so the file takes the server's name. Whatever the download ends as, what it records is the file there.
+     */
+    private fun cancelledOrPausedAsTheFileArrives(act: DownloadManager.() -> Unit) = runBlocking {
+        manager.restore()
+        manager.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
+        val transfer = awaitStart(1)
+        transfer.onMeta?.invoke("Server name.mp4")
+        transfer.saveFile.parentFile?.mkdirs()
+        transfer.saveFile.writeBytes(VIDEO)
+        downloader.onCancel = { transfer.onComplete(Result.success(transfer.saveFile)) }
+
+        manager.act()
+        delay(SETTLE_MS)
+
+        val path = manager.downloads.value.single().filePath!!
+        assertEquals("Server name.mp4", File(path).name)
+        assertTrue("the download records a file that is not there", File(path).isFile)
+        assertEquals(path, rows.getById(1)!!.filePath)
     }
 
     /**
@@ -708,6 +805,7 @@ private class RaceDownloader : MediaDownloader {
         val url: String,
         /** The address Room held for the download when this transfer started. */
         val stored: String?,
+        val onMeta: ((String?) -> Unit)?,
         val saveFile: File,
         val fromBytes: Long,
         val onProgress: (Long, Long?) -> Unit,
@@ -735,11 +833,16 @@ private class RaceDownloader : MediaDownloader {
         onComplete: (Result<File>) -> Unit,
     ) {
         events += "start $url"
-        starts += Start(url, stored(), saveFile, fromBytes, onProgress, onComplete)
+        starts += Start(url, stored(), onMeta, saveFile, fromBytes, onProgress, onComplete)
     }
+
+    /** Runs once, inside the next cancel: what arrives from the transfer as it is being stopped. */
+    @Volatile
+    var onCancel: (() -> Unit)? = null
 
     override fun cancel(taskId: Long) {
         events += "cancel"
+        onCancel?.also { onCancel = null }?.invoke()
     }
 
     /** Writes [bytes] the way a transfer that is still running would have, and reports them. */

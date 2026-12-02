@@ -219,18 +219,18 @@ ResumeAwait(x) == \* takeForResume: handovers[id]?.await(), outside the lock
   /\ UNCHANGED <<state, run, mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, refreshed,
                  writes, starting, removed, crashes>>
 
-ResumeTake(x) == \* then under lockOf(id): a marker published since sends it back to wait; otherwise check canResume,
-                 \* apply DOWNLOADING and newRun as one step
+ResumeTake(x) == \* then under lockOf(id): not resumable, it stops; addresses handed over since the wait send it back to
+                 \* wait; otherwise it is marked downloading, a run begins, and Room is told (persist), as one step
   /\ x \in resumers /\ x.phase = "take"
-  /\ IF handover
+  /\ IF state \notin Resumable
+     THEN /\ resumers' = resumers \ {x}
+          /\ UNCHANGED <<state, run, refreshed, writes>>
+     ELSE IF handover
      THEN /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "await"]}
-          /\ UNCHANGED <<state, run, refreshed>>
-     ELSE IF state \in Resumable
-     THEN /\ state' = "downloading" /\ run' = run + 1 /\ refreshed' = FALSE
+          /\ UNCHANGED <<state, run, refreshed, writes>>
+     ELSE /\ state' = "downloading" /\ run' = run + 1 /\ refreshed' = FALSE /\ writes' = writes \cup {Now}
           /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "ran", !.addr = mem, !.myRun = run + 1]}
-     ELSE /\ resumers' = resumers \ {x}
-          /\ UNCHANGED <<state, run, refreshed>>
-  /\ UNCHANGED <<mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, writes, starting,
+  /\ UNCHANGED <<mem, db, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes, handover, starting,
                  removed, crashes>>
 
 ResumeGo(x) ==   \* Try again looks up first; Resume transfers within its run
