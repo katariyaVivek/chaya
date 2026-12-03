@@ -111,6 +111,9 @@ class SpeechJobs(
 
     private class Run(val id: Long, val engine: Engine, val lengthMs: Long) {
         val stopped = AtomicBoolean(false)
+
+        /** Its making has ended (it shows how) and it is only tidying up: a new start for its video waits its turn. */
+        val ended = AtomicBoolean(false)
         var job: Job? = null
     }
 
@@ -138,7 +141,7 @@ class SpeechJobs(
      */
     @Synchronized
     fun start(id: Long, engine: Engine, lengthMs: Long) {
-        if (running.values.any { it.id == id && !it.stopped.get() } || waiting.any { it.id == id }) return
+        if (running.values.any { it.id == id && !it.stopped.get() && !it.ended.get() } || waiting.any { it.id == id }) return
         val run = Run(id, engine, lengthMs)
         val busy = running[engine.lane]
         if (busy != null) {
@@ -256,6 +259,7 @@ class SpeechJobs(
             set(id, Making.Idle)
             if (stopped !is Stopped) throw stopped
         } finally {
+            run.ended.set(true)
             ended?.let { set(run, it) }
             if (engine.lane == Lane.PHONE) runCatching { done() }
             if (ended != null && !run.stopped.get()) runCatching { onFinished(id, ended) }
