@@ -174,7 +174,7 @@ impl Speech {
     /// here yet, listens in their language (or detects it), on the graphics card if they allow it, and saves what was
     /// heard next to the video as "name.LANGUAGE.srt", replacing a file of that name when `may_write` allows it.
     /// `stop` turning true stops it; what a model fetch had brought is kept for next time.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each is one thing the person chose for this video")]
     pub async fn make(
         &self,
         id: u64,

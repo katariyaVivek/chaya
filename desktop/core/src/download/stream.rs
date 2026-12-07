@@ -449,10 +449,9 @@ mod tests {
     }
 
     fn pieces(text: &str) -> Vec<Piece> {
-        match parse(text, &base()).unwrap() {
-            Playlist::Pieces(pieces) => pieces,
-            other => panic!("not pieces: {other:?}"),
-        }
+        let playlist = parse(text, &base()).unwrap();
+        let Playlist::Pieces(pieces) = playlist else { panic!("not pieces: {playlist:?}") };
+        pieces
     }
 
     fn body(len: usize, seed: usize) -> Vec<u8> {

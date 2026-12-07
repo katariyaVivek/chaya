@@ -14,6 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
 
+[lints]
+workspace = true
+
 [dependencies]
 chaya-core = { path = "../../core" }
 # "unstable": a page in a webview of its own inside the window (the built-in browser).

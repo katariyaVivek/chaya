@@ -41,7 +41,7 @@ impl Account {
     pub fn site(&self) -> &'static str {
         match self.platform {
             Platform::X => "twitter",
-            _ => "instagram",
+            Platform::Instagram | Platform::YouTube | Platform::TikTok | Platform::Pinterest => "instagram",
         }
     }
 }
@@ -149,6 +149,7 @@ pub fn is_done(folder: &Path, entry: &Entry) -> bool {
 /// faster and no bigger), with a note naming the files that could not be saved.
 pub fn pack(folder: &Path, entries: &[Entry], out: &Path) -> Result<(), DownloadError> {
     let io_error = |e: &io::Error| DownloadError::from_io(e);
+    #[expect(clippy::wildcard_enum_match_arm, reason = "ZipError is non_exhaustive")]
     let zip_error = |e: zip::result::ZipError| match e {
         zip::result::ZipError::Io(e) => DownloadError::from_io(&e),
         _ => DownloadError::CantWrite,

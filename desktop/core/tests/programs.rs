@@ -2,6 +2,8 @@
 //! on Windows. One started any other way flashed a black window up for a moment as the player opened or a clip was
 //! saved. This reads the sources, so it holds on any computer, not only on Windows.
 
+#![expect(clippy::unwrap_used, reason = "a test: a source folder it cannot read is a failure")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

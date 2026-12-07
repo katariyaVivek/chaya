@@ -17,9 +17,8 @@ use crate::links::Link;
 
 /// The page that searches for `words`.
 pub fn search_url(words: &str) -> String {
-    let mut url = Url::parse("https://www.google.com/search").expect("a fixed address");
-    url.query_pairs_mut().append_pair("q", words.trim());
-    url.into()
+    let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("q", words.trim()).finish();
+    format!("https://www.google.com/search?{query}")
 }
 
 /// The page `link` opens in the browser: a page, an account's page, or a search. `None` for a video or post on
@@ -29,7 +28,7 @@ pub fn search_url(words: &str) -> String {
 pub fn sign_in_page(link: &Link) -> Option<String> {
     match link {
         Link::Media { link, .. } => Some(link.url.clone()),
-        other => page_for(other),
+        other @ (Link::Account { .. } | Link::Web { .. } | Link::Text { .. }) => page_for(other),
     }
 }
 
@@ -143,7 +142,7 @@ pub fn found_download(found: &Found, page_url: &str, folder: &Path, streams: boo
     let (kind, ext, choice) = match found.kind {
         FoundKind::Audio => (Kind::Audio, named.unwrap_or_else(|| "m4a".into()), "Audio"),
         FoundKind::Stream => (Kind::Video, "mp4".to_string(), "Stream"),
-        _ => (Kind::Video, named.unwrap_or_else(|| "mp4".into()), "Video"),
+        FoundKind::Video | FoundKind::Dash => (Kind::Video, named.unwrap_or_else(|| "mp4".into()), "Video"),
     };
     let headers: BTreeMap<String, String> = Url::parse(&found.referer)
         .ok()

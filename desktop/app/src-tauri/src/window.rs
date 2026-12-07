@@ -11,6 +11,7 @@ use chaya_core::placement::{self, Bounds, Placement};
 use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 
 /// Places `window` as it was left (kept at `path`), shows it, and keeps how it is left at `path` when it closes.
+#[expect(clippy::wildcard_enum_match_arm, reason = "WindowEvent is non_exhaustive")]
 pub fn place(window: &WebviewWindow, path: PathBuf) {
     let areas: Vec<Bounds> = window.available_monitors().unwrap_or_default().iter().map(work_area).collect();
     match placement::read(&path).and_then(|saved| placement::restore(saved, &areas)) {

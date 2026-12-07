@@ -1,5 +1,6 @@
 //! Chaya for Windows: the Tauri app. The window is web content built from `desktop/design`; what
 //! the app knows lives in `chaya-core`, and this crate only hands it to the window.
+#![expect(clippy::unreachable, reason = "`#[tauri::command]` expands each async command with one")]
 
 mod ads;
 mod ai;
@@ -542,6 +543,7 @@ impl From<Event> for DownloadEvent {
     }
 }
 
+#[expect(clippy::expect_used, reason = "without its window there is no app to go on with")]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())

@@ -13,6 +13,7 @@ fn main() {
     } else {
         tauri_build::WindowsAttributes::new()
     };
+    #[expect(clippy::expect_used, reason = "a build script fails by panicking")]
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
         .expect("the app's build step failed");
 }

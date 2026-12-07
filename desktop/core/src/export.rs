@@ -458,11 +458,11 @@ fn by_word(now: Now, words: &[&Word], at: Moments, colours: &(String, String)) -
             Now::Alone => {
                 saying.and_then(|i| groups.iter().copied().find(|(a, b)| (*a..*b).contains(&i))).unwrap_or(groups[0])
             }
-            _ => (0, words.len()),
+            Now::Nothing | Now::Coloured | Now::Filled | Now::Grown => (0, words.len()),
         };
         let mark = match now {
             Now::Grown => format!("{{\\1c{accent}&\\fscx125\\fscy125\\t(0,160,\\fscx108\\fscy108)}}"),
-            _ => format!("{{\\1c{accent}&}}"),
+            Now::Nothing | Now::Coloured | Now::Filled | Now::Alone => format!("{{\\1c{accent}&}}"),
         };
         let shown: Vec<String> = (a..b)
             .map(|i| if Some(i) == saying { format!("{mark}{}{{\\rFirst}}", text(words[i])) } else { text(words[i]) })

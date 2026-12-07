@@ -10,6 +10,27 @@ edition = "2021"
 rust-version = "1.90"
 license = "MIT"
 
+# Rules aimed at the shortcuts generated code takes: a `_ =>` arm that will also swallow the next variant added, a
+# panic standing in for a type that can't say "impossible", and a lint silenced without a reason (`#[expect]` with a
+# `reason`, never `#[allow]`). CI runs clippy with `-D warnings`, so each is an error there. Tests may unwrap and
+# panic (`clippy.toml`).
+[workspace.lints.clippy]
+wildcard_enum_match_arm = "warn"
+match_wildcard_for_single_variants = "warn"
+unreachable = "warn"
+todo = "warn"
+unimplemented = "warn"
+panic = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+option_option = "warn"
+manual_let_else = "warn"
+redundant_else = "warn"
+
 [profile.release]
 codegen-units = 1
 lto = true

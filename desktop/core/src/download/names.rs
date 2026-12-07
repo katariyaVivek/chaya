@@ -62,11 +62,14 @@ pub fn unique_path(folder: &Path, name: &str, taken: &HashSet<String>) -> PathBu
     if free(name) {
         return folder.join(name);
     }
-    (2..)
-        .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|candidate| free(candidate))
-        .map(|candidate| folder.join(candidate))
-        .expect("an unused name exists")
+    let mut n = 2;
+    loop {
+        let candidate = format!("{stem} ({n}){ext}");
+        if free(&candidate) {
+            return folder.join(candidate);
+        }
+        n += 1;
+    }
 }
 
 #[cfg(test)]

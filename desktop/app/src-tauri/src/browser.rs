@@ -326,6 +326,7 @@ fn forward_drop(app: AppHandle) -> impl Fn(&tauri::WebviewEvent) + Send + 'stati
     use tauri::DragDropEvent;
     move |event| {
         let tauri::WebviewEvent::DragDrop(event) = event else { return };
+        #[expect(clippy::wildcard_enum_match_arm, reason = "DragDropEvent is non_exhaustive")]
         let drop = match event {
             DragDropEvent::Enter { paths, .. } => PageDrop { kind: "enter", paths: paths.clone() },
             DragDropEvent::Over { .. } => PageDrop { kind: "over", paths: Vec::new() },
@@ -433,6 +434,7 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     let hide_key = format!("__chaya_{}", random_word());
     let (events, titles, popups) = (app.clone(), app.clone(), app.clone());
     let (navigations, popup_blocker) = (blocker.clone(), blocker.clone());
+    #[expect(clippy::expect_used, reason = "a fixed, valid address")]
     let blank = Url::parse("about:blank").expect("a valid address");
     let builder = WebviewBuilder::new(label(id), WebviewUrl::External(blank))
         .on_navigation(move |url| {
@@ -688,7 +690,7 @@ fn window_bounds(app: &AppHandle) -> Option<Bounds> {
 }
 
 /// The tab `tab`'s page shows something fullscreen (`on`), or no longer does. Only the tab shown may take the window.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(windows), expect(dead_code, reason = "called only from WebView2's own events"))]
 fn page_fullscreen(app: &AppHandle, tab: u64, on: bool) {
     if !on {
         if tabs(app).fullscreen.as_ref().is_some_and(|f| f.tab == tab) {
@@ -814,7 +816,7 @@ mod picture {
 /// (`tab-key`): "new-tab" (Ctrl+T), "close-tab" (Ctrl+W), "next-tab" and "previous-tab" (Ctrl+Tab, Ctrl+Shift+Tab),
 /// "tab-1" to "tab-9" (Ctrl+1 to 9), "address" (Ctrl+L). None for every other key, which stays the page's. `key` is
 /// Windows' virtual key; Ctrl with Alt is AltGr, which types a character.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(all(not(windows), not(test)), expect(dead_code, reason = "called only from WebView2's own events"))]
 fn tab_key(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option<String> {
     if !ctrl || alt {
         return None;
@@ -948,6 +950,7 @@ pub fn page_action(action: String, app: AppHandle) -> Result<(), String> {
 
 /// Something found on the page, as the window lists it.
 #[derive(Clone, Serialize)]
+#[expect(clippy::struct_excessive_bools, reason = "the window reads each as its own mark on the item")]
 pub struct FoundView {
     url: String,
     kind: FoundKind,

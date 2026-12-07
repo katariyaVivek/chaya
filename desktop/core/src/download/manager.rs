@@ -105,6 +105,27 @@ pub struct Task {
     /// The site's subtitles, saved next to the file once it is whole ("name.en.srt").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitles: Option<FromSite>,
+    /// Retry asked for fresh addresses: they are looked up when its turn comes. Kept through a pause, not a restart.
+    #[serde(skip)]
+    pub look_up_first: bool,
+}
+
+/// What a download is, read from its fields once rather than tested piecemeal: the stored shape stays as it was,
+/// because an older Chaya reads the same list.
+#[derive(Clone, Copy, Debug)]
+pub enum Job<'a> {
+    /// The person's own file, listed where it is (`Manager::add_own`); its source is the file itself.
+    Own,
+    /// Everything an account has posted, as one ZIP.
+    Archive(&'a Account),
+    File(&'a Source),
+    /// A quality whose picture and sound come apart, joined once both are whole.
+    Joined {
+        picture: &'a Source,
+        sound: &'a Source,
+    },
+    /// A stream's pieces, copied into an MP4 once whole.
+    Stream(&'a Source),
 }
 
 /// The steps of a download whose picture and sound come apart, or that is a stream. What is left is decided
@@ -121,19 +142,55 @@ pub enum Step {
 }
 
 impl Task {
-    /// One of the person's own files, listed where it is (`Manager::add_own`), not downloaded.
-    pub fn is_own(&self) -> bool {
-        self.source.url.starts_with("file:")
+    fn new(id: u64, path: PathBuf, new: NewDownload, account: Option<Account>) -> Task {
+        Task {
+            id,
+            title: new.title,
+            page_url: new.page_url,
+            lookup_from: new.lookup_from,
+            choice: new.choice,
+            kind: new.kind,
+            path,
+            source: new.source,
+            thumbnail: new.thumbnail,
+            group: new.group,
+            state: State::Queued,
+            done: 0,
+            total: None,
+            added: now(),
+            ended: None,
+            sound: new.sound,
+            step: None,
+            account,
+            archive: None,
+            subtitles: new.subtitles,
+            look_up_first: false,
+        }
     }
 
-    /// Older tasks saved from a video link can be looked up without sign-in.
+    pub fn job(&self) -> Job<'_> {
+        match (&self.account, &self.sound) {
+            (Some(account), _) => Job::Archive(account),
+            (None, _) if self.source.url.starts_with("file:") => Job::Own,
+            (None, Some(sound)) => Job::Joined { picture: &self.source, sound },
+            (None, None) if self.source.stream => Job::Stream(&self.source),
+            (None, None) => Job::File(&self.source),
+        }
+    }
+
+    pub fn is_own(&self) -> bool {
+        matches!(self.job(), Job::Own)
+    }
+
+    /// Older tasks saved from a video link can be looked up without sign-in; a page's file has no link to look up.
     pub fn lookup_from(&self) -> Option<LookupFrom> {
-        self.lookup_from.clone().or_else(|| {
-            if self.account.is_some() || self.source.session || self.is_own() {
-                return None;
-            }
-            crate::links::match_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
-        })
+        match self.job() {
+            Job::Own | Job::Archive(_) => None,
+            Job::File(_) | Job::Joined { .. } | Job::Stream(_) => self.lookup_from.clone().or_else(|| {
+                (!self.source.session && crate::links::match_media(&self.page_url).is_some())
+                    .then_some(LookupFrom::Link { sign_in: false })
+            }),
+        }
     }
 
     pub fn part_path(&self) -> PathBuf {
@@ -264,6 +321,26 @@ pub struct NewDownload {
     pub subtitles: Option<FromSite>,
 }
 
+impl NewDownload {
+    /// A download with only what every download has; the rest left empty.
+    fn plain(title: String, page_url: String, choice: &str, kind: Kind, source: Source) -> NewDownload {
+        NewDownload {
+            title,
+            page_url,
+            lookup_from: None,
+            choice: choice.into(),
+            kind,
+            file_name: String::new(),
+            folder: PathBuf::new(),
+            source,
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        }
+    }
+}
+
 /// An account to save as one ZIP.
 #[derive(Clone, Debug)]
 pub struct NewArchive {
@@ -297,6 +374,15 @@ pub enum Event {
     Removed(u64),
 }
 
+impl Event {
+    pub fn changed(&self) -> Option<&Task> {
+        match self {
+            Event::Changed(task) => Some(task),
+            Event::Progress { .. } | Event::Removed(_) => None,
+        }
+    }
+}
+
 type Listener = Box<dyn Fn(Event) + Send + Sync>;
 
 /// Looks the original link up again. The app can supply the sign-in the person chose.
@@ -325,8 +411,6 @@ struct Inner {
     at_once: usize,
     listener: Listener,
     tasks: Mutex<Vec<Task>>,
-    /// Downloads waiting for a fresh lookup when their turn comes.
-    retries: Mutex<HashSet<u64>>,
     refresh: Mutex<Option<Refresh>>,
     /// The stop signal of each download that is running. A stopped download stays here until its transfer has
     /// really stopped, so resuming it straight away never starts a second transfer into the same file.
@@ -365,7 +449,6 @@ impl Manager {
                 at_once,
                 listener,
                 tasks: Mutex::new(tasks),
-                retries: Mutex::new(HashSet::new()),
                 refresh: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
                 joiner: Mutex::new(None),
@@ -410,23 +493,8 @@ impl Manager {
     /// Starts a ZIP of everything `new.account` has posted.
     pub fn add_archive(&self, new: NewArchive) -> Task {
         let source = Source { url: new.page_url.clone(), ..Source::default() };
-        self.add_task(
-            NewDownload {
-                title: new.title,
-                page_url: new.page_url,
-                lookup_from: None,
-                choice: "All posts".into(),
-                kind: Kind::Archive,
-                file_name: new.file_name,
-                folder: new.folder,
-                source,
-                sound: None,
-                thumbnail: None,
-                group: None,
-                subtitles: None,
-            },
-            Some(new.account),
-        )
+        let download = NewDownload::plain(new.title, new.page_url, "All posts", Kind::Archive, source);
+        self.add_task(NewDownload { file_name: new.file_name, folder: new.folder, ..download }, Some(new.account))
     }
 
     pub fn add(&self, new: NewDownload) -> Task {
@@ -442,31 +510,12 @@ impl Manager {
             if let Some(known) = tasks.iter().find(|t| t.state == State::Completed && own::same_file(&t.path, path)) {
                 return (known.clone(), false);
             }
-            let size = file_size(path);
-            let at = now();
             let url = url::Url::from_file_path(path).map_or_else(|_| format!("file:{}", path.display()), String::from);
-            let task = Task {
-                id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
-                title,
-                page_url: String::new(),
-                lookup_from: None,
-                choice: if kind == Kind::Audio { "Sound".into() } else { "Video".into() },
-                kind,
-                path: path.to_path_buf(),
-                source: Source { url, ..Source::default() },
-                thumbnail: None,
-                group: None,
-                state: State::Completed,
-                done: size,
-                total: Some(size),
-                added: at,
-                ended: Some(at),
-                sound: None,
-                step: None,
-                account: None,
-                archive: None,
-                subtitles: None,
-            };
+            let choice = if kind == Kind::Audio { "Sound" } else { "Video" };
+            let new = NewDownload::plain(title, String::new(), choice, kind, Source { url, ..Source::default() });
+            let mut task = Task::new(next_id(&tasks), path.to_path_buf(), new, None);
+            let size = file_size(path);
+            (task.state, task.done, task.total, task.ended) = (State::Completed, size, Some(size), Some(task.added));
             tasks.push(task.clone());
             task
         };
@@ -482,28 +531,8 @@ impl Manager {
                 .filter(|t| t.state != State::Completed)
                 .filter_map(|t| t.path.file_name()?.to_str().map(str::to_lowercase))
                 .collect();
-            let task = Task {
-                id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
-                title: new.title,
-                page_url: new.page_url,
-                lookup_from: new.lookup_from,
-                choice: new.choice,
-                kind: new.kind,
-                path: names::unique_path(&new.folder, &new.file_name, &taken),
-                source: new.source,
-                thumbnail: new.thumbnail,
-                group: new.group,
-                state: State::Queued,
-                done: 0,
-                total: None,
-                added: now(),
-                ended: None,
-                sound: new.sound,
-                step: None,
-                account,
-                archive: None,
-                subtitles: new.subtitles,
-            };
+            let path = names::unique_path(&new.folder, &new.file_name, &taken);
+            let task = Task::new(next_id(&tasks), path, new, account);
             tasks.push(task.clone());
             task
         };
@@ -531,9 +560,8 @@ impl Manager {
             let Some(task) = tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Failed(_))) else {
                 return;
             };
-            if task.lookup_from().is_some() {
-                lock(&self.inner.retries).insert(id);
-            } else if matches!(task.state, State::Failed(error) if error.refused()) {
+            task.look_up_first = task.lookup_from().is_some();
+            if !task.look_up_first && matches!(task.state, State::Failed(error) if error.refused()) {
                 return;
             }
             task.state = State::Queued;
@@ -551,12 +579,10 @@ impl Manager {
 
     /// Takes a finished or failed download off the list. A finished file stays where it is.
     pub fn remove(&self, id: u64) {
-        let Some(task) = self.get(id) else { return };
-        match task.state {
-            State::Completed => {
-                self.take(id);
-            }
-            _ => self.cancel(id),
+        if self.get(id).is_some_and(|task| task.state == State::Completed) {
+            self.take(id);
+        } else {
+            self.cancel(id);
         }
     }
 
@@ -564,7 +590,6 @@ impl Manager {
         let task = {
             let mut tasks = lock(&self.inner.tasks);
             let index = tasks.iter().position(|t| t.id == id)?;
-            lock(&self.inner.retries).remove(&id);
             tasks.remove(index)
         };
         self.save();
@@ -599,7 +624,7 @@ impl Manager {
     /// Starts waiting downloads, oldest first, while fewer than `at_once` run.
     fn pump(&self) {
         loop {
-            let (next, retry, stop_rx) = {
+            let (next, stop_rx) = {
                 let mut running = lock(&self.inner.running);
                 if running.len() >= self.inner.at_once {
                     return;
@@ -613,20 +638,19 @@ impl Manager {
                     return;
                 };
                 task.state = State::Downloading;
-                let retry = lock(&self.inner.retries).contains(&task.id);
                 let (stop_tx, stop_rx) = watch::channel(false);
                 running.insert(task.id, stop_tx);
-                (task.clone(), retry, stop_rx)
+                (task.clone(), stop_rx)
             };
             self.changed(next.id);
             let manager = self.clone();
-            self.inner.runtime.spawn(async move { manager.run(next, retry, stop_rx).await });
+            self.inner.runtime.spawn(async move { manager.run(next, stop_rx).await });
         }
     }
 
-    async fn run(&self, mut task: Task, retry: bool, stop: watch::Receiver<bool>) {
+    async fn run(&self, mut task: Task, stop: watch::Receiver<bool>) {
         let part = task.part_path();
-        let result = self.transfer(&mut task, retry, &stop).await;
+        let result = self.transfer(&mut task, &stop).await;
         // Not signalled means nobody paused or cancelled it while it ran.
         let still_running = !*stop.borrow();
         if self.get(task.id).is_none() {
@@ -646,15 +670,11 @@ impl Manager {
                         if let Some(from) = &task.subtitles {
                             self.save_subtitles(from, &path).await;
                         }
-                        if let Some(t) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == task.id) {
-                            // The file's own size: for a join or a stream, not what was fetched to make it.
-                            let size = file_size(&path);
-                            t.path = path;
-                            t.step = None;
-                            t.archive = None;
-                            t.done = size;
-                            t.total = Some(size);
-                        }
+                        // The file's own size: for a join or a stream, not what was fetched to make it.
+                        let size = file_size(&path);
+                        self.update(task.id, |t| {
+                            (t.path, t.step, t.archive, t.done, t.total) = (path, None, None, size, Some(size));
+                        });
                         State::Completed
                     }
                     Err(error) => State::Failed(error),
@@ -673,20 +693,17 @@ impl Manager {
         self.pump();
     }
 
-    async fn transfer(
-        &self,
-        task: &mut Task,
-        retry: bool,
-        stop: &watch::Receiver<bool>,
-    ) -> Result<Outcome, DownloadError> {
+    async fn transfer(&self, task: &mut Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
         prepare_folder(&task.path).await?;
-        if task.account.is_some() {
-            return self.make_archive(task, stop).await;
+        match task.job() {
+            Job::Own => return Err(DownloadError::NothingToSave),
+            Job::Archive(account) => return self.make_archive(task, account.clone(), stop).await,
+            Job::File(_) | Job::Joined { .. } | Job::Stream(_) => {}
         }
-        let mut lookup = if retry {
+        let mut lookup = if task.look_up_first {
             let result = self.refresh(task, stop).await;
             if !*stop.borrow() {
-                lock(&self.inner.retries).remove(&task.id);
+                self.update(task.id, |t| t.look_up_first = false);
             }
             result?
         } else {
@@ -706,7 +723,7 @@ impl Manager {
         result.map_err(|error| match lookup {
             RefreshOutcome::Fresh if error.refused() => DownloadError::RefusedAgain,
             RefreshOutcome::KeptOld if error.refused() => DownloadError::OldAddressRefused,
-            _ => error,
+            RefreshOutcome::NotTried | RefreshOutcome::Fresh | RefreshOutcome::KeptOld => error,
         })
     }
 
@@ -715,11 +732,36 @@ impl Manager {
             return Ok(Outcome::Stopped);
         }
         let task = self.signed_in(task.clone()).await;
-        if task.sound.is_none() && !task.source.stream {
-            self.fetch_into(&task, &task.source, &task.part_path(), (0, Some(0)), stop).await
-        } else {
-            self.fetch_and_copy(&task, stop).await
+        let part = task.part_path();
+        match task.job() {
+            Job::Own | Job::Archive(_) => Err(DownloadError::NothingToSave),
+            Job::File(source) => self.fetch_into(&task, source, &part, (0, Some(0)), stop).await,
+            Job::Joined { picture, sound } => {
+                let joiner = self.joiner().ok_or(DownloadError::CouldNotJoin)?;
+                let halves = [
+                    (Some(Step::Picture), picture, task.half("picture")),
+                    (Some(Step::Sound), sound, task.half("sound")),
+                ];
+                if self.fetch_halves(&task, &halves, stop).await? == Outcome::Stopped {
+                    return Ok(Outcome::Stopped);
+                }
+                self.set_step(task.id, Step::Joining);
+                Ok(remove_when_done(joiner.join(&halves[0].2, &halves[1].2, &part, stop).await?, &halves))
+            }
+            Job::Stream(source) => {
+                let joiner = self.joiner().ok_or(DownloadError::CouldNotConvert)?;
+                let halves = [(None, source, task.half("stream"))];
+                if self.fetch_halves(&task, &halves, stop).await? == Outcome::Stopped {
+                    return Ok(Outcome::Stopped);
+                }
+                self.set_step(task.id, Step::Saving);
+                Ok(remove_when_done(joiner.convert(&halves[0].2, &part, stop).await?, &halves))
+            }
         }
+    }
+
+    fn joiner(&self) -> Option<Joiner> {
+        lock(&self.inner.joiner).clone()
     }
 
     async fn refresh(&self, task: &mut Task, stop: &watch::Receiver<bool>) -> Result<RefreshOutcome, DownloadError> {
@@ -737,12 +779,10 @@ impl Manager {
         if let Some((fresh, old)) = fresh.sound.as_mut().zip(task.sound.as_ref()) {
             fresh.session = old.session;
         }
-        let picture = if task.sound.is_some() {
-            Some(task.half("picture"))
-        } else if task.source.stream {
-            Some(task.half("stream"))
-        } else {
-            None
+        let picture = match task.job() {
+            Job::Joined { .. } => Some(task.half("picture")),
+            Job::Stream(_) => Some(task.half("stream")),
+            Job::Own | Job::Archive(_) | Job::File(_) => None,
         };
         let keep_picture = self.keep_track(task, &task.source, &fresh.source, picture.as_deref(), &mut stop).await;
         let sound = task.half("sound");
@@ -879,26 +919,19 @@ impl Manager {
         .await
     }
 
-    /// The picture, then the sound, each into its half once whole, then the two joined into the `.part` file; or
-    /// for a stream, its pieces into "name.stream", then copied into an MP4. Halves already whole (from before a
-    /// pause, or a closed app) are not fetched again.
-    async fn fetch_and_copy(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
-        let joiner = lock(&self.inner.joiner).clone().ok_or(match task.sound {
-            Some(_) => DownloadError::CouldNotJoin,
-            None => DownloadError::CouldNotConvert,
-        })?;
-        let halves: Vec<(Option<Step>, &Source, PathBuf)> = match &task.sound {
-            Some(sound) => vec![
-                (Some(Step::Picture), &task.source, task.half("picture")),
-                (Some(Step::Sound), sound, task.half("sound")),
-            ],
-            None => vec![(None, &task.source, task.half("stream"))],
-        };
+    /// The picture, then the sound, each into its half once whole; or a stream's pieces into "name.stream". Halves
+    /// already whole (from before a pause, or a closed app) are not fetched again.
+    async fn fetch_halves(
+        &self,
+        task: &Task,
+        halves: &[(Option<Step>, &Source, PathBuf)],
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
         let mut before = 0;
         for (i, (step, source, file)) in halves.iter().enumerate() {
             // The halves still to come, by the size the site gave; this one's own is the server's (or for a
             // stream, worked out from its pieces), which is nearer.
-            let after = halves[i + 1..].iter().map(|(_, source, _)| source.expected_size).sum::<Option<u64>>();
+            let after = halves.iter().skip(i + 1).map(|(_, source, _)| source.expected_size).sum::<Option<u64>>();
             if !file.exists() {
                 if let Some(step) = step {
                     self.set_step(task.id, *step);
@@ -911,29 +944,17 @@ impl Manager {
             }
             before += file_size(file);
         }
-        let outcome = match halves.as_slice() {
-            [(_, _, picture), (_, _, sound)] => {
-                self.set_step(task.id, Step::Joining);
-                joiner.join(picture, sound, &task.part_path(), stop).await?
-            }
-            [(_, _, stream)] => {
-                self.set_step(task.id, Step::Saving);
-                joiner.convert(stream, &task.part_path(), stop).await?
-            }
-            _ => unreachable!("a download has one source or two"),
-        };
-        if outcome == Outcome::Done {
-            for (_, _, file) in &halves {
-                let _ = std::fs::remove_file(file);
-            }
-        }
-        Ok(outcome)
+        Ok(Outcome::Done)
     }
 
     /// A ZIP of an account's posts: its list (made once, by the lister), each file not yet fetched, then the ZIP
     /// packed into the `.part` file. What is done is read from the archive's folder, so it carries on from there.
-    async fn make_archive(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
-        let account = task.account.clone().ok_or(DownloadError::CouldNotList)?;
+    async fn make_archive(
+        &self,
+        task: &Task,
+        account: Account,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
         let folder = archive::folder_of(&task.path);
         tokio::fs::create_dir_all(&folder).await.map_err(|e| DownloadError::from_io(&e))?;
         let list = folder.join(archive::LIST);
@@ -1057,34 +1078,27 @@ impl Manager {
         Ok(Outcome::Done)
     }
 
+    /// Changes task `id` in place, if it is still on the list.
+    fn update(&self, id: u64, change: impl FnOnce(&mut Task)) {
+        if let Some(task) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == id) {
+            change(task);
+        }
+    }
+
     fn set_archive(&self, id: u64, progress: ArchiveProgress) {
-        let changed = {
-            let mut tasks = lock(&self.inner.tasks);
-            match tasks.iter_mut().find(|t| t.id == id) {
-                Some(task) if task.archive != Some(progress) => {
-                    task.archive = Some(progress);
-                    true
-                }
-                _ => false,
-            }
-        };
-        if changed {
+        if self.get(id).is_some_and(|task| task.archive != Some(progress)) {
+            self.update(id, |task| task.archive = Some(progress));
             self.changed(id);
         }
     }
 
     fn set_step(&self, id: u64, step: Step) {
-        if let Some(task) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == id) {
-            task.step = Some(step);
-        }
+        self.update(id, |task| task.step = Some(step));
         self.changed(id);
     }
 
     fn progress(&self, meter: &mut Meter, progress: Progress) {
-        if let Some(task) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == meter.id) {
-            task.done = progress.done;
-            task.total = progress.total;
-        }
+        self.update(meter.id, |task| (task.done, task.total) = (progress.done, progress.total));
         if let Some(bytes_per_second) = meter.tick(progress.done) {
             (self.inner.listener)(Event::Progress {
                 id: meter.id,
@@ -1123,7 +1137,7 @@ fn delete_leftovers(task: &Task) {
     for file in task.leftovers() {
         let _ = std::fs::remove_file(file);
     }
-    if task.account.is_some() {
+    if let Job::Archive(_) = task.job() {
         let _ = std::fs::remove_dir_all(archive::folder_of(&task.path));
     }
 }
@@ -1139,12 +1153,26 @@ async fn prepare_folder(path: &Path) -> Result<(), DownloadError> {
     }
 }
 
-/// Moves the whole `.part` file to its name, or the next free one if a file of that name appeared meanwhile.
 /// Seconds since 1970.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+fn next_id(tasks: &[Task]) -> u64 {
+    tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1
+}
+
+/// Once the file is made, the halves it was made from go.
+fn remove_when_done(outcome: Outcome, halves: &[(Option<Step>, &Source, PathBuf)]) -> Outcome {
+    if outcome == Outcome::Done {
+        for (_, _, file) in halves {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+    outcome
+}
+
+/// Moves the whole `.part` file to its name, or the next free one if a file of that name appeared meanwhile.
 fn finish(part: &Path, path: &Path) -> Result<PathBuf, DownloadError> {
     let target = if path.exists() {
         let folder = path.parent().unwrap_or(Path::new("."));
@@ -1277,16 +1305,7 @@ mod tests {
         assert!(!done.part_path().exists());
         assert_eq!((done.done, done.total), (400_000, Some(400_000)));
 
-        let states: Vec<State> = s
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) => Some(t.state),
-                _ => None,
-            })
-            .collect();
+        let states: Vec<State> = s.events.lock().unwrap().iter().filter_map(|e| e.changed().map(|t| t.state)).collect();
         assert_eq!(states.first(), Some(&State::Queued));
         assert!(states.contains(&State::Downloading));
         assert_eq!(states.last(), Some(&State::Completed));
@@ -1537,28 +1556,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_changed_or_missing_track_identity_forgets_the_file_and_its_pieces() {
-        for (field, absent) in (0..3).flat_map(|field| [(field, false), (field, true)]) {
+        let changes: [fn(&mut Source); 6] = [
+            |s| s.format_id = Some("141".into()),
+            |s| s.exact_size = Some(100_001),
+            |s| s.version = Some("322".into()),
+            |s| s.format_id = None,
+            |s| s.exact_size = None,
+            |s| s.version = None,
+        ];
+        for (change, apply) in changes.into_iter().enumerate() {
             let s = setup(AT_ONCE);
             let content = body(100_000);
             let mut task = expired_with_bytes(&s, &content, content.len() as u64, Some("0\n")).await;
             let server = TestServer::start(content.clone(), Behaviour::default());
             let mut source = Source { url: server.url("/fresh"), ..task.source.clone() };
-            match (field, absent) {
-                (0, false) => source.format_id = Some("141".into()),
-                (1, false) => source.exact_size = Some(100_001),
-                (2, false) => source.version = Some("322".into()),
-                (0, true) => source.format_id = None,
-                (1, true) => source.exact_size = None,
-                (2, true) => source.version = None,
-                _ => unreachable!(),
-            }
+            apply(&mut source);
 
             task = retry_from(&s, &task, source).await;
 
             assert_eq!(std::fs::read(&task.path).unwrap(), content);
             assert!(!pieces::log_path(&task.part_path()).exists());
             let requests = server.requests();
-            assert_eq!(requests.len(), 1, "no check when identity differs or is absent: {field}, {absent}");
+            assert_eq!(requests.len(), 1, "no check when identity differs or is absent: change {change}");
             assert!(!requests[0].contains("range:"), "the fresh track starts at its beginning");
         }
     }
@@ -1820,6 +1839,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            look_up_first: false,
         };
         std::fs::write(&store, serde_json::to_vec(&vec![task.clone()]).unwrap()).unwrap();
 
@@ -1962,6 +1982,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            look_up_first: false,
         };
         let view = serde_json::to_value(TaskView::from(&task)).unwrap();
         assert_eq!(view["fileName"], "Me at the zoo.m4a");
@@ -2025,16 +2046,8 @@ mod tests {
         assert!(done.leftovers().iter().all(|f| !f.exists()), "the halves are gone");
         assert_eq!(done.step, None);
         assert_eq!(done.total, Some(file.len() as u64), "the joined file's size, not the halves'");
-        let steps: Vec<Step> = s
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) => t.step,
-                _ => None,
-            })
-            .collect();
+        let steps: Vec<Step> =
+            s.events.lock().unwrap().iter().filter_map(|e| e.changed().and_then(|t| t.step)).collect();
         assert!(
             steps.contains(&Step::Picture) && steps.contains(&Step::Sound) && steps.contains(&Step::Joining),
             "{steps:?}"
@@ -2145,15 +2158,7 @@ mod tests {
     }
 
     fn steps_seen(s: &Setup) -> Vec<Step> {
-        s.events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) => t.step,
-                _ => None,
-            })
-            .collect()
+        s.events.lock().unwrap().iter().filter_map(|e| e.changed().and_then(|t| t.step)).collect()
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2260,10 +2265,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) if t.step == Some(Step::Sound) => Some((t.done, t.total)),
-                _ => None,
-            })
+            .filter_map(|e| e.changed().filter(|t| t.step == Some(Step::Sound)).map(|t| (t.done, t.total)))
             .collect();
         assert_eq!(seen, [(STREAM.len() as u64, Some((STREAM.len() + SOUND.len()) as u64))]);
     }
@@ -2292,10 +2294,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) if t.step == Some(Step::Sound) => Some(t.total),
-                _ => None,
-            })
+            .filter_map(|e| e.changed().filter(|t| t.step == Some(Step::Sound)).map(|t| t.total))
             .collect();
         assert_eq!(at_sound, [Some(STREAM.len() as u64)], "the picture's size, until the sound's is known");
     }
@@ -2404,6 +2403,7 @@ mod tests {
             account: None,
             archive: None,
             subtitles: None,
+            look_up_first: false,
         })
         .unwrap();
         assert_eq!(json["state"], "failed");
@@ -2484,16 +2484,8 @@ mod tests {
             .iter()
             .all(|r| r.contains("referer: https://www.instagram.com/") && !r.contains("cookie")));
         // The window saw it list, then save file by file.
-        let seen: Vec<ArchiveProgress> = s
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Changed(t) => t.archive,
-                _ => None,
-            })
-            .collect();
+        let seen: Vec<ArchiveProgress> =
+            s.events.lock().unwrap().iter().filter_map(|e| e.changed().and_then(|t| t.archive)).collect();
         assert!(seen.first().is_some_and(|p| p.listing), "{seen:?}");
         assert!(seen.iter().any(|p| !p.listing && p.found == 3 && p.saved == 3), "{seen:?}");
     }
@@ -2616,6 +2608,7 @@ mod tests {
             account: Some(Account { platform: Platform::X, username: "someone".into(), sign_in: true }),
             archive: Some(ArchiveProgress { found: 3, saved: 1, listing: false }),
             subtitles: None,
+            look_up_first: false,
         };
         let json = serde_json::to_value(&task).unwrap();
         assert_eq!(json["kind"], "archive");

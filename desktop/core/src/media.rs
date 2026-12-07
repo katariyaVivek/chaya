@@ -328,7 +328,7 @@ fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
     let value = match object.get(key)? {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
-        _ => return None,
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => return None,
     };
     (!value.is_empty()).then_some(value)
 }

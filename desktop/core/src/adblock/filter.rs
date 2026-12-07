@@ -4,6 +4,7 @@
 use super::{kind, PageContext, Request};
 
 #[derive(Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "each is one of the rule's own independent options")]
 pub(crate) struct NetworkFilter {
     /// The address pattern without its anchors: `*` stands for anything, `^` for a separator (any character that
     /// is not a letter, digit or one of `_-.%`, or the end of the address). Lower case unless `match_case`.

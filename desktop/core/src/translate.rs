@@ -102,15 +102,17 @@ fn batches(lines: &[String], done: &[Option<String>]) -> Vec<Vec<usize>> {
     let mut batches: Vec<Vec<usize>> = Vec::new();
     let mut chars = 0;
     for n in (0..lines.len()).filter(|&n| done[n].is_none()) {
-        let fits = batches.last().is_some_and(|b| {
-            b.len() < BATCH_LINES && chars + lines[n].len() <= BATCH_CHARS && b.last() == Some(&(n - 1))
-        });
-        if !fits {
-            batches.push(Vec::new());
-            chars = 0;
+        let len = lines[n].len();
+        match batches.last_mut() {
+            Some(b) if b.len() < BATCH_LINES && chars + len <= BATCH_CHARS && b.last() == Some(&(n - 1)) => {
+                b.push(n);
+                chars += len;
+            }
+            Some(_) | None => {
+                batches.push(vec![n]);
+                chars = len;
+            }
         }
-        chars += lines[n].len();
-        batches.last_mut().expect("a batch").push(n);
     }
     batches
 }
@@ -140,7 +142,8 @@ async fn ask(
     let user = question(job, asked);
     let question = Ask { model: job.model, system: SYSTEM, user: &user, max_tokens: MAX_TOKENS };
     let mut stop = stop.clone();
-    for tried in 1.. {
+    let mut tried = 1;
+    loop {
         if *stop.borrow() {
             return Err(TranslateError::Stopped);
         }
@@ -156,11 +159,11 @@ async fn ask(
                     _ = tokio::time::sleep(wait) => {}
                     _ = stop.wait_for(|stopped| *stopped) => return Err(TranslateError::Stopped),
                 }
+                tried += 1;
             }
             Err(error) => return Err(TranslateError::Ai(error)),
         }
     }
-    unreachable!("the loop returns")
 }
 
 /// The question for lines `asked`: the title, the transcript (all of it, or the lines around), and the lines.

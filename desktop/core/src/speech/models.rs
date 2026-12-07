@@ -36,6 +36,7 @@ pub struct Model {
 }
 
 /// Every model offered, smallest first.
+#[expect(clippy::expect_used, reason = "models.json is built in, and its tests read it")]
 pub fn all() -> &'static [Model] {
     static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
     MODELS.get_or_init(|| serde_json::from_str(include_str!("models.json")).expect("models.json is a list of models"))

@@ -11,7 +11,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `program`, to be run with no console window (tokio's, for running while other work goes on).
 pub fn program(program: impl AsRef<OsStr>) -> tokio::process::Command {
-    #[allow(unused_mut)]
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows changes the command"))]
     let mut command = tokio::process::Command::new(program);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
@@ -20,7 +20,7 @@ pub fn program(program: impl AsRef<OsStr>) -> tokio::process::Command {
 
 /// `program`, to be run with no console window, waited on by the thread that starts it.
 pub fn program_blocking(program: impl AsRef<OsStr>) -> std::process::Command {
-    #[allow(unused_mut)]
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows changes the command"))]
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
     {

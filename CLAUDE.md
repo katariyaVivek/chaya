@@ -48,7 +48,10 @@ There is no Gradle wrapper; call `gradle`. Run `scripts/verify.py` before every 
   only after the person opts in, URLs scrubbed before logging, nothing uploaded, sign-in cookies used only when the
   person chooses and deleted afterwards.
 - **Warnings fail the build:** Kotlin warnings, clippy, and any Lint finding not in `app/lint-baseline.xml`. Fix
-  rather than suppress; a fixed baselined finding leaves the baseline too.
+  rather than suppress; a fixed baselined finding leaves the baseline too. On Windows, `desktop/Cargo.toml`'s
+  workspace lints add: no `_ =>` over an enum of ours (name the variants, so a new one is decided everywhere), no
+  `unwrap`/`expect`/`unreachable!` outside tests (shape the code or the type so the case cannot arise), and a
+  suppression is `#[expect(lint, reason = "...")]`.
 - **`chaya_engine` is shared:** the phone runs it through Chaquopy, Windows as a program (`chaya_engine/cli.py`). A
   change keeps both working. On Windows, code that needs no window goes in `desktop/core` (plain Rust).
 - **PRs:** one per piece of work, merged when every check is green. Larger work goes up as a stack, merged in order;

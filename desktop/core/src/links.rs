@@ -48,7 +48,7 @@ impl MediaLink {
             Platform::X => "post",
             Platform::Pinterest => "pin",
             Platform::Instagram if self.id.split('/').next() == Some("p") => "post",
-            _ => "video",
+            Platform::Instagram | Platform::YouTube | Platform::TikTok => "video",
         }
     }
 }
@@ -279,7 +279,7 @@ fn is_username(platform: Platform, name: &str) -> bool {
     match platform {
         Platform::Instagram => ok(30, &['.', '_']) && !name.starts_with('.') && !name.ends_with('.'),
         Platform::X => ok(15, &['_']),
-        _ => false,
+        Platform::YouTube | Platform::TikTok | Platform::Pinterest => false,
     }
 }
 

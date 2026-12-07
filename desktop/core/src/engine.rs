@@ -113,9 +113,12 @@ impl Engine {
         if let Some(cookies) = cookies {
             args.extend(["--cookies".into(), cookies.into()]);
         }
-        let line = self.run_for(&args, LISTING_TIMEOUT).map_err(|failure| match failure.kind {
-            FailureKind::Network => DownloadError::Network,
-            _ => DownloadError::CouldNotList,
+        let line = self.run_for(&args, LISTING_TIMEOUT).map_err(|failure| {
+            if failure.kind == FailureKind::Network {
+                DownloadError::Network
+            } else {
+                DownloadError::CouldNotList
+            }
         })?;
         listing_summary(&line, account.platform, cookies.is_some())
     }
