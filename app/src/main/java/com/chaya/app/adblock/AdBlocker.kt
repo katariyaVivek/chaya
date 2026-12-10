@@ -254,9 +254,10 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
         /**
          * Chaya's own scriptlets, run in every document where ads are blocked, before the lists' (see
          * chaya_scriptlets.js): the guard that tells the app which link the person tapped (no link, for an invisible
-         * one laid over the page), and the one that empties video ads' answers and players' ad settings on every site.
+         * one laid over the page), the one that empties video ads' answers and players' ad settings on every site, and
+         * the one that runs a YouTube ad that still plays to its end (it does nothing on other sites).
          */
-        val BUILT_IN = listOf(listOf("chaya-guard"), listOf("chaya-video-ads"))
+        val BUILT_IN = listOf(listOf("chaya-guard"), listOf("chaya-video-ads"), listOf("chaya-youtube"))
     }
 }
 

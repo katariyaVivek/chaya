@@ -80,12 +80,15 @@ and video ads emptied on every site.
   that site's pages), with their exceptions. The `trusted-` ones are taken only from uBlock Origin's own lists, as
   uBlock does. `assets/adblock/chaya_scriptlets.js` is Chaya's own implementation of the ones it carries (every
   name in `ScriptletRules.NAMES`; a Node test checks none is missing): property traps, timer, event and
-  `window.open` defusers, JSON, XHR, fetch, XML (VAST) and stream playlist (`m3u-prune`) rewriting, cookie and
-  storage values, link cleaning, and the ad-blocker-detector stand-ins. WebView runs it at the start of every
+  `window.open` defusers, JSON, XHR, fetch, XML (VAST) and stream playlist (`m3u-prune`) rewriting, JSONPath edits
+  in uBlock's dialect (`json-edit*`, `edit-inbound-object`, which uBlock's YouTube rules use on what the player
+  sends), cookie and storage values, link cleaning, and the ad-blocker-detector stand-ins. WebView runs it at the start of every
   document (`addDocumentStartJavaScript`), before the page's scripts, and it asks `ChayaScriptlets` (a
   `@JavascriptInterface` handing out only rules from the public lists) what the document's address gets. This is
   what takes the ads out of YouTube's player data and stops pop-unders. Its tests run in Node (`app/src/test/js`).
-- Chaya's own two scriptlets run first in every document where ads are blocked (`AdBlockSession.BUILT_IN`).
+- Chaya's own three scriptlets run first in every document where ads are blocked (`AdBlockSession.BUILT_IN`).
+  `chaya-youtube` acts only on YouTube's sites: an ad that still starts in the player is run to its end and its
+  Skip button pressed, and the boxes ads leave in feeds and beside the video are hidden.
   `chaya-video-ads` empties VAST and VMAP answers (a video ad server's) read through XMLHttpRequest or fetch, and
   sets JW Player, Fluid Player, Playerjs and Plyr up without their ad settings; what it changes on every page keeps
   looking like the browser's own to a page that checks. `chaya-guard` reports the link or form the person tapped

@@ -4,13 +4,17 @@
  * of a video player's data before the player reads it. Chaya's own code, written for the behaviour each scriptlet's
  * name stands for in uBlock Origin's lists.
  *
- * Runs in every frame at document start. It asks ChayaScriptlets (the app) which scriptlets this document's address
- * gets, as [[name, arg, ...], ...], and runs each; one that fails leaves the others and the page alone.
+ * Runs in every frame at document start. It asks the app which scriptlets this document's address gets, as
+ * [[name, arg, ...], ...], and runs each; one that fails leaves the others and the page alone. On the phone the app is
+ * ChayaScriptlets (a JavaScript interface); Chaya for Windows wraps this script in one that defines CHAYA_BRIDGE.
  *
  * Also loaded by Node for its tests (app/src/test/js): there it only exports the scriptlets.
  */
-(function (root) {
+(function (root, given) {
   'use strict';
+
+  /** The app: Android's ChayaScriptlets, or the one Chaya for Windows hands in (CHAYA_BRIDGE). */
+  function bridgeOf() { return given || root.ChayaScriptlets; }
 
   // ---- Shared helpers -------------------------------------------------------------------------------------------
 
@@ -41,6 +45,9 @@
 
   var NOT_A_VALUE = {};
   function noop() {}
+  // Taken before the page's own scripts run, and before any rule wraps them: what the rules use to copy data.
+  var nativeParse = JSON.parse;
+  var nativeStringify = JSON.stringify;
 
   /** The value a list names for set-constant: undefined, true, noopFunc, a small number... */
   function valueOf(text) {
@@ -664,6 +671,464 @@
     return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
   }
 
+  // ---- JSONPath, as uBlock Origin's json-edit rules write it ---------------------------------------------------
+
+  var JP_ROOT = 1, JP_CURRENT = 2, JP_CHILDREN = 3, JP_DESCENDANTS = 4;
+  var JP_NAME = /^[A-Za-z_][\w]*|^\*/;
+  var JP_TEST = /^(==|!=|\^=|\$=|\*=|<=|>=|<|>|=)(.+?)\]/;
+  /** Most places a query looks at in one piece of data, so a deep query on a huge answer cannot hang the page. */
+  var JP_BUDGET = 200000;
+
+  /**
+   * A query on JSON data in uBlock Origin's dialect: `a.b`, `..b` (at any depth), `*` and `[*]` (every child), `[0]`,
+   * `[-1]`, `['a','b']`, and filters `[?.a.b]` (has it), `[?!.a]` (has not), `[?.a=="x"]`, `!=`, `*=` (contains), `^=`,
+   * `$=`, `<`, `<=`, `>`, `>=`, `=/regex/`. Then what to do with what it finds: nothing written (take it out),
+   * `=value` (JSON), `+={...}` (add these keys to it), or `=repl({"regex": ..., "replacement": ...})`.
+   * Null when the query cannot be read.
+   */
+  function jsonPath(query) {
+    query = String(query == null ? '' : query);
+    var compiled = jpCompile(query, 0, false);
+    if (!compiled) return null;
+    var rest = query.slice(compiled.i), modify = null, raw = null;
+    if (rest !== '') {
+      var repl = /^=repl\((.+)\)$/.exec(rest);
+      if (repl) { modify = 'repl'; raw = repl[1]; }
+      else if (rest.charAt(0) === '=') { modify = 'set'; raw = rest.slice(1); }
+      else if (rest.slice(0, 2) === '+=') { modify = 'merge'; raw = rest.slice(2); }
+      else return null;
+      try { nativeParse(raw); } catch (e) { return null; }
+    }
+    var steps = compiled.steps;
+    var replacer;
+    function modifyAt(obj, key) {
+      var value = nativeParse(raw);
+      if (modify === 'set') { obj[key] = value; return; }
+      var old = obj[key];
+      if (modify === 'merge') {
+        if (!isObject(value) || !isObject(old) || Array.isArray(old)) return;
+        Object.keys(value).forEach(function (k) { old[k] = value[k]; });
+        return;
+      }
+      if (typeof old !== 'string' || !isObject(value)) return;
+      if (replacer === undefined) {
+        replacer = null;
+        try {
+          if (typeof value.regex === 'string') {
+            var wrapped = /^\/(.*)\/([a-z]*)$/.exec(value.regex);
+            replacer = wrapped ? new RegExp(wrapped[1], wrapped[2]) : new RegExp(value.regex, value.flags || '');
+          } else if (typeof value.pattern === 'string') {
+            replacer = new RegExp(value.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+          }
+        } catch (e) { replacer = null; }
+      }
+      if (replacer === null) return;
+      replacer.lastIndex = 0;
+      obj[key] = old.replace(replacer, value.replacement == null ? '' : String(value.replacement));
+    }
+    return {
+      /** Whether the query writes a value into the data (only uBlock Origin's own lists may). */
+      assigns: modify !== null,
+      /** Whether the query finds anything in [data], changing nothing. */
+      matches: function (data) {
+        return jpRun(steps, { $: data }, [], { left: JP_BUDGET }).length > 0;
+      },
+      /** Changes [data] as the query says; {value} is the data after, or null when the query found nothing. */
+      apply: function (data) {
+        var holder = { $: data };
+        var paths = jpRun(steps, holder, [], { left: JP_BUDGET });
+        if (!paths.length) return null;
+        for (var i = paths.length - 1; i >= 0; i--) {
+          var at = jpResolve(holder, paths[i]);
+          if (!isObject(at.obj)) continue;
+          if (modify) modifyAt(at.obj, at.key);
+          else if (Array.isArray(at.obj) && typeof at.key === 'number') at.obj.splice(at.key, 1);
+          else delete at.obj[at.key];
+        }
+        return { value: holder.$ === undefined ? null : holder.$ };
+      },
+    };
+  }
+
+  function jpCompile(q, i, inFilter) {
+    if (q.length === 0) return null;
+    var steps = [];
+    var c = q.charAt(i);
+    if (c === '$') { steps.push({ mv: JP_ROOT }); i++; }
+    else if (c === '@') { steps.push({ mv: JP_CURRENT }); i++; }
+    else steps.push({ mv: inFilter ? JP_CURRENT : JP_ROOT });
+    // A query may start with a name, as `a.b` for `.a.b`.
+    var mv = JP_NAME.test(q.slice(i)) && q.charAt(i) !== '*' ? JP_CHILDREN : 0;
+    while (i < q.length) {
+      c = q.charAt(i);
+      if (c === ' ') { i++; continue; }
+      if (c === '.') {
+        if (mv) return null;
+        if (q.charAt(i + 1) === '.') { mv = JP_DESCENDANTS; i += 2; } else { mv = JP_CHILDREN; i++; }
+        continue;
+      }
+      if (c !== '[') {
+        if (!mv) {
+          // In a filter, a comparison ends the path; outside one, what follows is what to do.
+          if (inFilter) i = jpTestOf(q, steps[steps.length - 1], i);
+          break;
+        }
+        var name = JP_NAME.exec(q.slice(i));
+        if (!name) return null;
+        steps.push({ mv: mv, k: name[0] });
+        i += name[0].length;
+        mv = 0;
+        continue;
+      }
+      if (q.slice(i, i + 2) === '[?') {
+        var not = q.charAt(i + 2) === '!';
+        var inner = jpCompile(q, i + 2 + (not ? 1 : 0), true);
+        if (!inner || q.charAt(inner.i) !== ']') return null;
+        if (not) inner.steps[inner.steps.length - 1].not = true;
+        steps.push({ mv: mv || JP_CHILDREN, steps: inner.steps });
+        i = inner.i + 1;
+        mv = 0;
+        continue;
+      }
+      if (q.slice(i, i + 3) === '[*]') {
+        steps.push({ mv: mv || JP_CHILDREN, k: '*' });
+        i += 3;
+        mv = 0;
+        continue;
+      }
+      var keys = jpKeys(q, i + 1);
+      if (!keys) return null;
+      steps.push({ mv: mv || JP_CHILDREN, k: keys.k });
+      i = keys.i + 1;
+      mv = 0;
+    }
+    if (mv) return null;
+    return { steps: steps, i: i };
+  }
+
+  /** The keys of a bracket, `['a', "b", 0, -1, c]`, from just after its `[` to its `]`. */
+  function jpKeys(q, i) {
+    var keys = [];
+    for (;;) {
+      if (i >= q.length) return null;
+      var c = q.charAt(i);
+      if (c === ']') break;
+      if (c === ',' || c === ' ') { i++; continue; }
+      if (c === "'" || c === '"') {
+        var end = i + 1, s = '';
+        for (;;) {
+          if (end >= q.length) return null;
+          var d = q.charAt(end);
+          if (d === '\\' && q.charAt(end + 1) === c) { s += c; end += 2; continue; }
+          if (d === c) break;
+          s += d;
+          end++;
+        }
+        keys.push(s);
+        i = end + 1;
+        continue;
+      }
+      var n = /^-?\d+/.exec(q.slice(i));
+      if (n) { keys.push(parseInt(n[0], 10)); i += n[0].length; continue; }
+      var name = JP_NAME.exec(q.slice(i));
+      if (!name) return null;
+      keys.push(name[0]);
+      i += name[0].length;
+    }
+    return { k: keys.length === 1 ? keys[0] : keys, i: i };
+  }
+
+  /** A filter's comparison (`=="x"]`) onto its last step; where the path goes on from. */
+  function jpTestOf(q, step, i) {
+    var m = JP_TEST.exec(q.slice(i));
+    if (!m) return i;
+    var value = m[2];
+    var re = m[1] === '=' ? /^\/(.+)\/([a-z]*)$/.exec(value) : null;
+    if (re) {
+      try { step.re = new RegExp(re[1], re[2].replace('g', '')); step.op = '='; } catch (e) {}
+    } else {
+      try { step.rval = nativeParse(value); step.op = m[1] === '=' ? '==' : m[1]; } catch (e) {}
+    }
+    return i + m[1].length + value.length;
+  }
+
+  function jpResolve(holder, path) {
+    var obj = holder;
+    for (var i = 0; i < path.length - 1; i++) obj = isObject(obj) ? obj[path[i]] : undefined;
+    var key = path[path.length - 1];
+    return { obj: obj, key: key, value: isObject(obj) ? obj[key] : undefined };
+  }
+
+  function jpRun(steps, holder, pathIn, budget) {
+    var found = [];
+    for (var s = 0; s < steps.length; s++) {
+      var step = steps[s];
+      if (step.mv === JP_ROOT) found = [['$']];
+      else if (step.mv === JP_CURRENT) found = [pathIn];
+      else found = jpMatches(found, step, holder, budget);
+    }
+    return found;
+  }
+
+  /** Each child (and, [deep], each descendant) of [value], parents first: visit(owner, key, path from value). */
+  function jpEach(value, deep, budget, visit) {
+    var seen = typeof WeakSet === 'function' ? new WeakSet() : null;
+    (function walk(obj, path) {
+      if (obj === null || typeof obj !== 'object') return;
+      if (seen) { if (seen.has(obj)) return; seen.add(obj); }
+      var keys = Array.isArray(obj) ? obj.map(function (_, n) { return n; }) : Object.keys(obj);
+      for (var k = 0; k < keys.length; k++) {
+        if (--budget.left < 0) return;
+        var p = path.concat([keys[k]]);
+        visit(obj, keys[k], p);
+        if (deep) walk(obj[keys[k]], p);
+      }
+    })(value, []);
+  }
+
+  function jpMatches(listIn, step, holder, budget) {
+    var out = [];
+    listIn.forEach(function (pathIn) {
+      var owner = jpResolve(holder, pathIn).value;
+      var deep = step.mv === JP_DESCENDANTS;
+      if (step.k === '*') {
+        jpEach(owner, deep, budget, function (obj, key, path) { out.push(pathIn.concat(path)); });
+      } else if (step.k !== undefined) {
+        var keys = Array.isArray(step.k) ? step.k : [step.k];
+        keys.forEach(function (k) {
+          var key = jpTest(step, owner, k);
+          if (key !== undefined) out.push(pathIn.concat([key]));
+        });
+        if (deep) {
+          jpEach(owner, true, budget, function (obj, key, path) {
+            keys.forEach(function (k) {
+              var inner = jpTest(step, obj[key], k);
+              if (inner !== undefined) out.push(pathIn.concat(path, [inner]));
+            });
+          });
+        }
+      } else if (step.steps) {
+        // A filter on an object tests the object; on an array, each of its items.
+        if (!Array.isArray(owner)) {
+          if (jpRun(step.steps, holder, pathIn, budget).length) out.push(pathIn);
+          if (!deep) return;
+        }
+        jpEach(owner, deep, budget, function (obj, key, path) {
+          if (Array.isArray(obj[key])) return;
+          var at = pathIn.concat(path);
+          if (jpRun(step.steps, holder, at, budget).length) out.push(at);
+        });
+      }
+    });
+    return out;
+  }
+
+  /** The key [key] of [owner] when it is there and passes the step's comparison; undefined when not. */
+  function jpTest(step, owner, key) {
+    if (owner === null || typeof owner !== 'object') return undefined;
+    if (typeof key === 'number') {
+      if (!Array.isArray(owner)) return undefined;
+      if (key < 0) key += owner.length;
+    }
+    var own = Object.prototype.hasOwnProperty.call(owner, key);
+    if (step.op !== undefined && !own) return undefined;
+    var v = own ? owner[key] : undefined;
+    var ok;
+    switch (step.op) {
+      case '==': ok = v === step.rval; break;
+      case '!=': ok = v !== step.rval; break;
+      case '<': ok = v < step.rval; break;
+      case '<=': ok = v <= step.rval; break;
+      case '>': ok = v > step.rval; break;
+      case '>=': ok = v >= step.rval; break;
+      case '^=': ok = String(v).indexOf(String(step.rval)) === 0; break;
+      case '$=': ok = String(v).slice(-String(step.rval).length) === String(step.rval); break;
+      case '*=': ok = String(v).indexOf(String(step.rval)) !== -1; break;
+      case '=': ok = step.re.test(String(v)); break;
+      default: ok = own;
+    }
+    return ok === (step.not !== true) ? key : undefined;
+  }
+
+  /** A copy of [obj] changed by [path], or undefined when the path finds nothing in it (obj is left as it was). */
+  function editedCopy(path, obj) {
+    if (!isObject(obj)) return undefined;
+    try { if (!path.matches(obj)) return undefined; } catch (e) { return undefined; }
+    var copy;
+    try { copy = nativeParse(nativeStringify(obj)); } catch (e) { return undefined; }
+    if (!isObject(copy)) return undefined;
+    var out = path.apply(copy);
+    return out ? out.value : undefined;
+  }
+
+  /** JSON text changed by [path]; the text as it was when it is not JSON or the path finds nothing. */
+  function jsonTextEditor(path) {
+    return function (text) {
+      var data;
+      try { data = nativeParse(text); } catch (e) { return text; }
+      if (!isObject(data)) return text;
+      var out = path.apply(data);
+      return out ? nativeStringify(out.value) : text;
+    };
+  }
+
+  /** The function at [chain] (JSON.stringify, Node.prototype.appendChild...) now runs as run(original, self, args). */
+  function wrapFunctionAt(chain, run) {
+    var parts = String(chain || '').split('.');
+    var owner = root;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (!isObject(owner)) return;
+      try { owner = owner[parts[i]]; } catch (e) { return; }
+    }
+    var name = parts[parts.length - 1];
+    if (!name || !isObject(owner)) return;
+    var original;
+    try { original = owner[name]; } catch (e) { return; }
+    if (typeof original !== 'function') return;
+    try {
+      owner[name] = asNative(original, function () {
+        return run(original, this, Array.prototype.slice.call(arguments));
+      });
+    } catch (e) {}
+  }
+
+  /** A query a list may use: one that writes values only from uBlock Origin's own lists ([trusted]). */
+  function queryFor(text, trusted) {
+    var path = jsonPath(text);
+    return path && (!path.assigns || trusted) ? path : null;
+  }
+
+  /**
+   * edit-inbound-object: the object handed to the function at [chain] as its [argPos]th argument (from the end when
+   * negative) is changed by the [query] before the function sees it: JSON.stringify's, for what a page sends.
+   */
+  function editInboundObject(trusted) {
+    return function (chain, argPos, query) {
+      var path = queryFor(query, trusted);
+      var pos = parseInt(argPos, 10);
+      if (!path || !chain || isNaN(pos)) return;
+      wrapFunctionAt(chain, function (original, self, args) {
+        var at = pos >= 0 ? pos : args.length + pos;
+        if (at >= 0 && at < args.length) {
+          var edited = editedCopy(path, args[at]);
+          if (edited !== undefined) args[at] = edited;
+        }
+        return original.apply(self, args);
+      });
+    };
+  }
+  S['edit-inbound-object'] = editInboundObject(false);
+  S['trusted-edit-inbound-object'] = editInboundObject(true);
+
+  /** edit-outbound-object: what the function at [chain] returns is changed by the [query]. */
+  function editOutboundObject(trusted) {
+    return function (chain, query) {
+      var path = queryFor(query, trusted);
+      if (!path || !chain) return;
+      wrapFunctionAt(chain, function (original, self, args) {
+        var result = original.apply(self, args);
+        var edited = editedCopy(path, result);
+        return edited === undefined ? result : edited;
+      });
+    };
+  }
+  S['edit-outbound-object'] = editOutboundObject(false);
+  S['trusted-edit-outbound-object'] = editOutboundObject(true);
+
+  /** json-edit: data the page reads with JSON.parse or Response.json is changed by the [query]. */
+  function jsonEdit(trusted) {
+    return function (query) {
+      var path = queryFor(query, trusted);
+      if (!path) return;
+      var edit = function (data) {
+        if (!isObject(data)) return data;
+        var out = path.apply(data);
+        return out ? out.value : data;
+      };
+      var parse = JSON.parse;
+      JSON.parse = asNative(parse, function () { return edit(parse.apply(this, arguments)); });
+      if (typeof Response !== 'undefined' && Response.prototype.json) {
+        var json = Response.prototype.json;
+        Response.prototype.json = asNative(json, function () { return json.apply(this, arguments).then(edit); });
+      }
+    };
+  }
+  S['json-edit'] = jsonEdit(false);
+  S['trusted-json-edit'] = jsonEdit(true);
+
+  /** json-edit-fetch-response: fetch() answers for requests matching propsToMatch are changed by the [query]. */
+  function jsonEditFetchResponse(trusted) {
+    return function (query) {
+      var path = queryFor(query, trusted);
+      if (!path) return;
+      var matches = requestMatcher(extraArg(Array.prototype.slice.call(arguments, 1), 'propsToMatch'));
+      rewriteFetch(function (request) { return matches(request); }, jsonTextEditor(path));
+    };
+  }
+  S['json-edit-fetch-response'] = jsonEditFetchResponse(false);
+  S['trusted-json-edit-fetch-response'] = jsonEditFetchResponse(true);
+
+  /** json-edit-xhr-response: XMLHttpRequest answers for requests matching propsToMatch are changed by the [query]. */
+  function jsonEditXhrResponse(trusted) {
+    return function (query) {
+      var path = queryFor(query, trusted);
+      if (!path) return;
+      var matches = requestMatcher(extraArg(Array.prototype.slice.call(arguments, 1), 'propsToMatch'));
+      rewriteXhr(function (request) { return matches(request); }, jsonTextEditor(path));
+    };
+  }
+  S['json-edit-xhr-response'] = jsonEditXhrResponse(false);
+  S['trusted-json-edit-xhr-response'] = jsonEditXhrResponse(true);
+
+  /** json-edit-fetch-request: the JSON a page sends with fetch() to matching requests is changed by the [query]. */
+  function jsonEditFetchRequest(trusted) {
+    return function (query) {
+      var path = queryFor(query, trusted);
+      if (!path || typeof root.fetch !== 'function') return;
+      var matches = requestMatcher(extraArg(Array.prototype.slice.call(arguments, 1), 'propsToMatch'));
+      var edit = jsonTextEditor(path);
+      var original = root.fetch;
+      root.fetch = asNative(original, function (input, init) {
+        try {
+          if (init && typeof init.body === 'string' && matches(requestOf(input, init))) {
+            var body = edit(init.body);
+            if (body !== init.body) {
+              var copy = {};
+              Object.keys(init).forEach(function (k) { copy[k] = init[k]; });
+              copy.body = body;
+              return original.call(this, input, copy);
+            }
+          }
+        } catch (e) {}
+        return original.apply(this, arguments);
+      });
+    };
+  }
+  S['json-edit-fetch-request'] = jsonEditFetchRequest(false);
+  S['trusted-json-edit-fetch-request'] = jsonEditFetchRequest(true);
+
+  /** json-edit-xhr-request: the JSON a page sends with XMLHttpRequest to matching requests is changed by the [query]. */
+  function jsonEditXhrRequest(trusted) {
+    return function (query) {
+      var path = queryFor(query, trusted);
+      var X = root.XMLHttpRequest;
+      if (!path || typeof X !== 'function' || !xhrUrls) return;
+      hookXhrOpen();
+      var matches = requestMatcher(extraArg(Array.prototype.slice.call(arguments, 1), 'propsToMatch'));
+      var edit = jsonTextEditor(path);
+      var send = X.prototype.send;
+      X.prototype.send = asNative(send, function (body) {
+        try {
+          var request = xhrUrls.get(this);
+          if (typeof body === 'string' && request && matches(request)) return send.call(this, edit(body));
+        } catch (e) {}
+        return send.apply(this, arguments);
+      });
+    };
+  }
+  S['json-edit-xhr-request'] = jsonEditXhrRequest(false);
+  S['trusted-json-edit-xhr-request'] = jsonEditXhrRequest(true);
+
   // ---- Chaya's own: the guard and video ads, on every site where ads are blocked --------------------------------
 
   /**
@@ -674,7 +1139,7 @@
    * goes down (to send the tap to an ad) is reported as it was.
    */
   S['chaya-guard'] = function () {
-    var bridge = root.ChayaScriptlets;
+    var bridge = bridgeOf();
     if (!bridge || typeof bridge.tap !== 'function' || typeof root.addEventListener !== 'function') return;
     var top = false;
     try { top = root.top === root; } catch (e) {}
@@ -879,6 +1344,67 @@
         },
       });
     });
+  };
+
+  /**
+   * chaya-youtube: on YouTube, what the lists leave. uBlock Origin's own YouTube rules (in the lists Chaya fetches each
+   * week) take the ads out of the player's data; when an ad still starts, this runs it to its end at once (seeks past
+   * it, presses its Skip button), and hides the boxes ads leave in the feeds, the search results and beside the video.
+   * Nothing changes while no ad plays.
+   */
+  S['chaya-youtube'] = function () {
+    if (typeof document === 'undefined') return;
+    var host = '';
+    try { host = String(root.location.hostname); } catch (e) { return; }
+    if (!/(^|\.)(youtube\.com|youtube-nocookie\.com|youtubekids\.com)$/.test(host)) return;
+
+    var AD_PLAYER = '.html5-video-player.ad-showing, .html5-video-player.ad-interrupting';
+    var SKIP = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button, ' +
+      '.ytp-ad-skip-button-container button';
+    var BOXES = [
+      '#masthead-ad', '#player-ads', 'ytd-ad-slot-renderer', 'ytd-in-feed-ad-layout-renderer', 'ytd-banner-promo-renderer',
+      'ytd-statement-banner-renderer', 'ytd-promoted-sparkles-web-renderer', 'ytd-promoted-video-renderer',
+      'ytd-compact-promoted-video-renderer', 'ytd-display-ad-renderer', 'ytd-action-companion-ad-renderer',
+      'ytd-companion-slot-renderer', 'ytd-search-pyv-renderer', 'ytd-player-legacy-desktop-watch-ads-renderer',
+      '.ytp-ad-overlay-container', '.ytp-ad-overlay-slot', '.ytp-ad-image-overlay', '.ytp-ad-text-overlay',
+      'ytm-promoted-sparkles-web-renderer', 'ytm-promoted-sparkles-text-search-renderer', 'ytm-promoted-video-renderer',
+      'ytm-companion-ad-renderer', 'ytm-companion-slot', 'ytm-ad-slot-renderer', 'ad-slot-renderer',
+    ];
+    // Apart: a browser that cannot read :has() drops the whole rule it is in.
+    var EMPTIED = [
+      'ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)',
+      'ytd-rich-section-renderer:has(ytd-statement-banner-renderer)',
+      'ytm-rich-item-renderer:has(ad-slot-renderer)', 'ytm-item-section-renderer:has(> lazy-list > ad-slot-renderer:only-child)',
+    ];
+
+    function hideBoxes() {
+      var parent = document.head || document.documentElement;
+      if (!parent) return false;
+      var style = document.createElement('style');
+      style.textContent = BOXES.join(',\n') + ' { display: none !important; }\n' +
+        EMPTIED.map(function (s) { return s + ' { display: none !important; }'; }).join('\n');
+      parent.appendChild(style);
+      return true;
+    }
+    if (!hideBoxes()) document.addEventListener('DOMContentLoaded', hideBoxes, { once: true });
+
+    function skipAd() {
+      var player = document.querySelector(AD_PLAYER);
+      if (!player) return;
+      var button = player.querySelector(SKIP);
+      if (button) { try { button.click(); } catch (e) {} }
+      var video = player.querySelector('video');
+      if (!video) return;
+      var length = video.duration;
+      if (isFinite(length) && length > 0 && video.currentTime < length - 0.25) {
+        try { video.currentTime = length; } catch (e) {}
+      }
+    }
+    // An ad's video starts (its length known) or plays; and now and then, for one that slipped past both.
+    ['loadedmetadata', 'playing', 'durationchange'].forEach(function (name) {
+      document.addEventListener(name, function () { try { skipAd(); } catch (e) {} }, true);
+    });
+    setInterval(function () { try { skipAd(); } catch (e) {} }, 500);
   };
 
   // ---- More of the lists' scriptlets -----------------------------------------------------------------------------
@@ -1139,16 +1665,19 @@
 
   /**
    * trusted-replace-node-text: elements named [nodeName] (script...) whose text matches [pattern] have it replaced by
-   * [replacement] as they arrive, before a script runs. Extra arguments: `condition, /regex/` (only text that also
-   * matches it), `sedCount, n` (at most n elements).
+   * [replacement] as they arrive, before a script runs. Extra arguments: `condition, /regex/` or `includes, /regex/`
+   * (only text that also matches it), `excludes, /regex/` (never text that matches it), `sedCount, n` (at most n
+   * elements).
    */
   S['trusted-replace-node-text'] = function (nodeName, pattern, replacement) {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
     var re = replacerOf(pattern);
     if (re === null) return;
     var extra = Array.prototype.slice.call(arguments, 3);
-    var condition = extraArg(extra, 'condition');
+    var condition = extraArg(extra, 'condition') || extraArg(extra, 'includes');
     var wantCondition = condition ? needleOf(condition) : null;
+    var excludes = extraArg(extra, 'excludes');
+    var unwanted = excludes ? needleOf(excludes) : null;
     var limit = Number(extraArg(extra, 'sedCount')) || Infinity;
     var wantName = needleOf('/^' + String(nodeName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$/i');
     var count = 0;
@@ -1161,6 +1690,7 @@
           var text = node.textContent || '';
           re.lastIndex = 0;
           if (!re.test(text) || (wantCondition && !wantCondition.matches(text))) continue;
+          if (unwanted && unwanted.matches(text)) continue;
           re.lastIndex = 0;
           node.textContent = text.replace(re, replacement == null ? '' : String(replacement));
           if (++count >= limit) { observer.disconnect(); return; }
@@ -1328,12 +1858,13 @@
   if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
     module.exports = {
       scriptlets: S, prune: prune, requestMatcher: requestMatcher, valueOf: valueOf, emptiedVideoAd: emptiedVideoAd,
+      jsonPath: jsonPath,
     };
     return;
   }
   if (root.__chayaScriptlets) return;
   try { Object.defineProperty(root, '__chayaScriptlets', { value: true }); } catch (e) { return; }
-  var bridge = root.ChayaScriptlets;
+  var bridge = bridgeOf();
   if (!bridge || typeof bridge.forPage !== 'function') return;
   var calls;
   try { calls = JSON.parse(bridge.forPage(String(root.location && root.location.href))); } catch (e) { return; }
@@ -1345,4 +1876,4 @@
     if (typeof run !== 'function') continue;
     try { run.apply(null, call.slice(1)); } catch (e) { /* one rule failing leaves the rest */ }
   }
-})(typeof window !== 'undefined' ? window : globalThis);
+})(typeof window !== 'undefined' ? window : globalThis, typeof CHAYA_BRIDGE !== 'undefined' ? CHAYA_BRIDGE : null);
