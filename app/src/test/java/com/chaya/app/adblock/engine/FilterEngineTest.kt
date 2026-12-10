@@ -5,8 +5,10 @@ import com.chaya.app.adblock.engine.RequestType.SCRIPT
 import com.chaya.app.adblock.engine.RequestType.STYLESHEET
 import com.chaya.app.adblock.engine.RequestType.SUBDOCUMENT
 import com.chaya.app.adblock.engine.RequestType.UNKNOWN
+import com.chaya.app.adblock.engine.RequestType.XHR
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -154,17 +156,19 @@ class FilterEngineTest {
     @Test
     fun `rules this engine cannot apply faithfully are skipped`() {
         val e = engine(
-            "/^https?:\\/\\/ads\\./", // regular expression
+            "/^https?:\\/\\/[a-z]+\\./", // a regular expression with no word to find it by, for every request
             "/adserver/", // also read as a regular expression, as Adblock Plus reads it
             "||x.example^\$csp=script-src 'none'", // rewrites a header
             "||y.example^\$removeparam=utm", // rewrites the address
             "||z.example^\$redirect-rule=noop.js", // only redirects when something else blocks
             "\$third-party", // would block every third-party request
-            "news.example##+js(trusted-set, adsbygoogle, {})", // a scriptlet Chaya does not carry
+            "news.example##+js(trusted-set, adsbygoogle, {})", // only uBlock Origin's own lists may use it
+            "news.example##+js(no-such-scriptlet)", // a scriptlet Chaya does not carry
             "news.example##.ad:has-text(Sponsored)", // procedural
         )
 
         assertFalse(e.blocks("https://ads.example/"))
+        assertFalse(e.blocks("https://adserver.example/"))
         assertFalse(e.blocks("https://x.example/"))
         assertFalse(e.blocks("https://y.example/?utm=1"))
         assertFalse(e.blocks("https://z.example/a.js"))
@@ -233,6 +237,150 @@ class FilterEngineTest {
         val e = engine("##.a{}body{display:none", "##.b</style>", "news.example##.c\\{")
         assertEquals("", e.pageCss(e.page("https://news.example/")))
         assertEquals("", e.genericCss(e.page("https://news.example/"), listOf(".a", ".b")))
+    }
+
+    // ---- what uBlock Origin's lists use ---- //
+
+    @Test
+    fun `a regular expression rule applies when it has a word to find it by, or options that narrow it`() {
+        val e = engine(
+            "/^https?:\\/\\/ads\\.[a-z]+\\/pop/",
+            "/[0-9a-f]{32}\\.js\$/\$script,3p",
+            "/^https:\\/\\/[a-z]{8}\\.(?:com|net)\\/[a-z0-9]{12}\$/\$document",
+        )
+        assertTrue(e.blocks("https://ads.example/pop?id=1"))
+        assertTrue("as written, whatever the case", e.blocks("https://ADS.example/Pop"))
+        assertFalse(e.blocks("https://ads.example/video"))
+        assertTrue(e.blocks("https://cdn.other/0123456789abcdef0123456789abcdef.js", type = SCRIPT))
+        assertFalse("only scripts", e.blocks("https://cdn.other/0123456789abcdef0123456789abcdef.js", type = IMAGE))
+        assertFalse("only from other sites", e.blocks("https://news.example/0123456789abcdef0123456789abcdef.js", type = SCRIPT))
+        val page = e.page("https://news.example/")
+        assertTrue(e.isBlockedPage("https://qwertyui.com/abcdef123456", page))
+        assertFalse(e.isBlockedPage("https://news.example/abcdef123456", page))
+    }
+
+    @Test
+    fun `a regular expression's word is one the address must hold`() {
+        assertEquals("ads", FilterEngine.regexToken("^https?:\\/\\/ads\\.[a-z]+\\/"))
+        assertEquals("banner", FilterEngine.regexToken("\\/banner\\/[0-9]+\\.gif"))
+        assertNull("an alternative may not hold it", FilterEngine.regexToken("\\/(?:ads|banner)\\/"))
+        assertNull("the whole rule is a choice", FilterEngine.regexToken("\\/ads\\/|\\/banner\\/"))
+        assertNull("an optional word may be missing", FilterEngine.regexToken("\\/(?:ads)?\\/x"))
+        assertNull("a word that may go on", FilterEngine.regexToken("adserver"))
+        assertNull("this phone's regular expressions refuse it", FilterEngine.compileRegex("[^]", matchCase = false))
+    }
+
+    @Test
+    fun `denyallow blocks what a page loads from anywhere but the sites it names`() {
+        val e = engine("*\$script,3p,denyallow=cdn.example|jsdelivr.net,domain=pirate.example")
+        val page = "https://www.pirate.example/watch"
+        assertTrue(e.blocks("https://ads.other/x.js", page, SCRIPT))
+        assertFalse(e.blocks("https://cdn.example/lib.js", page, SCRIPT))
+        assertFalse(e.blocks("https://fast.jsdelivr.net/npm/lib.js", page, SCRIPT))
+        assertFalse("other pages", e.blocks("https://ads.other/x.js", type = SCRIPT))
+    }
+
+    @Test
+    fun `to names the hosts a rule blocks requests to`() {
+        val e = engine("/pop.js\$script,to=adnet.example|~safe.adnet.example")
+        assertTrue(e.blocks("https://x.adnet.example/pop.js", type = SCRIPT))
+        assertFalse(e.blocks("https://safe.adnet.example/pop.js", type = SCRIPT))
+        assertFalse(e.blocks("https://other.example/pop.js", type = SCRIPT))
+    }
+
+    @Test
+    fun `badfilter takes back a rule another list wrote, whatever the order of its options`() {
+        val e = engine(
+            "||ads.example^", "||ads.example^\$badfilter",
+            "||t.example^\$script,3p", "||t.example^\$3p,script,badfilter",
+            "||kept.example^",
+        )
+        assertFalse(e.blocks("https://ads.example/a.js"))
+        assertFalse(e.blocks("https://t.example/a.js", type = SCRIPT))
+        assertTrue(e.blocks("https://kept.example/a.js"))
+    }
+
+    @Test
+    fun `a document rule keeps the person from a page, and blocks nothing it loads`() {
+        val e = engine("||scam.example^\$document", "@@||scam.example/help^\$document")
+        val page = e.page("https://news.example/")
+        assertTrue(e.isBlockedPage("https://win.scam.example/prize", page))
+        assertTrue(e.shouldBlockNavigation("https://win.scam.example/prize", page))
+        assertFalse(e.blocks("https://scam.example/a.js", type = SCRIPT))
+        assertFalse("its own exception", e.isBlockedPage("https://scam.example/help", page))
+    }
+
+    @Test
+    fun `all blocks requests, pop-ups and pages`() {
+        val e = engine("||malware.example^\$all")
+        val page = e.page("https://news.example/")
+        assertTrue(e.blocks("https://malware.example/a.js", type = SCRIPT))
+        assertTrue(e.shouldBlockPopup("https://malware.example/", page))
+        assertTrue(e.isBlockedPage("https://malware.example/", page))
+    }
+
+    @Test
+    fun `a list's !#if sections apply as they would in uBlock Origin on a phone`() {
+        val e = FilterEngine.Builder(sites).apply {
+            addAll(
+                sequenceOf(
+                    "!#if env_mobile", "||mobile-ads.example^", "!#else", "||desktop-ads.example^", "!#endif",
+                    "!#if cap_html_filtering", "||html.example^", "!#endif",
+                    "!#if !ext_ubol && (env_chromium || env_firefox)", "||full.example^", "!#endif",
+                    "!#if env_safari", "||never.example^",
+                ),
+            )
+            addAll(sequenceOf("||next-list.example^"))
+        }.build()
+        assertTrue(e.blocks("https://mobile-ads.example/"))
+        assertFalse(e.blocks("https://desktop-ads.example/"))
+        assertFalse(e.blocks("https://html.example/"))
+        assertTrue(e.blocks("https://full.example/"))
+        assertFalse(e.blocks("https://never.example/"))
+        assertTrue("a section left open ends with its list", e.blocks("https://next-list.example/"))
+    }
+
+    @Test
+    fun `a blocked request gets the stand-in a rule names, even when a plain rule matches too`() {
+        val e = engine("||imasdk.example^", "||imasdk.example/ima3.js\$script,redirect=google-ima.js", "||vast.example^\$xhr,empty")
+        val page = e.page("https://news.example/")
+        assertEquals("google-ima.js", e.block("https://imasdk.example/ima3.js", SCRIPT, page)?.redirect)
+        assertNull(e.block("https://imasdk.example/other.js", SCRIPT, page)?.redirect)
+        assertEquals("empty", e.block("https://vast.example/ad", XHR, page)?.redirect)
+        assertNotNull(e.block("https://imasdk.example/other.js", SCRIPT, page))
+    }
+
+    @Test
+    fun `scriptlets kept for uBlock Origin's own lists come only from them`() {
+        val rule = "news.example##+js(trusted-set-constant, ads.config, json:{})"
+        val page = { e: FilterEngine -> e.scriptlets(e.page("https://news.example/")) }
+        assertEquals(emptyList<List<String>>(), page(engine(rule)))
+        val trusted = FilterEngine.Builder(sites).apply { trusted = true; add(rule) }.build()
+        assertEquals(listOf(listOf("trusted-set-constant", "ads.config", "json:{}")), page(trusted))
+    }
+
+    @Test
+    fun `a site's scriptlets marked for its frames run in every frame of its pages`() {
+        val e = engine("news.example>>##+js(nowoif)")
+        val top = e.page("https://news.example/")
+        val frame = e.page("https://player.other/embed")
+        assertEquals(listOf(listOf("no-window-open-if")), e.scriptlets(top))
+        assertEquals(listOf(listOf("no-window-open-if")), e.scriptlets(frame, top))
+        assertEquals(emptyList<List<String>>(), e.scriptlets(frame, e.page("https://shop.example/")))
+    }
+
+    @Test
+    fun `styled and removed elements, as uBlock Origin writes them`() {
+        val e = engine(
+            "news.example##.sticky-ad:style(position: static !important)",
+            "news.example##.pop-ad:remove()",
+            "news.example##.x:style(background: url(https://evil.example/))",
+            "news.example##.y:style(color: red} body{display:none)",
+        )
+        assertEquals(
+            ".sticky-ad{position: static !important}\n.pop-ad{display:none!important}\n",
+            e.pageCss(e.page("https://news.example/")),
+        )
     }
 
     // ---- helpers ---- //

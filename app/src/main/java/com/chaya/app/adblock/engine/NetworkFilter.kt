@@ -5,7 +5,8 @@ package com.chaya.app.adblock.engine
  *
  * [pattern] is the address pattern without its anchors: `*` stands for anything, `^` for a separator (any
  * character that is not a letter, digit or one of `_-.%`, or the end of the address). It is lower case unless
- * the rule asked for `match-case`.
+ * the rule asked for `match-case`. A rule written as a regular expression (`/^https:\/\/[a-z]{8}\.com\//`) has
+ * [regex] instead, and its pattern is unused.
  */
 internal class NetworkFilter(
     val pattern: String,
@@ -24,8 +25,22 @@ internal class NetworkFilter(
     val thirdParty: Boolean?,
     val domains: DomainConstraint?,
     val important: Boolean,
+    /** `$denyallow=a.com|b.com`: the rule leaves requests to these hosts (and under them) alone. */
+    val denyAllow: Array<String>? = null,
+    /** `$to=a.com|~b.com`: the rule applies only to requests to these hosts. */
+    val to: DomainConstraint? = null,
+    /** `$redirect=noop.js`: what a blocked request gets instead (see RedirectResources); null for an empty answer. */
+    val redirect: String? = null,
+    val regex: Regex? = null,
 ) {
     fun matches(url: String, lowerUrl: String, type: Int, page: PageContext, requestSite: () -> String): Boolean {
+        if (!matchesKind(type, page, requestSite)) return false
+        if (!matchesTarget(lowerUrl, requestSite)) return false
+        return matchesAddress(if (matchCase) url else lowerUrl)
+    }
+
+    /** Whether the rule's kinds of request, pages and party allow it here; the address is checked apart. */
+    fun matchesKind(type: Int, page: PageContext, requestSite: () -> String): Boolean {
         if (anyType) {
             if (type != RequestType.UNKNOWN && types and type == 0) return false
         } else if (type == RequestType.UNKNOWN || types and type == 0) {
@@ -33,11 +48,23 @@ internal class NetworkFilter(
         }
         if (domains != null && !domains.allows(page.host, page.site)) return false
         if (thirdParty != null && thirdParty != (requestSite() != page.site)) return false
-        return matchesAddress(if (matchCase) url else lowerUrl)
+        return true
+    }
+
+    /** Whether `$denyallow` and `$to` let the rule apply to a request to the host of [lowerUrl]. */
+    fun matchesTarget(lowerUrl: String, requestSite: () -> String): Boolean {
+        if (denyAllow == null && to == null) return true
+        val host = FilterEngine.hostOf(lowerUrl)
+        if (denyAllow != null && denyAllow.any { host == it || host.endsWith(".$it") }) return false
+        if (to != null && !to.allows(host, requestSite())) return false
+        return true
     }
 
     /** Whether the address matches the pattern, honouring the anchors. */
     fun matchesAddress(url: String): Boolean {
+        // A list's expression that runs away on a long address (too deep for the phone's engine) matches nothing.
+        val expression = regex
+        if (expression != null) return runCatching { expression.containsMatchIn(url) }.getOrDefault(false)
         if (hostAnchored) {
             val hostStart = url.indexOf("://").let { if (it < 0) return false else it + 3 }
             val hostEnd = hostEndOf(url, hostStart)
@@ -120,7 +147,11 @@ internal class NetworkFilter(
  * Which pages a rule applies on (`domain=a.com|~b.a.com`). A name ending in `.*` stands for that name under any
  * ending (`example.*` for example.com, example.co.uk...).
  */
-internal class DomainConstraint(private val include: Array<String>, private val exclude: Array<String>) {
+internal class DomainConstraint(
+    /** The sites named (a host, or `name.*` for every site of that name); empty when the rule names only exclusions. */
+    val include: Array<String>,
+    private val exclude: Array<String>,
+) {
     fun allows(host: String, site: String): Boolean {
         if (exclude.any { covers(it, host, site) }) return false
         return include.isEmpty() || include.any { covers(it, host, site) }

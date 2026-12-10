@@ -42,14 +42,24 @@ These are deliberate scope decisions, not open bugs.
   of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
   download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
   your sign-in only if the first one did.
-- **Blocking ads and trackers** in the browser with EasyList, EasyPrivacy and uBlock Origin's own
-  lists: requests to ad and tracking servers are stopped, ad boxes are hidden, pop-ups and pages sending
-  themselves to ad sites or app stores are refused, and the lists' scriptlets run at the start of each page (most
-  of uBlock Origin's, by Chaya's own code), which takes the ads out of YouTube's player. uBlock Origin's lists are
-  fetched the first time the browser opens, so until then, or offline the first time, only EasyList and
-  EasyPrivacy apply. Its `trusted-` scriptlets and procedural hiding (`:has-text`...) are not supported, so some
-  sites' ads, YouTube's among them when it changes how it serves them, can get through until a list catches up
-  with a rule Chaya can run. It can be turned off everywhere or for one site.
+- **Blocking ads, trackers, pop-ups and redirects** in the browser, with EasyList, EasyPrivacy, uBlock Origin's
+  own lists (with the parts they include), Peter Lowe's list and AdGuard's Mobile Ads: requests to ad and tracking
+  servers are stopped (Google's ad libraries get harmless stand-ins, so a player waiting for them goes on to the
+  video), pages the lists know as scams are refused, ad boxes are hidden, and the lists' scriptlets run at the start
+  of each page (most of uBlock Origin's, by Chaya's own code), which takes the ads out of YouTube's player. On every
+  site, Chaya also empties video-ad answers (VAST, VMAP) before a player reads them, sets JW Player, Fluid Player,
+  Playerjs and Plyr up without their ads, and stops pop-ups and redirects the person did not ask for: a page or a
+  new window goes to another site only on a tap on a link to it (and that link's redirects), not on a tap on a
+  play button whose page sends it to an ad instead, nor on an invisible link laid over the page; an app, or the
+  Play Store, opens only from a link to it. What it stops on
+  a tap is offered (*Open*) in case the guess was wrong; sign-in pages, the same site and the sites a tab came
+  from always go through. A site whose button (not a link) takes the person to another site needs *Open* once.
+  uBlock Origin's, Peter Lowe's and AdGuard's lists are fetched the first time the browser opens, so until then, or
+  offline the first time, only EasyList and EasyPrivacy apply. Procedural hiding (`:has-text`...), HTML filtering
+  and a few scriptlets (`trusted-edit-inbound-object` among them) are not supported, so some sites' ads, YouTube's
+  among them when it changes how it serves them, can get through until a list catches up with a rule Chaya can
+  run. It can be turned off everywhere or for one site. Chaya for Windows blocks with EasyList and EasyPrivacy as
+  before; this round's additions (the guard, video ads, the new lists) are the phone's only, for now.
 
 ## What Chaya does not do
 
@@ -100,9 +110,9 @@ These are deliberate scope decisions, not open bugs.
   as for a download ("name.en.srt"), but never over a subtitle file Chaya didn't write: when one of that name is
   already there, Chaya leaves it and says so, and the person renames or moves it to have Chaya make its own. A
   folder Windows does not let Chaya write to can't hold them.
-- **What uBlock Origin does beyond its lists.** Its scriptlets and procedural filters are not
-  applied, so ads a site serves from its own servers inside the video (YouTube's, for one) still
-  play, and some pages keep an empty space where an ad was.
+- **What uBlock Origin does beyond what Chaya runs.** Its procedural filters (`:has-text`, `:upward`, `:xpath`...),
+  HTML filtering and a few of its scriptlets are not applied, so some ads a site serves from its own servers
+  inside the video can still play, and some pages keep an empty space where an ad was.
 
 ## Your responsibility
 

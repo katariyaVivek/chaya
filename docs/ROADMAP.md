@@ -195,8 +195,11 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    what the model's README lists as still simplified (a pause that stops a transfer at once, finishing as one step).
 6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
-7. Ads inside YouTube's own videos need uBlock Origin's scriptlets, which the blocker does not run.
-   Revisit only if a safe, narrow way appears.
+7. Ads inside YouTube's own videos: the phone runs uBlock Origin's scriptlets now (most of them, the `trusted-`
+   ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying. Left:
+   `trusted-edit-inbound-object`, procedural hiding, and the same for Chaya for Windows, whose blocker is still
+   EasyList and EasyPrivacy with the earlier rules (the guard, video ads and the new lists are to be ported to
+   `chaya-core`).
 
 ## Done: watch, understand and clip (Chaya for Windows 0.2.0)
 

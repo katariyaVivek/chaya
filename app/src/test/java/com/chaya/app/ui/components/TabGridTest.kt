@@ -1,6 +1,7 @@
 package com.chaya.app.ui.components
 
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -39,7 +40,7 @@ class TabGridTest {
 
     private val events = mutableListOf<String>()
 
-    private fun show(activeId: Long = 2) {
+    private fun show(activeId: Long = 2, tabs: List<TabSummary> = this.tabs) {
         composeRule.setContent {
             TabGrid(
                 tabs = tabs,
@@ -158,5 +159,30 @@ class TabGridTest {
         composeRule.onNodeWithText("Close all tabs").performClick()
         composeRule.onNodeWithText("Close all").performClick()
         assertEquals(listOf("close all"), events)
+    }
+
+    /** Twelve tabs, as many as fill several screens: new tabs are added at the end. */
+    private val manyTabs = (1L..12L).map { TabSummary(it, "Page $it", "https://site$it.example/") }
+
+    @Test
+    fun `the grid opens at the tab shown, the last one opened at the bottom`() {
+        show(activeId = 12, tabs = manyTabs)
+
+        composeRule.onNodeWithText("Page 12").assertIsDisplayed()
+        composeRule.onNodeWithText("Page 12").assertIsSelected()
+    }
+
+    @Test
+    fun `the grid opens at a tab shown in the middle too`() {
+        show(activeId = 7, tabs = manyTabs)
+
+        composeRule.onNodeWithText("Page 7").assertIsDisplayed()
+    }
+
+    @Test
+    fun `the grid opens at the top when the first tab is shown`() {
+        show(activeId = 1, tabs = manyTabs)
+
+        composeRule.onNodeWithText("Page 1").assertIsDisplayed()
     }
 }

@@ -2,6 +2,9 @@ package com.chaya.app.adblock
 
 import android.net.Uri
 import android.webkit.WebResourceRequest
+import com.chaya.app.adblock.NavigationGuard.Verdict.ALLOW
+import com.chaya.app.adblock.NavigationGuard.Verdict.BLOCK_AND_OFFER
+import com.chaya.app.adblock.NavigationGuard.Verdict.BLOCK_QUIETLY
 import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.adblock.engine.RequestType
 import org.junit.Assert.assertEquals
@@ -39,6 +42,7 @@ class AdBlockSessionTest {
                     "||ads.example^", "/banner.\$image", "||popads.example^\$popup",
                     "news.example##.sponsor", "##.ad-banner", "@@||friendly.example^\$document",
                     "news.example##+js(nowoif, /pop/)",
+                    "||imasdk.example/ima3.js\$script,redirect=google-ima.js",
                 ).forEach(::add)
             }.build(),
         )
@@ -49,11 +53,18 @@ class AdBlockSessionTest {
     fun `a document gets its scriptlets as JSON, by its own address, and none where ads are allowed`() {
         session.beginPage("https://www.news.example/story")
         val calls = org.json.JSONArray(session.scriptletsFor("https://www.news.example/story"))
-        assertEquals(1, calls.length())
-        assertEquals("no-window-open-if", calls.getJSONArray(0).getString(0))
-        assertEquals("/pop/", calls.getJSONArray(0).getString(1))
-        assertEquals("a frame from elsewhere gets that site's", "[]", session.scriptletsFor("https://player.example/embed"))
+        assertEquals(3, calls.length())
+        assertEquals("Chaya's own come first", "chaya-guard", calls.getJSONArray(0).getString(0))
+        assertEquals("chaya-video-ads", calls.getJSONArray(1).getString(0))
+        assertEquals("no-window-open-if", calls.getJSONArray(2).getString(0))
+        assertEquals("/pop/", calls.getJSONArray(2).getString(1))
+        assertEquals(
+            "a frame from elsewhere gets that site's",
+            "[[\"chaya-guard\"],[\"chaya-video-ads\"]]",
+            session.scriptletsFor("https://player.example/embed"),
+        )
         assertEquals("[]", session.scriptletsFor("about:blank"))
+        assertEquals("a frame the lists exempt", "[]", session.scriptletsFor("https://friendly.example/embed"))
 
         settings.setAllowed("news.example", true)
         assertEquals("[]", session.scriptletsFor("https://www.news.example/story"))
@@ -109,6 +120,52 @@ class AdBlockSessionTest {
         assertEquals(204, blocked!!.statusCode)
         assertEquals(0, blocked.data.available())
         assertNull(session.intercept(request("https://cdn.example/app.js", mainFrame = false)))
+    }
+
+    @Test
+    fun `a request a list answers with a stand-in gets it, so the page's player carries on`() {
+        session.beginPage("https://www.news.example/story")
+
+        val ima = session.intercept(request("https://imasdk.example/ima3.js", mainFrame = false, accept = "*/*", dest = "script"))
+        assertNotNull(ima)
+        assertEquals(200, ima!!.statusCode)
+        assertEquals("application/javascript", ima.mimeType)
+        assertTrue(ima.data.readBytes().decodeToString().contains("google.ima"))
+        assertEquals("https://www.news.example", ima.responseHeaders["Access-Control-Allow-Origin"])
+    }
+
+    @Test
+    fun `Google's video ad library gets its stand-in wherever the lists block it, so players go on to the video`() {
+        blocker.useEngine(FilterEngine.Builder(PublicSuffixSites).apply { add("||imasdk.googleapis.com^") }.build())
+        session.beginPage("https://www.news.example/story")
+
+        val ima = session.intercept(request("https://imasdk.googleapis.com/js/sdkloader/ima3.js?v=2", mainFrame = false))
+        assertEquals(200, ima!!.statusCode)
+        assertTrue(ima.data.readBytes().decodeToString().contains("AdsLoader"))
+        val other = session.intercept(request("https://imasdk.googleapis.com/pal/sdkloader/pal.js", mainFrame = false))
+        assertEquals("anything else there is blocked empty", 204, other!!.statusCode)
+    }
+
+    @Test
+    fun `the guard stops a page sending the person elsewhere on a tap that was not on a link there`() {
+        session.beginPage("https://www.news.example/story")
+        val page = "https://www.news.example/story"
+
+        session.fingerOnPage()
+        session.tapped("https://other.example/story", page, top = true)
+        assertEquals(ALLOW, session.judgeNavigation("https://other.example/story", page, true, false) { emptyList() })
+        session.fingerOnPage()
+        session.tapped("", page, top = true)
+        assertEquals(BLOCK_AND_OFFER, session.judgeNavigation("https://prize.example/", page, true, false) { emptyList() })
+        assertEquals(BLOCK_AND_OFFER, session.judgeWindow("https://popunder.example/", page, userGesture = true))
+        assertEquals(BLOCK_QUIETLY, session.judgeWindow("", page, userGesture = false))
+        assertEquals(3, session.blocked.value)
+
+        settings.setAllowed("news.example", true)
+        assertEquals(ALLOW, session.judgeNavigation("https://prize2.example/", page, true, false) { emptyList() })
+        assertEquals(ALLOW, session.judgeWindow("https://popunder.example/", page, userGesture = true))
+        assertEquals(BLOCK_QUIETLY, session.judgeWindow("", page, userGesture = false))
+        assertTrue(session.appLinkAsked("market://details?id=x", isRedirect = false))
     }
 
     @Test
@@ -180,12 +237,17 @@ class AdBlockSessionTest {
 
     private fun prefsOf(name: String) = RuntimeEnvironment.getApplication().getSharedPreferences(name, 0)
 
-    private fun request(url: String, mainFrame: Boolean) = object : WebResourceRequest {
-        override fun getUrl(): Uri = Uri.parse(url)
-        override fun isForMainFrame() = mainFrame
-        override fun isRedirect() = false
-        override fun hasGesture() = false
-        override fun getMethod() = "GET"
-        override fun getRequestHeaders(): Map<String, String> = mapOf("Accept" to "*/*")
-    }
+    private fun request(url: String, mainFrame: Boolean, accept: String = "*/*", dest: String? = null) =
+        object : WebResourceRequest {
+            override fun getUrl(): Uri = Uri.parse(url)
+            override fun isForMainFrame() = mainFrame
+            override fun isRedirect() = false
+            override fun hasGesture() = false
+            override fun getMethod() = "GET"
+            override fun getRequestHeaders(): Map<String, String> = buildMap {
+                put("Accept", accept)
+                put("Origin", "https://www.news.example")
+                if (dest != null) put("Sec-Fetch-Dest", dest)
+            }
+        }
 }

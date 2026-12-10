@@ -524,11 +524,811 @@
     };
   };
 
+  // ---- Rewriting what the page reads ----------------------------------------------------------------------------
+
+  /**
+   * [replacement] dressed as [original]: a page that checks whether fetch or XMLHttpRequest are still the browser's
+   * own (anti-bot and sign-in scripts do) finds they are. For what Chaya changes on every page.
+   */
+  function asNative(original, replacement) {
+    if (typeof Proxy !== 'function' || typeof Reflect === 'undefined') return replacement;
+    return new Proxy(original, {
+      apply: function (target, self, args) { return Reflect.apply(replacement, self, args); },
+    });
+  }
+
+  /** The address each XMLHttpRequest was opened for, for the rewriters below. */
+  var xhrUrls = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var xhrOpenHooked = false;
+  function hookXhrOpen() {
+    var X = root.XMLHttpRequest;
+    if (xhrOpenHooked || typeof X !== 'function' || !xhrUrls) return;
+    xhrOpenHooked = true;
+    var open = X.prototype.open;
+    X.prototype.open = asNative(open, function (method, url) {
+      try { xhrUrls.set(this, { url: String(url), method: String(method).toUpperCase() }); } catch (e) {}
+      return open.apply(this, arguments);
+    });
+  }
+
+  /**
+   * Answers to XMLHttpRequest for which [wanted] says yes (given {url, method}) are read through [rewrite] (text in,
+   * text out): responseText, response for text, and responseXML parsed from the rewritten text. Each answer is
+   * rewritten once. Rewriters stack: each reads what the one before it gave.
+   */
+  function rewriteXhr(wanted, rewrite) {
+    var X = root.XMLHttpRequest;
+    if (typeof X !== 'function' || !xhrUrls) return;
+    hookXhrOpen();
+    var proto = X.prototype;
+    var text = Object.getOwnPropertyDescriptor(proto, 'responseText');
+    var resp = Object.getOwnPropertyDescriptor(proto, 'response');
+    var xml = Object.getOwnPropertyDescriptor(proto, 'responseXML');
+    if (!text || !text.get || !resp || !resp.get) return;
+    var done = new WeakMap();
+    function rewritten(xhr) {
+      if (xhr.readyState !== 4) return null;
+      if (done.has(xhr)) return done.get(xhr);
+      var out = null;
+      try {
+        var request = xhrUrls.get(xhr);
+        var type = xhr.responseType;
+        if (request && wanted(request) && (type === '' || type === 'text' || type === 'document')) {
+          var raw;
+          if (type === 'document') {
+            var doc = xml && xml.get ? xml.get.call(xhr) : null;
+            raw = doc && typeof XMLSerializer === 'function' ? new XMLSerializer().serializeToString(doc) : null;
+          } else {
+            raw = text.get.call(xhr);
+          }
+          if (typeof raw === 'string') {
+            var changed = rewrite(raw);
+            if (typeof changed === 'string' && changed !== raw) out = changed;
+          }
+        }
+      } catch (e) { out = null; }
+      done.set(xhr, out);
+      return out;
+    }
+    function parsed(t) {
+      try { return new DOMParser().parseFromString(t, 'text/xml'); } catch (e) { return null; }
+    }
+    try {
+      Object.defineProperty(proto, 'responseText', {
+        configurable: true, enumerable: text.enumerable,
+        get: asNative(text.get, function () {
+          if (this.responseType === 'document') return text.get.call(this);
+          var r = rewritten(this);
+          return r !== null ? r : text.get.call(this);
+        }),
+      });
+      Object.defineProperty(proto, 'response', {
+        configurable: true, enumerable: resp.enumerable,
+        get: asNative(resp.get, function () {
+          var type = this.responseType;
+          if (type !== '' && type !== 'text' && type !== 'document') return resp.get.call(this);
+          var r = rewritten(this);
+          if (r === null) return resp.get.call(this);
+          return type === 'document' ? parsed(r) : r;
+        }),
+      });
+      if (xml && xml.get) {
+        Object.defineProperty(proto, 'responseXML', {
+          configurable: true, enumerable: xml.enumerable,
+          get: asNative(xml.get, function () {
+            var r = rewritten(this);
+            return r !== null ? parsed(r) : xml.get.call(this);
+          }),
+        });
+      }
+    } catch (e) {}
+  }
+
+  /**
+   * Answers to fetch() for which [wanted] says yes (given {url, method} and, once it is known, the answer's
+   * content type) are read through [rewrite] (text in, text out).
+   */
+  function rewriteFetch(wanted, rewrite) {
+    if (typeof root.fetch !== 'function' || typeof Response === 'undefined') return;
+    var original = root.fetch;
+    root.fetch = asNative(original, function (input, init) {
+      var request = requestOf(input, init);
+      var answer = original.apply(this, arguments);
+      return answer.then(function (response) {
+        var type = '';
+        try { type = response.headers.get('content-type') || ''; } catch (e) {}
+        if (!response || !wanted(request, type, response.url || request.url)) return response;
+        return response.clone().text().then(function (body) {
+          var changed;
+          try { changed = rewrite(body); } catch (e) { return response; }
+          if (typeof changed !== 'string' || changed === body) return response;
+          var out = new Response(changed, { status: response.status, statusText: response.statusText, headers: response.headers });
+          try {
+            Object.defineProperty(out, 'url', { value: response.url });
+            Object.defineProperty(out, 'type', { value: response.type });
+          } catch (e) {}
+          return out;
+        }, function () { return response; });
+      });
+    });
+  }
+
+  /** A list's pattern argument for a replacement: /regex/flags as written, plain text as every place it appears. */
+  function replacerOf(text) {
+    text = text == null ? '' : String(text);
+    var m = /^\/(.+)\/([gimsu]*)$/.exec(text);
+    if (m) {
+      try { return new RegExp(m[1], m[2]); } catch (e) { return null; }
+    }
+    if (text === '') return null;
+    return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
+  }
+
+  // ---- Chaya's own: the guard and video ads, on every site where ads are blocked --------------------------------
+
+  /**
+   * chaya-guard: tells the app which link or form the person tapped (ChayaScriptlets.tap), so a page sending them, or a
+   * window, somewhere else on that tap is known not to be what they asked for. A tap on an invisible link laid over
+   * the page (an ad's click-catcher over a player) counts as a tap on nothing, so the app stops where it leads and
+   * offers it, and the next tap goes through to what is under it. A link whose address a page swaps as the finger
+   * goes down (to send the tap to an ad) is reported as it was.
+   */
+  S['chaya-guard'] = function () {
+    var bridge = root.ChayaScriptlets;
+    if (!bridge || typeof bridge.tap !== 'function' || typeof root.addEventListener !== 'function') return;
+    var top = false;
+    try { top = root.top === root; } catch (e) {}
+    var down = null;
+
+    function targetOf(e) {
+      var path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+      return path && path.length ? path[0] : e.target;
+    }
+    function linkOf(node) {
+      for (var el = node; el && el.nodeType === 1; el = el.parentElement || (el.parentNode && el.parentNode.host)) {
+        var name = String(el.localName || el.tagName || '').toLowerCase();
+        if ((name === 'a' || name === 'area') && el.href) return el;
+      }
+      return null;
+    }
+    function hrefOf(a) {
+      var h = a.href;
+      if (h && typeof h === 'object' && 'baseVal' in h) h = h.baseVal; // an SVG link
+      try { return new URL(String(h), root.location.href).href; } catch (e) { return String(h || ''); }
+    }
+    function hostOf(url) {
+      try { return new URL(url, root.location.href).hostname; } catch (e) { return ''; }
+    }
+    function transparent(color) {
+      if (!color || color === 'transparent') return true;
+      var m = /rgba?\(([^)]*)\)/.exec(color);
+      if (!m) return false;
+      var parts = m[1].split(/[\s,\/]+/).filter(Boolean);
+      return parts.length > 3 && parseFloat(parts[3]) < 0.1;
+    }
+    /** Shows something: text, a picture, a background. */
+    function visible(el, style) {
+      if (!style) return true;
+      if (style.backgroundImage && style.backgroundImage !== 'none') return true;
+      if (!transparent(style.backgroundColor)) return true;
+      if (parseFloat(style.borderTopWidth) > 0 && !transparent(style.borderTopColor)) return true;
+      return false;
+    }
+    /**
+     * An invisible link over much of the page: it covers a fifth of the screen or more (a player, on a phone), goes
+     * to another site, and shows nothing (see-through, hidden, or empty with no background), as click-catchers are.
+     */
+    function overlay(a, href) {
+      if (typeof root.getComputedStyle !== 'function' || typeof a.getBoundingClientRect !== 'function') return false;
+      var host = hostOf(href);
+      if (!host || host === root.location.hostname) return false;
+      var r = a.getBoundingClientRect();
+      var area = (root.innerWidth || 0) * (root.innerHeight || 0);
+      if (!area || r.width * r.height < area / 5) return false;
+      var opacity = 1;
+      for (var el = a; el && el.nodeType === 1; el = el.parentElement) {
+        var s = root.getComputedStyle(el);
+        if (!s) break;
+        if (s.visibility === 'hidden') return true;
+        var o = parseFloat(s.opacity);
+        if (!isNaN(o)) opacity *= o;
+      }
+      if (opacity < 0.1) return true;
+      if (String(a.textContent || '').trim()) return false;
+      if (a.querySelector && a.querySelector('img,video,picture,canvas,svg,iframe,object,embed,input,button')) return false;
+      if (visible(a, root.getComputedStyle(a))) return false;
+      var inside = a.querySelectorAll ? a.querySelectorAll('*') : [];
+      for (var i = 0; i < inside.length && i < 50; i++) if (visible(inside[i], root.getComputedStyle(inside[i]))) return false;
+      return true;
+    }
+    function report(target) {
+      try { bridge.tap(String(target || ''), String(root.location.href), top); } catch (e) {}
+    }
+
+    root.addEventListener('pointerdown', function (e) {
+      if (!e.isTrusted) return;
+      var a = linkOf(targetOf(e));
+      down = a ? { link: a, href: hrefOf(a) } : null;
+    }, true);
+    root.addEventListener('click', function (e) {
+      if (!e.isTrusted) return;
+      var a = linkOf(targetOf(e));
+      if (!a) { report(''); return; }
+      var href = hrefOf(a);
+      if (overlay(a, href)) {
+        try { a.style.setProperty('pointer-events', 'none', 'important'); } catch (x) {}
+        report('');
+        return;
+      }
+      // Swapped since the finger went down, to another site: the page's doing, not the link the person saw.
+      if (down && down.link === a && down.href !== href) {
+        var now = hostOf(href);
+        if (now !== hostOf(down.href) && now !== root.location.hostname) href = down.href;
+      }
+      report(href);
+    }, true);
+    root.addEventListener('submit', function (e) {
+      if (!e.isTrusted) return;
+      var form = e.target;
+      // The attribute, not form.action, which a field named "action" stands in for.
+      var action = form && typeof form.getAttribute === 'function' ? form.getAttribute('action') : null;
+      try { report(new URL(action || '', root.location.href).href); } catch (x) { report(String(root.location.href)); }
+    }, true);
+  };
+
+  /** A VAST or VMAP answer (a video ad server's) emptied of its ads; null when [text] is not one or holds none. */
+  function emptiedVideoAd(text) {
+    if (typeof text !== 'string' || text.length < 16) return null;
+    var head = /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<((?:[\w-]+:)?(?:VAST|VMAP))\b([^>]*)>/i.exec(text.slice(0, 2000));
+    if (!head) return null;
+    if (/VMAP$/i.test(head[1])) {
+      if (!/<(?:[\w-]+:)?AdBreak\b/i.test(text)) return null;
+      return '<?xml version="1.0" encoding="UTF-8"?><vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0"></vmap:VMAP>';
+    }
+    if (!/<Ad\b/.test(text)) return null;
+    var version = /version\s*=\s*["']([\d.]+)["']/i.exec(head[2]);
+    return '<?xml version="1.0" encoding="UTF-8"?><VAST version="' + (version ? version[1] : '3.0') + '"></VAST>';
+  }
+
+  /** Calls [wrap] with a global function (a video player's) when the page defines it, and uses what wrap gives. */
+  function onGlobalFunction(name, wrap) {
+    var held = root[name];
+    if (typeof held === 'function') {
+      try { root[name] = wrap(held); } catch (e) {}
+      return;
+    }
+    var desc = Object.getOwnPropertyDescriptor(root, name);
+    if (desc && !desc.configurable) return;
+    try {
+      Object.defineProperty(root, name, {
+        configurable: true, enumerable: true,
+        get: function () { return held; },
+        set: function (v) {
+          try { held = typeof v === 'function' ? wrap(v) : v; } catch (e) { held = v; }
+        },
+      });
+    } catch (e) {}
+  }
+
+  function stripKeys(obj, keys) {
+    if (!isObject(obj)) return;
+    for (var i = 0; i < keys.length; i++) delete obj[keys[i]];
+  }
+
+  /**
+   * chaya-video-ads: video ads on every site, whoever serves them. An ad server's answer (VAST or VMAP) read with
+   * XMLHttpRequest or fetch arrives empty, which a player takes as "no ads" and starts the video; and the players most
+   * used on video sites (JW Player, Fluid Player, Playerjs, Plyr) are set up without their ad settings.
+   */
+  S['chaya-video-ads'] = function () {
+    rewriteXhr(function () { return true; }, function (t) { var e = emptiedVideoAd(t); return e === null ? t : e; });
+    rewriteFetch(function (request, type, url) {
+      return /xml/i.test(type) || /vast|vmap|\.xml(\?|$)/i.test(String(url || ''));
+    }, function (t) { var e = emptiedVideoAd(t); return e === null ? t : e; });
+    if (typeof Proxy !== 'function' || typeof Reflect === 'undefined') return;
+
+    onGlobalFunction('jwplayer', function (jw) {
+      return new Proxy(jw, {
+        apply: function (target, self, args) {
+          var api = Reflect.apply(target, self, args);
+          try {
+            if (isObject(target.defaults)) delete target.defaults.advertising;
+            if (api && typeof api.setup === 'function' && !api.__chayaSetup) {
+              var setup = api.setup;
+              Object.defineProperty(api, '__chayaSetup', { value: true });
+              api.setup = function (config) {
+                if (isObject(config)) {
+                  delete config.advertising;
+                  if (Array.isArray(config.playlist)) config.playlist.forEach(function (item) { stripKeys(item, ['adschedule']); });
+                }
+                return setup.apply(this, arguments);
+              };
+            }
+          } catch (e) {}
+          return api;
+        },
+      });
+    });
+    onGlobalFunction('fluidPlayer', function (fluid) {
+      return new Proxy(fluid, {
+        apply: function (target, self, args) {
+          try {
+            var options = args[1];
+            if (isObject(options) && isObject(options.vastOptions)) {
+              options.vastOptions.adList = [];
+              delete options.vastOptions.vastAdvanced;
+            }
+          } catch (e) {}
+          return Reflect.apply(target, self, args);
+        },
+      });
+    });
+    onGlobalFunction('Playerjs', function (playerjs) {
+      return new Proxy(playerjs, {
+        construct: function (target, args, newTarget) {
+          stripKeys(args[0], ['preroll', 'midroll', 'postroll', 'pauseroll', 'prerolls', 'vast', 'vastp']);
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+    });
+    onGlobalFunction('Plyr', function (plyr) {
+      return new Proxy(plyr, {
+        construct: function (target, args, newTarget) {
+          try { if (isObject(args[1]) && isObject(args[1].ads)) args[1].ads.enabled = false; } catch (e) {}
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+    });
+  };
+
+  // ---- More of the lists' scriptlets -----------------------------------------------------------------------------
+
+  /** abort-on-stack-trace: touching the property at [path] stops the script when the calls that led there match [needle]. */
+  S['abort-on-stack-trace'] = function (path, needle) {
+    if (!path) return;
+    var wanted = needleOf(needle);
+    onPath(root, String(path), function (owner, prop) {
+      var desc = Object.getOwnPropertyDescriptor(owner, prop);
+      if (desc && !desc.configurable) return;
+      var held;
+      try { held = owner[prop]; } catch (e) {}
+      var check = function () {
+        var stack = '';
+        try { stack = String(new Error().stack); } catch (e) {}
+        if (wanted.matches(stack)) throw abortError();
+      };
+      try {
+        Object.defineProperty(owner, prop, {
+          configurable: true,
+          get: function () { check(); return desc && desc.get ? desc.get.call(this) : held; },
+          set: function (v) { check(); if (desc && desc.set) desc.set.call(this, v); else held = v; },
+        });
+      } catch (e) {}
+    });
+  };
+
+  /** nowebrtc: no WebRTC connections (pop-under scripts use them to reach ad servers no list can see). */
+  S['nowebrtc'] = function () {
+    ['RTCPeerConnection', 'webkitRTCPeerConnection'].forEach(function (name) {
+      if (typeof root[name] !== 'function') return;
+      var Fake = function () {};
+      ['close', 'addIceCandidate', 'setLocalDescription', 'setRemoteDescription', 'addTrack', 'removeTrack'].forEach(function (m) {
+        Fake.prototype[m] = function () { return Promise.resolve(); };
+      });
+      Fake.prototype.createOffer = Fake.prototype.createAnswer = function () {
+        return Promise.reject(new Error('WebRTC is off'));
+      };
+      Fake.prototype.createDataChannel = function () { return { close: noop, send: noop, addEventListener: noop }; };
+      Fake.prototype.addEventListener = Fake.prototype.removeEventListener = noop;
+      try { Object.defineProperty(root, name, { configurable: true, writable: true, value: Fake }); } catch (e) {}
+    });
+  };
+
+  /** The values set-cookie and set-*-storage-item may write: words a site uses for "seen" and "off", small numbers. */
+  function safeValue(text) {
+    var v = text == null ? '' : String(text);
+    if (/^-?\d{1,5}$/.test(v)) return Math.abs(Number(v)) <= 32767 ? v : null;
+    var words = ['', 'true', 'false', 'yes', 'no', 'y', 'n', 'on', 'off', 'ok', 'accept', 'accepted', 'reject',
+      'rejected', 'allow', 'allowed', 'deny', 'denied', 'approve', 'approved', 'hide', 'hidden', 'checked',
+      'unchecked', 'necessary', 'required', 'essential', 'nonessential', 'forever', 'done', 'dismiss', 'dismissed',
+      'closed', 'seen', 'visible', 'none', 'null', 'undefined', 'emptyObj', 'emptyArr', '$remove$'];
+    return words.indexOf(v) >= 0 ? v : null;
+  }
+
+  /** The value a trusted rule writes: `$now$`, `$currentDate$`, `$currentISODate$`, else as written. */
+  function trustedValue(text) {
+    var v = text == null ? '' : String(text);
+    if (v === '$now$') return String(Date.now());
+    if (v === '$currentDate$') return new Date().toUTCString();
+    if (v === '$currentISODate$') return new Date().toISOString();
+    return v;
+  }
+
+  function writeCookie(name, value, path, maxAgeSeconds) {
+    if (typeof document === 'undefined' || !name) return;
+    var cookie = encodeURIComponent(name) + '=' + encodeURIComponent(value);
+    if (path !== 'none') cookie += '; path=' + (path || '/');
+    if (maxAgeSeconds) cookie += '; max-age=' + maxAgeSeconds;
+    try { document.cookie = cookie; } catch (e) {}
+  }
+
+  /** set-cookie: the cookie [name] holds [value] (one of the safe values), as a site that thinks its pop-up was seen. */
+  S['set-cookie'] = function (name, value, path) {
+    var v = safeValue(value);
+    if (v === null || v === '$remove$') return;
+    writeCookie(name, v, path);
+  };
+
+  /** trusted-set-cookie: the cookie [name] holds [value], whatever it is, for [offset] seconds when given. */
+  S['trusted-set-cookie'] = function (name, value, offset, path) {
+    var seconds = Number(offset);
+    writeCookie(name, trustedValue(value), path, seconds > 0 ? Math.floor(seconds) : 0);
+  };
+
+  /** remove-cookie: cookies whose names match [needle] are taken away, now and as the page is left. */
+  S['remove-cookie'] = function (needle) {
+    if (typeof document === 'undefined') return;
+    var wanted = needleOf(needle);
+    var remove = function () {
+      String(document.cookie || '').split(';').forEach(function (part) {
+        var name = part.split('=')[0].trim();
+        if (!name || !wanted.matches(name)) return;
+        var host = root.location.hostname;
+        ['', '; domain=' + host, '; domain=.' + host.split('.').slice(-2).join('.')].forEach(function (domain) {
+          try { document.cookie = name + '=; max-age=0; path=/' + domain; } catch (e) {}
+        });
+      });
+    };
+    remove();
+    if (typeof root.addEventListener === 'function') root.addEventListener('beforeunload', remove);
+  };
+
+  function setStorageItem(kind, key, value, trusted) {
+    var storage;
+    try { storage = root[kind]; } catch (e) { return; }
+    if (!storage || !key) return;
+    var v = trusted ? trustedValue(value) : safeValue(value);
+    if (v === null) return;
+    try {
+      if (v === '$remove$') {
+        var pattern = /^\/(.+)\/([gimsu]*)$/.test(key) ? patternOf(key) : null;
+        if (pattern === null) { storage.removeItem(key); return; }
+        for (var i = storage.length - 1; i >= 0; i--) {
+          var k = storage.key(i);
+          if (k !== null && pattern.test(k)) storage.removeItem(k);
+        }
+        return;
+      }
+      var stored = v === 'emptyObj' ? '{}' : v === 'emptyArr' ? '[]' : v === 'undefined' ? 'undefined' : v;
+      storage.setItem(key, stored);
+    } catch (e) {}
+  }
+  S['set-local-storage-item'] = function (key, value) { setStorageItem('localStorage', key, value, false); };
+  S['set-session-storage-item'] = function (key, value) { setStorageItem('sessionStorage', key, value, false); };
+  S['trusted-set-local-storage-item'] = function (key, value) { setStorageItem('localStorage', key, value, true); };
+  S['trusted-set-session-storage-item'] = function (key, value) { setStorageItem('sessionStorage', key, value, true); };
+
+  /**
+   * href-sanitizer: links [selector] finds go straight to where they lead: the address in their own `?param`
+   * (`?url`), an attribute (`[data-href]`) or their text, instead of through an ad or tracking page.
+   */
+  S['href-sanitizer'] = function (selector, source) {
+    if (!selector) return;
+    var from = source || 'text';
+    var valid = function (u) { return /^https?:\/\//.test(u) ? u : null; };
+    whilePageGrows(function () {
+      var links = document.querySelectorAll(selector);
+      for (var i = 0; i < links.length; i++) {
+        var a = links[i], target = null;
+        if (from === 'text') target = valid(String(a.textContent || '').trim());
+        else if (from.charAt(0) === '[' && from.charAt(from.length - 1) === ']') target = valid(String(a.getAttribute(from.slice(1, -1)) || ''));
+        else if (from.charAt(0) === '?') {
+          try { target = valid(new URL(a.href, root.location.href).searchParams.get(from.slice(1)) || ''); } catch (e) {}
+        }
+        if (target && a.getAttribute('href') !== target) a.setAttribute('href', target);
+      }
+    });
+  };
+
+  /** XML [doc] without what [selector] picks: `xpath(...)` or a CSS selector. Returns whether anything was taken out. */
+  function pruneXml(doc, selector) {
+    var nodes = [];
+    var xp = /^xpath\((.+)\)$/.exec(selector);
+    if (xp) {
+      var found = doc.evaluate(xp[1], doc, null, 7 /* ORDERED_NODE_SNAPSHOT_TYPE */, null);
+      for (var i = 0; i < found.snapshotLength; i++) nodes.push(found.snapshotItem(i));
+    } else {
+      nodes = Array.prototype.slice.call(doc.querySelectorAll(selector));
+    }
+    nodes.forEach(function (node) {
+      if (node.nodeType === 2 && node.ownerElement) node.ownerElement.removeAttribute(node.name);
+      else if (node.parentNode) node.parentNode.removeChild(node);
+    });
+    return nodes.length > 0;
+  }
+
+  /**
+   * xml-prune: an XML answer (a video ad server's VAST or VMAP) for addresses matching [url] loses what [selector]
+   * picks, when [check] (a selector too) finds something or is not given.
+   */
+  S['xml-prune'] = function (selector, check, url) {
+    if (!selector || typeof DOMParser !== 'function' || typeof XMLSerializer !== 'function') return;
+    var wantUrl = needleOf(url);
+    var rewrite = function (text) {
+      if (!/^\s*</.test(text)) return text;
+      var doc = new DOMParser().parseFromString(text, 'text/xml');
+      if (!doc || doc.getElementsByTagName('parsererror').length) return text;
+      if (check && !doc.querySelector(check)) return text;
+      return pruneXml(doc, selector) ? new XMLSerializer().serializeToString(doc) : text;
+    };
+    rewriteXhr(function (request) { return wantUrl.matches(request.url); }, rewrite);
+    rewriteFetch(function (request, type, address) { return wantUrl.matches(address); }, rewrite);
+  };
+
+  /**
+   * m3u-prune: a stream's playlist (.m3u8) for addresses matching [url] loses the lines matching [pattern], with the
+   * line describing each one, so the ad pieces in the stream are never fetched or played.
+   */
+  S['m3u-prune'] = function (pattern, url) {
+    if (!pattern) return;
+    var wantUrl = needleOf(url);
+    var regex = /^\/(.+)\/([gimsu]*)$/.exec(String(pattern));
+    var rewrite = function (text) {
+      if (!/^\s*#EXTM3U/.test(text)) return text;
+      if (regex && /s/.test(regex[2])) {
+        try { return text.replace(new RegExp(regex[1], regex[2].indexOf('g') >= 0 ? regex[2] : regex[2] + 'g'), ''); } catch (e) { return text; }
+      }
+      var wanted = needleOf(pattern);
+      var lines = text.split('\n');
+      var drop = [];
+      for (var i = 0; i < lines.length; i++) {
+        if (!wanted.matches(lines[i])) continue;
+        drop[i] = true;
+        if (/^#EXTINF/.test(lines[i]) && i + 1 < lines.length) drop[i + 1] = true;
+        else if (i > 0 && /^#EXTINF/.test(lines[i - 1])) drop[i - 1] = true;
+      }
+      return lines.filter(function (_, k) { return !drop[k]; }).join('\n');
+    };
+    rewriteXhr(function (request) { return wantUrl.matches(request.url); }, rewrite);
+    rewriteFetch(function (request, type, address) { return wantUrl.matches(address); }, rewrite);
+  };
+
+  /** trusted-replace-xhr-response: XMLHttpRequest answers matching [props] have [pattern] replaced by [replacement]. */
+  S['trusted-replace-xhr-response'] = function (pattern, replacement, props) {
+    var re = replacerOf(pattern);
+    if (re === null) return;
+    var matches = requestMatcher(props);
+    rewriteXhr(matches, function (text) { return text.replace(re, replacement == null ? '' : String(replacement)); });
+  };
+
+  /** trusted-replace-fetch-response: fetch() answers matching [props] have [pattern] replaced by [replacement]. */
+  S['trusted-replace-fetch-response'] = function (pattern, replacement, props) {
+    var re = replacerOf(pattern);
+    if (re === null) return;
+    var matches = requestMatcher(props);
+    rewriteFetch(function (request) { return matches(request); }, function (text) {
+      return text.replace(re, replacement == null ? '' : String(replacement));
+    });
+  };
+
+  /** trusted-set-constant: as set-constant, with any value (`json:{...}` for data). */
+  S['trusted-set-constant'] = function (path, raw) {
+    if (!path) return;
+    var text = raw == null ? '' : String(raw);
+    var value = valueOf(text);
+    if (value === NOT_A_VALUE) {
+      if (/^json:/.test(text)) {
+        try { value = JSON.parse(text.slice(5)); } catch (e) { return; }
+      } else if (/^'.*'$/.test(text)) {
+        value = text.slice(1, -1);
+      } else {
+        try { value = JSON.parse(text); } catch (e) { value = text; }
+      }
+    }
+    onPath(root, String(path), function (owner, prop) {
+      var desc = Object.getOwnPropertyDescriptor(owner, prop);
+      if (desc && !desc.configurable) return;
+      try {
+        Object.defineProperty(owner, prop, {
+          configurable: true, enumerable: desc ? desc.enumerable : true,
+          get: function () { return value; }, set: noop,
+        });
+      } catch (e) {}
+    });
+  };
+
+  /**
+   * trusted-replace-node-text: elements named [nodeName] (script...) whose text matches [pattern] have it replaced by
+   * [replacement] as they arrive, before a script runs. Extra arguments: `condition, /regex/` (only text that also
+   * matches it), `sedCount, n` (at most n elements).
+   */
+  S['trusted-replace-node-text'] = function (nodeName, pattern, replacement) {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+    var re = replacerOf(pattern);
+    if (re === null) return;
+    var extra = Array.prototype.slice.call(arguments, 3);
+    var condition = extraArg(extra, 'condition');
+    var wantCondition = condition ? needleOf(condition) : null;
+    var limit = Number(extraArg(extra, 'sedCount')) || Infinity;
+    var wantName = needleOf('/^' + String(nodeName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$/i');
+    var count = 0;
+    var observer = new MutationObserver(function (mutations) {
+      for (var i = 0; i < mutations.length; i++) {
+        var added = mutations[i].addedNodes;
+        for (var j = 0; j < added.length; j++) {
+          var node = added[j];
+          if (!wantName.matches(node.nodeName)) continue;
+          var text = node.textContent || '';
+          re.lastIndex = 0;
+          if (!re.test(text) || (wantCondition && !wantCondition.matches(text))) continue;
+          re.lastIndex = 0;
+          node.textContent = text.replace(re, replacement == null ? '' : String(replacement));
+          if (++count >= limit) { observer.disconnect(); return; }
+        }
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  };
+
+  /** refresh-defuser: a page's `<meta http-equiv=refresh>` (a redirect after a delay) is stopped just as it would go. */
+  S['refresh-defuser'] = function (delay) {
+    if (typeof document === 'undefined') return;
+    var defuse = function () {
+      var meta = document.querySelector('meta[http-equiv="refresh" i][content]');
+      if (!meta) return;
+      var seconds = parseFloat(delay === undefined || delay === '' ? meta.getAttribute('content') : delay) || 0;
+      setTimeout(function () { try { root.stop(); } catch (e) {} }, Math.max(seconds * 1000 - 100, 0));
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', defuse, { once: true });
+    else defuse();
+  };
+
+  /** no-requestAnimationFrame-if: a frame callback whose code matches [pattern] does nothing. */
+  S['no-requestAnimationFrame-if'] = function (pattern) {
+    var original = root.requestAnimationFrame;
+    if (typeof original !== 'function') return;
+    var wanted = needleOf(pattern);
+    root.requestAnimationFrame = function (callback) {
+      if (wanted.matches(fnText(callback))) return original.call(this, noop);
+      return original.apply(this, arguments);
+    };
+  };
+
+  /** disable-newtab-links: links that would open a new tab do nothing. */
+  S['disable-newtab-links'] = function () {
+    if (typeof document === 'undefined') return;
+    document.addEventListener('click', function (e) {
+      for (var el = e.target; el && el.nodeType === 1; el = el.parentElement) {
+        if (String(el.localName) === 'a' && el.hasAttribute('target')) {
+          e.stopPropagation();
+          e.preventDefault();
+          return;
+        }
+      }
+    }, true);
+  };
+
+  function fixed(name, value) {
+    try { delete root[name]; } catch (e) {}
+    try { Object.defineProperty(root, name, { configurable: false, value: value }); } catch (e) {}
+  }
+
+  /** popads-dummy: PopAds' script finds its pop-under already there and starts no other. */
+  S['popads-dummy'] = function () {
+    fixed('PopAds', {});
+    fixed('popns', {});
+  };
+
+  /** A detector of ad blockers (BlockAdBlock, FuckAdBlock) that always finds none. */
+  function NoAdBlockFound() {}
+  NoAdBlockFound.prototype.onDetected = function () { return this; };
+  NoAdBlockFound.prototype.onNotDetected = function (fn) { if (typeof fn === 'function') setTimeout(fn, 1); return this; };
+  NoAdBlockFound.prototype.on = function (detected, fn) { return detected ? this : this.onNotDetected(fn); };
+  NoAdBlockFound.prototype.check = function () { return true; };
+  NoAdBlockFound.prototype.emitEvent = NoAdBlockFound.prototype.clearEvent = NoAdBlockFound.prototype.setOption = function () { return this; };
+
+  /** nobab: BlockAdBlock finds no ad blocker. */
+  S['nobab'] = function () {
+    fixed('BlockAdBlock', NoAdBlockFound);
+    fixed('blockAdBlock', new NoAdBlockFound());
+  };
+
+  /** nofab: FuckAdBlock and SniffAdBlock find no ad blocker. */
+  S['nofab'] = function () {
+    fixed('FuckAdBlock', NoAdBlockFound);
+    fixed('fuckAdBlock', new NoAdBlockFound());
+    fixed('SniffAdBlock', NoAdBlockFound);
+    fixed('sniffAdBlock', new NoAdBlockFound());
+  };
+
+  /** The text a trusted no-xhr/no-fetch rule answers with: as written, or `length:n` characters. */
+  function answerText(text) {
+    var v = text == null ? '' : String(text);
+    var m = /^length:(\d+)(?:-(\d+))?$/.exec(v);
+    if (!m) return v;
+    return new Array(Math.min(Number(m[2] || m[1]), 100000) + 1).join(' ');
+  }
+
+  /** trusted-prevent-xhr: XMLHttpRequest for a request matching [props] gets [body], without reaching the network. */
+  S['trusted-prevent-xhr'] = function (props, body) {
+    var X = root.XMLHttpRequest;
+    if (typeof X !== 'function') return;
+    var matches = requestMatcher(props);
+    var text = answerText(body);
+    var open = X.prototype.open, send = X.prototype.send;
+    var blocked = typeof WeakSet === 'function' ? new WeakSet() : null;
+    X.prototype.open = function (method, url) {
+      if (blocked && matches({ url: String(url), method: String(method).toUpperCase() })) blocked.add(this);
+      return open.apply(this, arguments);
+    };
+    X.prototype.send = function () {
+      if (!blocked || !blocked.has(this)) return send.apply(this, arguments);
+      var xhr = this;
+      var fake = { readyState: 4, status: 200, statusText: 'OK', response: text, responseText: text };
+      if (typeof DOMParser === 'function' && /^\s*</.test(text)) {
+        try { fake.responseXML = new DOMParser().parseFromString(text, 'text/xml'); } catch (e) {}
+      }
+      Object.keys(fake).forEach(function (k) {
+        try { Object.defineProperty(xhr, k, { configurable: true, value: fake[k] }); } catch (e) {}
+      });
+      setTimeout(function () {
+        ['readystatechange', 'load', 'loadend'].forEach(function (type) {
+          try { xhr.dispatchEvent(new Event(type)); } catch (e) {}
+        });
+      }, 1);
+      return undefined;
+    };
+  };
+
+  /** trusted-prevent-fetch: fetch() for a request matching [props] gets [body], without reaching the network. */
+  S['trusted-prevent-fetch'] = function (props, body) {
+    if (typeof root.fetch !== 'function' || typeof Response === 'undefined') return;
+    var matches = requestMatcher(props);
+    var text = answerText(body);
+    var original = root.fetch;
+    root.fetch = function (input, init) {
+      if (matches(requestOf(input, init))) return Promise.resolve(new Response(text, { status: 200, statusText: 'OK' }));
+      return original.apply(this, arguments);
+    };
+  };
+
+  /**
+   * trusted-prevent-dom-bypass: a frame the page adds with [method] (Node.prototype.appendChild...) gets the page's
+   * own [prop] (fetch...), so a page cannot take a clean copy from a fresh frame and step around the other rules.
+   */
+  S['trusted-prevent-dom-bypass'] = function (method, prop) {
+    if (!method || !prop) return;
+    var dot = String(method).lastIndexOf('.');
+    if (dot < 0) return;
+    var owner;
+    try { owner = String(method).slice(0, dot).split('.').reduce(function (o, k) { return o[k]; }, root); } catch (e) { return; }
+    var name = String(method).slice(dot + 1);
+    if (!owner || typeof owner[name] !== 'function') return;
+    var original = owner[name];
+    var mend = function (node) {
+      if (!node || node.nodeType !== 1) return;
+      var frames = String(node.localName) === 'iframe' ? [node] : (node.querySelectorAll ? node.querySelectorAll('iframe') : []);
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          var w = frames[i].contentWindow;
+          if (w && w[prop] !== root[prop]) Object.defineProperty(w, prop, { configurable: true, writable: true, value: root[prop] });
+        } catch (e) {}
+      }
+    };
+    owner[name] = function () {
+      var result = original.apply(this, arguments);
+      for (var i = 0; i < arguments.length; i++) mend(arguments[i]);
+      return result;
+    };
+  };
+
   // ---- Start ----------------------------------------------------------------------------------------------------
 
   // Node, for the tests: no window. (A page may define a global `module` of its own, so that cannot tell.)
   if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
-    module.exports = { scriptlets: S, prune: prune, requestMatcher: requestMatcher, valueOf: valueOf };
+    module.exports = {
+      scriptlets: S, prune: prune, requestMatcher: requestMatcher, valueOf: valueOf, emptiedVideoAd: emptiedVideoAd,
+    };
     return;
   }
   if (root.__chayaScriptlets) return;

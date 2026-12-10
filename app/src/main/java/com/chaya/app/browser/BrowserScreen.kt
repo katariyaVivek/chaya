@@ -10,8 +10,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -49,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,7 +88,10 @@ import com.chaya.app.ChayaApplication
 import com.chaya.app.SharedLinks
 import com.chaya.app.adblock.AdBlockSession
 import com.chaya.app.adblock.CosmeticBridge
+import com.chaya.app.adblock.NavigationGuard
+import com.chaya.app.adblock.PublicSuffixSites
 import com.chaya.app.adblock.ScriptletBridge
+import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaNamer
@@ -353,6 +360,8 @@ fun BrowserScreen(
 
     /** Said once when a page's renderer stopped, so a page that vanished and came back is not a mystery. */
     var rendererNotice by remember { mutableStateOf<String?>(null) }
+    // A pop-up or redirect Chaya's guard blocked in the tab shown, offered to the person to open anyway.
+    var blockedNotice by remember { mutableStateOf<BlockedNotice?>(null) }
 
     /**
      * Gives [tab] a WebView. A tab coming back from disk ([restore]) gets its back and forward history again;
@@ -371,6 +380,9 @@ fun BrowserScreen(
             callbacks = tab.callbacks,
             onVisited = { url, title -> app.appScope.launch { app.browsing.visited(url, title) } },
             onTitled = { url, title -> app.appScope.launch { app.browsing.titled(url, title) } },
+            onBlocked = { page ->
+                if (tab.id == tabs.activeId) blockedNotice = BlockedNotice(tab.id, page, (blockedNotice?.sequence ?: 0) + 1)
+            },
             onRendererGone = {
                 // The page's renderer stopped. This tab's WebView is unusable; the others' get their own call.
                 tab.webView?.let { dead ->
@@ -672,6 +684,27 @@ fun BrowserScreen(
     LaunchedEffect(rendererNotice) {
         rendererNotice?.let(::showMessage)
         rendererNotice = null
+    }
+
+    // What the guard blocked, with Open: a guess can be wrong, and the person decides.
+    LaunchedEffect(blockedNotice) {
+        val notice = blockedNotice ?: return@LaunchedEffect
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = notice.page.message,
+                actionLabel = "Open",
+                duration = SnackbarDuration.Short,
+            )
+            if (result != SnackbarResult.ActionPerformed) return@launch
+            val tab = tabs.all.firstOrNull { it.id == notice.tabId } ?: return@launch
+            if (notice.page.popup) {
+                pendingNewTabUrl = notice.page.url
+            } else {
+                tab.webView?.loadUrl(notice.page.url)
+            }
+        }
+        blockedNotice = null
     }
 
     /** Reloads the page shown; a new WebView left blank after its page kept stopping opens the page instead. */
@@ -1263,10 +1296,37 @@ internal fun createChayaWebView(
     onVisited: (url: String, title: String) -> Unit = { _, _ -> },
     /** The page at url gave its title after its visit was recorded, for history. */
     onTitled: (url: String, title: String) -> Unit = { _, _ -> },
+    /** Chaya's guard blocked a pop-up or redirect the person may still want; offer it. */
+    onBlocked: (BlockedPage) -> Unit = {},
     /** The page's renderer stopped; this WebView can no longer be used and must be replaced. */
     onRendererGone: () -> Unit = {},
 ): WebView {
-    return ChayaWebView(ctx, callbacks).apply {
+    // Every address loaded here by Chaya (the address bar, a bookmark, Open on a blocked page) is the person's own.
+    val web = object : ChayaWebView(ctx, callbacks) {
+        override fun loadUrl(url: String) {
+            adBlock.personNavigated()
+            super.loadUrl(url)
+        }
+
+        override fun loadUrl(url: String, additionalHttpHeaders: MutableMap<String, String>) {
+            adBlock.personNavigated()
+            super.loadUrl(url, additionalHttpHeaders)
+        }
+
+        @SuppressLint("ClickableViewAccessibility") // Only notes the touch; ChayaWebView and WebView handle it.
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) adBlock.fingerOnPage()
+            return super.onTouchEvent(event)
+        }
+
+        // A key that opens a link (a keyboard's Enter, a remote's centre button) counts as the person's touch.
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode in OPENING_KEYS) adBlock.fingerOnPage()
+            return super.dispatchKeyEvent(event)
+        }
+    }
+    return web.apply {
         // Tracks injection eligibility so a superseded redirect cannot reintroduce an old capability on finish.
         var activeDetectorSession: DetectorNavigationSession? = null
         // When the person last tapped for a navigation in this page, so a redirect from that tap counts as asked for.
@@ -1290,6 +1350,8 @@ internal fun createChayaWebView(
             val route = ExternalLinks.route(url, hasGesture, isRedirect, lastTapAt?.let { now - it })
             if (route == ExternalLinks.Route.WEB) return false
             if (route == ExternalLinks.Route.BLOCK) return true
+            // A tap on the page that sends the person to the Play Store, not a link they tapped: an ad's doing.
+            if (!adBlock.appLinkAsked(url, isRedirect)) return true
             val opened = ExternalLinks.intentFor(url)?.let { intent ->
                 runCatching { context.startActivity(intent) }.isSuccess
             } == true
@@ -1338,8 +1400,13 @@ internal fun createChayaWebView(
         }
         // Hands out only selectors from the public ad lists, so it needs no capability.
         addJavascriptInterface(CosmeticBridge(adBlock), "ChayaCosmetic")
-        // The same for the lists' scriptlets: what a document's address gets, asked by the script below.
-        addJavascriptInterface(ScriptletBridge(adBlock), "ChayaScriptlets")
+        // The same for the lists' scriptlets: what a document's address gets, asked by the script below. With
+        // TalkBack's touch exploration, links are opened without a finger on the view, so taps are believed then.
+        val accessibility = ctx.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        addJavascriptInterface(
+            ScriptletBridge(adBlock) { accessibility?.isTouchExplorationEnabled == true },
+            "ChayaScriptlets",
+        )
         // Before the page's own scripts, so a player's ads are gone before it reads them and a pop-under's
         // window.open is off before it is called. A WebView too old for that runs it as the page starts, later.
         val scriptletsAtStart = scriptletJs.isNotEmpty() &&
@@ -1411,12 +1478,19 @@ internal fun createChayaWebView(
                 if (request?.isForMainFrame != true) return false
                 val target = request.url?.toString() ?: return false
                 if (openOutside(target, request.hasGesture(), request.isRedirect)) return true
-                // A page sending itself to an ad host with no tap (a redirect chain from a click-anywhere script) is
-                // stopped; a tap the person made, and its redirects, go where they lead.
-                val sinceTap = lastTapAt?.let { SystemClock.elapsedRealtime() - it }
-                val asked = request.hasGesture() ||
-                    (request.isRedirect && sinceTap != null && sinceTap <= ExternalLinks.TAP_LASTS_MILLIS)
-                if (!asked && adBlock.shouldBlockNavigation(target)) return true
+                // A page sending itself somewhere the person did not ask for (an ad host by the lists, or another site
+                // on a tap that was not on a link to it) is stopped; a link the person tapped, and its redirects, go
+                // where they lead (NavigationGuard).
+                val verdict = adBlock.judgeNavigation(
+                    target = target,
+                    page = view?.url.orEmpty(),
+                    hasGesture = request.hasGesture(),
+                    isRedirect = request.isRedirect,
+                ) { historySitesOf(view) }
+                if (verdict != NavigationGuard.Verdict.ALLOW) {
+                    if (verdict == NavigationGuard.Verdict.BLOCK_AND_OFFER) onBlocked(BlockedPage(target, popup = false))
+                    return true
+                }
                 invalidateDetectorNavigation()
                 return false
             }
@@ -1489,7 +1563,13 @@ internal fun createChayaWebView(
                 if (view == null || resultMsg == null) return false
                 // A window the person did not tap for is a pop-up: blocked, as browsers block them. It used to load
                 // over the page itself.
-                if (!isUserGesture) return false
+                if (!isUserGesture) {
+                    adBlock.judgeWindow("", view.url.orEmpty(), userGesture = false)
+                    return false
+                }
+                val page = view.url.orEmpty()
+                // Set once the window is sent somewhere or its renderer is lost: destroyed then, never twice.
+                var done = false
                 val tempWebView = WebView(view.context).apply {
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -1498,31 +1578,72 @@ internal fun createChayaWebView(
                         ): Boolean {
                             request?.url?.toString()?.let { target ->
                                 when {
-                                    // An ad pop-up by the lists, or a window to a host they block outright.
-                                    adBlock.shouldBlockNavigation(target) -> Unit
-                                    // An app's link in a new window opens in its app, as from the page itself.
+                                    // An app's link in a new window opens in its app, as from the page itself, when
+                                    // it is a link the person tapped.
                                     ExternalLinks.route(target, true, false, null) == ExternalLinks.Route.APP ->
                                         openOutside(target, hasGesture = true, isRedirect = false)
-                                    // A link the person tapped that wants a new window opens in a new tab.
-                                    else -> callbacks.onOpenInNewTab(target)
+                                    // An ad pop-up by the lists, or a window to another site the person did not tap a
+                                    // link to (a pop-under), is blocked; a link they tapped opens in a new tab.
+                                    else -> when (adBlock.judgeWindow(target, page, userGesture = true)) {
+                                        NavigationGuard.Verdict.ALLOW -> callbacks.onOpenInNewTab(target)
+                                        NavigationGuard.Verdict.BLOCK_AND_OFFER -> onBlocked(BlockedPage(target, popup = true))
+                                        NavigationGuard.Verdict.BLOCK_QUIETLY -> Unit
+                                    }
                                 }
                             }
-                            destroyLater(wv)
+                            if (!done) destroyLater(wv)
+                            done = true
                             return true
                         }
 
                         // The window a page opens shares the renderer: it must survive its loss too, or the app goes.
                         override fun onRenderProcessGone(wv: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            destroyLater(wv)
+                            if (!done) destroyLater(wv)
+                            done = true
                             return true
                         }
                     }
                 }
                 (resultMsg.obj as WebView.WebViewTransport).webView = tempWebView
                 resultMsg.sendToTarget()
+                // A window a page writes into itself and never sends anywhere is never shown; it goes in a while. (It
+                // is never on screen, so its own postDelayed would never run.)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (!done) tempWebView.destroy()
+                    done = true
+                }, UNUSED_WINDOW_MILLIS)
                 return true
             }
         }
+    }
+}
+
+/** Keys that open the link in focus. */
+private val OPENING_KEYS = setOf(
+    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE,
+)
+
+/** A pop-up or redirect Chaya's guard blocked, which the person may open anyway. */
+internal data class BlockedPage(val url: String, val popup: Boolean) {
+    val message: String
+        get() {
+            val host = FilterEngine.hostOf(url.lowercase()).removePrefix("www.").ifEmpty { url.take(40) }
+            return if (popup) "Blocked a pop-up to $host" else "Blocked a redirect to $host"
+        }
+}
+
+/** [page], blocked in the tab [tabId]; [sequence] tells a second block of the same address from the first. */
+internal data class BlockedNotice(val tabId: Long, val page: BlockedPage, val sequence: Int)
+
+/** How long a window a page opened may stay unused before it is destroyed. */
+private const val UNUSED_WINDOW_MILLIS = 30_000L
+
+/** The sites in [view]'s back history: a site this tab came from may send the person back (a sign-in returning). */
+private fun historySitesOf(view: WebView?): Collection<String> {
+    val list = view?.copyBackForwardList() ?: return emptyList()
+    return (0 until list.size).mapNotNullTo(HashSet()) { i ->
+        list.getItemAtIndex(i)?.url?.let { FilterEngine.hostOf(it.lowercase()) }?.takeIf { it.isNotEmpty() }
+            ?.let(PublicSuffixSites::siteOf)
     }
 }
 

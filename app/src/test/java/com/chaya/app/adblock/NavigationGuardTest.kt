@@ -1,0 +1,196 @@
+package com.chaya.app.adblock
+
+import com.chaya.app.adblock.NavigationGuard.Verdict.ALLOW
+import com.chaya.app.adblock.NavigationGuard.Verdict.BLOCK_AND_OFFER
+import com.chaya.app.adblock.NavigationGuard.Verdict.BLOCK_QUIETLY
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Chaya's own pop-up and redirect blocker: what the person asked for goes, what a page does on its own is stopped. */
+class NavigationGuardTest {
+
+    private var now = 1_000_000L
+    private val guard = NavigationGuard(
+        siteOf = { host -> host.split('.').takeLast(2).joinToString(".") },
+        clock = { now },
+    )
+    private val page = "https://www.movies.example/watch/1"
+
+    /** The person's finger on a link (or on anything else, for an empty [target]), as the view and the page report it. */
+    private fun tap(target: String, frameUrl: String = page, top: Boolean = frameUrl == page) {
+        guard.fingerOnPage()
+        now += 80
+        guard.tapped(target, frameUrl, top)
+    }
+
+    private fun go(
+        target: String,
+        hasGesture: Boolean = true,
+        isRedirect: Boolean = false,
+        listed: Boolean = false,
+        from: String = page,
+        history: Collection<String> = emptyList(),
+    ) = guard.navigation(target, from, hasGesture, isRedirect, listed) { history }
+
+    // ---- navigations ---- //
+
+    @Test
+    fun `a link the person tapped goes, and so do the redirects that follow it`() {
+        tap("https://news.example/story")
+        assertEquals(ALLOW, go("https://news.example/story"))
+        now += 2_000
+        assertEquals("the server's redirect", ALLOW, go("https://www.news.example/story", hasGesture = false, isRedirect = true))
+        now += 1_000
+        assertEquals("a redirect page sending itself on", ALLOW, go("https://cdn.news.example/story", hasGesture = false))
+    }
+
+    @Test
+    fun `a tap on the player that sends the page to another site is stopped, and offered`() {
+        tap("")
+        assertEquals(BLOCK_AND_OFFER, go("https://win-a-prize.example/lp?id=9"))
+    }
+
+    @Test
+    fun `a page sending itself to another site long after anything was asked for is stopped`() {
+        assertEquals(BLOCK_AND_OFFER, go("https://redirect-ad.example/", hasGesture = false))
+        assertEquals(
+            "a server's redirect of nothing asked for",
+            BLOCK_AND_OFFER,
+            go("https://other-ad.example/", hasGesture = false, isRedirect = true),
+        )
+    }
+
+    @Test
+    fun `a page sending itself on after the person touched it again is stopped`() {
+        guard.personNavigated()
+        now += 1_000
+        tap("")
+        now += 1_000
+        assertEquals(BLOCK_AND_OFFER, go("https://redirect-ad.example/", hasGesture = false))
+    }
+
+    @Test
+    fun `an address the person opened may send them on at once`() {
+        guard.personNavigated()
+        now += 500
+        assertEquals(ALLOW, go("https://t.example/abc", hasGesture = false, from = "https://short.example/x"))
+    }
+
+    @Test
+    fun `the same site, the sites this tab came from and sign-in pages always go`() {
+        assertEquals(ALLOW, go("https://m.movies.example/watch/2", hasGesture = false))
+        assertEquals(ALLOW, go("https://shop.example/cart", hasGesture = false, history = listOf("shop.example")))
+        assertEquals("not without a tap", BLOCK_AND_OFFER, go("https://accounts.google.com/signin", hasGesture = false))
+        tap("")
+        assertEquals(ALLOW, go("https://accounts.google.com/o/oauth2/auth?client=1"))
+    }
+
+    @Test
+    fun `a link that carries the address it leads to counts as a tap on it`() {
+        tap("https://www.movies.example/out?url=https%3A%2F%2Fdocs.example.org%2Fpage")
+        assertEquals(ALLOW, go("https://docs.example.org/page"))
+        tap("https://shop.example/item/42?ref=a")
+        assertEquals("the same page with other parameters", ALLOW, go("https://shop.example/item/42?ref=b&utm=1"))
+    }
+
+    @Test
+    fun `a tap is believed only moments after a finger was on the view, so a page cannot make one up`() {
+        guard.tapped("https://pop.example/", page, top = true)
+        assertEquals(BLOCK_AND_OFFER, go("https://pop.example/"))
+
+        guard.fingerOnPage()
+        now += NavigationGuard.FINGER_MILLIS + 1
+        guard.tapped("https://pop2.example/", page, top = true)
+        assertEquals(BLOCK_AND_OFFER, go("https://pop2.example/"))
+    }
+
+    @Test
+    fun `a tap counts for a moment only`() {
+        tap("https://news.example/story")
+        now += NavigationGuard.TAP_MATCH_MILLIS + 1
+        assertEquals(BLOCK_AND_OFFER, go("https://news.example/story"))
+    }
+
+    @Test
+    fun `a link tapped in an ad's frame does not count for the page`() {
+        tap("https://landing.example/", frameUrl = "https://ads.adnet.example/frame", top = false)
+        assertEquals(BLOCK_AND_OFFER, go("https://landing.example/"))
+        tap("https://player.video.example/full", frameUrl = "https://player.video.example/embed", top = false)
+        assertEquals("a frame's own site", ALLOW, go("https://player.video.example/full"))
+    }
+
+    @Test
+    fun `what the lists name is offered only when the person tapped for it, and quietly stopped otherwise`() {
+        assertEquals(BLOCK_QUIETLY, go("https://ads.example/", hasGesture = false, listed = true))
+        tap("https://ads.example/")
+        assertEquals(BLOCK_AND_OFFER, go("https://ads.example/", listed = true))
+    }
+
+    @Test
+    fun `a host is offered once a minute, so a page that keeps trying does not keep asking`() {
+        tap("")
+        assertEquals(BLOCK_AND_OFFER, go("https://redirect-ad.example/a"))
+        tap("")
+        assertEquals(BLOCK_QUIETLY, go("https://redirect-ad.example/b"))
+        now += NavigationGuard.OFFER_QUIET_MILLIS
+        tap("")
+        assertEquals(BLOCK_AND_OFFER, go("https://redirect-ad.example/c"))
+    }
+
+    @Test
+    fun `an address with no host is left to the browser`() {
+        assertEquals(ALLOW, go("about:blank", hasGesture = false))
+    }
+
+    // ---- windows ---- //
+
+    @Test
+    fun `a window a page opens without a tap never opens`() {
+        assertEquals(BLOCK_QUIETLY, guard.window("https://news.example/", page, userGesture = false, listed = false))
+    }
+
+    @Test
+    fun `a window opens for a link the person tapped, or for the page's own site`() {
+        tap("https://news.example/story")
+        assertEquals(ALLOW, guard.window("https://news.example/story", page, userGesture = true, listed = false))
+        assertEquals(ALLOW, guard.window("https://help.movies.example/", page, userGesture = true, listed = false))
+    }
+
+    @Test
+    fun `a pop-under opened on a tap on something else is stopped, and offered`() {
+        tap("https://www.movies.example/watch/2")
+        assertEquals(BLOCK_AND_OFFER, guard.window("https://popunder.example/", page, userGesture = true, listed = false))
+        tap("https://www.movies.example/watch/3")
+        assertEquals(BLOCK_QUIETLY, guard.window("https://ads.example/", page, userGesture = true, listed = true))
+    }
+
+    // ---- app links ---- //
+
+    @Test
+    fun `an app's link opens only when the person tapped exactly it, or a link that redirected to it`() {
+        val store = "intent://details?id=com.game#Intent;scheme=market;package=com.android.vending;end"
+        assertFalse(guard.appLink(store, isRedirect = false))
+        tap(store)
+        assertTrue(guard.appLink(store, isRedirect = false))
+
+        now += NavigationGuard.REDIRECT_CHAIN_MILLIS
+        tap("https://shop.example/app")
+        assertEquals(ALLOW, go("https://shop.example/app"))
+        now += 1_000
+        assertTrue(guard.appLink("market://details?id=com.shop", isRedirect = true))
+    }
+
+    @Test
+    fun `leads to`() {
+        assertTrue(NavigationGuard.leadsTo("https://a.example/x#top", "https://a.example/x", "a.example"))
+        assertTrue(NavigationGuard.leadsTo("https://a.example/x/?q=1", "https://a.example/x?q=2", "a.example"))
+        assertFalse(NavigationGuard.leadsTo("https://a.example/x", "https://a.example/y", "a.example"))
+        assertTrue(NavigationGuard.leadsTo("https://r.example/go?to=b.example%2Fp", "https://b.example/p", "b.example"))
+        assertFalse(
+            "a host only inside a longer one",
+            NavigationGuard.leadsTo("https://r.example/go?to=notb.example", "https://b.example/", "b.example"),
+        )
+    }
+}
