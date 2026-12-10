@@ -1,13 +1,25 @@
 //! The ad blocker for the browser's page: the rules, the person's settings, the page shown, and how much was
-//! blocked there. The page's webview asks it about each request (on Windows), each window the page tries to
-//! open, and what to hide in each document the page shows.
+//! blocked there. The page's webview asks it about each request (on Windows), each navigation and window the page
+//! starts, the scriptlets each document runs, and what to hide in each document the page shows.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::time::Instant;
 
 use serde::Serialize;
 
+use super::engine::Block;
+use super::guard::{Guard, Verdict};
+use super::scriptlets::BUILT_IN;
 use super::settings::Settings;
 use super::{host_of, kind, FilterEngine, PageContext, SiteOf};
+
+/// Milliseconds on a clock that only goes forward, for the guard's "moments ago".
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+fn monotonic_millis() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 /// What the window shows about ad blocking on the page.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -42,20 +54,31 @@ pub struct AdBlocker {
     page: Mutex<Page>,
     /// The document whose hiding rules were last worked out, as for `page`.
     hiding: Mutex<Option<(Arc<FilterEngine>, PageContext)>>,
+    /// What the person asked for in this tab, against pop-ups and redirects the lists do not know.
+    guard: Mutex<Guard>,
+    clock: Clock,
 }
 
 impl AdBlocker {
     pub fn new(settings: Settings, site_of: SiteOf) -> AdBlocker {
+        AdBlocker::with_clock(settings, site_of, Arc::new(monotonic_millis))
+    }
+
+    /// A blocker whose guard tells time by `clock`, for tests.
+    pub fn with_clock(settings: Settings, site_of: SiteOf, clock: Clock) -> AdBlocker {
         AdBlocker {
             settings: Arc::new(settings),
             site_of,
             engine: Arc::new(RwLock::new(None)),
             page: Mutex::new(Page::default()),
             hiding: Mutex::new(None),
+            guard: Mutex::new(Guard::new(site_of)),
+            clock,
         }
     }
 
-    /// A blocker for another tab: the same settings and rules (and the rules read later), its own page and count.
+    /// A blocker for another tab: the same settings and rules (and the rules read later), its own page, count and
+    /// guard.
     pub fn for_another_page(&self) -> AdBlocker {
         AdBlocker {
             settings: self.settings.clone(),
@@ -63,7 +86,17 @@ impl AdBlocker {
             engine: self.engine.clone(),
             page: Mutex::new(Page::default()),
             hiding: Mutex::new(None),
+            guard: Mutex::new(Guard::new(self.site_of)),
+            clock: self.clock.clone(),
         }
+    }
+
+    fn guard(&self) -> MutexGuard<'_, Guard> {
+        self.guard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
     }
 
     pub fn settings(&self) -> &Settings {
@@ -88,34 +121,107 @@ impl AdBlocker {
         let host = host_of(url);
         let web = url.starts_with("http://") || url.starts_with("https://");
         let site = if host.is_empty() || !web { String::new() } else { (self.site_of)(&host) };
-        *self.page() = Page { url: url.to_string(), site, blocked: 0, judged: None };
+        let mut page = self.page();
+        *page = Page { url: url.to_string(), site, blocked: 0, judged: None };
+        let mut guard = self.guard();
+        guard.shown(url);
+        guard.set_reporting(false);
     }
 
     /// Whether to block a request the page makes for `url`, of `kind` (see [`kind`]); counts it when blocked.
     /// The page's own document is never blocked; any other document is a frame in it.
     pub fn should_block(&self, url: &str, kind: u16) -> bool {
+        self.block(url, kind).is_some()
+    }
+
+    /// The lists' answer to a request the page makes for `url`, of `kind`: None to let it through, else what it gets
+    /// instead (see [`super::resources::answer`]). Counted when blocked.
+    pub fn block(&self, url: &str, kind: u16) -> Option<Block> {
         self.judge_request(url, kind, true)
     }
 
     /// Whether a request for `url` would be blocked on the page shown, without counting it: what the page was
     /// found to hold is never offered when it is an ad.
     pub fn blocks(&self, url: &str, kind: u16) -> bool {
-        self.judge_request(url, kind, false)
+        self.judge_request(url, kind, false).is_some()
     }
 
-    fn judge_request(&self, url: &str, kind: u16, count: bool) -> bool {
+    fn judge_request(&self, url: &str, kind: u16, count: bool) -> Option<Block> {
         let mut page = self.page();
         let kind = match kind {
-            kind::DOCUMENT if url == page.url => return false,
+            kind::DOCUMENT if url == page.url => return None,
             kind::DOCUMENT => kind::SUBDOCUMENT,
             kind => kind,
         };
-        let Some((engine, context)) = self.judge(&mut page) else { return false };
-        let block = engine.should_block(url, kind, &context);
-        if block && count {
+        let (engine, context) = self.judge(&mut page)?;
+        let block = engine.block(url, kind, &context)?;
+        if count {
             page.blocked += 1;
         }
-        block
+        Some(block)
+    }
+
+    /// Whether the page shown may go to `target` ([`Guard::navigation`]): by the lists, and by what the person asked
+    /// for. `has_gesture`: the person's click started it; `is_redirect`: a server's redirect of a navigation already
+    /// going. Counted when blocked; everything goes where ads are not blocked.
+    pub fn judge_navigation(&self, target: &str, has_gesture: bool, is_redirect: bool) -> Verdict {
+        let mut page = self.page();
+        let Some((engine, context)) = self.judge(&mut page) else { return Verdict::Allow };
+        let listed = engine.should_block_navigation(target, &context);
+        let verdict = self.guard().navigation(target, &page.url, has_gesture, is_redirect, listed, self.now());
+        if verdict != Verdict::Allow {
+            page.blocked += 1;
+        }
+        verdict
+    }
+
+    /// Whether the page shown may open a new window (a new tab) for `target` ([`Guard::window`]); `user_gesture`: a
+    /// click started it. Counted when blocked; where ads are not blocked, a window the person clicked for opens.
+    pub fn judge_window(&self, target: &str, user_gesture: bool) -> Verdict {
+        let mut page = self.page();
+        let Some((engine, context)) = self.judge(&mut page) else {
+            return if user_gesture { Verdict::Allow } else { Verdict::BlockQuietly };
+        };
+        let listed = engine.should_block_navigation(target, &context);
+        let verdict = self.guard().window(target, &page.url, user_gesture, listed, self.now());
+        if verdict != Verdict::Allow {
+            page.blocked += 1;
+        }
+        verdict
+    }
+
+    /// The guard script saw the person click `target` (a link or form; empty for anything else) in the document at
+    /// `frame_url`, the page itself when `top`.
+    pub fn tapped(&self, target: &str, frame_url: &str, top: bool) {
+        let now = self.now();
+        self.guard().tapped(target, frame_url, top, now);
+    }
+
+    /// The person opened an address in this tab themselves: what follows from it moments later was asked for.
+    pub fn person_navigated(&self) {
+        let now = self.now();
+        self.guard().person_navigated(now);
+    }
+
+    /// The scriptlets for a document at `frame_url`, the page itself when `top`, each its name then its arguments:
+    /// Chaya's own ([`BUILT_IN`]), then the lists'. None where ads are not blocked on the page shown. The page's own
+    /// document asking is what tells the guard its clicks are reported.
+    pub fn scriptlets_for(&self, frame_url: &str, top: bool) -> Vec<Vec<String>> {
+        let mut page = self.page();
+        if top {
+            self.guard().set_reporting(true);
+        }
+        let Some((engine, context)) = self.judge(&mut page) else { return Vec::new() };
+        if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
+            return Vec::new();
+        }
+        let frame = engine.page(frame_url);
+        if frame.allow_all {
+            return Vec::new();
+        }
+        let mut calls: Vec<Vec<String>> = BUILT_IN.iter().map(|name| vec![name.to_string()]).collect();
+        calls.extend(engine.scriptlets(&frame, (!top).then_some(&context)));
+        calls
     }
 
     /// Whether a window the page tries to open at `url` is an ad pop-up; counts it when it is.

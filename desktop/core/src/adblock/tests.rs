@@ -148,22 +148,25 @@ fn pop_up_rules_apply_to_new_windows_only() {
 #[test]
 fn rules_this_engine_cannot_apply_faithfully_are_skipped() {
     let e = engine(&[
-        r"/^https?:\/\/ads\./",                    // a regular expression
-        "/adserver/",                              // also read as one, as Adblock Plus reads it
-        "||x.example^$csp=script-src 'none'",      // rewrites a header
-        "||y.example^$removeparam=utm",            // rewrites the address
-        "||z.example^$redirect-rule=noop.js",      // only redirects when something else blocks
-        "$third-party",                            // would block every third-party request
-        "news.example##+js(set, adsbygoogle, {})", // a scriptlet
-        "news.example##.ad:has-text(Sponsored)",   // procedural
-        "news.example#?#.ad:-abp-has(.x)",         // procedural, by its own separator
+        r"/^https?:\/\/[a-z]+\./", // a regular expression with no word to find it by, for every request
+        "/adserver/",              // also read as one, as Adblock Plus reads it
+        "||x.example^$csp=script-src 'none'", // rewrites a header
+        "||y.example^$removeparam=utm", // rewrites the address
+        "||z.example^$redirect-rule=noop.js", // only redirects when something else blocks
+        "$third-party",            // would block every third-party request
+        "news.example##+js(trusted-set, ads, {})", // only uBlock Origin's own lists may use it
+        "news.example##+js(no-such-scriptlet)", // a scriptlet Chaya does not carry
+        "news.example##.ad:has-text(Sponsored)", // procedural
+        "news.example#?#.ad:-abp-has(.x)", // procedural, by its own separator
     ]);
     assert!(!blocks(&e, "https://ads.example/"));
+    assert!(!blocks(&e, "https://adserver.example/"));
     assert!(!blocks(&e, "https://x.example/"));
     assert!(!blocks(&e, "https://y.example/?utm=1"));
     assert!(!blocks(&e, "https://z.example/a.js"));
     assert!(!blocks(&e, "https://cdn.other/a.js"));
     assert_eq!(e.page_css(&e.page("https://news.example/")), "");
+    assert!(e.scriptlets(&e.page("https://news.example/"), None).is_empty());
     assert_eq!(e.rule_count(), 0);
 }
 
@@ -239,6 +242,213 @@ fn selectors_that_could_break_out_of_their_css_rule_are_refused() {
     let e = engine(&["##.a{}body{display:none", "##.b</style>", "news.example##.c\\{"]);
     assert_eq!(e.page_css(&e.page("https://news.example/")), "");
     assert_eq!(e.generic_css(&e.page("https://news.example/"), [".a", ".b"]), "");
+}
+
+// ── What uBlock Origin's lists use ──────────────────────────────────────────────────────────
+
+#[test]
+fn a_regular_expression_rule_applies_when_it_has_a_word_to_find_it_by_or_options_that_narrow_it() {
+    let e = engine(&[
+        r"/^https?:\/\/ads\.[a-z]+\/pop/",
+        r"/[0-9a-f]{32}\.js$/$script,3p",
+        r"/^https:\/\/[a-z]{8}\.(?:com|net)\/[a-z0-9]{12}$/$document",
+    ]);
+    assert!(blocks(&e, "https://ads.example/pop?id=1"));
+    assert!(blocks(&e, "https://ADS.example/Pop"), "as written, whatever the case");
+    assert!(!blocks(&e, "https://ads.example/video"));
+    let script = "https://cdn.other/0123456789abcdef0123456789abcdef.js";
+    assert!(blocks_on(&e, script, "https://news.example/", SCRIPT));
+    assert!(!blocks_on(&e, script, "https://news.example/", IMAGE), "only scripts");
+    let own = "https://news.example/0123456789abcdef0123456789abcdef.js";
+    assert!(!blocks_on(&e, own, "https://news.example/", SCRIPT), "only from other sites");
+    let page = e.page("https://news.example/");
+    assert!(e.is_blocked_page("https://qwertyui.com/abcdef123456", &page));
+    assert!(!e.is_blocked_page("https://news.example/abcdef123456", &page));
+}
+
+#[test]
+fn a_regular_expressions_word_is_one_the_address_must_hold() {
+    use super::engine::regex_token;
+    assert_eq!(regex_token(r"^https?:\/\/ads\.[a-z]+\/").as_deref(), Some("ads"));
+    assert_eq!(regex_token(r"\/banner\/[0-9]+\.gif").as_deref(), Some("banner"));
+    assert_eq!(regex_token(r"\/(?:ads|banner)\/"), None, "an alternative may not hold it");
+    assert_eq!(regex_token(r"\/ads\/|\/banner\/"), None, "the whole rule is a choice");
+    assert_eq!(regex_token(r"\/(?:ads)?\/x"), None, "an optional word may be missing");
+    assert_eq!(regex_token("adserver"), None, "a word that may go on");
+    // JavaScript's look-arounds, which Rust's expressions refuse: the rule matches nothing rather than failing.
+    let e = engine(&[r"/\/ads\/(?!keep)/"]);
+    assert!(!blocks(&e, "https://x.example/ads/banner"));
+}
+
+#[test]
+fn denyallow_blocks_what_a_page_loads_from_anywhere_but_the_sites_it_names() {
+    let e = engine(&["*$script,3p,denyallow=cdn.example|jsdelivr.net,domain=pirate.example"]);
+    let page = "https://www.pirate.example/watch";
+    assert!(blocks_on(&e, "https://ads.other/x.js", page, SCRIPT));
+    assert!(!blocks_on(&e, "https://cdn.example/lib.js", page, SCRIPT));
+    assert!(!blocks_on(&e, "https://fast.jsdelivr.net/npm/lib.js", page, SCRIPT));
+    assert!(!blocks_on(&e, "https://ads.other/x.js", "https://news.example/", SCRIPT), "other pages");
+}
+
+#[test]
+fn to_names_the_hosts_a_rule_blocks_requests_to() {
+    let e = engine(&["/pop.js$script,to=adnet.example|~safe.adnet.example"]);
+    let page = "https://news.example/";
+    assert!(blocks_on(&e, "https://x.adnet.example/pop.js", page, SCRIPT));
+    assert!(!blocks_on(&e, "https://safe.adnet.example/pop.js", page, SCRIPT));
+    assert!(!blocks_on(&e, "https://other.example/pop.js", page, SCRIPT));
+}
+
+#[test]
+fn badfilter_takes_back_a_rule_another_list_wrote_whatever_the_order_of_its_options() {
+    let e = engine(&[
+        "||ads.example^",
+        "||ads.example^$badfilter",
+        "||t.example^$script,3p",
+        "||t.example^$3p,script,badfilter",
+        "||kept.example^",
+    ]);
+    assert!(!blocks(&e, "https://ads.example/a.js"));
+    assert!(!blocks_on(&e, "https://t.example/a.js", "https://news.example/", SCRIPT));
+    assert!(blocks(&e, "https://kept.example/a.js"));
+}
+
+#[test]
+fn a_document_rule_keeps_the_person_from_a_page_and_blocks_nothing_it_loads() {
+    let e = engine(&["||scam.example^$document", "@@||scam.example/help^$document"]);
+    let page = e.page("https://news.example/");
+    assert!(e.is_blocked_page("https://win.scam.example/prize", &page));
+    assert!(e.should_block_navigation("https://win.scam.example/prize", &page));
+    assert!(!blocks_on(&e, "https://scam.example/a.js", "https://news.example/", SCRIPT));
+    assert!(!e.is_blocked_page("https://scam.example/help", &page), "its own exception");
+}
+
+#[test]
+fn all_blocks_requests_pop_ups_and_pages() {
+    let e = engine(&["||malware.example^$all"]);
+    let page = e.page("https://news.example/");
+    assert!(blocks_on(&e, "https://malware.example/a.js", "https://news.example/", SCRIPT));
+    assert!(e.should_block_popup("https://malware.example/", &page));
+    assert!(e.is_blocked_page("https://malware.example/", &page));
+}
+
+#[test]
+fn a_lists_if_sections_apply_as_they_would_in_ublock_origin_on_a_desktop_chromium() {
+    let mut builder = Builder::new(sites);
+    builder.add_list([
+        "!#if env_mobile",
+        "||mobile-ads.example^",
+        "!#else",
+        "||desktop-ads.example^",
+        "!#endif",
+        "!#if cap_html_filtering",
+        "||html.example^",
+        "!#endif",
+        "!#if !ext_ubol && (env_chromium || env_firefox)",
+        "||full.example^",
+        "!#endif",
+        "!#if env_safari",
+        "||never.example^",
+    ]);
+    builder.add_list(["||next-list.example^"]);
+    let e = builder.build();
+    assert!(!blocks(&e, "https://mobile-ads.example/"));
+    assert!(blocks(&e, "https://desktop-ads.example/"));
+    assert!(!blocks(&e, "https://html.example/"));
+    assert!(blocks(&e, "https://full.example/"));
+    assert!(!blocks(&e, "https://never.example/"));
+    assert!(blocks(&e, "https://next-list.example/"), "a section left open ends with its list");
+}
+
+#[test]
+fn a_blocked_request_gets_the_stand_in_a_rule_names_even_when_a_plain_rule_matches_too() {
+    let e = engine(&[
+        "||imasdk.example^",
+        "||imasdk.example/ima3.js$script,redirect=google-ima.js",
+        "||vast.example^$xhr,empty",
+        "||video-ads.example^$media,mp4",
+    ]);
+    let page = e.page("https://news.example/");
+    let redirect = |url: &str, kind: u16| e.block(url, kind, &page).and_then(|b| b.redirect);
+    assert_eq!(redirect("https://imasdk.example/ima3.js", SCRIPT).as_deref(), Some("google-ima.js"));
+    assert_eq!(redirect("https://imasdk.example/other.js", SCRIPT), None);
+    assert!(e.block("https://imasdk.example/other.js", SCRIPT, &page).is_some());
+    assert_eq!(redirect("https://vast.example/ad", kind::XHR).as_deref(), Some("empty"));
+    assert_eq!(redirect("https://video-ads.example/ad.mp4", MEDIA).as_deref(), Some("noopmp4-1s"));
+}
+
+#[test]
+fn scriptlets_kept_for_ublock_origins_own_lists_come_only_from_them() {
+    let rule = "news.example##+js(trusted-set-constant, ads.config, json:{})";
+    let scriptlets = |e: &FilterEngine| e.scriptlets(&e.page("https://news.example/"), None);
+    assert!(scriptlets(&engine(&[rule])).is_empty());
+    let mut builder = Builder::new(sites);
+    builder.set_trusted(true);
+    builder.add(rule);
+    assert_eq!(scriptlets(&builder.build()), vec![vec!["trusted-set-constant", "ads.config", "json:{}"]]);
+}
+
+#[test]
+fn scriptlets_by_their_full_names_with_their_arguments_once_each_and_their_exceptions() {
+    let e = engine(&[
+        "news.example##+js(aopr, ads.init)",
+        "##+js(nowoif)",
+        r"news.example##+js(set, config.ads, false, 'a\, b')",
+        "news.example##+js(aopr, ads.init)",
+        "live.news.example#@#+js(aopr, ads.init)",
+        "safe.example#@#+js()",
+    ]);
+    let calls = e.scriptlets(&e.page("https://www.news.example/"), None);
+    assert_eq!(
+        calls,
+        vec![
+            vec!["no-window-open-if"],
+            vec!["abort-on-property-read", "ads.init"],
+            vec!["set-constant", "config.ads", "false", "a, b"],
+        ]
+    );
+    let live = e.scriptlets(&e.page("https://live.news.example/"), None);
+    assert!(!live.iter().any(|c| c[0] == "abort-on-property-read"), "an exception turns one off: {live:?}");
+    assert!(e.scriptlets(&e.page("https://safe.example/"), None).is_empty(), "or all of them");
+}
+
+#[test]
+fn a_sites_scriptlets_marked_for_its_frames_run_in_every_frame_of_its_pages() {
+    let e = engine(&["news.example>>##+js(nowoif)"]);
+    let top = e.page("https://news.example/");
+    let frame = e.page("https://player.other/embed");
+    assert_eq!(e.scriptlets(&top, None), vec![vec!["no-window-open-if"]]);
+    assert_eq!(e.scriptlets(&frame, Some(&top)), vec![vec!["no-window-open-if"]]);
+    assert!(e.scriptlets(&frame, Some(&e.page("https://shop.example/"))).is_empty());
+}
+
+#[test]
+fn styled_and_removed_elements_as_ublock_origin_writes_them() {
+    let e = engine(&[
+        "news.example##.sticky-ad:style(position: static !important)",
+        "news.example##.pop-ad:remove()",
+        "news.example##.x:style(background: url(https://evil.example/))",
+        "news.example##.y:style(color: red} body{display:none)",
+    ]);
+    assert_eq!(
+        e.page_css(&e.page("https://news.example/")),
+        ".sticky-ad{position: static !important}\n.pop-ad{display:none!important}\n"
+    );
+}
+
+#[test]
+fn every_scriptlet_a_list_may_name_is_one_the_shared_script_carries_and_the_phone_knows() {
+    const SCRIPT: &str = include_str!("../../../../app/src/main/assets/adblock/chaya_scriptlets.js");
+    const PHONE: &str = include_str!("../../../../app/src/main/java/com/chaya/app/adblock/engine/ScriptletRules.kt");
+    for names in scriptlets::NAMES {
+        assert!(SCRIPT.contains(&format!("S['{}']", names[0])), "{} is not in chaya_scriptlets.js", names[0]);
+        let phone = format!("names({})", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "));
+        assert!(PHONE.contains(&phone), "the phone names {} otherwise", names[0]);
+    }
+    assert_eq!(PHONE.matches("        names(\"").count(), scriptlets::NAMES.len(), "the phone carries others");
+    for name in scriptlets::BUILT_IN {
+        assert!(SCRIPT.contains(&format!("S['{name}']")), "{name}");
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────
@@ -388,10 +598,14 @@ fn fixture() -> Fixture {
 }
 
 fn lists(f: &Fixture, server: &TestServer) -> Lists {
-    let sources = vec![
-        Source { file_name: "ads.txt".into(), url: server.url("/ads.txt") },
-        Source { file_name: "trackers.txt".into(), url: server.url("/trackers.txt") },
-    ];
+    let source = |file_name: &str, path: &str| Source {
+        file_name: file_name.into(),
+        url: server.url(path),
+        bundled: true,
+        min_rules: MIN_RULES,
+        trusted: false,
+    };
+    let sources = vec![source("ads.txt", "/ads.txt"), source("trackers.txt", "/trackers.txt")];
     Lists::new(f.bundled.clone(), f.fetched.clone(), sources)
 }
 
@@ -628,4 +842,325 @@ fn each_tab_has_its_own_page_and_count_and_shares_the_rules_and_the_persons_choi
     // Ads shown on one site, in either tab, are shown in both.
     second.settings().set_allowed("news.example", true).unwrap();
     assert!(!first.should_block("https://ads.example/d.js", SCRIPT));
+}
+
+// ── The guard against pop-ups and redirects nobody asked for ─────────────────────────────────
+
+mod guard_tests {
+    use super::sites;
+    use crate::adblock::guard::{
+        leads_to, Guard, Verdict, OFFER_QUIET_MILLIS, REDIRECT_CHAIN_MILLIS, SCRIPT_CHAIN_MILLIS, TAP_MATCH_MILLIS,
+    };
+
+    const PAGE: &str = "https://www.movies.example/watch/1";
+
+    struct Tab {
+        guard: Guard,
+        now: u64,
+    }
+
+    impl Tab {
+        /// A tab showing [`PAGE`], whose document reports clicks.
+        fn new() -> Tab {
+            let mut guard = Guard::new(sites);
+            guard.shown(PAGE);
+            guard.set_reporting(true);
+            Tab { guard, now: 1_000_000 }
+        }
+
+        /// The person clicks a link to `target` (or anything else, for an empty one) in the page itself.
+        fn click(&mut self, target: &str) {
+            self.now += 80;
+            self.guard.tapped(target, PAGE, true, self.now);
+        }
+
+        fn go(&mut self, target: &str, has_gesture: bool, is_redirect: bool, listed: bool) -> Verdict {
+            self.guard.navigation(target, PAGE, has_gesture, is_redirect, listed, self.now)
+        }
+
+        fn clicked_to(&mut self, target: &str) -> Verdict {
+            self.go(target, true, false, false)
+        }
+
+        fn sent_to(&mut self, target: &str) -> Verdict {
+            self.go(target, false, false, false)
+        }
+
+        fn window(&mut self, target: &str, user_gesture: bool, listed: bool) -> Verdict {
+            self.guard.window(target, PAGE, user_gesture, listed, self.now)
+        }
+    }
+
+    #[test]
+    fn a_link_the_person_clicked_goes_and_so_do_the_redirects_that_follow_it() {
+        let mut tab = Tab::new();
+        tab.click("https://news.example/story");
+        assert_eq!(tab.clicked_to("https://news.example/story"), Verdict::Allow);
+        tab.now += 2_000;
+        assert_eq!(tab.go("https://www.news.example/story", false, true, false), Verdict::Allow, "the server's");
+        tab.now += 1_000;
+        assert_eq!(tab.sent_to("https://cdn.news.example/story"), Verdict::Allow, "a redirect page sending it on");
+    }
+
+    #[test]
+    fn a_click_on_the_player_that_sends_the_page_to_another_site_is_stopped_and_offered() {
+        let mut tab = Tab::new();
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://win-a-prize.example/lp?id=9"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn a_page_sending_itself_to_another_site_long_after_anything_was_asked_for_is_stopped() {
+        let mut tab = Tab::new();
+        assert_eq!(tab.sent_to("https://redirect-ad.example/"), Verdict::BlockAndOffer);
+        assert_eq!(
+            tab.go("https://other-ad.example/", false, true, false),
+            Verdict::BlockAndOffer,
+            "a server's redirect of nothing asked for"
+        );
+    }
+
+    #[test]
+    fn a_page_sending_itself_on_after_the_person_clicked_it_again_is_stopped() {
+        let mut tab = Tab::new();
+        tab.guard.person_navigated(tab.now);
+        tab.now += 1_000;
+        tab.click("");
+        tab.now += 1_000;
+        assert_eq!(tab.sent_to("https://redirect-ad.example/"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn an_address_the_person_opened_may_send_them_on_at_once_but_not_much_later() {
+        let mut tab = Tab::new();
+        tab.guard.person_navigated(tab.now);
+        tab.now += 500;
+        assert_eq!(
+            tab.guard.navigation("https://t.example/abc", "https://short.example/x", false, false, false, tab.now),
+            Verdict::Allow
+        );
+        tab.now += SCRIPT_CHAIN_MILLIS + 1;
+        assert_eq!(tab.sent_to("https://later-ad.example/"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn the_same_site_the_sites_this_tab_came_from_and_sign_in_pages_always_go() {
+        let mut tab = Tab::new();
+        assert_eq!(tab.sent_to("https://m.movies.example/watch/2"), Verdict::Allow);
+        tab.guard.shown("https://shop.example/cart");
+        tab.guard.shown(PAGE);
+        assert_eq!(tab.sent_to("https://shop.example/cart"), Verdict::Allow);
+        assert_eq!(tab.sent_to("https://accounts.google.com/signin"), Verdict::BlockAndOffer, "not without a click");
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://accounts.google.com/o/oauth2/auth?client=1"), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_link_that_carries_the_address_it_leads_to_counts_as_a_click_on_it() {
+        let mut tab = Tab::new();
+        tab.click("https://www.movies.example/out?url=https%3A%2F%2Fdocs.example.org%2Fpage");
+        assert_eq!(tab.clicked_to("https://docs.example.org/page"), Verdict::Allow);
+        tab.click("https://shop.example/item/42?ref=a");
+        assert_eq!(tab.clicked_to("https://shop.example/item/42?ref=b&utm=1"), Verdict::Allow, "other parameters");
+    }
+
+    #[test]
+    fn a_click_counts_for_a_moment_only() {
+        let mut tab = Tab::new();
+        tab.click("https://news.example/story");
+        tab.now += TAP_MATCH_MILLIS + 1;
+        assert_eq!(tab.clicked_to("https://news.example/story"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn a_link_clicked_in_an_ads_frame_does_not_count_for_the_page() {
+        let mut tab = Tab::new();
+        tab.guard.tapped("https://landing.example/", "https://ads.adnet.example/frame", false, tab.now);
+        assert_eq!(tab.clicked_to("https://landing.example/"), Verdict::BlockAndOffer);
+        tab.guard.tapped("https://player.video.example/full", "https://player.video.example/embed", false, tab.now);
+        assert_eq!(tab.clicked_to("https://player.video.example/full"), Verdict::Allow, "a frame's own site");
+    }
+
+    #[test]
+    fn what_the_lists_name_is_offered_only_when_the_person_clicked_for_it_and_quietly_stopped_otherwise() {
+        let mut tab = Tab::new();
+        assert_eq!(tab.go("https://ads.example/", false, false, true), Verdict::BlockQuietly);
+        tab.click("https://ads.example/");
+        assert_eq!(tab.go("https://ads.example/", true, false, true), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn a_host_is_offered_once_a_minute_so_a_page_that_keeps_trying_does_not_keep_asking() {
+        let mut tab = Tab::new();
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://redirect-ad.example/a"), Verdict::BlockAndOffer);
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://redirect-ad.example/b"), Verdict::BlockQuietly);
+        tab.now += OFFER_QUIET_MILLIS;
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://redirect-ad.example/c"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn an_address_with_no_host_is_left_to_the_browser() {
+        assert_eq!(Tab::new().sent_to("about:blank"), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_page_that_cannot_report_clicks_goes_where_a_click_sends_it_but_not_where_it_sends_itself() {
+        let mut tab = Tab::new();
+        tab.guard.set_reporting(false);
+        assert_eq!(tab.clicked_to("https://docs.example.org/"), Verdict::Allow);
+        assert_eq!(tab.window("https://docs.example.org/", true, false), Verdict::Allow);
+        tab.now += REDIRECT_CHAIN_MILLIS + 1;
+        assert_eq!(tab.sent_to("https://redirect-ad.example/"), Verdict::BlockAndOffer);
+        assert_eq!(tab.window("https://popunder.example/", false, false), Verdict::BlockQuietly);
+    }
+
+    #[test]
+    fn a_window_a_page_opens_without_a_click_never_opens() {
+        assert_eq!(Tab::new().window("https://news.example/", false, false), Verdict::BlockQuietly);
+    }
+
+    #[test]
+    fn a_window_opens_for_a_link_the_person_clicked_or_for_the_pages_own_site() {
+        let mut tab = Tab::new();
+        tab.click("https://news.example/story");
+        assert_eq!(tab.window("https://news.example/story", true, false), Verdict::Allow);
+        assert_eq!(tab.window("https://help.movies.example/", true, false), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_pop_under_opened_on_a_click_on_something_else_is_stopped_and_offered() {
+        let mut tab = Tab::new();
+        tab.click("https://www.movies.example/watch/2");
+        assert_eq!(tab.window("https://popunder.example/", true, false), Verdict::BlockAndOffer);
+        tab.click("https://www.movies.example/watch/3");
+        assert_eq!(tab.window("https://ads.example/", true, true), Verdict::BlockQuietly);
+    }
+
+    #[test]
+    fn leads_to_its_address_its_page_or_an_address_carrying_it() {
+        assert!(leads_to("https://a.example/x#top", "https://a.example/x", "a.example"));
+        assert!(leads_to("https://a.example/x/?q=1", "https://a.example/x?q=2", "a.example"));
+        assert!(!leads_to("https://a.example/x", "https://a.example/y", "a.example"));
+        assert!(leads_to("https://r.example/go?to=b.example%2Fp", "https://b.example/p", "b.example"));
+        assert!(
+            !leads_to("https://r.example/go?to=notb.example", "https://b.example/", "b.example"),
+            "inside a longer"
+        );
+        assert!(!leads_to("https://r.example/go?to=%E2%82%ac%", "https://b.example/", "b.example"), "odd escapes");
+    }
+}
+
+// ── The blocker's guard, stand-ins and scriptlets ────────────────────────────────────────────
+
+fn clocked_blocker(now: std::sync::Arc<std::sync::atomic::AtomicU64>) -> AdBlocker {
+    use std::sync::atomic::Ordering;
+    let clock: Clock = std::sync::Arc::new(move || now.load(Ordering::SeqCst));
+    let blocker = AdBlocker::with_clock(Settings::in_memory(), sites, clock);
+    blocker.use_engine(engine(&[
+        "||ads.example^",
+        "||popads.example^$popup",
+        "||imasdk.example/ima3.js$script,redirect=google-ima.js",
+        "news.example##+js(aopr, ads.init)",
+        "news.example>>##+js(nowoif)",
+    ]));
+    blocker
+}
+
+#[test]
+fn the_tab_judges_navigations_and_windows_by_the_lists_and_the_guard_and_counts_what_it_stops() {
+    let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let b = clocked_blocker(now.clone());
+    b.begin_page("https://www.news.example/story");
+    b.scriptlets_for("https://www.news.example/story", true);
+    b.tapped("https://shop.example/item", "https://www.news.example/story", true);
+    assert_eq!(b.judge_navigation("https://shop.example/item", true, false), Verdict::Allow);
+    b.begin_page("https://shop.example/item");
+    b.scriptlets_for("https://shop.example/item", true);
+    // Long after the click, the page sends itself to an ad, then tries a window without one.
+    now.fetch_add(20_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(b.judge_navigation("https://ads.example/landing", false, false), Verdict::BlockQuietly);
+    assert_eq!(b.judge_window("https://popads.example/", false), Verdict::BlockQuietly);
+    b.tapped("", "https://shop.example/item", true);
+    assert_eq!(b.judge_window("https://popunder.example/", true), Verdict::BlockAndOffer);
+    assert_eq!(b.shield().blocked, 3);
+    // The person said where to go themselves: a page sending them on at once is part of it.
+    b.person_navigated();
+    now.fetch_add(500, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(b.judge_navigation("https://t.example/next", false, false), Verdict::Allow);
+
+    b.settings().set_allowed("shop.example", true).unwrap();
+    assert_eq!(b.judge_navigation("https://redirect-ad.example/", false, false), Verdict::Allow);
+    assert_eq!(b.judge_window("https://popunder.example/", true), Verdict::Allow);
+}
+
+#[test]
+fn a_blocked_request_says_what_stands_in_for_it() {
+    let b = clocked_blocker(Default::default());
+    b.begin_page("https://www.news.example/");
+    let ima = b.block("https://imasdk.example/ima3.js", SCRIPT).expect("blocked");
+    assert_eq!(ima.redirect.as_deref(), Some("google-ima.js"));
+    assert_eq!(b.block("https://ads.example/a.js", SCRIPT), Some(Block { redirect: None }));
+    assert_eq!(b.block("https://cdn.example/a.js", SCRIPT), None);
+}
+
+#[test]
+fn each_document_gets_chayas_own_scriptlets_then_the_lists_and_none_where_ads_are_shown() {
+    let b = clocked_blocker(Default::default());
+    b.begin_page("https://www.news.example/");
+    let own = |calls: &[Vec<String>]| calls.iter().take(3).map(|c| c[0].clone()).collect::<Vec<_>>();
+    let page = b.scriptlets_for("https://www.news.example/", true);
+    assert_eq!(own(&page), scriptlets::BUILT_IN);
+    assert!(page.contains(&vec!["abort-on-property-read".to_string(), "ads.init".to_string()]));
+    let frame = b.scriptlets_for("https://player.other/embed", false);
+    assert_eq!(own(&frame), scriptlets::BUILT_IN);
+    assert!(frame.contains(&vec!["no-window-open-if".to_string()]), "the page's rules for its frames: {frame:?}");
+    assert!(!frame.iter().any(|c| c[0] == "abort-on-property-read"), "not the page's own");
+    assert!(b.scriptlets_for("about:blank", false).is_empty());
+
+    b.settings().set_allowed("news.example", true).unwrap();
+    assert!(b.scriptlets_for("https://www.news.example/", true).is_empty());
+}
+
+#[tokio::test]
+async fn ublock_origins_sub_lists_are_fetched_beside_the_list_and_put_where_it_names_them() {
+    let f = fixture();
+    let mut main = list(&[]);
+    main.extend_from_slice(b"!#include filters-2026.txt\n||main.example^\n!#include ../elsewhere.txt\n");
+    let mut part = b"! Title: part\n!#include deeper.txt\n".to_vec();
+    part.extend_from_slice(b"||part.example^\n");
+    let server = TestServer::with_files(
+        vec![("/ublock/filters.txt".into(), main), ("/ublock/filters-2026.txt".into(), part)],
+        Behaviour::default(),
+    );
+    let lists = Lists::new(
+        f.bundled.clone(),
+        f.fetched.clone(),
+        vec![Source {
+            file_name: "ublock.txt".into(),
+            url: server.url("/ublock/filters.txt"),
+            bundled: false,
+            min_rules: MIN_RULES,
+            trusted: true,
+        }],
+    );
+    assert!(lists.is_update_due(NOW), "a list the app does not carry is fetched at once");
+    assert!(lists.update_if_due(&client(), NOW).await);
+    assert!(lists_block(&lists, "https://part.example/a.js"));
+    assert!(lists_block(&lists, "https://main.example/a.js"));
+    let asked = server.requests();
+    assert_eq!(asked.len(), 2, "one level, and only from the list's own folder: {asked:?}");
+    assert!(!lists.is_update_due(NOW + DAY));
+}
+
+#[test]
+fn a_list_is_known_by_its_header_and_its_length() {
+    use super::lists::looks_like_list;
+    assert!(looks_like_list(&list(&[]), MIN_RULES));
+    assert!(looks_like_list(b"! Title: uBlock filters\n||a.example^\n", 1));
+    assert!(looks_like_list(b"\xef\xbb\xbf![Adblock Plus 2.0]\n||a.example^\n", 1));
+    assert!(!looks_like_list(b"<html>Captive portal</html>\n||a.example^\n", 1));
+    assert!(!looks_like_list(b"[Adblock Plus 2.0]\n", 1));
 }
