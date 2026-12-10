@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,7 +84,8 @@ import java.io.File
 
 /**
  * Every open tab as a card in two columns, as Chrome shows them: the site's icon, the title and a close button,
- * over a picture of the page as last seen. The tab shown is filled with the accent container. Tap a card to
+ * over a picture of the page as last seen. The tab shown is filled with the accent container, and the grid opens
+ * scrolled to it. Tap a card to
  * show its tab; swipe it sideways or tap its × to close it, with Undo; search filters by title and address.
  *
  * Closing waits for the Undo to run out (or the grid to close) before [onClose] is called.
@@ -146,6 +148,10 @@ fun TabGrid(
     }
 
     val shown = tabs.filter { it.id !in closing && it.matches(query) }
+    // Opens at the tab in use, not at the top: new tabs go at the end, so the one shown is often far down.
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = shown.indexOfFirst { it.id == activeId }.coerceAtLeast(0),
+    )
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -223,6 +229,7 @@ fun TabGrid(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
+                state = gridState,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
