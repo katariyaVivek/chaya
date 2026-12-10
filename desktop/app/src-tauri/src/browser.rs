@@ -459,11 +459,15 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     };
     let hide_key = format!("__chaya_{}", random_word());
     let ask_key = random_word();
-    let window_clicks = Arc::new(ads::WindowClicks::default());
+    let told = Arc::new(ads::Told::default());
     let (events, titles, popups) = (app.clone(), app.clone(), app.clone());
-    let (navigations, popup_blocker, clicks) = (blocker.clone(), blocker.clone(), window_clicks.clone());
+    let (navigations, popup_blocker, stops, clicks) = (blocker.clone(), blocker.clone(), told.clone(), told.clone());
     let blank = Url::parse("about:blank").expect("a valid address");
     let builder = WebviewBuilder::new(label(id), WebviewUrl::External(blank)).on_navigation(move |url| {
+        // What Chaya's guard stopped (Windows, `ads::block_requests`): this callback's answer is the last word.
+        if stops.stopped(url.as_str()) {
+            return false;
+        }
         let allowed = browse::may_open(url);
         // On Windows the page's own handler (ads) judges the navigation and begins the page; elsewhere this does.
         if allowed && !cfg!(windows) {
@@ -508,7 +512,7 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
             }
             // Windows says whether a click started it (ads); without a word from it, a click is taken to have.
             let verdict = if cfg!(windows) {
-                popup_blocker.judge_window(url.as_str(), clicks.take(url.as_str()).unwrap_or(true))
+                popup_blocker.judge_window(url.as_str(), clicks.clicked(url.as_str()).unwrap_or(true))
             } else if popup_blocker.should_block_popup(url.as_str()) {
                 Verdict::BlockQuietly
             } else {
@@ -537,7 +541,7 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     let offers = app.clone();
     let on_blocked: ads::OnBlocked = Arc::new(move |url, popup| emit(&offers, id, PageEvent::Blocked { url, popup }));
     let first = blocker.clone();
-    let _ = ads::block_requests(&page, blocker, ask_key, window_clicks, on_blocked);
+    let _ = ads::block_requests(&page, blocker, ask_key, told, on_blocked);
     let _ = page_input::attach(&page, app.clone(), id);
     page.on_webview_event(forward_drop(app.clone()));
     // A new tab opens where the person asked (an address, a link, a window they chose): a link shortener's page

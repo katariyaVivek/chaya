@@ -168,7 +168,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 /// A navigation the tab's page starts, judged: `user` is whether the person's click started it, `redirect` whether
 /// it is a server's redirect of one already going, `history` whether it goes back, forward or reloads (which always
-/// goes). A navigation that goes is the tab's new page.
+/// goes). A navigation that goes is the tab's new page. One to an address that is not a web page is Tauri's own
+/// callback's to refuse (`browse::may_open`), and is never the tab's page: the page shown stays judged as itself.
 #[cfg(any(windows, test))]
 pub fn navigation_starting(
     blocker: &AdBlocker,
@@ -178,6 +179,9 @@ pub fn navigation_starting(
     history: bool,
 ) -> chaya_core::adblock::Verdict {
     use chaya_core::adblock::Verdict;
+    if !tauri::Url::parse(url).is_ok_and(|url| chaya_core::browse::may_open(&url)) {
+        return Verdict::Allow;
+    }
     let verdict = if history { Verdict::Allow } else { blocker.judge_navigation(url, user, redirect) };
     if verdict == Verdict::Allow {
         blocker.begin_page(url);
@@ -185,34 +189,53 @@ pub fn navigation_starting(
     verdict
 }
 
-/// Whether the person's click started each new window the page asked for, as the webview says, kept a moment for
-/// Tauri's own new-window callback, which does not say.
+/// What the tab's webview tells Chaya's own handlers (`block_requests`) that Tauri's callbacks are not told: whether
+/// the person's click started each new window the page asked for, and which navigation Chaya's guard stopped.
 #[derive(Default)]
-pub struct WindowClicks {
-    noted: std::sync::Mutex<std::collections::VecDeque<(String, bool, std::time::Instant)>>,
+pub struct Told {
+    windows: std::sync::Mutex<std::collections::VecDeque<(String, bool, std::time::Instant)>>,
+    stopped: std::sync::Mutex<Option<String>>,
 }
 
-impl WindowClicks {
+impl Told {
     const KEEP: Duration = Duration::from_secs(5);
 
     /// The page asked for a new window at `url`, on a click when `user`.
     #[cfg(any(windows, test))]
-    pub fn note(&self, url: &str, user: bool) {
-        let url = tauri::Url::parse(url).map_or_else(|_| url.to_string(), String::from);
-        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
-        noted.retain(|(_, _, at)| at.elapsed() < Self::KEEP);
-        noted.push_back((url, user, std::time::Instant::now()));
-        while noted.len() > 16 {
-            noted.pop_front();
+    pub fn window(&self, url: &str, user: bool) {
+        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        windows.retain(|(_, _, at)| at.elapsed() < Self::KEEP);
+        windows.push_back((as_tauri_writes(url), user, std::time::Instant::now()));
+        while windows.len() > 16 {
+            windows.pop_front();
         }
     }
 
     /// Whether a click started the window at `url`, once; None when the webview did not say.
-    pub fn take(&self, url: &str) -> Option<bool> {
-        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
-        let at = noted.iter().rposition(|(u, _, at)| u == url && at.elapsed() < Self::KEEP)?;
-        noted.remove(at).map(|(_, user, _)| user)
+    pub fn clicked(&self, url: &str) -> Option<bool> {
+        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let at = windows.iter().rposition(|(u, _, at)| u == url && at.elapsed() < Self::KEEP)?;
+        windows.remove(at).map(|(_, user, _)| user)
     }
+
+    /// The navigation starting, as Chaya's guard judged it: the address it stopped, or None for one it let go.
+    #[cfg(any(windows, test))]
+    pub fn navigation(&self, stopped: Option<&str>) {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = stopped.map(as_tauri_writes);
+    }
+
+    /// Whether Chaya's guard stopped the navigation to `url` that Tauri's own callback is asked about; told once.
+    /// wry's handler sets a navigation's fate from that callback's answer alone, and WebView2 runs it after Chaya's,
+    /// so without this the callback would let go what the guard stopped.
+    pub fn stopped(&self, url: &str) -> bool {
+        self.stopped.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|stopped| stopped == url)
+    }
+}
+
+/// `url` as Tauri hands it to its callbacks.
+#[cfg(any(windows, test))]
+fn as_tauri_writes(url: &str) -> String {
+    tauri::Url::parse(url).map_or_else(|_| url.to_string(), String::from)
 }
 
 /// What the page's top document reports when asked.
@@ -279,7 +302,7 @@ pub fn block_requests(
     _page: &tauri::Webview,
     _blocker: Arc<AdBlocker>,
     _key: String,
-    _windows: Arc<WindowClicks>,
+    _told: Arc<Told>,
     _on_blocked: OnBlocked,
 ) -> tauri::Result<()> {
     Ok(())
@@ -298,22 +321,23 @@ mod webview2 {
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use windows_core::{w, Interface, BOOL, HSTRING, PWSTR};
 
-    use super::{OnBlocked, WindowClicks, ASK_AT, MAX_ASK_BYTES};
+    use super::{OnBlocked, Told, ASK_AT, MAX_ASK_BYTES};
 
     /// Judges what the tab's page does: each request it makes (an ad's or a tracker's gets an empty answer or its
     /// stand-in, the rest load), what its scriptlets ask at [`ASK_AT`] under `key`, each navigation it starts (one the
     /// person did not ask for is stopped, and offered through `on_blocked`), and whether a click started each window it
-    /// asks for (`windows`, for the browser's new-window callback). Set up before the page loads anything: the page
-    /// opens on about:blank, and is sent on after this.
+    /// asks for. What Tauri's own callbacks must know of it, the browser's reads from `told`: they must refuse what the
+    /// guard stopped (`Told::stopped`). Set up before the page loads anything: the page opens on about:blank, and is
+    /// sent on after this.
     pub fn block_requests(
         page: &tauri::Webview,
         blocker: Arc<AdBlocker>,
         key: String,
-        windows: Arc<WindowClicks>,
+        told: Arc<Told>,
         on_blocked: OnBlocked,
     ) -> tauri::Result<()> {
         page.with_webview(move |webview| {
-            if let Err(e) = attach(&webview.controller(), &webview.environment(), blocker, key, windows, on_blocked) {
+            if let Err(e) = attach(&webview.controller(), &webview.environment(), blocker, key, told, on_blocked) {
                 eprintln!("Chaya: ad blocking could not start: {e}");
             }
         })
@@ -324,7 +348,7 @@ mod webview2 {
         environment: &ICoreWebView2Environment,
         blocker: Arc<AdBlocker>,
         key: String,
-        windows: Arc<WindowClicks>,
+        told: Arc<Told>,
         on_blocked: OnBlocked,
     ) -> windows_core::Result<()> {
         let environment = environment.clone();
@@ -369,11 +393,13 @@ mod webview2 {
             Ok(())
         }));
 
-        // After Tauri's own handler (added when the webview was made), which refuses what is not a web page: one it
-        // refused stays refused, and this only ever stops a navigation.
-        let (navigations, offers) = (blocker.clone(), on_blocked.clone());
+        // wry's own handler (added when the webview was made) sets each navigation's fate from Tauri's callback alone, and
+        // WebView2 runs it after this one: what this stops, it tells that callback (`Told::stopped`), which refuses it
+        // too. Were wry's to run first, one it refused (not a web page) stays refused, and this stop is the last word.
+        let (navigations, offers, stops) = (blocker.clone(), on_blocked.clone(), told.clone());
         let navigation = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
+            stops.navigation(None);
             // SAFETY: as above.
             unsafe {
                 let mut cancelled = BOOL::default();
@@ -395,6 +421,7 @@ mod webview2 {
                 let verdict =
                     super::navigation_starting(&navigations, &uri, user.as_bool(), redirect.as_bool(), history);
                 if verdict != Verdict::Allow {
+                    stops.navigation(Some(&uri));
                     args.SetCancel(true)?;
                 }
                 if verdict == Verdict::BlockAndOffer {
@@ -413,7 +440,7 @@ mod webview2 {
                 args.Uri(&mut uri)?;
                 let mut user = BOOL::default();
                 args.IsUserInitiated(&mut user)?;
-                windows.note(&take_pwstr(uri), user.as_bool());
+                told.window(&take_pwstr(uri), user.as_bool());
             }
             Ok(())
         }));
@@ -604,14 +631,39 @@ mod tests {
     }
 
     #[test]
+    fn an_address_that_is_not_a_web_page_is_left_to_tauri_and_the_page_shown_stays_judged_as_itself() {
+        use chaya_core::adblock::Verdict;
+        let blocker = blocking_tab();
+        ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
+        for address in ["mailto:editor@news.example", "chaya-file://localhost/1", "not an address"] {
+            assert_eq!(navigation_starting(&blocker, address, true, false, false), Verdict::Allow, "{address}");
+        }
+        assert_eq!(blocker.shield().site, "news.example");
+    }
+
+    #[test]
     fn whether_a_click_opened_a_window_is_kept_for_its_address_once() {
-        let clicks = WindowClicks::default();
-        clicks.note("https://docs.example.org", true);
-        clicks.note("https://pop.example/x", false);
-        assert_eq!(clicks.take("https://docs.example.org/"), Some(true), "the address as Tauri writes it");
-        assert_eq!(clicks.take("https://docs.example.org/"), None);
-        assert_eq!(clicks.take("https://pop.example/x"), Some(false));
-        assert_eq!(clicks.take("https://never.example/"), None);
+        let told = Told::default();
+        told.window("https://docs.example.org", true);
+        told.window("https://pop.example/x", false);
+        assert_eq!(told.clicked("https://docs.example.org/"), Some(true), "the address as Tauri writes it");
+        assert_eq!(told.clicked("https://docs.example.org/"), None);
+        assert_eq!(told.clicked("https://pop.example/x"), Some(false));
+        assert_eq!(told.clicked("https://never.example/"), None);
+    }
+
+    #[test]
+    fn tauris_navigation_callback_is_told_once_what_the_guard_stopped() {
+        let told = Told::default();
+        told.navigation(Some("https://redirect-ad.example"));
+        assert!(told.stopped("https://redirect-ad.example/"), "the address as Tauri writes it");
+        assert!(!told.stopped("https://redirect-ad.example/"), "once: the person's own Open goes");
+        told.navigation(Some("https://redirect-ad.example/"));
+        assert!(!told.stopped("https://news.example/"), "another navigation's");
+        assert!(!told.stopped("https://redirect-ad.example/"), "and that one is not kept for later");
+        told.navigation(Some("https://redirect-ad.example/"));
+        told.navigation(None);
+        assert!(!told.stopped("https://redirect-ad.example/"), "the next navigation, let go, replaces it");
     }
 
     #[test]
@@ -641,7 +693,7 @@ mod webview_tests {
     use tauri::webview::WebviewBuilder;
     use tauri::{LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
-    use super::{block_requests, scriptlets, OnBlocked, WindowClicks};
+    use super::{block_requests, scriptlets, OnBlocked, Told};
 
     /// A news page with ads, a frame from another site, a script that says what a scriptlet set, and one that sends
     /// the page to another site once the moment after it was opened has passed, with no click.
@@ -712,10 +764,14 @@ mod webview_tests {
             .setup(move |app| {
                 let window = app.get_window("main").expect("the window");
                 let key = "test-key".to_string();
+                let told = Arc::new(Told::default());
+                let stops = told.clone();
+                // As `browser::make_page`'s: Tauri's callback refuses what the guard stopped.
                 let builder = WebviewBuilder::new("page", WebviewUrl::External("about:blank".parse()?))
+                    .on_navigation(move |url| !stops.stopped(url.as_str()))
                     .initialization_script_for_all_frames(scriptlets(&key));
                 let page = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0))?;
-                block_requests(&page, pages.clone(), key, Arc::new(WindowClicks::default()), on_blocked)?;
+                block_requests(&page, pages.clone(), key, told, on_blocked)?;
                 // As `browser::open_page` does: what the page does moments later was asked for, not 6 s later.
                 pages.person_navigated();
                 page.navigate(page_url)?;

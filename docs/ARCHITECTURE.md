@@ -541,8 +541,10 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   (`FilterEngine`), `scriptlets` (`ScriptletRules`, its `NAMES` checked against the Kotlin and the JS),
   `resources` (`RedirectResources`, checked against the Kotlin) and `guard` (`NavigationGuard`). On Windows
   the page's WebView2 hands each request to the app (`WebResourceRequested`), where the phone uses
-  `shouldInterceptRequest`; each top-level navigation (`NavigationStarting`, after wry's own handler) and new
-  window (`NewWindowRequested`, whose `IsUserInitiated` is noted for Tauri's `on_new_window`) goes to the guard.
+  `shouldInterceptRequest`; each top-level navigation (`NavigationStarting`) and new window
+  (`NewWindowRequested`) goes to the guard. WebView2 runs Chaya's handlers before wry's, which sets a navigation's
+  fate from Tauri's `on_navigation` alone, so `ads::Told` tells that callback what the guard stopped, and Tauri's
+  `on_new_window` whether a click started the window, which neither is told.
   The phone's `chaya_scriptlets.js` runs in every frame at document start, wrapped in `bridge.js`, which
   stands in for `ChayaScriptlets`: it asks with a synchronous request to `https://chaya.invalid/`, which
   the webview answers itself, the tab's random key in the body (never the address, which the page's
