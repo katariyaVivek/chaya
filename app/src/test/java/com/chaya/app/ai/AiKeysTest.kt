@@ -1,8 +1,11 @@
 package com.chaya.app.ai
 
 import android.content.Context
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -10,6 +13,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.test.core.app.ApplicationProvider
+import com.chaya.app.speech.OwnSpeech
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -161,7 +165,58 @@ class AiKeysTest {
         composeRule.onNodeWithText("Groq · llama-3.3-70b-versatile").assertExists()
         composeRule.onNodeWithText("On the phone, or Groq (whisper-large-v3): chosen on each video.").assertExists()
         composeRule.onNodeWithText("Key saved · also makes subtitles").assertExists()
-        composeRule.onNodeWithText("Also makes subtitles").assertExists() // OpenAI, with no key
+        composeRule.onAllNodesWithText("Also makes subtitles").assertCountEquals(2) // OpenAI and Gemini, with no key
+    }
+
+    @Test
+    fun `the person's own subtitle service is kept with its key, reached as the AI model's own address would be`() {
+        val keys = AiKeys(prefs, MemoryLock())
+        assertEquals(OwnSpeech(), keys.ownSpeech)
+        assertEquals(AiResult.Failed(AiError.BadAddress), keys.ownSpeechEndpoint())
+        val own = OwnSpeech(address = "https://speech.example.com/v1", model = "whisper-large-v3")
+        keys.ownSpeech = own
+        assertEquals(own, AiKeys(prefs, MemoryLock()).ownSpeech)
+        assertEquals("a key it can do without", null, (keys.ownSpeechEndpoint() as AiResult.Done).value.key)
+        assertNull(keys.setKey(OwnSpeech.ID, "sk-own"))
+        assertEquals("sk-own", (keys.ownSpeechEndpoint() as AiResult.Done).value.key)
+        assertEquals("https://speech.example.com/v1/audio/transcriptions", (keys.ownSpeechEndpoint() as AiResult.Done).value.at("audio/transcriptions"))
+        assertFalse("never kept beside its address", prefs.getString("speech", null).orEmpty().contains("sk-own"))
+        assertEquals(
+            "plain http only at home",
+            AiResult.Failed(AiError.BadAddress),
+            keys.ownSpeechEndpoint(OwnSpeech(address = "http://speech.example.com/v1", model = "m")),
+        )
+        assertTrue(keys.ownSpeechEndpoint(OwnSpeech(address = "http://192.168.1.10:8000/v1", model = "m")) is AiResult.Done)
+        assertEquals("speech.example.com", own.host)
+        assertFalse(OwnSpeech(address = "https://speech.example.com/v1").ready)
+    }
+
+    @Test
+    fun `the screen sets up the person's own subtitle service, and Test asks it once it has an address and a model`() {
+        var own by mutableValue(OwnSpeech())
+        var tested = 0
+        composeRule.setContent {
+            AiModelContent(
+                settings = AiSettings(),
+                keySaved = false,
+                models = emptyList(),
+                checking = Checking.Idle,
+                onNavigateBack = {},
+                own = own,
+                actions = AiModelActions(chooseOwn = { own = it }, testOwn = { tested++ }),
+            )
+        }
+        composeRule.onNodeWithText(
+            "On the phone. Save a Groq, OpenAI or Gemini key, or set up your own service below, to have them listen instead.",
+        ).assertExists()
+        composeRule.onNodeWithText("Test subtitle service").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("Subtitle service address").performScrollTo().performTextInput("http://192.168.1.10:8000/v1")
+        composeRule.onNodeWithText("Subtitle model").performScrollTo().performTextInput("large-v3")
+        assertEquals(OwnSpeech("http://192.168.1.10:8000/v1", "large-v3"), own)
+        composeRule.onNodeWithText("Your subtitle service key").assertExists()
+        composeRule.onNodeWithText("On the phone, or 192.168.1.10 (large-v3): chosen on each video.").assertExists()
+        composeRule.onNodeWithText("Test subtitle service").performScrollTo().performClick()
+        assertEquals(1, tested)
     }
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.chaya.app.speech.CloudSpeech
+import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpeechModel
@@ -58,10 +59,35 @@ class SpeechViewsTest {
     }
 
     @Test
+    fun `the person's own service is named by its host and model, and Gemini says what Google's free tier means`() {
+        val made = mutableListOf<Engine>()
+        composeRule.setContent {
+            MakeSubtitlesCard(
+                state = Making.Idle,
+                fetched = { true },
+                onMake = { made += it },
+                onStop = {},
+                clouds = listOf(CloudSpeech.GEMINI, CloudSpeech.OWN),
+                own = OwnSpeech(address = "http://192.168.1.10:8000/v1", model = "large-v3"),
+            )
+        }
+        composeRule.onNodeWithText("Gemini").performClick()
+        composeRule.onNodeWithText(
+            "The video's sound is sent to Gemini with your key (gemini-transcribe-1, about 19¢ an hour of video, or free on " +
+                "Google's free tier, where Google may use it to improve its products).",
+        ).assertExists()
+        composeRule.onNodeWithText("Your service").performClick()
+        composeRule.onNodeWithText("192.168.1.10 · seconds").assertExists()
+        composeRule.onNodeWithText("The video's sound is sent to 192.168.1.10 (large-v3).").assertExists()
+        composeRule.onNodeWithText("Send to 192.168.1.10 and make subtitles").performClick()
+        assertEquals(listOf<Engine>(Engine.Cloud(CloudSpeech.OWN)), made)
+    }
+
+    @Test
     fun `without a key, the card says how to have a service listen, and while one does it says the sound is sent`() {
         var state by androidx.compose.runtime.mutableStateOf<Making>(Making.Idle)
         composeRule.setContent { MakeSubtitlesCard(state = state, fetched = { true }, onMake = {}, onStop = {}) }
-        composeRule.onNodeWithText("Save a Groq or OpenAI key under Library › ⋮ › AI model to have them listen instead: far more accurate, in seconds, for a few cents.").assertExists()
+        composeRule.onNodeWithText("Save a Groq, OpenAI or Gemini key under Library › ⋮ › AI model to have them listen instead: far more accurate, in seconds, for a few cents.").assertExists()
         state = Making.Listening(40, service = "Groq")
         composeRule.onNodeWithText("Groq is listening · 40%").assertExists()
         composeRule.onNodeWithText("The sound is sent to Groq five minutes at a time. You can leave Chaya; it carries on with a notification.").assertExists()

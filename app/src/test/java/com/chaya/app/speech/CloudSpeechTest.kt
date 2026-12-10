@@ -142,4 +142,125 @@ class CloudSpeechTest {
         val failed = withTimeout(10_000) { jobs.states.first { it[8] is Making.Failed }[8] }
         assertEquals(Making.Failed("Groq refused the key. Check it, or make a new one."), failed)
     }
+
+    private fun gemini(): Endpoint =
+        (Endpoint.of(AiSettings(service = "gemini", address = server.url("/v1beta/openai").toString()), "AIza_test") as AiResult.Done).value
+
+    /**
+     * What Gemini Transcribe answers through the Interactions API with word timings: the text, and a `word_info` for each
+     * word, its text without the punctuation after it, where it starts in the text (in bytes) and when it was said.
+     */
+    private fun geminiAnswer(text: String, language: String = "en-US", seconds: Double = 0.4): String {
+        val infos = JSONArray()
+        Regex("[^\\s.,!?。？、]+").findAll(text).forEachIndexed { i, match ->
+            val at = text.substring(0, match.range.first).toByteArray(Charsets.UTF_8).size
+            infos.put(
+                JSONObject().put("type", "word_info").put("text", match.value).put("start_index", at)
+                    .put("end_index", at + match.value.toByteArray(Charsets.UTF_8).size)
+                    .put("start_offset", "%.3fs".format(java.util.Locale.ROOT, i * seconds))
+                    .put("end_offset", "%.3fs".format(java.util.Locale.ROOT, i * seconds + seconds - 0.05))
+                    .put("language_code", language),
+            )
+        }
+        val content = JSONObject().put("type", "text").put("text", text).put("annotations", infos)
+        return JSONObject().put("id", "v1_abc").put("status", "completed").put("model", "gemini-transcribe-1")
+            .put("steps", JSONArray().put(JSONObject().put("type", "model_output").put("content", JSONArray().put(content))))
+            .toString()
+    }
+
+    @Test
+    fun `Gemini Transcribe is sent the sound in the request, with the key only as Google's header, and not kept`() {
+        server.enqueue(MockResponse().setBody(geminiAnswer("Ask not what your country can do for you. And so, my fellow Americans.")))
+        val samples = FloatArray(16_000) { 0.1f }
+        val heard = CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, samples, "en")
+        val transcript = (heard as AiResult.Done).value
+        assertEquals("en", transcript.language)
+
+        val sent = server.takeRequest()
+        assertEquals("/v1beta/interactions", sent.path)
+        assertEquals("AIza_test", sent.getHeader("x-goog-api-key"))
+        assertNull("the key goes nowhere else", sent.getHeader("Authorization"))
+        assertEquals(CloudListener.GEMINI_REVISION, sent.getHeader("Api-Revision"))
+        val body = JSONObject(sent.body.readUtf8())
+        assertEquals("gemini-transcribe-1", body.getString("model"))
+        assertEquals("not stored by Google for later", false, body.getBoolean("store"))
+        val config = body.getJSONObject("generation_config").getJSONObject("transcription_config")
+        assertEquals("verbatim", config.getJSONObject("mode").getString("type"))
+        assertEquals("word", config.getJSONObject("mode").getJSONArray("timestamp_granularities").getString(0))
+        assertEquals("en", config.getJSONArray("language_codes").getString(0))
+        val audio = body.getJSONArray("input").getJSONObject(0)
+        assertEquals("audio" to "audio/wav", audio.getString("type") to audio.getString("mime_type"))
+        val wav = java.util.Base64.getDecoder().decode(audio.getString("data"))
+        assertTrue("a WAV file", wav.copyOfRange(0, 4).contentEquals("RIFF".toByteArray()))
+        assertEquals(CloudListener.wav(samples).size, wav.size)
+    }
+
+    @Test
+    fun `Gemini's words keep the punctuation after them, at their times, and each sentence is a segment`() {
+        server.enqueue(MockResponse().setBody(geminiAnswer("Ask not what your country can do for you. And so, my fellow Americans.")))
+        val transcript = (CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(10), null) as AiResult.Done).value
+        assertEquals(
+            listOf("Ask not what your country can do for you.", "And so, my fellow Americans."),
+            transcript.segments.map { it.text },
+        )
+        val words = transcript.segments.flatMap { it.words }
+        assertEquals(listOf("you.", "And", "so,"), words.subList(8, 11).map { it.text })
+        assertEquals(1_200L to 1_550L, words[3].let { it.start to it.end })
+        assertEquals(words[0].start to words[8].end, transcript.segments[0].start to transcript.segments[0].end)
+        assertEquals("Ask not what your country can do for you.", transcript.lines().first().text)
+        assertTrue("no language was asked for", "language_codes" !in server.takeRequest().body.readUtf8())
+    }
+
+    @Test
+    fun `a language written without spaces is cut into sentences by the bytes Gemini counts, and named without its region`() {
+        val transcript = CloudListener.fromGemini(geminiAnswer("こんにちは。元気ですか？", language = "ja-JP"), 10_000)!!
+        assertEquals("ja", transcript.language)
+        assertEquals(listOf("こんにちは。", "元気ですか？"), transcript.segments.map { it.text })
+        assertEquals(400L, transcript.segments[1].start)
+    }
+
+    @Test
+    fun `Gemini's text without times is spread over the piece, and an answer that failed or refused the key says so`() {
+        val untimed = JSONObject().put("status", "completed").put(
+            "steps",
+            JSONArray().put(
+                JSONObject().put("type", "model_output")
+                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "Hello there"))),
+            ),
+        ).toString()
+        val spread = CloudListener.fromGemini(untimed, 4_000)!!
+        assertEquals(listOf(Word("Hello", 0, 2_000, 1f), Word("there", 2_000, 4_000, 1f)), spread.segments.single().words)
+        assertNull(CloudListener.fromGemini("""{"status": "completed", "steps": []}""", 4_000))
+
+        server.enqueue(MockResponse().setBody("""{"status": "failed", "errors": [{"code": 3, "message": "The audio could not be read."}]}"""))
+        assertEquals(
+            AiResult.Failed(AiError.Said("The audio could not be read.")),
+            CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(10), null),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(400)
+                .setBody("""{"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}"""),
+        )
+        assertEquals(AiResult.Failed(AiError.RefusedKey), CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(10), null))
+    }
+
+    @Test
+    fun `the person's own service is asked for their model at their address, with no key when it takes none`() {
+        server.enqueue(MockResponse().setBody(groq))
+        val own = (Endpoint.of(AiSettings(service = "custom", address = server.url("/v1").toString()), null) as AiResult.Done).value
+        val heard = CloudListener().transcribe(own, CloudSpeech.OWN, FloatArray(16_000) { 0.1f }, null, "Systran/faster-whisper-large-v3")
+        assertEquals("Ask not what your country can do for you.", (heard as AiResult.Done).value.lines().single().text)
+        val sent = server.takeRequest()
+        assertEquals("/v1/audio/transcriptions", sent.path)
+        assertNull(sent.getHeader("Authorization"))
+        assertTrue("its model", "Systran/faster-whisper-large-v3" in String(sent.body.readByteArray(), Charsets.ISO_8859_1))
+        // Silence is heard as nothing; words without any times are not subtitles, and it says it answered wrongly
+        server.enqueue(MockResponse().setBody("""{"text": "", "segments": []}"""))
+        assertEquals(0, (CloudListener().transcribe(own, CloudSpeech.OWN, FloatArray(10), null, "m") as AiResult.Done).value.segments.size)
+        server.enqueue(MockResponse().setBody("""{"text": "Ask not what your country can do for you."}"""))
+        assertEquals(AiResult.Failed(AiError.NotJson), CloudListener().transcribe(own, CloudSpeech.OWN, FloatArray(10), null, "m"))
+        // A making with it is kept by name, to carry on after a restart
+        assertEquals(Engine.Cloud(CloudSpeech.OWN), Engine.of(Engine.Cloud(CloudSpeech.OWN).key))
+        assertEquals(Engine.Cloud(CloudSpeech.GEMINI), Engine.of(Engine.Cloud(CloudSpeech.GEMINI).key))
+    }
 }

@@ -333,9 +333,13 @@ quietest moment, each window's timed tokens become words, and the language is gu
 highlights), keeping chapters and clips, so new ones can be made; `TranslationStore.remove` deletes one version;
 `SpeechModels.delete` frees a model. Translation asks for a sentence over several lines as a whole (`Translator.sentences`)
 and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (whisper.cpp or Parakeet) or `Cloud` (`CloudSpeech`: Groq's
-`whisper-large-v3` or OpenAI's `whisper-1` with the key saved under AI model, through `CloudListener`, which sends each
-piece as WAV to `/audio/transcriptions` and reads back `verbose_json` with word times into a `Transcript`, so the same
-`SpeechLines` cut it). `SpeechJobs` runs in the app's scope in two lanes (`Lane`): one video on the phone and one sent
+`whisper-large-v3`, OpenAI's `whisper-1` or Google's `gemini-transcribe-1` with the key saved under AI model, or
+`OWN`, the person's own address and model (`OwnSpeech`, kept by `AiKeys` with its key under `speech`), through
+`CloudListener`. Its `Wire` says how: `WHISPER` sends each piece as WAV to `/audio/transcriptions` and reads back
+`verbose_json` with word times; `GEMINI` puts the WAV, base64, in a request to Google's Interactions API
+(`/v1beta/interactions`, verbatim, word timestamps, `store: false`) and reads the `word_info` annotations, each word
+shown up to where the next starts so it keeps its punctuation, a segment to each sentence. Either way it becomes a
+`Transcript`, so the same `SpeechLines` cut it). `SpeechJobs` runs in the app's scope in two lanes (`Lane`): one video on the phone and one sent
 to a service at the same time, others waiting their turn (`Making`: `Idle`, `Waiting`, `Fetching`, `Listening`,
 `Failed`; `isWorking`). While any works, `SpeechService` (a data-sync foreground service with a partial wake lock) keeps
 the app running with a notification (`SpeechNotice`) and *Stop*. After each piece what was heard is kept as a `Partial`
