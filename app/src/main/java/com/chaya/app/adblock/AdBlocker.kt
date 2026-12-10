@@ -1,5 +1,6 @@
 package com.chaya.app.adblock
 
+import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,6 +30,8 @@ class AdBlocker(
     val lists: FilterLists,
     internal val resolver: DomainResolver = PublicSuffixSites,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** Milliseconds that only go forward, for how long ago the person tapped. */
+    internal val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val _engine = MutableStateFlow<FilterEngine?>(null)
     /** The rules in use; null until the lists have been read. */
@@ -63,6 +65,9 @@ class AdBlocker(
  * WebView's network thread for each request, and from the main thread when a page starts.
  */
 class AdBlockSession internal constructor(private val blocker: AdBlocker) {
+    /** Chaya's own pop-up and redirect blocker, for what the lists do not name. */
+    private val guard = NavigationGuard(blocker.resolver::siteOf, blocker.clock)
+
     @Volatile private var pageUrl: String? = null
     @Volatile private var page: PageContext? = null
     @Volatile private var pageEngine: FilterEngine? = null
@@ -128,7 +133,19 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
             beginPage(url)
             return null
         }
-        return if (shouldBlock(url, RequestTypes.of(url, request.requestHeaders.orEmpty()))) blockedResponse() else null
+        val headers = request.requestHeaders.orEmpty()
+        val type = RequestTypes.of(url, headers)
+        val block = block(url, type) ?: return null
+        val origin = headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+        return RedirectResources.answer(block.redirect, type, origin, url)
+    }
+
+    /** The lists' answer to a request for [url] of [type], counted when blocked; null to let it through. */
+    private fun block(url: String, type: Int): FilterEngine.Block? {
+        val (engine, context) = active() ?: return null
+        val block = engine.block(url, type, context) ?: return null
+        _blocked.update { it + 1 }
+        return block
     }
 
     /** Whether a new window for [url] is an ad pop-up. */
@@ -140,8 +157,8 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
     }
 
     /**
-     * Whether the page may not go to [url] on its own, or a tapped window may not open it: an ad pop-up, or a host the
-     * lists block outright. Counted when blocked.
+     * Whether the page may not go to [url] on its own, or a tapped window may not open it: an ad pop-up, a host the
+     * lists block outright, or a page they keep people from. Counted when blocked.
      */
     fun shouldBlockNavigation(url: String): Boolean {
         val (engine, context) = active() ?: return false
@@ -151,13 +168,70 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
     }
 
     /**
+     * Whether the page shown, [page], may go to [target] ([NavigationGuard.navigation]): by the lists, and by what the
+     * person asked for. Counted when blocked; everything goes where ads are not blocked.
+     */
+    fun judgeNavigation(
+        target: String,
+        page: String,
+        hasGesture: Boolean,
+        isRedirect: Boolean,
+        historySites: () -> Collection<String>,
+    ): NavigationGuard.Verdict {
+        val (engine, context) = active() ?: return NavigationGuard.Verdict.ALLOW
+        val listed = engine.shouldBlockNavigation(target, context)
+        val verdict = guard.navigation(target, page, hasGesture, isRedirect, listed, historySites)
+        if (verdict != NavigationGuard.Verdict.ALLOW) _blocked.update { it + 1 }
+        return verdict
+    }
+
+    /**
+     * Whether the page shown, [page], may open a new window (a new tab) for [target] ([NavigationGuard.window]).
+     * Counted when blocked; where ads are not blocked, a window the person tapped for opens.
+     */
+    fun judgeWindow(target: String, page: String, userGesture: Boolean): NavigationGuard.Verdict {
+        val (engine, context) = active() ?: return if (userGesture) {
+            NavigationGuard.Verdict.ALLOW
+        } else {
+            NavigationGuard.Verdict.BLOCK_QUIETLY
+        }
+        val listed = engine.shouldBlockNavigation(target, context)
+        val verdict = guard.window(target, page, userGesture, listed)
+        if (verdict != NavigationGuard.Verdict.ALLOW) _blocked.update { it + 1 }
+        return verdict
+    }
+
+    /**
+     * Whether an app's link ([url]: `intent:`, `market:`...) the page sends the person to on a tap was a link they
+     * tapped, or a server's redirect ([isRedirect]) of one, not a page's script sending them to the Play Store.
+     * Counted when not.
+     */
+    fun appLinkAsked(url: String, isRedirect: Boolean): Boolean {
+        active() ?: return true
+        val asked = guard.appLink(url, isRedirect)
+        if (!asked) _blocked.update { it + 1 }
+        return asked
+    }
+
+    /** The guard script saw the person tap [target] (a link or form; empty for anything else) in [frameUrl]. */
+    fun tapped(target: String, frameUrl: String, top: Boolean) = guard.tapped(target, frameUrl, top)
+
+    /** The person opened an address in this view themselves: what follows from it moments later was asked for. */
+    fun personNavigated() = guard.personNavigated()
+
+    /** A finger touched the browser view, so the guard script's report of a tapped link may be the person's. */
+    fun fingerOnPage() = guard.fingerOnPage()
+
+    /**
      * The scriptlets for a document at [frameUrl] (the page, or a frame in it) as JSON, `[[name, arg...], ...]`; `[]`
      * when ads are not blocked on the page shown.
      */
     fun scriptletsFor(frameUrl: String): String {
-        val (engine, _) = active() ?: return "[]"
+        val (engine, top) = active() ?: return "[]"
         if (!frameUrl.startsWith("http")) return "[]"
-        val calls = engine.scriptlets(engine.page(frameUrl))
+        val frame = engine.page(frameUrl)
+        if (frame.allowAll) return "[]"
+        val calls = BUILT_IN + engine.scriptlets(frame, top)
         return JSONArray().apply { calls.forEach { call -> put(JSONArray(call)) } }.toString()
     }
 
@@ -176,8 +250,14 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
         return engine.genericCss(context, tokens)
     }
 
-    private fun blockedResponse() =
-        WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    internal companion object {
+        /**
+         * Chaya's own scriptlets, run in every document where ads are blocked, before the lists' (see
+         * chaya_scriptlets.js): the guard that tells the app which link the person tapped (no link, for an invisible
+         * one laid over the page), and the one that empties video ads' answers and players' ad settings on every site.
+         */
+        val BUILT_IN = listOf(listOf("chaya-guard"), listOf("chaya-video-ads"))
+    }
 }
 
 /**
@@ -205,12 +285,26 @@ class CosmeticBridge(private val session: AdBlockSession) {
 /**
  * What the scriptlet script asks for at the start of each document: the scriptlets for its address. Exposed to
  * pages as `ChayaScriptlets`; it hands out only rules from the public ad lists, so any frame may call it.
+ * [assisted]: links are opened without a finger on the view now (TalkBack), so a reported tap is believed.
  */
-class ScriptletBridge(private val session: AdBlockSession) {
+class ScriptletBridge(private val session: AdBlockSession, private val assisted: () -> Boolean = { false }) {
     @JavascriptInterface
     fun forPage(url: String?): String {
         if (url.isNullOrEmpty() || url.length > MAX_URL_CHARS) return "[]"
         return runCatching { session.scriptletsFor(url) }.getOrDefault("[]")
+    }
+
+    /**
+     * The guard scriptlet: the person tapped [target] (the link's or form's address; empty for anything else) in the
+     * document at [frameUrl], the page itself when [top]. A page could report a tap it made up, but only to let its
+     * own pop-ups through, as if Chaya had no guard; it cannot make anything else happen.
+     */
+    @JavascriptInterface
+    fun tap(target: String?, frameUrl: String?, top: Boolean) {
+        val address = target.orEmpty().takeIf { it.length <= MAX_URL_CHARS && !it.startsWith("javascript:", ignoreCase = true) }
+        val frame = frameUrl.orEmpty().takeIf { it.length <= MAX_URL_CHARS } ?: return
+        if (address != null && address.isNotEmpty() && assisted()) session.fingerOnPage()
+        session.tapped(address.orEmpty(), frame, top)
     }
 
     private companion object {

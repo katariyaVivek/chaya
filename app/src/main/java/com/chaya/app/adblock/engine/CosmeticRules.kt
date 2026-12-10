@@ -2,7 +2,8 @@ package com.chaya.app.adblock.engine
 
 /**
  * Element-hiding rules (`example.com##.ad-box`, `##.ad-banner`, exceptions `example.com#@#.ad-banner`), turned
- * into CSS that sets `display: none` on what they select.
+ * into CSS that sets `display: none` on what they select. uBlock Origin's `:remove()` hides as well, and its
+ * `:style(...)` sets the style it names instead (`##.player-ad:style(height: 0 !important)`).
  */
 internal class CosmeticRules private constructor(
     /** Rules for particular sites, by each site they name. */
@@ -59,10 +60,16 @@ internal class CosmeticRules private constructor(
         }
     }
 
-    private fun StringBuilder.appendHidden(selector: String, excepted: Set<String>) {
-        if (selector in excepted) return
+    private fun StringBuilder.appendHidden(rule: String, excepted: Set<String>) {
+        if (rule in excepted) return
         // One rule per selector: a selector this browser cannot read then loses only its own rule.
-        append(selector).append("{display:none!important}\n")
+        val styled = rule.endsWith(")") && rule.contains(":style(")
+        if (styled) {
+            val at = rule.lastIndexOf(":style(")
+            append(rule, 0, at).append('{').append(rule, at + 7, rule.length - 1).append("}\n")
+        } else {
+            append(rule.removeSuffix(":remove()")).append("{display:none!important}\n")
+        }
     }
 
     class Builder {
@@ -78,10 +85,12 @@ internal class CosmeticRules private constructor(
             val at = line.indexOf(separator)
             val sites = line.substring(0, at)
             val selector = line.substring(at + separator.length).trim()
-            if (!isPlainSelector(selector)) return false
+            if (!isPlainSelector(selector) && !isStyled(selector)) return false
             val constraint = if (sites.isBlank()) null else DomainConstraint.parse(sites, ',')
-            val include = sites.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() && !it.startsWith("~") }
-            val except = sites.split(',').map { it.trim().lowercase() }.filter { it.startsWith("~") }
+            // `example.com>>` (that site's pages and their frames): the page itself is what Chaya styles.
+            val include = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }
+                .filter { it.isNotEmpty() && !it.startsWith("~") }
+            val except = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }.filter { it.startsWith("~") }
                 .map { it.substring(1) }.toTypedArray()
 
             if (separator == "#@#") {
@@ -146,6 +155,22 @@ internal class CosmeticRules private constructor(
             if (selector.contains("/*") || selector.contains("\\")) return false
             return PROCEDURAL.none { selector.contains(it) }
         }
+
+        /**
+         * A plain selector ending in uBlock Origin's `:remove()`, or in `:style(...)` with declarations that only set
+         * styles: nothing that loads anything (`url(`), imports, or ends the rule.
+         */
+        fun isStyled(rule: String): Boolean {
+            if (rule.endsWith(":remove()")) return isPlainSelector(rule.removeSuffix(":remove()"))
+            if (!rule.endsWith(")")) return false
+            val at = rule.lastIndexOf(":style(")
+            if (at <= 0) return false
+            val declarations = rule.substring(at + 7, rule.length - 1).lowercase()
+            if (declarations.isBlank() || UNSAFE_STYLE.any { declarations.contains(it) }) return false
+            return isPlainSelector(rule.substring(0, at))
+        }
+
+        private val UNSAFE_STYLE = listOf("{", "}", "<", "\\", "/*", "url(", "image-set(", "@import", "expression(", "\n", "\r")
 
         /** `.ad-box` for `.ad-box > span`, `#banner` for `#banner.wide`; null when the selector starts otherwise. */
         fun leadingToken(selector: String): String? {

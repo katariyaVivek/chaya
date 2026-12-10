@@ -2,29 +2,28 @@ package com.chaya.app.adblock.engine
 
 /**
  * Decides what to block and hide, from ad lists in the Adblock Plus format that EasyList and EasyPrivacy use
- * (the lists uBlock Origin starts with).
+ * (the lists uBlock Origin starts with), with uBlock Origin's additions its own lists rely on.
  *
  * Network rules block requests: most are a bare host (`||ads.example.com^`), kept in a set and looked up by the
  * request's host and its parents; the rest are indexed by one word of their pattern and tried only on
- * addresses containing that word. Cosmetic rules hide page elements: rules for a site are handed over whole,
- * rules for every site (thousands of `.ad-banner`-like selectors) only for the classes and ids a page actually
- * has.
+ * addresses containing that word. Rules for whole pages (`$document`, uBlock's badware and scam sites) are kept
+ * apart: they never block what a page loads, only a page sending the person there. Cosmetic rules hide page
+ * elements: rules for a site are handed over whole, rules for every site (thousands of `.ad-banner`-like
+ * selectors) only for the classes and ids a page actually has.
  *
  * Scriptlets (`##+js(...)`) are handed to the page's start script ([scriptlets]), those Chaya carries.
  *
- * Not supported, so skipped rather than half-applied: regular-expression rules, uBlock's `trusted-` scriptlets,
- * procedural selectors (`:has-text`...), and options that rewrite rather than block (`csp`, `removeparam`...).
+ * A list's `!#if` blocks are read as uBlock Origin on a phone's Chromium reads them, without HTML filtering.
+ *
+ * Not supported, so skipped rather than half-applied: procedural selectors other than `:style()` and `:remove()`
+ * (`:has-text`...), HTML filters (`##^`), and options that rewrite rather than block (`csp`, `removeparam`,
+ * `replace`...) or that Chaya cannot see (`method`, `header`, `ipaddress`).
  */
 class FilterEngine private constructor(
     private val resolver: DomainResolver,
-    private val blockedHosts: HashSet<String>,
-    private val allowedHosts: HashSet<String>,
-    private val hostFilters: HashMap<String, MutableList<NetworkFilter>>,
-    private val hostExceptions: HashMap<String, MutableList<NetworkFilter>>,
-    private val tokenFilters: HashMap<String, MutableList<NetworkFilter>>,
-    private val tokenExceptions: HashMap<String, MutableList<NetworkFilter>>,
-    private val untokenizedFilters: List<NetworkFilter>,
-    private val untokenizedExceptions: List<NetworkFilter>,
+    private val blocking: FilterSet,
+    private val exceptions: FilterSet,
+    private val documents: FilterSet,
     private val popupFilters: List<NetworkFilter>,
     private val popupExceptions: List<NetworkFilter>,
     private val pageExceptions: List<Pair<NetworkFilter, Int>>,
@@ -33,6 +32,9 @@ class FilterEngine private constructor(
     /** Rules in use, for the settings screen. */
     val ruleCount: Int,
 ) {
+
+    /** A request the lists block, and what it gets instead: an empty answer, or the stand-in [redirect] names. */
+    class Block internal constructor(val redirect: String?)
 
     /** What the lists say about the page at [url]. */
     fun page(url: String): PageContext {
@@ -56,21 +58,22 @@ class FilterEngine private constructor(
     }
 
     /** Whether a request for [url], of kind [type] (see [RequestType]), made by [page] should be blocked. */
-    fun shouldBlock(url: String, type: Int, page: PageContext): Boolean {
-        if (page.allowAll) return false
+    fun shouldBlock(url: String, type: Int, page: PageContext): Boolean = block(url, type, page) != null
+
+    /** The lists' answer to a request for [url], of kind [type], made by [page]: null to let it through. */
+    fun block(url: String, type: Int, page: PageContext): Block? {
+        if (page.allowAll) return null
         val lower = url.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
         val host = hostOf(lower)
-        if (host.isEmpty()) return false
+        if (host.isEmpty()) return null
         var site: String? = null
         val requestSite = { site ?: resolver.siteOf(host).also { site = it } }
 
-        val blocking = findMatch(url, lower, host, type, page, requestSite, blockedHosts, hostFilters,
-            tokenFilters, untokenizedFilters) ?: return false
-        if (blocking === IMPORTANT) return true
-        val excepted = findMatch(url, lower, host, type, page, requestSite, allowedHosts, hostExceptions,
-            tokenExceptions, untokenizedExceptions) != null
-        return !excepted
+        val blocked = blocking.match(url, lower, host, type, page, requestSite) ?: return null
+        val important = blocked is NetworkFilter && blocked.important
+        if (!important && exceptions.match(url, lower, host, type, page, requestSite) != null) return null
+        return Block((blocked as? NetworkFilter)?.redirect)
     }
 
     /** Whether a new window opening [url] from [page] is an ad pop-up. */
@@ -86,20 +89,39 @@ class FilterEngine private constructor(
     }
 
     /**
-     * Whether the page should be stopped from going to [url] on its own (no tap), or a window the person tapped for
-     * from opening it: an ad pop-up by the lists, or an address on a host the lists block outright (`||ads.example^`,
-     * rules for every kind of request), as uBlock Origin blocks such a page.
+     * Whether [url] is a page the lists keep the person from (`$document`: uBlock's badware, scam and fake-download
+     * sites), unless the lists also let that page show everything.
+     */
+    fun isBlockedPage(url: String, page: PageContext): Boolean {
+        if (page.allowAll) return false
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        val host = hostOf(lower)
+        if (host.isEmpty()) return false
+        val requestSite = { resolver.siteOf(host) }
+        if (documents.match(url, lower, host, RequestType.UNKNOWN, page, requestSite) == null) return false
+        return !page(url).allowAll
+    }
+
+    /**
+     * Whether the page should be stopped from going to [url], or a window from opening it: an ad pop-up by the lists,
+     * an address on a host the lists block outright (`||ads.example^`, rules for every kind of request), as uBlock
+     * Origin blocks such a page, or a page the lists keep people from ([isBlockedPage]).
      */
     fun shouldBlockNavigation(url: String, page: PageContext): Boolean =
-        shouldBlockPopup(url, page) || shouldBlock(url, RequestType.UNKNOWN, page)
+        shouldBlockPopup(url, page) || shouldBlock(url, RequestType.UNKNOWN, page) || isBlockedPage(url, page)
 
-    /** The scriptlets to run on [page] (a frame's own address for a frame), each its name then its arguments. */
-    fun scriptlets(page: PageContext): List<List<String>> =
-        if (page.allowAll) emptyList() else scriptletRules.forPage(page)
+    /**
+     * The scriptlets to run in a document at [frame] (the page itself, or a frame's own address), each its name then
+     * its arguments. [top] is the page the frame is in, for rules written for a page's frames (`example.com>>##+js`).
+     */
+    fun scriptlets(frame: PageContext, top: PageContext? = null): List<List<String>> =
+        if (frame.allowAll || top?.allowAll == true) emptyList() else scriptletRules.forPage(frame, top)
 
     private fun NetworkFilter.matchesPopup(url: String, lower: String, page: PageContext, site: () -> String) =
         (domains == null || domains.allows(page.host, page.site)) &&
             (thirdParty == null || thirdParty == (site() != page.site)) &&
+            matchesTarget(lower, site) &&
             matchesAddress(if (matchCase) url else lower)
 
     /**
@@ -116,91 +138,130 @@ class FilterEngine private constructor(
     /** Whether rules for every site apply on [page], so the page script should report its classes and ids. */
     fun hidesGenerically(page: PageContext): Boolean = !(page.allowAll || page.noHiding || page.noGenericHiding)
 
-    private fun findMatch(
-        url: String,
-        lower: String,
-        host: String,
-        type: Int,
-        page: PageContext,
-        requestSite: () -> String,
-        hosts: HashSet<String>,
-        byHost: HashMap<String, MutableList<NetworkFilter>>,
-        byToken: HashMap<String, MutableList<NetworkFilter>>,
-        untokenized: List<NetworkFilter>,
-    ): Any? {
-        var found: Any? = null
-        // A bare `||host^` rule applies to the host and everything under it.
-        var suffix = host
-        while (true) {
-            if (suffix in hosts) found = found ?: PLAIN
-            byHost[suffix]?.let { list ->
-                for (f in list) if (f.matchesKind(type, page, requestSite)) {
-                    if (f.important) return IMPORTANT
-                    found = found ?: PLAIN
-                }
+    /**
+     * Network rules of one kind (blocking, exceptions, or whole pages), indexed for lookup: bare hosts in a set,
+     * rules for one host by that host, the rest by a word of their pattern; those without one by the sites they
+     * are for (`$domain=`), and the few left tried on every request.
+     */
+    internal class FilterSet {
+        val hosts = HashSet<String>()
+        val byHost = HashMap<String, MutableList<NetworkFilter>>()
+        val byToken = HashMap<String, MutableList<NetworkFilter>>()
+        val byPage = HashMap<String, MutableList<NetworkFilter>>()
+        val untokenized = ArrayList<NetworkFilter>()
+
+        /**
+         * The rule matching a request: an `$important` one if any, else one with a stand-in (`$redirect`, so a player
+         * waiting for the blocked file carries on), else the first found ([PLAIN_HOST] for a bare host rule); null
+         * when none matches.
+         */
+        fun match(
+            url: String,
+            lower: String,
+            host: String,
+            type: Int,
+            page: PageContext,
+            requestSite: () -> String,
+        ): Any? {
+            var found: Any? = null
+            var redirecting: NetworkFilter? = null
+            fun keep(f: NetworkFilter) {
+                if (found == null) found = f
+                if (redirecting == null && f.redirect != null) redirecting = f
             }
-            val dot = suffix.indexOf('.')
-            if (dot < 0) break
-            suffix = suffix.substring(dot + 1)
-        }
-        var start = -1
-        for (i in 0..lower.length) {
-            val word = i < lower.length && isTokenChar(lower[i])
-            if (word && start < 0) start = i
-            if (!word && start >= 0) {
-                byToken[lower.substring(start, i)]?.let { list ->
-                    for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
-                        if (f.important) return IMPORTANT
-                        found = found ?: PLAIN
+            // A bare `||host^` rule applies to the host and everything under it.
+            var suffix = host
+            while (true) {
+                if (found == null && suffix in hosts) found = PLAIN_HOST
+                byHost[suffix]?.let { list ->
+                    for (f in list) if (f.matchesKind(type, page, requestSite) && f.matchesTarget(lower, requestSite)) {
+                        if (f.important) return f
+                        keep(f)
                     }
                 }
-                start = -1
+                val dot = suffix.indexOf('.')
+                if (dot < 0) break
+                suffix = suffix.substring(dot + 1)
             }
+            var start = -1
+            for (i in 0..lower.length) {
+                val word = i < lower.length && isTokenChar(lower[i])
+                if (word && start < 0) start = i
+                if (!word && start >= 0) {
+                    byToken[lower.substring(start, i)]?.let { list ->
+                        for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
+                            if (f.important) return f
+                            keep(f)
+                        }
+                    }
+                    start = -1
+                }
+            }
+            for (f in untokenized) if (f.matches(url, lower, type, page, requestSite)) {
+                if (f.important) return f
+                keep(f)
+            }
+            if (byPage.isNotEmpty()) {
+                var name = page.host
+                while (true) {
+                    byPage[name]?.let { list ->
+                        for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
+                            if (f.important) return f
+                            keep(f)
+                        }
+                    }
+                    val dot = name.indexOf('.')
+                    if (dot < 0) break
+                    name = name.substring(dot + 1)
+                }
+                byPage[page.site.substringBefore('.') + ".*"]?.let { list ->
+                    for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
+                        if (f.important) return f
+                        keep(f)
+                    }
+                }
+            }
+            return redirecting ?: found
         }
-        for (f in untokenized) if (f.matches(url, lower, type, page, requestSite)) {
-            if (f.important) return IMPORTANT
-            found = found ?: PLAIN
-        }
-        return found
-    }
-
-    /** For a `||host^` rule, whose address part is already known to match: do its options allow it here? */
-    private fun NetworkFilter.matchesKind(type: Int, page: PageContext, requestSite: () -> String): Boolean {
-        if (anyType) {
-            if (type != RequestType.UNKNOWN && types and type == 0) return false
-        } else if (type == RequestType.UNKNOWN || types and type == 0) {
-            return false
-        }
-        if (domains != null && !domains.allows(page.host, page.site)) return false
-        if (thirdParty != null && thirdParty != (requestSite() != page.site)) return false
-        return true
     }
 
     /** Collects rules line by line, then builds the engine. Not thread-safe; build once, then share the engine. */
     class Builder(private val resolver: DomainResolver) {
-        private val blockedHosts = HashSet<String>()
-        private val allowedHosts = HashSet<String>()
-        private val hostFilters = HashMap<String, MutableList<NetworkFilter>>()
-        private val hostExceptions = HashMap<String, MutableList<NetworkFilter>>()
-        private val tokenFilters = HashMap<String, MutableList<NetworkFilter>>()
-        private val tokenExceptions = HashMap<String, MutableList<NetworkFilter>>()
-        private val untokenizedFilters = ArrayList<NetworkFilter>()
-        private val untokenizedExceptions = ArrayList<NetworkFilter>()
+        private val blocking = FilterSet()
+        private val exceptions = FilterSet()
+        private val documents = FilterSet()
         private val popupFilters = ArrayList<NetworkFilter>()
         private val popupExceptions = ArrayList<NetworkFilter>()
         private val pageExceptions = ArrayList<Pair<NetworkFilter, Int>>()
         private val cosmetics = CosmeticRules.Builder()
         private val scriptlets = ScriptletRules.Builder()
+        /** Network rules, read once every list is in so a `$badfilter` can take back a rule from any list. */
+        private val networkLines = ArrayList<String>()
+        private val badFilters = HashSet<String>()
         private var count = 0
+
+        /** The `!#if` blocks the line being read is in: whether each one's lines apply. */
+        private val conditions = ArrayList<Boolean>()
+
+        /**
+         * Whether the list being read is one of uBlock Origin's own, which may use the scriptlets uBlock keeps for
+         * them (`trusted-...`).
+         */
+        var trusted: Boolean = false
 
         /** Adds one line of a list; comments, blank lines and rules this engine does not support are skipped. */
         fun add(rawLine: String) {
             val line = rawLine.trim()
+            if (line.startsWith("!#")) {
+                directive(line)
+                return
+            }
+            if (conditions.isNotEmpty() && !conditions.last()) return
             if (line.isEmpty() || line[0] == '!' || line[0] == '[') return
             val cosmetic = CosmeticRules.separatorIn(line)
             if (cosmetic != null) {
                 val added = if (line.startsWith("+js(", line.indexOf(cosmetic) + cosmetic.length)) {
-                    scriptlets.add(line, cosmetic)
+                    scriptlets.add(line, cosmetic, trusted)
                 } else {
                     cosmetics.add(line, cosmetic)
                 }
@@ -209,16 +270,43 @@ class FilterEngine private constructor(
             }
             // Procedural, scriptlet and CSS-injecting rules (`#?#`, `#$#`, `#%#`, `#@?#`...) are not applied.
             if (line.contains('#') && OTHER_COSMETIC.containsMatchIn(line)) return
-            if (addNetwork(line)) count++
+            if (line.contains("badfilter") && OPTION_BADFILTER.containsMatchIn(line)) {
+                badFilters += normalized(line.replace(OPTION_BADFILTER, ""))
+                return
+            }
+            networkLines += line
         }
 
-        fun addAll(lines: Sequence<String>) = lines.forEach(::add)
+        /** Adds a whole list; an `!#if` it leaves open ends with it. */
+        fun addAll(lines: Sequence<String>) {
+            lines.forEach(::add)
+            conditions.clear()
+        }
 
-        fun build(): FilterEngine = FilterEngine(
-            resolver, blockedHosts, allowedHosts, hostFilters, hostExceptions, tokenFilters, tokenExceptions,
-            untokenizedFilters, untokenizedExceptions, popupFilters, popupExceptions, pageExceptions,
-            cosmetics.build(), scriptlets.build(), count,
-        )
+        fun build(): FilterEngine {
+            for (line in networkLines) {
+                if (badFilters.isNotEmpty() && normalized(line) in badFilters) continue
+                if (addNetwork(line)) count++
+            }
+            networkLines.clear()
+            return FilterEngine(
+                resolver, blocking, exceptions, documents, popupFilters, popupExceptions, pageExceptions,
+                cosmetics.build(), scriptlets.build(), count,
+            )
+        }
+
+        /** `!#if`, `!#else` and `!#endif`; other `!#` lines (an `!#include` left in a list) are comments. */
+        private fun directive(line: String) {
+            val outer = conditions.isEmpty() || conditions.last()
+            when {
+                line.startsWith("!#if ") || line == "!#if" -> conditions += outer && ListConditions.holds(line.substring(4))
+                line.startsWith("!#else") -> if (conditions.isNotEmpty()) {
+                    val enclosing = conditions.size < 2 || conditions[conditions.size - 2]
+                    conditions[conditions.size - 1] = enclosing && !conditions.last()
+                }
+                line.startsWith("!#endif") -> if (conditions.isNotEmpty()) conditions.removeAt(conditions.size - 1)
+            }
+        }
 
         private fun addNetwork(line: String): Boolean {
             val exception = line.startsWith("@@")
@@ -229,7 +317,7 @@ class FilterEngine private constructor(
                 options = body.substring(dollar + 1)
                 body = body.substring(0, dollar)
             }
-            if (body.length >= 2 && body.startsWith("/") && body.endsWith("/")) return false // regular expression
+            val isRegex = body.length >= 2 && body.startsWith("/") && body.endsWith("/")
 
             var positive = 0
             var negative = 0
@@ -240,29 +328,40 @@ class FilterEngine private constructor(
             var popup = false
             var document = false
             var pageFlags = 0
+            var denyAllow: Array<String>? = null
+            var to: DomainConstraint? = null
+            var redirect: String? = null
+            var all = false
             if (options.isNotEmpty()) {
                 for (rawOption in options.split(',')) {
-                    val option = rawOption.trim().lowercase()
+                    val option = rawOption.trim()
                     if (option.isEmpty()) continue
                     val negated = option.startsWith("~")
-                    val name = (if (negated) option.substring(1) else option).substringBefore('=')
+                    val name = (if (negated) option.substring(1) else option).substringBefore('=').lowercase()
                     val value = option.substringAfter('=', "")
                     val kind = RequestType.ofOption(name)
                     when {
                         kind != null -> if (negated) negative = negative or kind else positive = positive or kind
-                        name == "third-party" || name == "3p" -> thirdParty = !negated
-                        name == "first-party" || name == "1p" -> thirdParty = negated
+                        name == "third-party" || name == "3p" || name == "strict3p" -> thirdParty = !negated
+                        name == "first-party" || name == "1p" || name == "strict1p" -> thirdParty = negated
                         name == "domain" || name == "from" -> domains = DomainConstraint.parse(value, '|')
+                        name == "to" -> to = DomainConstraint.parse(value, '|') ?: return false
+                        name == "denyallow" -> denyAllow = value.lowercase().split('|').map { it.trim() }
+                            .filter { it.isNotEmpty() && !it.startsWith("~") }.toTypedArray().takeIf { it.isNotEmpty() }
+                            ?: return false
                         name == "important" -> important = true
                         name == "match-case" -> matchCase = true
                         name == "popup" -> popup = true
                         name == "document" || name == "doc" -> if (exception) pageFlags = pageFlags or PAGE_DOCUMENT else document = true
                         name == "elemhide" || name == "ehide" -> if (exception) pageFlags = pageFlags or PAGE_ELEMHIDE else return false
                         name == "generichide" || name == "ghide" -> if (exception) pageFlags = pageFlags or PAGE_GENERICHIDE else return false
-                        // A blocking rule that also hands the page a harmless stand-in: blocking alone is close enough.
-                        name == "redirect" || name == "empty" || name == "mp4" -> if (exception) return false
-                        name == "all" -> Unit
-                        else -> return false // rewrites, redirect-rule, csp, removeparam, denyallow, badfilter...
+                        // A blocking rule that hands the page a harmless stand-in: the stand-in when Chaya has it.
+                        name == "redirect" -> if (exception) return false else redirect = value.lowercase().substringBefore(':')
+                        name == "empty" -> if (exception) return false else redirect = "empty"
+                        name == "mp4" -> if (exception) return false else redirect = "noopmp4-1s"
+                        // Every kind of request, and pop-ups and pages too.
+                        name == "all" -> all = true
+                        else -> return false // rewrites, redirect-rule, csp, removeparam, method, header...
                     }
                 }
             }
@@ -271,22 +370,31 @@ class FilterEngine private constructor(
             var hostAnchored = false
             var startAnchored = false
             var endAnchored = false
-            if (pattern.startsWith("||")) {
-                hostAnchored = true
-                pattern = pattern.substring(2)
-            } else if (pattern.startsWith("|")) {
-                startAnchored = true
-                pattern = pattern.substring(1)
+            var regex: Regex? = null
+            if (isRegex) {
+                regex = compileRegex(body.substring(1, body.length - 1), matchCase) ?: return false
+                // A regular expression with nothing to narrow it would be tried on every address of every page.
+                if (domains == null && to == null && positive == 0 && thirdParty == null && !popup && pageFlags == 0) {
+                    if (regexToken(body.substring(1, body.length - 1)) == null) return false
+                }
+            } else {
+                if (pattern.startsWith("||")) {
+                    hostAnchored = true
+                    pattern = pattern.substring(2)
+                } else if (pattern.startsWith("|")) {
+                    startAnchored = true
+                    pattern = pattern.substring(1)
+                }
+                if (pattern.endsWith("|")) {
+                    endAnchored = true
+                    pattern = pattern.dropLast(1)
+                }
+                while (pattern.startsWith("*") && !hostAnchored && !startAnchored) pattern = pattern.substring(1)
+                while (pattern.endsWith("*") && !endAnchored) pattern = pattern.dropLast(1)
+                if (!matchCase) pattern = pattern.lowercase()
+                // A rule matching everything with nothing to narrow it would block the web; lists never mean that.
+                if (pattern.isEmpty() && domains == null && to == null && !popup && pageFlags == 0) return false
             }
-            if (pattern.endsWith("|")) {
-                endAnchored = true
-                pattern = pattern.dropLast(1)
-            }
-            while (pattern.startsWith("*") && !hostAnchored && !startAnchored) pattern = pattern.substring(1)
-            while (pattern.endsWith("*") && !endAnchored) pattern = pattern.dropLast(1)
-            if (!matchCase) pattern = pattern.lowercase()
-            // A rule matching everything with nothing to narrow it would block the web; lists never mean that.
-            if (pattern.isEmpty() && domains == null && !popup && pageFlags == 0) return false
 
             val anyType = positive == 0 && negative == 0
             val types = when {
@@ -296,38 +404,50 @@ class FilterEngine private constructor(
             }
             val filter = NetworkFilter(
                 pattern, hostAnchored, startAnchored, endAnchored, matchCase, types, anyType, thirdParty, domains,
-                important,
+                important, denyAllow, to, redirect, regex,
             )
 
             if (pageFlags != 0) {
                 pageExceptions += filter to pageFlags
                 return true
             }
-            if (popup) {
-                (if (exception) popupExceptions else popupFilters) += filter
-                if (anyType) return true // only for pop-ups
-            }
-            if (document && anyType) return true // whole pages are never blocked, only what they load
-
-            val bareHost = hostAnchored && !endAnchored && pattern.endsWith("^") &&
-                pattern.dropLast(1).let { h -> h.isNotEmpty() && h.all { it.isLetterOrDigit() || it == '.' || it == '-' } }
-            if (bareHost) {
-                val host = pattern.dropLast(1)
-                val plain = anyType && thirdParty == null && domains == null && !important
-                if (plain) {
-                    (if (exception) allowedHosts else blockedHosts) += host
-                } else {
-                    (if (exception) hostExceptions else hostFilters).getOrPut(host) { ArrayList(1) } += filter
-                }
-                return true
-            }
-            val token = bestToken(pattern, hostAnchored || startAnchored, endAnchored)
-            if (token == null) {
-                (if (exception) untokenizedExceptions else untokenizedFilters) += filter
-            } else {
-                (if (exception) tokenExceptions else tokenFilters).getOrPut(token) { ArrayList(1) } += filter
+            if (popup || all) (if (exception) popupExceptions else popupFilters) += filter
+            // Whole pages are never blocked as a request, only as a place the page or a pop-up sends the person.
+            if ((document || all) && !exception) add(documents, filter, regex, pattern, hostAnchored, endAnchored)
+            // A rule only for pop-ups or pages (`$popup`, `$doc`) leaves the page's own requests alone.
+            if (all || !anyType || !(popup || document)) {
+                add(if (exception) exceptions else blocking, filter, regex, pattern, hostAnchored, endAnchored)
             }
             return true
+        }
+
+        private fun add(
+            set: FilterSet,
+            filter: NetworkFilter,
+            regex: Regex?,
+            pattern: String,
+            hostAnchored: Boolean,
+            endAnchored: Boolean,
+        ) {
+            if (regex == null) {
+                val bareHost = hostAnchored && !endAnchored && pattern.endsWith("^") &&
+                    pattern.dropLast(1).let { h -> h.isNotEmpty() && h.all { it.isLetterOrDigit() || it == '.' || it == '-' } }
+                if (bareHost) {
+                    val host = pattern.dropLast(1)
+                    val plain = filter.anyType && filter.thirdParty == null && filter.domains == null &&
+                        !filter.important && filter.denyAllow == null && filter.to == null && filter.redirect == null
+                    if (plain) set.hosts += host else set.byHost.getOrPut(host) { ArrayList(1) } += filter
+                    return
+                }
+            }
+            val token = if (regex != null) regexToken(regex.pattern) else bestToken(pattern, filter.hostAnchored || filter.startAnchored, endAnchored)
+            val pages = filter.domains?.include
+            when {
+                token != null -> set.byToken.getOrPut(token) { ArrayList(1) } += filter
+                // Found through the page instead: such a rule cannot apply on any other.
+                !pages.isNullOrEmpty() -> pages.forEach { set.byPage.getOrPut(it) { ArrayList(1) } += filter }
+                else -> set.untokenized += filter
+            }
         }
     }
 
@@ -336,13 +456,150 @@ class FilterEngine private constructor(
         const val PAGE_ELEMHIDE = 2
         const val PAGE_GENERICHIDE = 4
         private val OTHER_COSMETIC = Regex("#@?[?$%]#")
-        private val PLAIN = Any()
-        private val IMPORTANT = Any()
+        private val OPTION_BADFILTER = Regex("""(?<=[$,])badfilter(?=,|$)""")
+        /** A bare `||host^` rule matched: it hands nothing in place of what it blocks. */
+        private val PLAIN_HOST = Any()
 
         /** Words in nearly every address; a rule indexed by one of them would be tried on almost every request. */
         private val COMMON_WORDS = setOf("http", "https", "www", "com", "net", "org", "js", "html", "php", "cdn")
 
         fun isTokenChar(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9' || c == '%'
+
+        /**
+         * A rule's text for comparing with a `$badfilter`: its options in one order, the separator left where it was.
+         * A `$badfilter` rule names the rule it takes back exactly, give or take the order of its options.
+         */
+        fun normalized(line: String): String {
+            val body = line.trim().trimEnd('$', ',')
+            if (body.startsWith("/") && body.endsWith("/")) return body
+            val dollar = body.lastIndexOf('$')
+            if (dollar < 0) return body
+            val options = body.substring(dollar + 1).split(',').map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+            return if (options.isEmpty()) body.substring(0, dollar) else body.substring(0, dollar) + "$" + options.joinToString(",")
+        }
+
+        /**
+         * A list's regular expression (written for JavaScript) as one this phone can run, or null when it cannot: the
+         * syntax the two disagree on is refused rather than read differently.
+         */
+        fun compileRegex(source: String, matchCase: Boolean): Regex? {
+            if (source.isEmpty() || source.contains("[^]") || source.contains("(?<") && !source.contains("(?<=") && !source.contains("(?<!")) return null
+            if (source.contains("&&") && source.contains('[')) return null // a class intersection in Java, literal in JavaScript
+            return runCatching {
+                if (matchCase) Regex(source) else Regex(source, RegexOption.IGNORE_CASE)
+            }.getOrNull()
+        }
+
+        /**
+         * A word every address the regular expression [source] matches holds whole, to index the rule by: a run of
+         * letters and digits written plainly, outside any group or class and not made optional, with a separator
+         * written plainly on each side (`\/`, `\.`, `=`, `-`) or the start or end of the address. Null when there is
+         * no such word, or the expression has an alternative at its top.
+         */
+        fun regexToken(source: String): String? {
+            // The expression as a row of items: a plain character, or ANY (anything else), START or END.
+            val items = ArrayList<Int>()
+            val optional = ArrayList<Boolean>()
+            fun item(code: Int) {
+                items += code
+                optional += false
+            }
+            var i = 0
+            while (i < source.length) {
+                when (val c = source[i]) {
+                    '\\' -> {
+                        if (i + 1 >= source.length) return null
+                        val next = source[i + 1]
+                        // \d, \w, \b, \x2f... stand for more than one character; \/ and \. for themselves.
+                        item(if (next.isLetterOrDigit()) ANY else next.code)
+                        i += 2
+                    }
+                    '[' -> {
+                        i = endOfClass(source, i)
+                        item(ANY)
+                    }
+                    '(' -> {
+                        var depth = 1
+                        i++
+                        while (i < source.length && depth > 0) {
+                            when (source[i]) {
+                                '\\' -> i++
+                                '[' -> i = endOfClass(source, i) - 1
+                                '(' -> depth++
+                                ')' -> depth--
+                            }
+                            i++
+                        }
+                        item(ANY)
+                    }
+                    '|' -> return null
+                    '^' -> {
+                        item(if (items.isEmpty()) START else ANY)
+                        i++
+                    }
+                    '$' -> {
+                        item(END)
+                        i++
+                    }
+                    '?', '*', '+' -> {
+                        if (optional.isNotEmpty()) optional[optional.size - 1] = true
+                        i++
+                    }
+                    '{' -> {
+                        if (optional.isNotEmpty()) optional[optional.size - 1] = true
+                        i = source.indexOf('}', i).let { if (it < 0) return null else it + 1 }
+                    }
+                    '.' -> {
+                        item(ANY)
+                        i++
+                    }
+                    else -> {
+                        item(c.lowercaseChar().code)
+                        i++
+                    }
+                }
+            }
+            fun isWord(k: Int) = !optional[k] && items[k] >= 0 && isTokenChar(items[k].toChar())
+            fun isSeparator(k: Int) = !optional[k] && items[k] >= 0 && !isTokenChar(items[k].toChar())
+            var best: String? = null
+            var bestScore = 0
+            var start = -1
+            for (k in 0..items.size) {
+                if (k < items.size && isWord(k)) {
+                    if (start < 0) start = k
+                    continue
+                }
+                if (start < 0) continue
+                val left = start > 0 && (items[start - 1] == START || isSeparator(start - 1))
+                val right = k < items.size && (items[k] == END || isSeparator(k))
+                if (left && right && k - start >= 3) {
+                    val word = buildString { for (w in start until k) append(items[w].toChar()) }
+                    val score = word.length + if (word in COMMON_WORDS) 0 else 100
+                    if (score > bestScore) {
+                        best = word
+                        bestScore = score
+                    }
+                }
+                start = -1
+            }
+            return best
+        }
+
+        private const val ANY = -1
+        private const val START = -2
+        private const val END = -3
+
+        /** Where the character class opening at [open] in [source] ends: just after its `]`. */
+        private fun endOfClass(source: String, open: Int): Int {
+            var i = open + 1
+            if (i < source.length && source[i] == '^') i++
+            if (i < source.length && source[i] == ']') i++
+            while (i < source.length && source[i] != ']') {
+                if (source[i] == '\\') i++
+                i++
+            }
+            return minOf(i + 1, source.length)
+        }
 
         /**
          * The word of [pattern] to index the rule by: a run of letters and digits that is a whole word in any
@@ -389,6 +646,52 @@ class FilterEngine private constructor(
             var end = start
             while (end < pathStart && url[end] != ':') end++
             return url.substring(start, end).lowercase().trimEnd('.')
+        }
+    }
+}
+
+/**
+ * The conditions of a list's `!#if` lines, as uBlock Origin answers them on a phone's Chromium: a mobile Chromium
+ * browser, without HTML filtering or IP addresses. Names it does not know are false, as uBlock reads them.
+ */
+internal object ListConditions {
+    private val TRUE = setOf("env_chromium", "env_mobile", "cap_user_stylesheet", "ext_ublock")
+
+    /** Whether `!#if` [expression] holds: names, `!`, `&&`, `||` and parentheses. */
+    fun holds(expression: String): Boolean = Parser(expression.trim()).or()
+
+    private class Parser(val text: String) {
+        var at = 0
+        fun or(): Boolean {
+            var value = and()
+            while (take("||")) value = and() || value
+            return value
+        }
+        fun and(): Boolean {
+            var value = unary()
+            while (take("&&")) value = unary() && value
+            return value
+        }
+        fun unary(): Boolean {
+            skip()
+            if (take("!")) return !unary()
+            if (take("(")) {
+                val value = or()
+                take(")")
+                return value
+            }
+            val start = at
+            while (at < text.length && (text[at].isLetterOrDigit() || text[at] == '_')) at++
+            return text.substring(start, at) in TRUE
+        }
+        fun take(token: String): Boolean {
+            skip()
+            if (!text.startsWith(token, at)) return false
+            at += token.length
+            return true
+        }
+        fun skip() {
+            while (at < text.length && text[at] == ' ') at++
         }
     }
 }

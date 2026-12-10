@@ -116,6 +116,100 @@ class FilterListsTest {
         assertFalse(FilterLists.looksLikeList(html, minRules = 2))
     }
 
+    /** Lists with one of uBlock Origin's own, which includes sub-lists from beside it. */
+    private fun listsWithUblock() = FilterLists(
+        dir = dir,
+        openBundled = { name -> (if (name == "ads.txt") list("||bundled-ads.example^") else list("||bundled-trackers.example^")).byteInputStream() },
+        prefs = prefs,
+        clock = { now },
+        sources = listOf(
+            FilterLists.Source("Ads", "ads.txt", server.url("/ads.txt").toString()),
+            FilterLists.Source("Trackers", "trackers.txt", server.url("/trackers.txt").toString()),
+            FilterLists.Source("uBlock", "ublock.txt", server.url("/filters/filters.txt").toString(), bundled = false, minRules = 2, trusted = true),
+        ),
+    )
+
+    @Test
+    fun `a uBlock Origin list comes with the sub-lists it includes, fetched from beside it`() = runBlocking {
+        val lists = listsWithUblock()
+        server.enqueue(MockResponse().setBody(list("||bundled-ads.example^")))
+        server.enqueue(MockResponse().setBody(list("||bundled-trackers.example^")))
+        server.enqueue(
+            MockResponse().setBody(
+                "! Title: uBlock filters\n||main.example^\n!#include filters-2024.txt\n!#include ../elsewhere.txt\n||after.example^\n",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                "! Title: 2024\n||from-sublist.example^\n!#include deeper.txt\nnews.example##+js(trusted-set-constant, ads, false)\n",
+            ),
+        )
+        assertTrue(lists.updateIfDue())
+
+        repeat(3) { server.takeRequest() }
+        assertEquals("/filters/filters-2024.txt", server.takeRequest().path)
+        assertEquals("only the one sub-list, one level deep", 4, server.requestCount)
+        assertTrue(blocks(lists, "https://main.example/a.js"))
+        assertTrue(blocks(lists, "https://from-sublist.example/a.js"))
+        assertTrue(blocks(lists, "https://after.example/a.js"))
+        val engine = lists.buildEngine(PublicSuffixSites)
+        assertEquals(
+            "a sub-list may use what uBlock keeps for its own lists",
+            listOf(listOf("trusted-set-constant", "ads", "false")),
+            engine.scriptlets(engine.page("https://news.example/")),
+        )
+    }
+
+    @Test
+    fun `a sub-list that cannot be fetched keeps the lists in use`() = runBlocking {
+        val lists = listsWithUblock()
+        server.enqueue(MockResponse().setBody(list("||fresh-ads.example^")))
+        server.enqueue(MockResponse().setBody(list("||bundled-trackers.example^")))
+        server.enqueue(MockResponse().setBody("! Title: uBlock filters\n||main.example^\n!#include filters-2024.txt\n||x.example^\n"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertFalse(lists.updateIfDue())
+
+        assertFalse(blocks(lists, "https://main.example/a.js"))
+        assertFalse(blocks(lists, "https://fresh-ads.example/a.js"))
+        assertTrue(blocks(lists, "https://bundled-ads.example/a.js"))
+        assertEquals("nothing half-fetched is left behind", emptyList<String>(), dir.list()?.toList().orEmpty())
+    }
+
+    @Test
+    fun `copies fetched by an earlier Chaya, without the sub-lists, are fetched again at once`() = runBlocking {
+        val lists = listsWithUblock()
+        dir.mkdirs()
+        listOf("ads.txt", "trackers.txt", "ublock.txt").forEach { File(dir, it).writeText(list()) }
+        prefs.edit().putLong(FilterLists.KEY_UPDATED, now).commit()
+        assertTrue(lists.isUpdateDue())
+
+        server.enqueue(MockResponse().setBody(list()))
+        server.enqueue(MockResponse().setBody(list()))
+        server.enqueue(MockResponse().setBody("! Title: uBlock filters\n||a.example^\n||b.example^\n||c.example^\n"))
+        assertTrue(lists.updateIfDue())
+        assertFalse(lists.isUpdateDue())
+    }
+
+    @Test
+    fun `only a plain name beside the list is included`() {
+        assertEquals("filters-2024.txt", FilterLists.includeOf("!#include filters-2024.txt"))
+        assertEquals("ubo-link-shorteners.txt", FilterLists.includeOf("  !#include ubo-link-shorteners.txt  "))
+        assertNull(FilterLists.includeOf("!#include ../badware.txt"))
+        assertNull(FilterLists.includeOf("!#include https://evil.example/list.txt"))
+        assertNull(FilterLists.includeOf("!#include sub/list.txt"))
+        assertNull(FilterLists.includeOf("! #include filters.txt"))
+    }
+
+    @Test
+    fun `lists from Peter Lowe and AdGuard are believed by their headers`() {
+        dir.mkdirs()
+        val rules = (1..5).joinToString("\n") { "||host$it.example^" }
+        val pgl = File(dir, "pgl.txt").apply { writeText("[Adblock Plus 1.1]\n!Blocklist\n$rules\n") }
+        val adguard = File(dir, "adg.txt").apply { writeText("\uFEFF![Adblock Plus 2.0]\n! Title: AdGuard Mobile Ads\n$rules\n") }
+        assertTrue(FilterLists.looksLikeList(pgl, minRules = 5))
+        assertTrue(FilterLists.looksLikeList(adguard, minRules = 5))
+    }
+
     @Test
     fun `the copies in the app are used until fresh ones are fetched`() {
         val lists = lists()

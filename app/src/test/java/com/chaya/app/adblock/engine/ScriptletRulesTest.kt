@@ -40,13 +40,23 @@ class ScriptletRulesTest {
     }
 
     @Test
-    fun `scriptlets Chaya does not carry, and uBlock's trusted ones, are left out`() {
-        val e = engine(
+    fun `scriptlets Chaya does not carry are left out, and uBlock's trusted ones unless from its own lists`() {
+        val rules = arrayOf(
             "example.com##+js(trusted-replace-xhr-response, a, b)",
-            "example.com##+js(href-sanitizer, a)",
+            "example.com##+js(rpnt, script, ads)",
+            "example.com##+js(spoof-css, a, b)",
             "example.com##+js(aopr, adsbygoogle)",
         )
-        assertEquals(listOf(listOf("abort-on-property-read", "adsbygoogle")), e.on("https://example.com/"))
+        assertEquals(listOf(listOf("abort-on-property-read", "adsbygoogle")), engine(*rules).on("https://example.com/"))
+        val ublock = FilterEngine.Builder(sites).apply { trusted = true; rules.forEach(::add) }.build()
+        assertEquals(
+            listOf(
+                listOf("trusted-replace-xhr-response", "a", "b"),
+                listOf("trusted-replace-node-text", "script", "ads"),
+                listOf("abort-on-property-read", "adsbygoogle"),
+            ),
+            ublock.on("https://example.com/"),
+        )
     }
 
     @Test

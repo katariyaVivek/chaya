@@ -61,7 +61,7 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
 | **Find** | Network sniffing and an injected page scanner (Shadow DOM, iframes, fetch/XHR) run together; extensionless media is checked only when you ask |
 | **Make sense of it** | The page's main video comes first with its title; likely ads are folded away; stream pieces are hidden; one entry per quality |
 | **Video sites** | Paste, share or browse a YouTube, Instagram, TikTok, X or Pinterest link: yt-dlp, running on the phone, finds the qualities; picture and sound are joined into one MP4. Instagram and X posts with pictures and Pinterest pins (gallery-dl) save every photo, GIF and video |
-| **Block ads** | EasyList and EasyPrivacy, the lists uBlock Origin starts with, block ad and tracker requests, hide ad boxes and refuse ad pop-ups; off for any site with one switch |
+| **Block ads** | EasyList, EasyPrivacy, uBlock Origin's, Peter Lowe's and AdGuard's lists block ad and tracker requests, hide ad boxes and run uBlock's scriptlets; Chaya's own guard stops pop-ups and redirects you did not tap for, and video ads are emptied before a player reads them; off for any site with one switch |
 | **Download** | Files over OkHttp with `Range` resume; HLS/DASH through Media3; a foreground service with progress, pause and cancel |
 | **Keep** | Download history in Room with explicit migrations; finished files appear in your Movies, Music, Pictures or Downloads |
 
@@ -73,12 +73,12 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
   elsewhere.
 - Diagnostics stay on the device (addresses scrubbed before logging); your sign-in on a video site is
   used **only when you tap to allow it**, and the temporary copy is deleted right after.
-- The ad blocker's lists are fetched weekly from easylist.to with nothing about you attached;
-  blocked requests never leave the device.
+- The ad blocker's lists are fetched weekly (easylist.to, ublockorigin.github.io, pgl.yoyo.org,
+  filters.adtidy.org) with nothing about you attached; blocked requests never leave the device.
 - No analytics, no ads, no account, no server. Details in [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md).
 
-On its own, Chaya only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists from
-easylist.to (about once a week), sending nothing about you. Everything else it sends, it sends because you asked: a
+On its own, Chaya only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists (about
+once a week, from the hosts above), sending nothing about you. Everything else it sends, it sends because you asked: a
 link you look up, to the site it belongs to; a speech model, from Hugging Face, the first time you make subtitles;
 and, only if you set one up, a video's title and subtitles to the AI service you chose. The privacy policy says what
 each sends, and to whom.
