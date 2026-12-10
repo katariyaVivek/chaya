@@ -195,6 +195,8 @@ pub fn navigation_starting(
 pub struct Told {
     windows: std::sync::Mutex<std::collections::VecDeque<(String, bool, std::time::Instant)>>,
     stopped: std::sync::Mutex<Option<String>>,
+    #[cfg(any(windows, test))]
+    document: std::sync::Mutex<Option<(String, std::time::Instant)>>,
 }
 
 impl Told {
@@ -221,14 +223,32 @@ impl Told {
     /// The navigation starting, as Chaya's guard judged it: the address it stopped, or None for one it let go.
     #[cfg(any(windows, test))]
     pub fn navigation(&self, stopped: Option<&str>) {
-        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = stopped.map(as_tauri_writes);
+        let stopped = stopped.map(as_tauri_writes);
+        if let Some(stopped) = &stopped {
+            *self.document.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((stopped.clone(), std::time::Instant::now()));
+        }
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = stopped;
     }
 
     /// Whether Chaya's guard stopped the navigation to `url` that Tauri's own callback is asked about; told once.
-    /// wry's handler sets a navigation's fate from that callback's answer alone, and WebView2 runs it after Chaya's,
-    /// so without this the callback would let go what the guard stopped.
+    /// wry's handler sets a navigation's fate from that callback's answer alone, and may run after Chaya's, so
+    /// without this the callback would let go what the guard stopped.
     pub fn stopped(&self, url: &str) -> bool {
         self.stopped.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|stopped| stopped == url)
+    }
+
+    /// Whether the page's webview asks for the document at `url` of a navigation the guard stopped moments ago, all
+    /// the same: answered with nothing (204), which keeps the page shown, it never reaches the address. Once.
+    #[cfg(any(windows, test))]
+    pub fn refuses_document(&self, url: &str) -> bool {
+        let mut document = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        let url = as_tauri_writes(url);
+        if document.as_ref().is_some_and(|(stopped, at)| *stopped == url && at.elapsed() < Self::KEEP) {
+            *document = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -352,7 +372,7 @@ mod webview2 {
         on_blocked: OnBlocked,
     ) -> windows_core::Result<()> {
         let environment = environment.clone();
-        let requests = blocker.clone();
+        let (requests, documents) = (blocker.clone(), told.clone());
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             // SAFETY: WebView2 calls this on the window's thread with live arguments, as its documentation says.
@@ -372,18 +392,23 @@ mod webview2 {
                     let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                     args.ResourceContext(&mut context)?;
                     let kind = kind_of(context, &uri);
-                    match requests.block(&uri, kind) {
-                        None => None,
-                        Some(block) => Some(match resources::answer(block.redirect.as_deref(), kind, &uri) {
-                            Some(stand_in) => respond(
-                                &environment,
-                                200,
-                                stand_in.mime,
-                                stand_in.body,
-                                origin_of(&request).as_deref(),
-                            )?,
-                            None => environment.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?,
-                        }),
+                    if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && documents.refuses_document(&uri) {
+                        // A navigation the guard stopped, asked for all the same: a 204 keeps the page shown.
+                        Some(environment.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?)
+                    } else {
+                        match requests.block(&uri, kind) {
+                            None => None,
+                            Some(block) => Some(match resources::answer(block.redirect.as_deref(), kind, &uri) {
+                                Some(stand_in) => respond(
+                                    &environment,
+                                    200,
+                                    stand_in.mime,
+                                    stand_in.body,
+                                    origin_of(&request).as_deref(),
+                                )?,
+                                None => environment.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?,
+                            }),
+                        }
                     }
                 };
                 if let Some(response) = response {
@@ -667,6 +692,17 @@ mod tests {
     }
 
     #[test]
+    fn the_document_of_a_navigation_the_guard_stopped_is_refused_once_if_still_asked_for() {
+        let told = Told::default();
+        assert!(!told.refuses_document("https://redirect-ad.example/"));
+        told.navigation(Some("https://redirect-ad.example"));
+        told.navigation(None);
+        assert!(!told.refuses_document("https://news.example/"), "another page's");
+        assert!(told.refuses_document("https://redirect-ad.example/"), "a navigation let go since does not undo it");
+        assert!(!told.refuses_document("https://redirect-ad.example/"), "once: the person's own Open goes");
+    }
+
+    #[test]
     fn a_documents_report_is_checked_before_it_is_used() {
         let ok = parse(r#"{"doc":"d1","url":"https://news.example/","names":[".ad-banner","x",".article"]}"#).unwrap();
         assert_eq!(ok.names, vec![".ad-banner", ".article"], "a name too short to be a class or id is dropped");
@@ -705,8 +741,25 @@ mod webview_tests {
     /// A frame from another site, as an ad network's is: what it loads is asked for from inside the frame.
     const FRAME: &str = "<!doctype html><img src=\"/ads/inframe.gif\"><img src=\"/frame-photo.png\">";
 
+    /// What happened, in order, with when: what the server was asked for, what Tauri's navigation callback was asked
+    /// and answered, what was offered. Printed with every failure.
+    #[derive(Clone)]
+    struct Timeline(Arc<Mutex<Vec<String>>>, Instant);
+
+    impl Timeline {
+        fn new() -> Timeline {
+            Timeline(Arc::new(Mutex::new(Vec::new())), Instant::now())
+        }
+        fn note(&self, what: String) {
+            self.0.lock().unwrap().push(format!("{:>6} ms  {what}", self.1.elapsed().as_millis()));
+        }
+        fn read(&self) -> String {
+            self.0.lock().unwrap().join("\n")
+        }
+    }
+
     /// Serves the page at any path, and notes each path asked for.
-    fn serve(asked: Arc<Mutex<Vec<String>>>) -> u16 {
+    fn serve(asked: Arc<Mutex<Vec<String>>>, timeline: Timeline) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -724,6 +777,7 @@ mod webview_tests {
                     }
                 }
                 asked.lock().unwrap().push(path.clone());
+                timeline.note(format!("the server is asked for {path}"));
                 let page = PAGE.replace("PORT", &port.to_string());
                 let (kind, body) = match path.as_str() {
                     "/frame.html" => ("text/html", FRAME.to_string()),
@@ -745,7 +799,9 @@ mod webview_tests {
     #[test]
     fn a_pages_ads_are_never_fetched_its_scriptlets_run_and_it_cannot_send_the_person_elsewhere_unasked() {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let url: Url = format!("http://127.0.0.1:{}/story.html", serve(asked.clone())).parse().unwrap();
+        let timeline = Timeline::new();
+        let url: Url =
+            format!("http://127.0.0.1:{}/story.html", serve(asked.clone(), timeline.clone())).parse().unwrap();
         let blocker = Arc::new(AdBlocker::new(Settings::in_memory(), public_suffix_site));
         let mut rules = Builder::new(public_suffix_site);
         rules.add("/ads/banner.");
@@ -754,11 +810,16 @@ mod webview_tests {
         blocker.use_engine(rules.build());
         let offered = Arc::new(Mutex::new(Vec::new()));
         let on_blocked: OnBlocked = {
-            let offered = offered.clone();
-            Arc::new(move |url, popup| offered.lock().unwrap().push((url, popup)))
+            let (offered, timeline) = (offered.clone(), timeline.clone());
+            Arc::new(move |url, popup| {
+                timeline.note(format!("offered {url}"));
+                offered.lock().unwrap().push((url, popup))
+            })
         };
+        let shown = Arc::new(Mutex::new(None));
 
         let (pages, watched, page_url, seen_offer) = (blocker.clone(), asked.clone(), url.clone(), offered.clone());
+        let (asked_tauri, last_shown) = (timeline.clone(), shown.clone());
         let app = tauri::Builder::default()
             .any_thread()
             .setup(move |app| {
@@ -768,7 +829,11 @@ mod webview_tests {
                 let stops = told.clone();
                 // As `browser::make_page`'s: Tauri's callback refuses what the guard stopped.
                 let builder = WebviewBuilder::new("page", WebviewUrl::External("about:blank".parse()?))
-                    .on_navigation(move |url| !stops.stopped(url.as_str()))
+                    .on_navigation(move |url| {
+                        let goes = !stops.stopped(url.as_str());
+                        asked_tauri.note(format!("Tauri's callback is asked about {url}: goes {goes}"));
+                        goes
+                    })
                     .initialization_script_for_all_frames(scriptlets(&key));
                 let page = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0))?;
                 block_requests(&page, pages.clone(), key, told, on_blocked)?;
@@ -790,6 +855,8 @@ mod webview_tests {
                     }
                     // Time for a late request to arrive, were one coming.
                     std::thread::sleep(Duration::from_secs(1));
+                    *last_shown.lock().unwrap() =
+                        handle.get_webview("page").and_then(|page| page.url().ok()).map(String::from);
                     handle.exit(0);
                 });
                 Ok(())
@@ -799,6 +866,9 @@ mod webview_tests {
         app.run_return(|_, _| {});
 
         let asked = asked.lock().unwrap().clone();
+        let shown = shown.lock().unwrap().clone();
+        let what_happened = format!("{}\nthe page shown at the end: {shown:?}", timeline.read());
+        eprintln!("{what_happened}");
         assert!(asked.iter().any(|p| p == "/story.html"), "{asked:?}");
         assert!(asked.iter().any(|p| p == "/photo.png"), "the rest of the page loads: {asked:?}");
         assert!(asked.iter().any(|p| p == "/frame-photo.png"), "and the frame's: {asked:?}");
@@ -810,9 +880,10 @@ mod webview_tests {
             asked.iter().any(|p| p == "/seen-true.png"),
             "the site's scriptlet ran before the page's script: {asked:?}"
         );
+        assert_eq!(shown.as_deref(), Some(url.as_str()), "the page stays:\n{what_happened}");
         assert!(
             !asked.iter().any(|p| p == "/elsewhere.html"),
-            "the page sending itself to another site, unasked, never gets there: {asked:?}"
+            "the page sending itself to another site, unasked, never gets there:\n{what_happened}"
         );
         let elsewhere = url.as_str().replace("127.0.0.1", "localhost").replace("story", "elsewhere");
         assert_eq!(*offered.lock().unwrap(), vec![(elsewhere, false)], "and the person is offered it");
