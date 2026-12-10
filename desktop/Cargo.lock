@@ -507,6 +507,7 @@ dependencies = [
  "cbc",
  "futures-util",
  "psl",
+ "regex",
  "reqwest",
  "roxmltree",
  "serde",

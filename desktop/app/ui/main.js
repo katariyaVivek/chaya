@@ -3185,6 +3185,16 @@ tauri?.event.listen('page', ({ payload }) => {
       // Only once the tabs are full; otherwise it opens in a new tab.
       showNotice(`This page tried to open ${hostOf(payload.url)} in a new tab, but ten are open.`, 'Open it here', () => openPage(payload.url));
       break;
+    case 'blocked': {
+      // Chaya's guard stopped the page going, or opening a window, somewhere the person may not have meant.
+      const what = payload.popup ? 'a pop-up' : 'a redirect';
+      showNotice(`Blocked ${what} to ${hostOf(payload.url)}.`, 'Open', () =>
+        tauri.core
+          .invoke('open_blocked', { tab: payload.tab, url: payload.url, popup: payload.popup })
+          .catch((message) => showNotice(String(message))),
+      );
+      break;
+    }
     case 'saving':
       showNotice(`Saving ${payload.name} in Downloads.`, 'Show', () => showDownloads(true));
       break;

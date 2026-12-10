@@ -1215,7 +1215,8 @@
       var a = linkOf(targetOf(e));
       down = a ? { link: a, href: hrefOf(a) } : null;
     }, true);
-    root.addEventListener('click', function (e) {
+    // A middle click (`auxclick`) opens a link in a new tab without a `click`: it is a click on that link too.
+    function clicked(e) {
       if (!e.isTrusted) return;
       var a = linkOf(targetOf(e));
       if (!a) { report(''); return; }
@@ -1231,7 +1232,9 @@
         if (now !== hostOf(down.href) && now !== root.location.hostname) href = down.href;
       }
       report(href);
-    }, true);
+    }
+    root.addEventListener('click', clicked, true);
+    root.addEventListener('auxclick', clicked, true);
     root.addEventListener('submit', function (e) {
       if (!e.isTrusted) return;
       var form = e.target;

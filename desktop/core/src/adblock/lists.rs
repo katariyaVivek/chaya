@@ -1,8 +1,13 @@
-//! The ad lists Chaya blocks with: EasyList (ads) and EasyPrivacy (trackers), the two lists uBlock Origin starts
-//! with besides its own. The app carries a copy of each (the phone's, `app/src/main/assets/adblock`), so blocking
-//! works from the first page and offline. About once a week Chaya fetches fresh copies straight from easylist.to;
-//! a fetch sends nothing about the person (no cookies, no history), and a copy that does not look like the list
-//! is thrown away.
+//! The ad lists Chaya blocks with, the phone's: EasyList (ads) and EasyPrivacy (trackers), uBlock Origin's own lists
+//! beside them (its filters, badware, privacy, quick fixes and unbreak), which stop the pop-ups, pop-unders and video
+//! ads EasyList leaves to them, and Peter Lowe's list of ad servers. The app carries a copy of EasyList and
+//! EasyPrivacy (the phone's, `app/src/main/assets/adblock`), so blocking works from the first page and offline; the
+//! others are fetched the first time the browser opens, each from its own site. About once a week Chaya fetches fresh
+//! copies of all of them; a fetch sends nothing about the person (no cookies, no history), and a copy that does not
+//! look like the list is thrown away.
+//!
+//! uBlock Origin keeps most of its rules in sub-lists its lists name (`!#include filters-2024.txt`); those are
+//! fetched from the same folder with the list and saved inside it, where the line naming them was.
 
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -17,22 +22,45 @@ pub const RETRY_AFTER_SECS: u64 = 6 * 60 * 60;
 pub const MIN_RULES: usize = 1_000;
 /// A list bigger than this is not one (EasyList is about 2 MB).
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// More sub-lists than this in one list means something other than uBlock Origin's lists.
+const MAX_INCLUDES: usize = 32;
 
-/// One list: `file_name` among the copies the app carries and the fetched ones, fetched from `url`.
+/// Where uBlock Origin publishes its lists, as its own updater fetches them.
+const UBLOCK: &str = "https://ublockorigin.github.io/uAssets/filters";
+/// Peter Lowe's list in Adblock Plus form, as uBlock Origin fetches it.
+const PGL: &str = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext";
+
+/// One list: `file_name` among the copies the app carries (when `bundled`) and the fetched ones, fetched from `url`.
+/// A fetched copy has at least `min_rules` lines. A `trusted` list (uBlock Origin's own) may use the scriptlets uBlock
+/// keeps for its own lists (`trusted-...`), which rewrite what a page reads.
 #[derive(Clone, Debug)]
 pub struct Source {
     pub file_name: String,
     pub url: String,
+    pub bundled: bool,
+    pub min_rules: usize,
+    pub trusted: bool,
+}
+
+impl Source {
+    fn new(file_name: &str, url: &str) -> Source {
+        Source { file_name: file_name.into(), url: url.into(), bundled: false, min_rules: MIN_RULES, trusted: false }
+    }
 }
 
 pub fn default_sources() -> Vec<Source> {
-    [
-        ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
-        ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+    let ublock =
+        |file_name: &str, list: &str| Source { trusted: true, ..Source::new(file_name, &format!("{UBLOCK}/{list}")) };
+    vec![
+        Source { bundled: true, ..Source::new("easylist.txt", "https://easylist.to/easylist/easylist.txt") },
+        Source { bundled: true, ..Source::new("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt") },
+        ublock("ublock-filters.txt", "filters.txt"),
+        ublock("ublock-badware.txt", "badware.txt"),
+        ublock("ublock-privacy.txt", "privacy.txt"),
+        Source { min_rules: 100, ..ublock("ublock-quick-fixes.txt", "quick-fixes.txt") },
+        ublock("ublock-unbreak.txt", "unbreak.txt"),
+        Source::new("pgl-adservers.txt", PGL),
     ]
-    .into_iter()
-    .map(|(file_name, url)| Source { file_name: file_name.into(), url: url.into() })
-    .collect()
 }
 
 /// When the lists were last fetched and last tried, in seconds since 1970.
@@ -55,13 +83,18 @@ impl Lists {
         Lists { bundled, dir, sources }
     }
 
-    /// Reads every list, the fetched copy where there is one, into a new engine. Slow (a second or so): not on
-    /// the window's thread.
+    /// Reads every list, the fetched copy where there is one, into a new engine; a list the app does not carry and
+    /// that was not fetched yet is left out. Slow (a second or two): not on the window's thread.
     pub fn build_engine(&self, site_of: SiteOf) -> io::Result<FilterEngine> {
         let mut builder = Builder::new(site_of);
         for source in &self.sources {
             let fetched = self.dir.join(&source.file_name);
-            let path = if fetched.is_file() { fetched } else { self.bundled.join(&source.file_name) };
+            let path = match () {
+                _ if fetched.is_file() => fetched,
+                _ if source.bundled => self.bundled.join(&source.file_name),
+                _ => continue,
+            };
+            builder.set_trusted(source.trusted);
             for line in BufReader::new(std::fs::File::open(path)?).lines() {
                 // A line that is not text is no rule; the rest of the list still is.
                 match line {
@@ -70,6 +103,7 @@ impl Lists {
                     Err(e) => return Err(e),
                 }
             }
+            builder.end_list();
         }
         Ok(builder.build())
     }
@@ -91,10 +125,12 @@ impl Lists {
         Some(self.fetched().updated).filter(|&t| t > 0)
     }
 
-    /// Whether it is time to fetch: a week since the last fetch, and not within hours of a failed try.
+    /// Whether it is time to fetch: a week since the last fetch, or a list the app does not carry has no copy yet;
+    /// and not within hours of a failed try.
     pub fn is_update_due(&self, now: u64) -> bool {
         let fetched = self.fetched();
-        now.saturating_sub(fetched.updated) >= UPDATE_EVERY_SECS
+        let missing = self.sources.iter().any(|s| !s.bundled && !self.dir.join(&s.file_name).is_file());
+        (missing || now.saturating_sub(fetched.updated) >= UPDATE_EVERY_SECS)
             && now.saturating_sub(fetched.tried) >= RETRY_AFTER_SECS
     }
 
@@ -113,7 +149,7 @@ impl Lists {
         // disagree about their exceptions.
         let mut lists = Vec::new();
         for source in &self.sources {
-            match fetch(client, &source.url).await {
+            match fetch_with_includes(client, source).await {
                 Some(body) => lists.push((source, body)),
                 None => return false,
             }
@@ -127,8 +163,60 @@ impl Lists {
     }
 }
 
+/// `source` with the sub-lists it includes put in place of the lines naming them, or None when any of it fails.
+async fn fetch_with_includes(client: &reqwest::Client, source: &Source) -> Option<Vec<u8>> {
+    let body = fetch(client, &source.url, source.min_rules).await?;
+    let text = String::from_utf8_lossy(&body);
+    let mut names: Vec<&str> = text.lines().filter_map(include_of).collect();
+    if names.is_empty() {
+        return Some(body);
+    }
+    names.sort_unstable();
+    names.dedup();
+    if names.len() > MAX_INCLUDES {
+        return None;
+    }
+    let base = reqwest::Url::parse(&source.url).ok()?;
+    let mut parts = std::collections::HashMap::new();
+    for name in names {
+        // A name with no folder in it resolves beside the list, on its own server, as uBlock Origin resolves it.
+        let url = base.join(name).ok().filter(|u| u.host_str() == base.host_str())?;
+        parts.insert(name, fetch(client, url.as_str(), 1).await?);
+    }
+    let mut joined = Vec::with_capacity(body.len());
+    for line in text.lines() {
+        match include_of(line).and_then(|name| parts.get(name)) {
+            // One level, as uBlock Origin reads them: a sub-list's own includes are left out.
+            Some(part) => {
+                for inner in String::from_utf8_lossy(part).lines().filter(|l| include_of(l).is_none()) {
+                    joined.extend_from_slice(inner.as_bytes());
+                    joined.push(b'\n');
+                }
+            }
+            None => {
+                joined.extend_from_slice(line.as_bytes());
+                joined.push(b'\n');
+            }
+        }
+    }
+    Some(joined)
+}
+
+/// The sub-list a line includes (`!#include filters-2024.txt`), or None; only a name in the list's own folder.
+pub(crate) fn include_of(line: &str) -> Option<&str> {
+    let name = line.trim().strip_prefix("!#include")?;
+    if !name.starts_with([' ', '\t']) {
+        return None;
+    }
+    let name = name.trim();
+    let mut chars = name.chars();
+    let plain = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    (plain && name.ends_with(".txt")).then_some(name)
+}
+
 /// A list from `url`, or None when the server fails or sends something else.
-async fn fetch(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+async fn fetch(client: &reqwest::Client, url: &str, min_rules: usize) -> Option<Vec<u8>> {
     let mut response = client.get(url).header(reqwest::header::CACHE_CONTROL, "no-cache").send().await.ok()?;
     if !response.status().is_success() {
         return None;
@@ -140,7 +228,7 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
             return None;
         }
     }
-    looks_like_list(&body).then_some(body)
+    looks_like_list(&body, min_rules).then_some(body)
 }
 
 /// Writes a list whole, then puts it in place, so a list in use is never half written.
@@ -153,8 +241,13 @@ fn put(dir: &Path, file_name: &str, body: &[u8]) -> io::Result<()> {
     })
 }
 
-/// An Adblock Plus list: its header, then at least [`MIN_RULES`] lines.
-pub(crate) fn looks_like_list(body: &[u8]) -> bool {
-    body.starts_with(b"[Adblock Plus")
-        && body.split(|&b| b == b'\n').skip(1).filter(|l| !l.is_empty()).count() >= MIN_RULES
+/// An ad list: an Adblock Plus header (`[Adblock Plus 2.0]`, `![Adblock Plus 2.0]` in AdGuard's) or uBlock Origin's
+/// (`! Title: ...`), then at least `min_rules` lines.
+pub(crate) fn looks_like_list(body: &[u8], min_rules: usize) -> bool {
+    let body = body.strip_prefix("\u{feff}".as_bytes()).unwrap_or(body);
+    let header = body.strip_prefix(b"!").unwrap_or(body);
+    if !header.starts_with(b"[Adblock Plus") && !header.starts_with(b" Title:") {
+        return false;
+    }
+    body.split(|&b| b == b'\n').skip(1).filter(|l| !l.is_empty()).count() >= min_rules
 }

@@ -81,6 +81,12 @@ test('the guard reports the link the person tapped, and a tap on anything else a
   ]);
 });
 
+test('a middle click on a link, which opens it in a new tab, is reported as a click on it', () => {
+  const p = page([['chaya-guard']], computedStyle);
+  p.fire('auxclick', element({ href: 'https://docs.example.org/page', text: 'Docs' }));
+  assert.deepEqual(p.taps.map((t) => t.target), ['https://docs.example.org/page']);
+});
+
 test('the guard finds the link a tap on something inside it is in', () => {
   const p = page([['chaya-guard']], computedStyle);
   const inner = element({ name: 'span', text: 'Read' });

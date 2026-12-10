@@ -1,5 +1,6 @@
 //! Element-hiding rules (`example.com##.ad-box`, `##.ad-banner`, exceptions `example.com#@#.ad-banner`), turned
-//! into CSS that sets `display: none` on what they select.
+//! into CSS that sets `display: none` on what they select. uBlock Origin's `:remove()` hides as well, and its
+//! `:style(...)` sets the style it names instead (`##.player-ad:style(height: 0 !important)`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -110,13 +111,23 @@ fn any_ending(site: &str) -> String {
     format!("{}.*", site.split('.').next().unwrap_or(""))
 }
 
-fn hide(out: &mut String, selector: &str, excepted: &HashSet<&str>) {
-    if excepted.contains(selector) {
+fn hide(out: &mut String, rule: &str, excepted: &HashSet<&str>) {
+    if excepted.contains(rule) {
         return;
     }
     // One rule per selector: a selector this browser cannot read then loses only its own rule.
-    out.push_str(selector);
-    out.push_str("{display:none!important}\n");
+    match rule.strip_suffix(')').and_then(|r| r.rfind(":style(").map(|at| (&r[..at], &r[at + 7..]))) {
+        Some((selector, declarations)) => {
+            out.push_str(selector);
+            out.push('{');
+            out.push_str(declarations);
+            out.push_str("}\n");
+        }
+        None => {
+            out.push_str(rule.strip_suffix(":remove()").unwrap_or(rule));
+            out.push_str("{display:none!important}\n");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -135,10 +146,15 @@ impl Builder {
         let Some(at) = line.find(separator) else { return false };
         let sites = &line[..at];
         let selector = line[at + separator.len()..].trim();
-        if !is_plain_selector(selector) {
+        if !is_plain_selector(selector) && !is_styled(selector) {
             return false;
         }
-        let names: Vec<String> = sites.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        // `example.com>>` (that site's pages and their frames): the page itself is what Chaya styles.
+        let names: Vec<String> = sites
+            .split(',')
+            .map(|s| s.trim().to_lowercase().trim_end_matches(">>").to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let include: Vec<String> = names.iter().filter(|s| !s.starts_with('~')).cloned().collect();
         let except: Vec<String> = names.iter().filter_map(|s| s.strip_prefix('~')).map(str::to_string).collect();
 
@@ -211,6 +227,23 @@ pub(crate) fn is_plain_selector(selector: &str) -> bool {
         return false;
     }
     !PROCEDURAL.iter().any(|p| selector.contains(p))
+}
+
+/// A plain selector ending in uBlock Origin's `:remove()`, or in `:style(...)` with declarations that only set
+/// styles: nothing that loads anything (`url(`), imports, or ends the rule.
+pub(crate) fn is_styled(rule: &str) -> bool {
+    const UNSAFE_STYLE: [&str; 11] =
+        ["{", "}", "<", "\\", "/*", "url(", "image-set(", "@import", "expression(", "\n", "\r"];
+    if let Some(selector) = rule.strip_suffix(":remove()") {
+        return is_plain_selector(selector);
+    }
+    let Some(inside) = rule.strip_suffix(')') else { return false };
+    let Some(at) = inside.rfind(":style(").filter(|&at| at > 0) else { return false };
+    let declarations = inside[at + 7..].to_lowercase();
+    if declarations.trim().is_empty() || UNSAFE_STYLE.iter().any(|u| declarations.contains(u)) {
+        return false;
+    }
+    is_plain_selector(&inside[..at])
 }
 
 /// `.ad-box` for `.ad-box > span`, `#banner` for `#banner.wide`; None when the selector starts otherwise.

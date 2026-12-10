@@ -1,23 +1,30 @@
 //! Chaya for Windows' ad blocker: the phone's (`app/src/main/java/com/chaya/app/adblock`), ported, with the same
-//! lists (EasyList and EasyPrivacy, as uBlock Origin starts with) and the same rules about what it does and skips.
+//! lists (EasyList, EasyPrivacy, uBlock Origin's own and Peter Lowe's), the same scriptlets (the phone's script,
+//! which both apps run) and the same rules about what it does and skips.
 //!
-//! - [`engine`] reads the lists and judges a request or a page. It knows nothing of the window.
-//! - [`lists`] reads the copies the app carries, or fresher ones fetched from easylist.to once a week.
+//! - [`engine`] reads the lists and judges a request, a page or a navigation. It knows nothing of the window.
+//! - [`guard`] tells the pop-ups and redirects the person asked for from those a page makes on its own.
+//! - [`resources`] holds the stand-ins a blocked request gets, so a player waiting for an ad goes on.
+//! - [`lists`] reads the copies the app carries, or fresher ones fetched once a week.
 //! - [`settings`] keeps whether ads are blocked, and the sites the person lets show them.
-//! - [`AdBlocker`] holds all three for the browser's page: what is blocked there, and how much.
+//! - [`AdBlocker`] holds them for one tab: what is blocked there, and how much.
 
 mod blocker;
 mod cosmetic;
 pub mod engine;
 mod filter;
+pub mod guard;
 pub mod lists;
+pub mod resources;
+pub mod scriptlets;
 pub mod settings;
 
 use std::cell::OnceCell;
 use std::net::IpAddr;
 
-pub use blocker::{AdBlocker, Shield};
-pub use engine::{Builder, FilterEngine};
+pub use blocker::{AdBlocker, Clock, Shield};
+pub use engine::{Block, Builder, FilterEngine};
+pub use guard::Verdict;
 
 /// What a request is for, as far as can be told. Ad lists name the kinds of request a rule applies to (`$script`,
 /// `$image`...). A request whose kind cannot be told is [`kind::UNKNOWN`] and meets only rules that name no kind,
@@ -117,8 +124,13 @@ impl<'a> Request<'a> {
         Request { url, lower, host, kind, site: OnceCell::new(), site_of }
     }
 
+    /// The name the request's host is registered under, worked out the first time it is asked for.
+    pub fn site(&self) -> &str {
+        self.site.get_or_init(|| (self.site_of)(self.host))
+    }
+
     pub fn is_third_party(&self, page: &PageContext) -> bool {
-        *self.site.get_or_init(|| (self.site_of)(self.host)) != page.site
+        self.site() != page.site
     }
 }
 
