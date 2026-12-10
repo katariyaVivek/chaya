@@ -202,8 +202,8 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    CSP refuses the scriptlets' requests to the app.
 8. **More services for Make subtitles.** The phone sends the sound to Google's Gemini Transcribe 1 with the Gemini
    key, and to any address that answers OpenAI's `/audio/transcriptions` (a Whisper server on a PC, or a host the
-   person chooses). Left: the same on Windows, which makes subtitles only on the PC so far; a run with a real Gemini
-   key on a phone.
+   person chooses). Chaya for Windows offers the same in Settings › Speech recognition, with Groq and OpenAI too
+   (`core::speech::cloud`). Left: a run with a real Gemini key on each.
 
 ## Done: watch, understand and clip (Chaya for Windows 0.2.0)
 

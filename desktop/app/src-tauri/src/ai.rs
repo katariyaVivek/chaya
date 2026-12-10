@@ -17,7 +17,7 @@ fn entry(service: &str) -> Option<keyring::Entry> {
 }
 
 /// `service`'s key, from Credential Manager.
-fn key_of(service: &str) -> Option<String> {
+pub(crate) fn key_of(service: &str) -> Option<String> {
     entry(service)?.get_password().ok()
 }
 
@@ -65,11 +65,16 @@ pub fn set_ai(settings: Settings, place: State<'_, AiPlace>) -> Result<(), Strin
 #[tauri::command]
 pub fn set_ai_key(service: String, key: String) -> Result<(), String> {
     let known = ai::find(&service).filter(|s| s.key).ok_or("This service takes no key.")?;
+    keep_key(known.id, &key)
+}
+
+/// Keeps `key` under `name` in Credential Manager, in place of any before it; why not, in words.
+pub(crate) fn keep_key(name: &str, key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_whitespace) {
         return Err("That doesn't look like a key. Paste it again.".into());
     }
-    entry(known.id)
+    entry(name)
         .and_then(|entry| entry.set_password(key).ok())
         .ok_or_else(|| "Windows Credential Manager couldn't keep the key.".to_string())
 }
@@ -78,7 +83,12 @@ pub fn set_ai_key(service: String, key: String) -> Result<(), String> {
 #[tauri::command]
 pub fn forget_ai_key(service: String) -> Result<(), String> {
     let known = ai::find(&service).ok_or("There is no such service.")?;
-    match entry(known.id).map(|entry| entry.delete_credential()) {
+    drop_key(known.id)
+}
+
+/// Removes the key kept under `name` from Credential Manager.
+pub(crate) fn drop_key(name: &str) -> Result<(), String> {
+    match entry(name).map(|entry| entry.delete_credential()) {
         Some(Ok(())) | Some(Err(keyring::Error::NoEntry)) => Ok(()),
         _ => Err("Windows Credential Manager couldn't remove the key.".into()),
     }

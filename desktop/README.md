@@ -355,6 +355,12 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
     data folder, as "name.part" until whole (a fetch stopped part-way carries on from what arrived), and kept only
     if its SHA-256 is the one `core/src/speech/models.json` pins; CI checks those pins against Hugging Face's own
     list (`engine/check_models.py`). The language spoken is *Detected*, or picked from the list.
+  - **A service instead** (`core::speech::cloud`): Groq's `whisper-large-v3`, OpenAI's `whisper-1` or Google's
+    `gemini-transcribe-1`, offered in the models list once their key is saved under AI model, or *Your own subtitle
+    service* (an address that answers OpenAI's `/audio/transcriptions`, a model, a key if it takes one, and *Test*,
+    which sends it a second of silence). Each says what it is asked for and costs; the one chosen says where the sound
+    goes. It is sent five minutes at a time; the job names it while it listens ("Making subtitles with Gemini
+    (gemini-transcribe-1) · 40%").
   - **The sound**: ffmpeg turns it into 16 kHz mono WAV in `speech/work/ID/` (gone when done). The cut-down ffmpeg
     decodes AAC, MP3, Opus, Vorbis, FLAC and PCM for this, resamples, and writes WAV; nothing else is encoded.
   - **Listening**: whisper.cpp's `whisper-cli` (`engine/build_whisper.sh`, v1.9.5, static, AVX2), with full JSON output (each word with its times) and progress. It reads its arguments in the PC's code page, so
@@ -633,7 +639,9 @@ anywhere else. The list of downloads stays on the PC, and so does where playback
 changed or uploaded, and the search across every video's lines reads the subtitle files on the PC into memory
 only. Subtitles made on the PC are listened to on the PC; the speech model is the
 only thing fetched for them, once, from Hugging Face (`ggerganov/whisper.cpp`), and checked against its pinned
-SHA-256. Pages the person opens in the built-in browser load
+SHA-256. Only if the person chooses a service in Settings › Speech recognition (Groq, OpenAI or Gemini Transcribe
+with their AI model key, or their own Whisper server at an address they give) is the video's sound sent, to that
+service only, five minutes at a time (`core::speech::cloud`). Pages the person opens in the built-in browser load
 as in any browser, and keep their cookies in the app's own WebView2 folder on the PC; they cannot reach
 the app. What is saved from a page is fetched with the browser's cookies for that file's own address, read
 from that folder each time the download starts and never kept elsewhere; a stream's lookup gets them in a

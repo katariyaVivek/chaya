@@ -571,7 +571,14 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   by whisper.cpp's DTW (`-dtw`, with flash attention off); `speech::lines` cuts them into short lines by Vimpo's rules
   (sentence ends, pauses, then the best-scoring gap, with word lists per language), saved as "name.LANG.srt", and
   the words are kept in the video's file. The app runs one video at a time from a queue
-  and tells the window how each goes (`speech` events).
+  and tells the window how each goes (`speech` events). A service the person chose (`speech::cloud`, the phone's
+  `CloudSpeech` ported: `Cloud::{Groq, OpenAi, Gemini, Own}`, kept as `Settings::service`, with `own_address` and
+  `own_model`) listens instead: ffmpeg writes raw 16 kHz samples, sent five minutes at a time as WAV, to
+  `/audio/transcriptions` (`verbose_json`, word times) or to Gemini's `/v1beta/interactions` (verbatim, word
+  timestamps, `store: false`, the WAV as base64), each piece's words moved to its place and the first piece's language
+  asked for after. The app reads the key from Credential Manager (the AI model's for Groq, OpenAI and Gemini;
+  `speech` for the person's own) and hands `make` an `Ask`; a service whose key is gone is not offered and the PC
+  listens. `Device::Service` marks what a service heard.
 - **The person's own AI model** (`chaya-core`'s `ai`, `desktop/app/src-tauri/src/ai.rs`): the services offered, the
   two protocols (OpenAI's chat completions, Anthropic's Messages) with streaming off, the model's JSON checked
   against what was asked, and its failures in words; tested against a local stand-in service. The app keeps the key

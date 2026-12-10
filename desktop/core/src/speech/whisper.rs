@@ -118,7 +118,7 @@ pub enum Stage {
     Listening { percent: u8, on: Device },
 }
 
-/// Where whisper.cpp listens.
+/// Where the sound is listened to: by whisper.cpp on this PC, or by a service it was sent to (`cloud`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Device {
@@ -127,6 +127,8 @@ pub enum Device {
     GraphicsCard,
     /// The processor, once the graphics card had failed.
     ProcessorAfterCard,
+    /// A service the person chose, sent the sound.
+    Service,
 }
 
 /// The file in the speech folder that keeps what the Vulkan build said when it last failed.
@@ -276,7 +278,7 @@ fn uses_card(line: &str) -> bool {
 /// Runs `command` until it ends (true when it succeeded) or `stop` turns true (`SpeechError::Stopped`), handing each
 /// line it writes, to either stream, to `on_line`. Both are read to their end, whatever bytes they carry: a stream
 /// left unread fills, and the program writing to it waits for ever.
-async fn run(
+pub(super) async fn run(
     mut command: Command,
     stop: &watch::Receiver<bool>,
     on_line: &mut (dyn FnMut(&str) + Send),

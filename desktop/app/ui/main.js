@@ -167,8 +167,11 @@ function drawSettings(open) {
   drawPanel(settingsPanel, open);
   settingsButton.setAttribute('aria-expanded', String(open));
   fitSettings();
-  // Whether Ollama or LM Studio has started since.
-  if (open) loadAi();
+  // Whether Ollama or LM Studio has started since, and the services a key was saved for since, which can listen.
+  if (open) {
+    loadAi();
+    loadSpeech();
+  }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
 }
@@ -2410,7 +2413,9 @@ tauri?.event.listen('download', ({ payload }) => {
 //
 // whisper.cpp listens to a saved video on this PC and its subtitles are saved next to it (`speech.rs`). Make subtitles
 // is in the player's bar; Settings › Speech recognition picks the model, the language spoken, and whether every
-// download gets subtitles. How each is getting on is in its row and over the player.
+// download gets subtitles. A service can listen instead (`cloud`): Groq, OpenAI or Gemini once their key is saved under
+// AI model, or the person's own at an address they give; it is sent the sound. How each is getting on is in its row
+// and over the player.
 
 const speechBox = document.getElementById('settings-speech');
 const speechModels = document.getElementById('speech-models');
@@ -2418,13 +2423,18 @@ const speechLanguage = document.getElementById('speech-language');
 const speechEvery = document.getElementById('speech-every');
 const speechCard = document.getElementById('speech-card');
 const speechUsed = document.getElementById('speech-used');
+const speechSent = document.getElementById('speech-sent');
+const speechOwnAddress = document.getElementById('speech-own-address');
+const speechOwnModel = document.getElementById('speech-own-model');
+const speechOwnKey = document.getElementById('speech-own-key');
+const speechOwnNote = document.getElementById('speech-own-note');
 // Whisper's languages most people here will want, named in English by the window; the rest are detected.
 const LANGUAGES = ['ar', 'bn', 'cs', 'da', 'de', 'el', 'en', 'es', 'fa', 'fi', 'fr', 'gu', 'he', 'hi', 'hu', 'id', 'it',
   'ja', 'ko', 'mr', 'ms', 'nl', 'no', 'pa', 'pl', 'pt', 'ro', 'ru', 'sv', 'ta', 'te', 'th', 'tr', 'uk', 'ur', 'vi', 'zh'];
 
 /** What the app says of speech recognition: whether it is here, and on a graphics card, the person's choices, the
  * models. */
-let speech = { available: false, card: false, settings: null, models: [] };
+let speech = { available: false, card: false, settings: null, models: [], clouds: [], ownKey: false };
 
 async function loadSpeech() {
   const status = await tauri.core.invoke('speech_status').catch(() => null);
@@ -2435,11 +2445,15 @@ async function loadSpeech() {
   showMaking();
 }
 
-/** Where whisper.cpp is listening, as the making card says it. */
+/** Where whisper.cpp is listening, as the making card says it; a service, by its name and model. */
 const LISTENING_ON = {
   graphicsCard: ' on the graphics card',
   processorAfterCard: ' on the processor (the graphics card couldn’t run this model)',
 };
+
+function listeningOn(job) {
+  return job.on === 'service' ? (job.model ? ` with ${job.model}` : '') : LISTENING_ON[job.on] ?? '';
+}
 
 function speechText(job) {
   switch (job.state) {
@@ -2451,13 +2465,13 @@ function speechText(job) {
       return 'Making subtitles · Reading the sound';
     case 'listening': {
       const left = secondsLeft(speechPace.get(job.id), Date.now(), job.percent);
-      return `Making subtitles${LISTENING_ON[job.on] ?? ''} · ${listeningWords(job.percent, left, timeLeft)}`;
+      return `Making subtitles${listeningOn(job)} · ${listeningWords(job.percent, left, timeLeft)}`;
     }
     case 'done': {
       // Where it listened and how long it took, so the graphics card and the processor can be compared.
-      const where = job.on === 'graphicsCard' ? 'on the graphics card' : 'on the processor';
+      const where = { graphicsCard: ' on the graphics card', service: '' }[job.on] ?? ' on the processor';
       const by = job.model ? ` with ${job.model}` : '';
-      const made = job.seconds == null ? `Subtitles made${by}` : `Subtitles made${by} ${where} in ${timeLeft(job.seconds)}`;
+      const made = job.seconds == null ? `Subtitles made${by}` : `Subtitles made${by}${where} in ${timeLeft(job.seconds)}`;
       return job.on === 'processorAfterCard' ? `${made}. The graphics card couldn’t run this model.` : made;
     }
     default:
@@ -2477,7 +2491,7 @@ function showSpeechSettings() {
       const pick = document.createElement('button');
       pick.type = 'button';
       pick.className = 'model__pick';
-      const inUse = model.id === settings.model;
+      const inUse = model.id === settings.model && !serviceInUse();
       pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
       name.append(span('', model.name));
@@ -2489,7 +2503,7 @@ function showSpeechSettings() {
       const where = model.fetched ? '' : model.arrived ? 'the rest when next used' : 'downloaded when first used';
       meta.append(span('num', size), ...[where, model.note].filter(Boolean).map((part) => ` · ${part}`));
       pick.append(name, meta);
-      pick.addEventListener('click', () => saveSpeech({ model: model.id }));
+      pick.addEventListener('click', () => saveSpeech({ model: model.id, service: null }));
       li.append(pick);
       if (model.fetched || model.arrived) {
         const room = fileSize(model.fetched ? model.size : model.arrived);
@@ -2506,6 +2520,36 @@ function showSpeechSettings() {
       return li;
     }),
   );
+  // The services that can listen instead: each one a key is saved for, and the person's own once it is set up
+  const clouds = speech.clouds.filter((cloud) => cloud.ready);
+  speechModels.append(
+    ...clouds.map((cloud) => {
+      const li = document.createElement('li');
+      li.className = 'model';
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'model__pick';
+      const inUse = cloud.id === serviceInUse()?.id;
+      pick.setAttribute('aria-pressed', String(inUse));
+      const name = span('model__name', '');
+      name.append(span('', cloud.id === 'own' ? ownHost() ?? cloud.name : cloud.name));
+      if (inUse) name.append(span('model__tag model__tag--use', 'In use'));
+      name.append(span('model__tag', 'Sent the sound'));
+      const meta = span('model__meta', '');
+      meta.append(span('', [cloud.model, cloud.price].filter(Boolean).join(' · ')));
+      pick.append(name, meta);
+      pick.addEventListener('click', () => saveSpeech({ service: cloud.id }));
+      li.append(pick);
+      return li;
+    }),
+  );
+  const chosen = serviceInUse();
+  speechSent.textContent = chosen
+    ? `The video’s sound is sent to ${chosen.id === 'own' ? ownHost() ?? 'your service' : chosen.name}${chosen.id === 'own' ? '' : ' with your key'} (${[chosen.model, chosen.price].filter(Boolean).join(', ')}).`
+    : clouds.length ? '' : 'Save a Groq, OpenAI or Gemini key under AI model to have them listen instead: far more accurate, in seconds, for a few cents.';
+  if (document.activeElement !== speechOwnAddress) speechOwnAddress.value = settings.ownAddress ?? '';
+  if (document.activeElement !== speechOwnModel) speechOwnModel.value = settings.ownModel ?? '';
+  speechOwnKey.placeholder = speech.ownKey ? 'Saved in Windows Credential Manager' : 'None';
   if (!speechLanguage.options.length) {
     const named = LANGUAGES.map((code) => [code, languageName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
     speechLanguage.replaceChildren(
@@ -2526,8 +2570,59 @@ function showSpeechSettings() {
 function saveSpeech(change) {
   speech.settings = { ...speech.settings, ...change };
   showSpeechSettings();
-  tauri.core.invoke('set_speech', { settings: speech.settings }).catch(() => loadSpeech());
+  return tauri.core.invoke('set_speech', { settings: speech.settings }).catch(() => loadSpeech());
 }
+
+/** The service chosen to listen, while it can (a key saved for it, or the person's own set up); else this PC listens. */
+function serviceInUse() {
+  return speech.clouds.find((cloud) => cloud.id === speech.settings.service && cloud.ready) ?? null;
+}
+
+/** The person's own service, named by its host ("192.168.1.10"), or null while its address is not one. */
+function ownHost() {
+  try {
+    return new URL(speech.settings.ownAddress ?? '').hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+// The person's own service: its address and model saved as typed (then offered once both are there), its key kept in
+// Credential Manager, and *Test*, which sends it a second of silence.
+speechOwnAddress.addEventListener('change', async () => {
+  speechOwnNote.textContent = '';
+  await saveSpeech({ ownAddress: speechOwnAddress.value.trim() || null });
+  loadSpeech();
+});
+speechOwnModel.addEventListener('change', async () => {
+  speechOwnNote.textContent = '';
+  await saveSpeech({ ownModel: speechOwnModel.value.trim() || null });
+  loadSpeech();
+});
+document.getElementById('speech-own-key-save').addEventListener('click', async () => {
+  try {
+    if (speechOwnKey.value.trim()) await tauri.core.invoke('set_speech_key', { key: speechOwnKey.value });
+    else await tauri.core.invoke('forget_speech_key');
+    speechOwnKey.value = '';
+    speechOwnNote.textContent = '';
+    await loadSpeech();
+  } catch (message) {
+    speechOwnNote.textContent = String(message);
+  }
+});
+speechOwnKey.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('speech-own-key-save').click();
+});
+document.getElementById('speech-own-test').addEventListener('click', async () => {
+  const settings = { ...speech.settings, ownAddress: speechOwnAddress.value.trim() || null, ownModel: speechOwnModel.value.trim() || null };
+  speechOwnNote.textContent = 'Sending a second of silence…';
+  try {
+    const seconds = await tauri.core.invoke('test_speech_service', { settings });
+    speechOwnNote.textContent = `It answered in ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s. It’s ready.`;
+  } catch (message) {
+    speechOwnNote.textContent = String(message);
+  }
+});
 
 // ── Copied links ──
 //
@@ -3702,6 +3797,8 @@ document.getElementById('ai-key-save').addEventListener('click', async () => {
     await tauri.core.invoke('set_ai_key', { service: service.id, key: aiKey.value });
     sayAi('');
     await loadAi();
+    // Groq, OpenAI and Gemini can make subtitles with it now
+    loadSpeech();
   } catch (message) {
     sayAi(String(message));
   }

@@ -32,6 +32,9 @@ pub struct Sent {
     pub path: String,
     pub authorization: Option<String>,
     pub api_key: Option<String>,
+    /// Google's key header, and the Interactions API's revision.
+    pub goog_api_key: Option<String>,
+    pub api_revision: Option<String>,
     pub body: String,
 }
 
@@ -66,6 +69,7 @@ impl StandIn {
                 let mut parts = first.split_whitespace();
                 let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
                 let (mut length, mut authorization, mut api_key) = (0, None, None);
+                let (mut goog_api_key, mut api_revision) = (None, None);
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
@@ -77,13 +81,15 @@ impl StandIn {
                         "content-length" => length = value.parse().unwrap_or(0),
                         "authorization" => authorization = Some(value),
                         "x-api-key" => api_key = Some(value),
+                        "x-goog-api-key" => goog_api_key = Some(value),
+                        "api-revision" => api_revision = Some(value),
                         _ => {}
                     }
                 }
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 let body = String::from_utf8_lossy(&body).into_owned();
-                let sent = Sent { method, path, authorization, api_key, body };
+                let sent = Sent { method, path, authorization, api_key, goog_api_key, api_revision, body };
                 let answer = answer(&sent);
                 kept.lock().unwrap().push(sent);
                 let mut head = format!(
