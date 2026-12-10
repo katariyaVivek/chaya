@@ -8,6 +8,7 @@
 //! download gets subtitles).
 
 pub mod card;
+pub mod cloud;
 pub mod lines;
 pub mod models;
 pub mod whisper;
@@ -22,11 +23,12 @@ use crate::download::error::DownloadError;
 use crate::download::http::Progress;
 use crate::subtitles;
 
+use self::cloud::{Ask, Cloud};
 use self::models::{Model, Models};
 use self::whisper::{Device, Heard, Request, Stage, Transcript, Whisper};
 
 /// Why subtitles could not be made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpeechError {
     /// whisper.cpp or ffmpeg is not in the engine, or would not start.
     NoProgram,
@@ -46,11 +48,13 @@ pub enum SpeechError {
     Taken,
     /// The person stopped it.
     Stopped,
+    /// The service the sound was sent to could not be reached or refused it, as the window says it.
+    Service(String),
 }
 
 impl SpeechError {
     /// What the window says.
-    pub fn message(self) -> String {
+    pub fn message(&self) -> String {
         match self {
             SpeechError::NoProgram => {
                 "Chaya couldn't start its speech recognition. Installing Chaya again puts it back.".into()
@@ -67,6 +71,7 @@ impl SpeechError {
             SpeechError::NothingHeard => "No speech was heard in this video.".into(),
             SpeechError::CantWrite => "Chaya couldn't write the subtitles next to the video.".into(),
             SpeechError::Stopped => "Stopped.".into(),
+            SpeechError::Service(said) => said.clone(),
         }
     }
 }
@@ -84,6 +89,14 @@ pub struct Settings {
     /// Listen on the graphics card, where there is one (`whisper`'s Vulkan build); the processor only when false.
     #[serde(default = "yes")]
     pub graphics_card: bool,
+    /// The service the sound is sent to instead of listening on this PC, when the person chose one (`cloud`).
+    #[serde(default)]
+    pub service: Option<Cloud>,
+    /// The person's own service: where it answers, ending before `/audio/transcriptions`, and its model.
+    #[serde(default)]
+    pub own_address: Option<String>,
+    #[serde(default)]
+    pub own_model: Option<String>,
 }
 
 fn yes() -> bool {
@@ -97,6 +110,9 @@ impl Default for Settings {
             language: None,
             every_download: false,
             graphics_card: true,
+            service: None,
+            own_address: None,
+            own_model: None,
         }
     }
 }
@@ -105,6 +121,22 @@ impl Settings {
     /// The model picked, or the default when the one named is not offered any more.
     pub fn model(&self) -> &'static Model {
         models::find(&self.model).unwrap_or_else(models::default_model)
+    }
+
+    /// The model `service` is asked for: its own, or the one the person named for theirs.
+    pub fn service_model(&self, service: Cloud) -> String {
+        match service {
+            Cloud::Own => self.own_model.as_deref().unwrap_or("").trim().to_string(),
+            cloud => cloud.model().to_string(),
+        }
+    }
+}
+
+/// What `transcribe` is doing, as a step of making subtitles.
+fn step_of(stage: Stage) -> Step {
+    match stage {
+        Stage::Sound => Step::Sound,
+        Stage::Listening { percent, on } => Step::Listening { percent, on },
     }
 }
 
@@ -173,13 +205,16 @@ impl Speech {
     /// Makes subtitles for download `id`, the video at `video`, as `settings` say: fetches their model if it is not
     /// here yet, listens in their language (or detects it), on the graphics card if they allow it, and saves what was
     /// heard next to the video as "name.LANGUAGE.srt", replacing a file of that name when `may_write` allows it.
-    /// `stop` turning true stops it; what a model fetch had brought is kept for next time.
+    /// `stop` turning true stops it; what a model fetch had brought is kept for next time. When the person chose a
+    /// service (`service`: its endpoint, with the key, from the app), the sound is sent to it instead, and no model is
+    /// fetched.
     #[allow(clippy::too_many_arguments)]
     pub async fn make(
         &self,
         id: u64,
         video: &Path,
         settings: &Settings,
+        service: Option<&Ask<'_>>,
         tools: &Tools,
         client: &Client,
         stop: &watch::Receiver<bool>,
@@ -187,28 +222,32 @@ impl Speech {
         on_step: &mut (dyn FnMut(Step) + Send),
     ) -> Result<Made, SpeechError> {
         let (model, language) = (settings.model(), settings.language.as_deref());
-        let total = model.size;
-        let path = self
-            .models
-            .get(client, model, stop, &mut |p: Progress| on_step(Step::Model { done: p.done, total }))
-            .await?;
         let work = self.folder.join("work").join(id.to_string());
-        let request = Request {
-            folder: &self.folder,
-            model: &path,
-            dtw: &model.dtw,
-            work: &work,
-            language,
-            threads: whisper::threads(),
-            card: settings.graphics_card,
+        let heard = match service {
+            Some(ask) => {
+                cloud::transcribe(&tools.ffmpeg, video, &work, ask, stop, &mut |stage| on_step(step_of(stage)))
+                    .await
+                    .map(|transcript| Heard { transcript, on: Device::Service })
+            }
+            None => {
+                let total = model.size;
+                let path = self
+                    .models
+                    .get(client, model, stop, &mut |p: Progress| on_step(Step::Model { done: p.done, total }))
+                    .await?;
+                let request = Request {
+                    folder: &self.folder,
+                    model: &path,
+                    dtw: &model.dtw,
+                    work: &work,
+                    language,
+                    threads: whisper::threads(),
+                    card: settings.graphics_card,
+                };
+                let staged = &mut |stage| on_step(step_of(stage));
+                whisper::transcribe(&tools.ffmpeg, &tools.whisper, video, &request, stop, staged).await
+            }
         };
-        let heard = whisper::transcribe(&tools.ffmpeg, &tools.whisper, video, &request, stop, &mut |stage| {
-            on_step(match stage {
-                Stage::Sound => Step::Sound,
-                Stage::Listening { percent, on } => Step::Listening { percent, on },
-            })
-        })
-        .await;
         let _ = tokio::fs::remove_dir_all(&work).await;
         let Heard { transcript, on } = heard?;
         let lines = transcript.lines();
@@ -239,6 +278,9 @@ mod tests {
             language: None,
             every_download: false,
             graphics_card: true,
+            service: None,
+            own_address: None,
+            own_model: None,
         };
         assert_eq!(settings, default);
         // Settings saved before the graphics card could be chosen use it.
@@ -249,11 +291,20 @@ mod tests {
         )
         .unwrap();
         assert!(speech.settings().graphics_card);
-        let chosen =
-            Settings { model: "tiny".into(), language: Some("es".into()), every_download: true, graphics_card: false };
+        let chosen = Settings {
+            model: "tiny".into(),
+            language: Some("es".into()),
+            every_download: true,
+            graphics_card: false,
+            service: Some(Cloud::Own),
+            own_address: Some("http://192.168.1.10:8000/v1".into()),
+            own_model: Some(" large-v3 ".into()),
+        };
         speech.save_settings(&chosen).unwrap();
         assert_eq!(speech.settings(), chosen);
         assert_eq!(speech.settings().model().name, "Tiny");
+        assert_eq!(speech.settings().service_model(Cloud::Own), "large-v3");
+        assert_eq!(speech.settings().service_model(Cloud::Gemini), "gemini-transcribe-1");
         let gone = Settings { model: "a model no longer offered".into(), ..chosen };
         assert_eq!(gone.model().id, "large-v3-turbo-q5_0");
     }
@@ -306,7 +357,7 @@ mod tests {
         let mut steps = Vec::new();
 
         let made = speech
-            .make(1, &video, &settings, &tools, &Client::new(), &stop, &|_| true, &mut |s| steps.push(s))
+            .make(1, &video, &settings, None, &tools, &Client::new(), &stop, &|_| true, &mut |s| steps.push(s))
             .await
             .unwrap();
 
@@ -327,8 +378,43 @@ mod tests {
 
         // A file Chaya may not write (the person's own, next to their own video) is left as it is.
         std::fs::write(&made.path, "theirs").unwrap();
-        let taken = speech.make(1, &video, &settings, &tools, &Client::new(), &stop, &|_| false, &mut |_| {}).await;
+        let taken =
+            speech.make(1, &video, &settings, None, &tools, &Client::new(), &stop, &|_| false, &mut |_| {}).await;
         assert_eq!(taken.err(), Some(SpeechError::Taken));
         assert_eq!(std::fs::read_to_string(&made.path).unwrap(), "theirs");
+    }
+
+    /// A service chosen is sent the sound in place of whisper.cpp: no model is fetched (the models' server here is
+    /// nowhere), and its words are saved next to the video in the language it heard.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_service_chosen_is_sent_the_sound_and_its_words_are_saved_with_no_model_fetched() {
+        use crate::ai::stand_in::{Answer, StandIn};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = dir.path().join("ffmpeg");
+        std::fs::write(&ffmpeg, "#!/bin/sh\nfor a; do out=\"$a\"; done\nhead -c 64000 /dev/zero > \"$out\"\n").unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer = serde_json::json!({"language": "spanish", "text": "Hola a todos.",
+            "segments": [{"start": 0.2, "end": 1.6, "text": " Hola a todos."}]});
+        let stand_in = StandIn::start(vec![("/v1/audio/transcriptions", Answer::ok(answer.to_string()))]);
+        let endpoint = cloud::endpoint(Cloud::Own, Some(&stand_in.url("/v1")), None).unwrap();
+        let ask = Ask { cloud: Cloud::Own, endpoint: &endpoint, model: "large-v3", language: None };
+        let speech = Speech::with_source(dir.path().join("speech"), "http://127.0.0.1:9");
+        let tools = Tools { ffmpeg, whisper: Whisper { program: dir.path().join("no whisper"), vulkan: None } };
+        let video = dir.path().join("Clip.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let mut steps = Vec::new();
+        let settings = Settings { service: Some(Cloud::Own), ..Settings::default() };
+        let made = speech
+            .make(1, &video, &settings, Some(&ask), &tools, &Client::new(), &stop, &|_| true, &mut |s| steps.push(s))
+            .await
+            .unwrap();
+        assert_eq!(made.on, Device::Service);
+        assert_eq!(made.path, dir.path().join("Clip.es.srt"));
+        assert!(std::fs::read_to_string(&made.path).unwrap().contains("Hola a todos."));
+        assert!(!steps.iter().any(|s| matches!(s, Step::Model { .. })), "no model fetched: {steps:?}");
+        assert!(!dir.path().join("speech").join("work").join("1").exists(), "its work folder is gone");
     }
 }

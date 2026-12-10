@@ -205,8 +205,13 @@ impl Endpoint {
 
     /// A client for it: a program on this PC or the network is reached directly, never through the PC's proxy.
     pub fn client(&self) -> Client {
+        self.client_for(Duration::from_secs(180))
+    }
+
+    /// The same, its requests allowed `timeout` each (a piece of sound sent and its words read back).
+    pub fn client_for(&self, timeout: Duration) -> Client {
         let local = self.address.host_str().is_some_and(on_this_network);
-        let builder = Client::builder().timeout(Duration::from_secs(180)).connect_timeout(Duration::from_secs(10));
+        let builder = Client::builder().timeout(timeout).connect_timeout(Duration::from_secs(10));
         let builder = if local { builder.no_proxy() } else { builder };
         builder.build().unwrap_or_default()
     }
@@ -238,7 +243,7 @@ fn on_this_network(host: &str) -> bool {
 }
 
 /// What a failed answer means.
-async fn failure(response: Response) -> AiError {
+pub(crate) async fn failure(response: Response) -> AiError {
     let status = response.status().as_u16();
     let retry = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
     let body: Value = response.json().await.unwrap_or(Value::Null);

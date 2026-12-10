@@ -104,7 +104,29 @@
             <button type="button" data-card="false">Processor</button>
           </div>
         </div>
-        <p class="settings__credit">Chaya listens on this PC; nothing is uploaded. A model is fetched once, from Hugging Face, the first time it's used.</p>
+        <p class="settings__note text-sm muted" id="speech-sent" aria-live="polite"></p>
+        <p class="settings__label" id="speech-own-label">Your own subtitle service</p>
+        <p class="settings__note text-sm muted">Any service that answers OpenAI’s /audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key under AI model.</p>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-address">Address</label>
+          <input class="field" id="speech-own-address" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/v1">
+        </div>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-model">Model</label>
+          <div class="ai__row">
+            <input class="field" id="speech-own-model" spellcheck="false" autocomplete="off" placeholder="whisper-large-v3">
+            <button class="pill glass pressable" type="button" id="speech-own-test">Test</button>
+          </div>
+        </div>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-key">Key, if it takes one</label>
+          <div class="ai__row">
+            <input class="field" id="speech-own-key" type="password" spellcheck="false" autocomplete="off">
+            <button class="pill glass pressable" type="button" id="speech-own-key-save">Save</button>
+          </div>
+        </div>
+        <p class="settings__note text-sm" id="speech-own-note" aria-live="polite"></p>
+        <p class="settings__credit">Chaya listens on this PC unless you choose a service, which is sent the video’s sound. A model is fetched once, from Hugging Face, the first time it’s used.</p>
       </div>
       <div class="settings__copied" id="settings-copied">
         <p class="settings__label" id="copied-label">Copied links</p>

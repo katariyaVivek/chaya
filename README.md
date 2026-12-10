@@ -41,7 +41,7 @@ your computer or phone. Or straight from the releases:
 | **Browse** | A built-in browser with tabs. What a page's players load is found and named, the main video first, each with its own Download; HLS and DASH streams are saved as MP4. Ads and trackers are blocked on the PC |
 | **Downloads** | Up to three at once, with pause, resume and retry; one that is interrupted carries on where it stopped |
 | **Library** | Everything saved, as a list or a grid, by day: videos, pictures, posts, sounds and ZIPs. Your own videos on the PC can join it, left where they are |
-| **Subtitles** | Made on your PC by whisper.cpp, on the graphics card where there is one. Nothing is uploaded. Correct a line's words, or move the lines to where they are said |
+| **Subtitles** | Made on your PC by whisper.cpp, on the graphics card where there is one, and nothing is uploaded; or, if you choose, by Groq, OpenAI or Gemini Transcribe with your key, or by your own Whisper server. Correct a line's words, or move the lines to where they are said |
 | **Translate** | With your own AI model (OpenAI, Anthropic, Gemini, Mistral, Groq, OpenRouter, or Ollama and LM Studio on the PC). Two languages on screen at once, each with its own colour, size and font |
 | **Highlights** | Your AI model finds the moments that stand on their own; they are marked on the seek bar and become clips in one click |
 | **Clips** | Pick lines in the transcript or drag across a timeline of picture, words, sound and chapters. A clip's edges snap to the words |

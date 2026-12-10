@@ -178,6 +178,15 @@ Chaya for Windows keeps the same promises, with these differences:
   address, to Hugging Face), and checks it against the checksum Chaya expects before using it. The model stays in
   Chaya's own folder until you delete it in the settings. What was said, word by word with its times, is kept in
   the video's small file in Chaya's own folder, for later features, and the subtitles are saved next to the video.
+- **Subtitles made by a service you choose.** Only if you choose one in Settings › Speech recognition (it is never
+  the default, and Groq, OpenAI and Gemini are offered only once you saved their key under AI model): the video's
+  sound, as five-minute pieces of 16 kHz WAV, with your key, to that service only (api.groq.com, api.openai.com, or
+  generativelanguage.googleapis.com for Gemini Transcribe, which Chaya asks not to store the request; on Google's
+  free tier Google says it may use what is sent to improve its products), or to the address you gave for your own
+  service, with its key if you saved one (kept in Windows Credential Manager). A plain `http://` address is accepted
+  only on your PC or your own network. *Test* there sends your own service one second of silence. Nothing else about
+  the video is sent; what the service does with it is up to its own privacy policy. The settings say where the sound
+  goes before you make subtitles.
 - **Your own AI model.** In Settings › AI model you may choose an AI service you have an account with (OpenAI,
   Anthropic, Gemini, DeepSeek, OpenRouter, Mistral, Groq, xAI, or another service at an address you give) and paste
   your key, or choose a program on your own PC (Ollama or LM Studio). Your key is kept by Windows Credential Manager,
