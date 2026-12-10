@@ -53,14 +53,15 @@ class AdBlockSessionTest {
     fun `a document gets its scriptlets as JSON, by its own address, and none where ads are allowed`() {
         session.beginPage("https://www.news.example/story")
         val calls = org.json.JSONArray(session.scriptletsFor("https://www.news.example/story"))
-        assertEquals(3, calls.length())
+        assertEquals(4, calls.length())
         assertEquals("Chaya's own come first", "chaya-guard", calls.getJSONArray(0).getString(0))
         assertEquals("chaya-video-ads", calls.getJSONArray(1).getString(0))
-        assertEquals("no-window-open-if", calls.getJSONArray(2).getString(0))
-        assertEquals("/pop/", calls.getJSONArray(2).getString(1))
+        assertEquals("chaya-youtube", calls.getJSONArray(2).getString(0))
+        assertEquals("no-window-open-if", calls.getJSONArray(3).getString(0))
+        assertEquals("/pop/", calls.getJSONArray(3).getString(1))
         assertEquals(
             "a frame from elsewhere gets that site's",
-            "[[\"chaya-guard\"],[\"chaya-video-ads\"]]",
+            "[[\"chaya-guard\"],[\"chaya-video-ads\"],[\"chaya-youtube\"]]",
             session.scriptletsFor("https://player.example/embed"),
         )
         assertEquals("[]", session.scriptletsFor("about:blank"))

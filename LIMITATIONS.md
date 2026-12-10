@@ -46,8 +46,8 @@ These are deliberate scope decisions, not open bugs.
   own lists (with the parts they include), Peter Lowe's list and AdGuard's Mobile Ads: requests to ad and tracking
   servers are stopped (Google's ad libraries get harmless stand-ins, so a player waiting for them goes on to the
   video), pages the lists know as scams are refused, ad boxes are hidden, and the lists' scriptlets run at the start
-  of each page (most of uBlock Origin's, by Chaya's own code), which takes the ads out of YouTube's player. On every
-  site, Chaya also empties video-ad answers (VAST, VMAP) before a player reads them, sets JW Player, Fluid Player,
+  of each page (most of uBlock Origin's, by Chaya's own code, its JSONPath edits included), which takes the ads out
+  of YouTube's player; an ad that still starts there is run to its end at once. On every site, Chaya also empties video-ad answers (VAST, VMAP) before a player reads them, sets JW Player, Fluid Player,
   Playerjs and Plyr up without their ads, and stops pop-ups and redirects the person did not ask for: a page or a
   new window goes to another site only on a tap on a link to it (and that link's redirects), not on a tap on a
   play button whose page sends it to an ad instead, nor on an invisible link laid over the page; an app, or the
@@ -56,9 +56,8 @@ These are deliberate scope decisions, not open bugs.
   from always go through. A site whose button (not a link) takes the person to another site needs *Open* once.
   uBlock Origin's, Peter Lowe's and AdGuard's lists are fetched the first time the browser opens, so until then, or
   offline the first time, only EasyList and EasyPrivacy apply. Procedural hiding (`:has-text`...), HTML filtering
-  and a few scriptlets (`trusted-edit-inbound-object` among them) are not supported, so some sites' ads, YouTube's
-  among them when it changes how it serves them, can get through until a list catches up with a rule Chaya can
-  run. It can be turned off everywhere or for one site. Chaya for Windows blocks with EasyList and EasyPrivacy as
+  and a few scriptlets (`spoof-css` among them) are not supported, so some sites' ads, YouTube's among them when it
+  changes how it serves them, can get through until a list catches up with a rule Chaya can run. It can be turned off everywhere or for one site. Chaya for Windows blocks with EasyList and EasyPrivacy as
   before; this round's additions (the guard, video ads, the new lists) are the phone's only, for now.
 
 ## What Chaya does not do

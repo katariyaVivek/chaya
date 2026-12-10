@@ -60,6 +60,32 @@ class ScriptletRulesTest {
     }
 
     @Test
+    fun `uBlock's YouTube rules arrive whole, the JSONPath edits and their escaped commas included`() {
+        val rules = arrayOf(
+            "www.youtube.com##+js(trusted-edit-inbound-object, JSON.stringify, 0, " +
+                "[?.attestationRequest][?.context.client.userAgent=/channel|oaeb/].playbackContext.contentPlaybackContext" +
+                ".referer=repl({\"regex\":\"(?:#reloadxhr)?$\"\\,\"replacement\":\"#reloadxhr\"}))",
+            "m.youtube.com##+js(json-edit-fetch-response, ..itemSectionRenderer.contents.*[?.adSlotRenderer], propsToMatch, /get_watch)",
+        )
+        val ublock = FilterEngine.Builder(sites).apply { trusted = true; rules.forEach(::add) }.build()
+        assertEquals(
+            listOf(
+                listOf(
+                    "trusted-edit-inbound-object", "JSON.stringify", "0",
+                    "[?.attestationRequest][?.context.client.userAgent=/channel|oaeb/].playbackContext.contentPlaybackContext" +
+                        ".referer=repl({\"regex\":\"(?:#reloadxhr)?$\",\"replacement\":\"#reloadxhr\"})",
+                ),
+            ),
+            ublock.on("https://www.youtube.com/watch?v=a"),
+        )
+        assertEquals(
+            listOf(listOf("json-edit-fetch-response", "..itemSectionRenderer.contents.*[?.adSlotRenderer]", "propsToMatch", "/get_watch")),
+            engine(*rules).on("https://m.youtube.com/watch?v=a"),
+        )
+        assertEquals("only from uBlock's own lists", emptyList<List<String>>(), engine(*rules).on("https://www.youtube.com/"))
+    }
+
+    @Test
     fun `a site can be left out, and a site's exception turns one scriptlet or all of them off`() {
         val e = engine(
             "example.com,~shop.example.com##+js(aopr, ads)",

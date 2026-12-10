@@ -143,6 +143,14 @@ internal class ScriptletRules private constructor(
             names("popads-dummy")
             names("nobab", "bab-defuser")
             names("nofab", "fuckadblock.js-3.2.0")
+            // JSONPath edits (uBlock Origin's YouTube rules): without a value written, they only take things out.
+            names("json-edit")
+            names("json-edit-fetch-response")
+            names("json-edit-xhr-response")
+            names("json-edit-fetch-request")
+            names("json-edit-xhr-request")
+            names("edit-inbound-object")
+            names("edit-outbound-object")
             // uBlock Origin keeps these for its own lists: they write whatever the rule says into the page.
             names("trusted-set-constant", "trusted-set")
             names("trusted-replace-xhr-response")
@@ -154,6 +162,13 @@ internal class ScriptletRules private constructor(
             names("trusted-prevent-xhr")
             names("trusted-prevent-fetch")
             names("trusted-prevent-dom-bypass")
+            names("trusted-json-edit")
+            names("trusted-json-edit-fetch-response")
+            names("trusted-json-edit-xhr-response")
+            names("trusted-json-edit-fetch-request")
+            names("trusted-json-edit-xhr-request")
+            names("trusted-edit-inbound-object")
+            names("trusted-edit-outbound-object")
         }
 
         /** Whether a list must be one of uBlock Origin's own to use the scriptlet named [full]. */
