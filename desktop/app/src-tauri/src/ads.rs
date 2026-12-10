@@ -1,11 +1,17 @@
-//! Ad blocking in the built-in browser, as on the phone: EasyList and EasyPrivacy, read by `chaya-core`'s
-//! `adblock`. The lists are read in the background when the browser first opens (pages load unblocked until
-//! then), and fresh copies are fetched from easylist.to about once a week.
+//! Ad blocking in the built-in browser, as on the phone: the same lists (EasyList, EasyPrivacy, uBlock Origin's own and
+//! Peter Lowe's), read by `chaya-core`'s `adblock`, and the same scriptlets. The lists are read in the background when
+//! the browser first opens (pages load unblocked until then); those the app does not carry are fetched then, and fresh
+//! copies of all of them about once a week.
 //!
 //! - **Requests** (Windows): the page's webview hands each request it makes to `AdBlocker`, and an ad's or a
-//!   tracker's gets an empty answer. The page's own document is never blocked. WebKitGTK, used only to try the
-//!   app on Linux, offers no such hook, so there only hiding and pop-up blocking apply.
-//! - **Pop-ups**: a window the lists name as an ad is refused without asking the person (`browser`).
+//!   tracker's gets an empty answer, or the harmless stand-in its rule names (an empty video-ad answer, a Google IMA
+//!   that says "no ads"), so a player waiting for it goes on. The page's own document is never blocked. WebKitGTK,
+//!   used only to try the app on Linux, offers no such hook, so there only hiding and pop-up blocking apply.
+//! - **Scriptlets** (Windows): `bridge.js` runs the phone's scriptlets at the start of every document, before the
+//!   page's own scripts, and asks the tab's webview which ones apply ([`answer_asked`]) at an address nothing on the
+//!   network answers, under a key only that script knows.
+//! - **Pop-ups and redirects** (Windows): each navigation and new window the page starts is judged by the lists and
+//!   by Chaya's guard (what the person clicked); one the person may not have meant is stopped and offered (`browser`).
 //! - **Hiding**: `hider.js`, in the page's top document, notes the classes and ids the document holds once asked.
 //!   Like the detector it hands the page nothing: the app asks it under a random name a few times a second and
 //!   evaluates the CSS for what it reported back into the same document.
@@ -110,6 +116,105 @@ pub fn hider(key: &str) -> String {
     include_str!("hider.js").replace("__CHAYA_HIDE_KEY__", key)
 }
 
+/// Where Chaya's scriptlets ask the tab's webview (`bridge.js`): a name no one can register, answered on the PC.
+#[cfg(any(windows, test))]
+pub const ASK_AT: &str = "https://chaya.invalid/";
+/// The most a document sends when it asks: two addresses, and a little more.
+#[cfg(any(windows, test))]
+const MAX_ASK_BYTES: usize = 20 * 1024;
+
+/// The phone's scriptlets, for every document of a tab, asking under `key` (see `bridge.js`).
+#[cfg(any(windows, test))]
+pub fn scriptlets(key: &str) -> String {
+    include_str!("bridge.js").replace("__CHAYA_ASK_KEY__", key).replace(
+        "/*__CHAYA_SCRIPTLETS__*/",
+        include_str!("../../../../app/src/main/assets/adblock/chaya_scriptlets.js"),
+    )
+}
+
+/// What a document of the tab asked at [`ASK_AT`] (`uri`, with `body`), answered: the scriptlets it runs, as JSON, or
+/// nothing for a click it reports. None when it was not Chaya's script asking (the tab's `key` is not the body's
+/// first line) or not something it asks; the request is then refused.
+#[cfg(any(windows, test))]
+pub fn answer_asked(blocker: &AdBlocker, key: &str, uri: &str, body: &[u8]) -> Option<String> {
+    let what = uri.strip_prefix(ASK_AT)?;
+    if body.len() > MAX_ASK_BYTES {
+        return None;
+    }
+    let mut lines = std::str::from_utf8(body).ok()?.splitn(4, '\n');
+    if !same(lines.next()?.as_bytes(), key.as_bytes()) {
+        return None;
+    }
+    let top = lines.next()? == "1";
+    let url = lines.next()?;
+    match what {
+        "scriptlets" => serde_json::to_string(&blocker.scriptlets_for(url, top)).ok(),
+        "tap" => {
+            let target = lines.next().unwrap_or("");
+            let target =
+                if target.get(..11).is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) { "" } else { target };
+            blocker.tapped(target, url, top);
+            Some(String::new())
+        }
+        _ => None,
+    }
+}
+
+/// Whether two keys are the same, taking as long whatever their first difference.
+#[cfg(any(windows, test))]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |differ, (x, y)| differ | (x ^ y)) == 0
+}
+
+/// A navigation the tab's page starts, judged: `user` is whether the person's click started it, `redirect` whether
+/// it is a server's redirect of one already going, `history` whether it goes back, forward or reloads (which always
+/// goes). A navigation that goes is the tab's new page.
+#[cfg(any(windows, test))]
+pub fn navigation_starting(
+    blocker: &AdBlocker,
+    url: &str,
+    user: bool,
+    redirect: bool,
+    history: bool,
+) -> chaya_core::adblock::Verdict {
+    use chaya_core::adblock::Verdict;
+    let verdict = if history { Verdict::Allow } else { blocker.judge_navigation(url, user, redirect) };
+    if verdict == Verdict::Allow {
+        blocker.begin_page(url);
+    }
+    verdict
+}
+
+/// Whether the person's click started each new window the page asked for, as the webview says, kept a moment for
+/// Tauri's own new-window callback, which does not say.
+#[derive(Default)]
+pub struct WindowClicks {
+    noted: std::sync::Mutex<std::collections::VecDeque<(String, bool, std::time::Instant)>>,
+}
+
+impl WindowClicks {
+    const KEEP: Duration = Duration::from_secs(5);
+
+    /// The page asked for a new window at `url`, on a click when `user`.
+    #[cfg(any(windows, test))]
+    pub fn note(&self, url: &str, user: bool) {
+        let url = tauri::Url::parse(url).map_or_else(|_| url.to_string(), String::from);
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        noted.retain(|(_, _, at)| at.elapsed() < Self::KEEP);
+        noted.push_back((url, user, std::time::Instant::now()));
+        while noted.len() > 16 {
+            noted.pop_front();
+        }
+    }
+
+    /// Whether a click started the window at `url`, once; None when the webview did not say.
+    pub fn take(&self, url: &str) -> Option<bool> {
+        let mut noted = self.noted.lock().unwrap_or_else(|e| e.into_inner());
+        let at = noted.iter().rposition(|(u, _, at)| u == url && at.elapsed() < Self::KEEP)?;
+        noted.remove(at).map(|(_, user, _)| user)
+    }
+}
+
 /// What the page's top document reports when asked.
 #[derive(Deserialize)]
 struct Names {
@@ -160,12 +265,23 @@ fn parse(answer: &str) -> Option<Names> {
     Some(names)
 }
 
+/// What the tab's webview tells the browser: a navigation or window Chaya's guard stopped and offers (its address,
+/// and whether it was a window).
+pub type OnBlocked = Arc<dyn Fn(String, bool) + Send + Sync>;
+
 #[cfg(windows)]
 pub use webview2::block_requests;
 
-/// WebKitGTK offers no way to answer a page's requests, so on Linux (where the app is only tried) nothing is.
+/// WebKitGTK offers no way to answer a page's requests or judge its navigations, so on Linux (where the app is only
+/// tried) nothing is.
 #[cfg(not(windows))]
-pub fn block_requests(_page: &tauri::Webview, _blocker: Arc<AdBlocker>) -> tauri::Result<()> {
+pub fn block_requests(
+    _page: &tauri::Webview,
+    _blocker: Arc<AdBlocker>,
+    _key: String,
+    _windows: Arc<WindowClicks>,
+    _on_blocked: OnBlocked,
+) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -173,16 +289,31 @@ pub fn block_requests(_page: &tauri::Webview, _blocker: Arc<AdBlocker>) -> tauri
 mod webview2 {
     use std::sync::Arc;
 
-    use chaya_core::adblock::{kind, AdBlocker};
+    use chaya_core::adblock::{kind, resources, AdBlocker, Verdict};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
-    use windows_core::{w, Interface, PWSTR};
+    use webview2_com::{
+        take_pwstr, NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebResourceRequestedEventHandler,
+    };
+    use windows::Win32::System::Com::IStream;
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows_core::{w, Interface, BOOL, HSTRING, PWSTR};
 
-    /// Answers each request the page makes: an empty 204 for an ad or a tracker, nothing (so it loads) for the
-    /// rest. Set up before the page loads anything: the page opens on about:blank, and is sent on after this.
-    pub fn block_requests(page: &tauri::Webview, blocker: Arc<AdBlocker>) -> tauri::Result<()> {
+    use super::{OnBlocked, WindowClicks, ASK_AT, MAX_ASK_BYTES};
+
+    /// Judges what the tab's page does: each request it makes (an ad's or a tracker's gets an empty answer or its
+    /// stand-in, the rest load), what its scriptlets ask at [`ASK_AT`] under `key`, each navigation it starts (one the
+    /// person did not ask for is stopped, and offered through `on_blocked`), and whether a click started each window it
+    /// asks for (`windows`, for the browser's new-window callback). Set up before the page loads anything: the page
+    /// opens on about:blank, and is sent on after this.
+    pub fn block_requests(
+        page: &tauri::Webview,
+        blocker: Arc<AdBlocker>,
+        key: String,
+        windows: Arc<WindowClicks>,
+        on_blocked: OnBlocked,
+    ) -> tauri::Result<()> {
         page.with_webview(move |webview| {
-            if let Err(e) = attach(&webview.controller(), &webview.environment(), blocker) {
+            if let Err(e) = attach(&webview.controller(), &webview.environment(), blocker, key, windows, on_blocked) {
                 eprintln!("Chaya: ad blocking could not start: {e}");
             }
         })
@@ -192,24 +323,101 @@ mod webview2 {
         controller: &ICoreWebView2Controller,
         environment: &ICoreWebView2Environment,
         blocker: Arc<AdBlocker>,
+        key: String,
+        windows: Arc<WindowClicks>,
+        on_blocked: OnBlocked,
     ) -> windows_core::Result<()> {
         let environment = environment.clone();
+        let requests = blocker.clone();
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             // SAFETY: WebView2 calls this on the window's thread with live arguments, as its documentation says.
             unsafe {
+                let request = args.Request()?;
                 let mut uri = PWSTR::null();
-                args.Request()?.Uri(&mut uri)?;
+                request.Uri(&mut uri)?;
                 let uri = take_pwstr(uri);
-                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-                args.ResourceContext(&mut context)?;
-                if blocker.should_block(&uri, kind_of(context, &uri)) {
-                    let response = environment.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?;
+                let response = if uri.starts_with(ASK_AT) {
+                    // Never sent anywhere: answered here, or refused.
+                    let body = read_body(&request);
+                    match super::answer_asked(&requests, &key, &uri, &body) {
+                        Some(answer) => Some(respond(&environment, 200, "application/json", answer.as_bytes(), None)?),
+                        None => Some(environment.CreateWebResourceResponse(None, 403, w!("Forbidden"), w!(""))?),
+                    }
+                } else {
+                    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    args.ResourceContext(&mut context)?;
+                    let kind = kind_of(context, &uri);
+                    match requests.block(&uri, kind) {
+                        None => None,
+                        Some(block) => Some(match resources::answer(block.redirect.as_deref(), kind, &uri) {
+                            Some(stand_in) => respond(
+                                &environment,
+                                200,
+                                stand_in.mime,
+                                stand_in.body,
+                                origin_of(&request).as_deref(),
+                            )?,
+                            None => environment.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))?,
+                        }),
+                    }
+                };
+                if let Some(response) = response {
                     args.SetResponse(&response)?;
                 }
             }
             Ok(())
         }));
+
+        // After Tauri's own handler (added when the webview was made), which refuses what is not a web page: one it
+        // refused stays refused, and this only ever stops a navigation.
+        let (navigations, offers) = (blocker.clone(), on_blocked.clone());
+        let navigation = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: as above.
+            unsafe {
+                let mut cancelled = BOOL::default();
+                args.Cancel(&mut cancelled)?;
+                if cancelled.as_bool() {
+                    return Ok(());
+                }
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let (mut user, mut redirect) = (BOOL::default(), BOOL::default());
+                args.IsUserInitiated(&mut user)?;
+                args.IsRedirected(&mut redirect)?;
+                // Back, forward and reload, where WebView2 says (from version 1.0.2210).
+                let history = args.cast::<ICoreWebView2NavigationStartingEventArgs3>().ok().is_some_and(|args| {
+                    let mut kind = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
+                    args.NavigationKind(&mut kind).is_ok() && kind != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
+                });
+                let verdict =
+                    super::navigation_starting(&navigations, &uri, user.as_bool(), redirect.as_bool(), history);
+                if verdict != Verdict::Allow {
+                    args.SetCancel(true)?;
+                }
+                if verdict == Verdict::BlockAndOffer {
+                    offers(uri, false);
+                }
+            }
+            Ok(())
+        }));
+
+        // Tauri's new-window callback runs after this, and is told only the address: note whether a click started it.
+        let new_window = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: as above.
+            unsafe {
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let mut user = BOOL::default();
+                args.IsUserInitiated(&mut user)?;
+                windows.note(&take_pwstr(uri), user.as_bool());
+            }
+            Ok(())
+        }));
+
         let mut token = 0i64;
         // SAFETY: called on the window's thread (`with_webview`), on the page's own live webview.
         unsafe {
@@ -224,7 +432,68 @@ mod webview2 {
                 )?,
                 Err(_) => webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
             }
-            webview.add_WebResourceRequested(&handler, &mut token)
+            webview.add_WebResourceRequested(&handler, &mut token)?;
+            webview.add_NavigationStarting(&navigation, &mut token)?;
+            webview.add_NewWindowRequested(&new_window, &mut token)
+        }
+    }
+
+    /// A request's body, up to what a document of Chaya's sends when it asks; empty when it has none.
+    unsafe fn read_body(request: &ICoreWebView2WebResourceRequest) -> Vec<u8> {
+        let mut body = Vec::new();
+        // SAFETY: the caller's live request; the buffer outlives each read, which writes at most its length.
+        unsafe {
+            let Ok(content) = request.Content() else { return body };
+            let Ok(stream) = content.cast::<IStream>() else { return body };
+            let mut buffer = [0u8; 4096];
+            loop {
+                let mut read = 0u32;
+                if stream.Read(buffer.as_mut_ptr().cast(), buffer.len() as u32, Some(&mut read)).is_err() || read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buffer[..read as usize]);
+                if body.len() > MAX_ASK_BYTES {
+                    break;
+                }
+            }
+        }
+        body
+    }
+
+    /// The page's origin, from a request's Origin header: what a stand-in names as allowed to read it.
+    unsafe fn origin_of(request: &ICoreWebView2WebResourceRequest) -> Option<String> {
+        // SAFETY: the caller's live request.
+        unsafe {
+            let headers = request.Headers().ok()?;
+            let mut has = BOOL::default();
+            headers.Contains(w!("Origin"), &mut has).ok()?;
+            if !has.as_bool() {
+                return None;
+            }
+            let mut origin = PWSTR::null();
+            headers.GetHeader(w!("Origin"), &mut origin).ok()?;
+            Some(take_pwstr(origin)).filter(|o| !o.is_empty() && o != "null")
+        }
+    }
+
+    /// An answer of `status` with `body`, never kept, that the page's own scripts may read (`origin`'s, with its
+    /// cookies, or anyone's without).
+    unsafe fn respond(
+        environment: &ICoreWebView2Environment,
+        status: i32,
+        mime: &str,
+        body: &[u8],
+        origin: Option<&str>,
+    ) -> windows_core::Result<ICoreWebView2WebResourceResponse> {
+        let allowed = match origin {
+            Some(origin) => format!("Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true"),
+            None => "Access-Control-Allow-Origin: *".to_string(),
+        };
+        let headers = HSTRING::from(format!("Content-Type: {mime}\r\nCache-Control: no-store\r\n{allowed}"));
+        // SAFETY: the stream copies `body`; the environment is the page's own, live.
+        unsafe {
+            let stream = if body.is_empty() { None } else { SHCreateMemStream(Some(body)) };
+            environment.CreateWebResourceResponse(stream.as_ref(), status, w!("OK"), &headers)
         }
     }
 
@@ -260,6 +529,91 @@ mod tests {
         assert!(!script.contains("__CHAYA_HIDE_KEY__"));
     }
 
+    fn blocking_tab() -> AdBlocker {
+        let blocker = AdBlocker::new(Settings::in_memory(), public_suffix_site);
+        let mut rules = chaya_core::adblock::Builder::new(public_suffix_site);
+        rules.add("news.example##+js(aopr, ads.init)");
+        rules.add("||ads.example^");
+        blocker.use_engine(rules.build());
+        blocker.begin_page("https://www.news.example/story");
+        blocker
+    }
+
+    fn ask(blocker: &AdBlocker, what: &str, body: &str) -> Option<String> {
+        answer_asked(blocker, "k3y", &format!("{ASK_AT}{what}"), body.as_bytes())
+    }
+
+    #[test]
+    fn the_scriptlets_carry_the_tabs_key_and_the_phones_script_whole() {
+        let script = scriptlets("abc123");
+        assert!(script.contains("var KEY = 'abc123';"));
+        assert!(script.contains("S['chaya-guard']") && script.contains("S['trusted-edit-inbound-object']"));
+        assert!(!script.contains("__CHAYA_ASK_KEY__") && !script.contains("__CHAYA_SCRIPTLETS__"));
+    }
+
+    #[test]
+    fn a_document_asking_with_the_key_gets_its_scriptlets_chayas_own_first() {
+        let blocker = blocking_tab();
+        let answer = ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
+        let calls: Vec<Vec<String>> = serde_json::from_str(&answer).unwrap();
+        assert_eq!(calls[0], vec!["chaya-guard"]);
+        assert!(calls.contains(&vec!["abort-on-property-read".to_string(), "ads.init".to_string()]), "{calls:?}");
+    }
+
+    #[test]
+    fn anyone_without_the_key_or_asking_something_else_is_refused() {
+        let blocker = blocking_tab();
+        assert_eq!(ask(&blocker, "scriptlets", "wrong\n1\nhttps://www.news.example/"), None);
+        assert_eq!(ask(&blocker, "scriptlets", "k3\n1\nhttps://www.news.example/"), None);
+        assert_eq!(ask(&blocker, "scriptlets", "k3y"), None);
+        assert_eq!(ask(&blocker, "rules", "k3y\n1\nhttps://www.news.example/"), None);
+        assert_eq!(answer_asked(&blocker, "k3y", "https://other.example/scriptlets", b"k3y\n1\nx"), None);
+        let huge = format!("k3y\n1\nhttps://www.news.example/?{}", "a".repeat(MAX_ASK_BYTES));
+        assert_eq!(ask(&blocker, "scriptlets", &huge), None);
+        assert_eq!(
+            answer_asked(&blocker, "k3y", &format!("{ASK_AT}scriptlets"), &[b'k', b'3', b'y', b'\n', 0xff]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_click_the_script_reports_lets_the_window_it_opens_through() {
+        use chaya_core::adblock::Verdict;
+        let blocker = blocking_tab();
+        ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
+        assert_eq!(blocker.judge_window("https://docs.example.org/", true), Verdict::BlockAndOffer);
+        let reported = "k3y\n1\nhttps://www.news.example/story\nhttps://docs.example.org/";
+        assert_eq!(ask(&blocker, "tap", reported).as_deref(), Some(""));
+        assert_eq!(blocker.judge_window("https://docs.example.org/", true), Verdict::Allow);
+        // A script link is no place to go: reported as a click on nothing.
+        ask(&blocker, "tap", "k3y\n1\nhttps://www.news.example/story\nJavaScript:void(0)").unwrap();
+    }
+
+    #[test]
+    fn a_navigation_that_goes_is_the_tabs_new_page_and_one_stopped_is_not() {
+        use chaya_core::adblock::Verdict;
+        let blocker = blocking_tab();
+        ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
+        // Long after anything was clicked, the page sends itself to another site.
+        std::thread::sleep(Duration::from_millis(5));
+        let verdict = navigation_starting(&blocker, "https://redirect-ad.example/", false, false, false);
+        assert_eq!(verdict, Verdict::BlockAndOffer);
+        assert_eq!(blocker.shield().site, "news.example");
+        assert_eq!(navigation_starting(&blocker, "https://other.example/", false, false, true), Verdict::Allow);
+        assert_eq!(blocker.shield().site, "other.example", "back, forward and reload always go");
+    }
+
+    #[test]
+    fn whether_a_click_opened_a_window_is_kept_for_its_address_once() {
+        let clicks = WindowClicks::default();
+        clicks.note("https://docs.example.org", true);
+        clicks.note("https://pop.example/x", false);
+        assert_eq!(clicks.take("https://docs.example.org/"), Some(true), "the address as Tauri writes it");
+        assert_eq!(clicks.take("https://docs.example.org/"), None);
+        assert_eq!(clicks.take("https://pop.example/x"), Some(false));
+        assert_eq!(clicks.take("https://never.example/"), None);
+    }
+
     #[test]
     fn a_documents_report_is_checked_before_it_is_used() {
         let ok = parse(r#"{"doc":"d1","url":"https://news.example/","names":[".ad-banner","x",".article"]}"#).unwrap();
@@ -272,8 +626,9 @@ mod tests {
     }
 }
 
-/// The page's requests answered in a real WebView2, against a page served from this machine: its ad is never
-/// fetched, the rest of it is. Windows only: elsewhere requests are not blocked (see `block_requests`).
+/// A page in a real WebView2, against a page served from this machine: its ads are never fetched, the rest of it is,
+/// its scriptlets run, and it cannot send the person to another site unasked. Windows only: elsewhere none of this
+/// is (see `block_requests`).
 #[cfg(all(test, windows))]
 mod webview_tests {
     use std::io::{BufRead, BufReader, Write};
@@ -286,11 +641,15 @@ mod webview_tests {
     use tauri::webview::WebviewBuilder;
     use tauri::{LogicalPosition, LogicalSize, Manager, Url, WebviewUrl};
 
-    use super::block_requests;
+    use super::{block_requests, scriptlets, OnBlocked, WindowClicks};
 
+    /// A news page with ads, a frame from another site, a script that says what a scriptlet set, and one that sends
+    /// the page to another site once the moment after it was opened has passed, with no click.
     const PAGE: &str = "<!doctype html><title>News</title><p>Story</p>\
         <script src=\"/ads/banner.js\"></script><img src=\"/ads/banner.gif\"><img src=\"/photo.png\">\
-        <iframe src=\"http://localhost:PORT/frame.html\"></iframe>";
+        <iframe src=\"http://localhost:PORT/frame.html\"></iframe>\
+        <script>new Image().src = '/seen-' + (window.chayaTest === true) + '.png';\
+        setTimeout(function () { location.href = 'http://localhost:PORT/elsewhere.html'; }, 6500);</script>";
     /// A frame from another site, as an ad network's is: what it loads is asked for from inside the frame.
     const FRAME: &str = "<!doctype html><img src=\"/ads/inframe.gif\"><img src=\"/frame-photo.png\">";
 
@@ -330,38 +689,46 @@ mod webview_tests {
         port
     }
 
+    /// One app, as a process has one event loop: the page is opened as a tab's is, with the app's own wiring.
     #[test]
-    fn a_pages_ads_are_never_fetched_and_the_rest_of_it_is_frames_from_other_sites_included() {
+    fn a_pages_ads_are_never_fetched_its_scriptlets_run_and_it_cannot_send_the_person_elsewhere_unasked() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let url: Url = format!("http://127.0.0.1:{}/story.html", serve(asked.clone())).parse().unwrap();
         let blocker = Arc::new(AdBlocker::new(Settings::in_memory(), public_suffix_site));
         let mut rules = Builder::new(public_suffix_site);
         rules.add("/ads/banner.");
         rules.add("/ads/inframe.");
+        rules.add("127.0.0.1##+js(set-constant, chayaTest, true)");
         blocker.use_engine(rules.build());
+        let offered = Arc::new(Mutex::new(Vec::new()));
+        let on_blocked: OnBlocked = {
+            let offered = offered.clone();
+            Arc::new(move |url, popup| offered.lock().unwrap().push((url, popup)))
+        };
 
-        let (pages, watched, page_url) = (blocker.clone(), asked.clone(), url.clone());
+        let (pages, watched, page_url, seen_offer) = (blocker.clone(), asked.clone(), url.clone(), offered.clone());
         let app = tauri::Builder::default()
             .any_thread()
             .setup(move |app| {
                 let window = app.get_window("main").expect("the window");
-                let begins = pages.clone();
-                let builder = WebviewBuilder::new("page", WebviewUrl::External("about:blank".parse()?)).on_navigation(
-                    move |url| {
-                        begins.begin_page(url.as_str());
-                        true
-                    },
-                );
+                let key = "test-key".to_string();
+                let builder = WebviewBuilder::new("page", WebviewUrl::External("about:blank".parse()?))
+                    .initialization_script_for_all_frames(scriptlets(&key));
                 let page = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0))?;
-                block_requests(&page, pages.clone())?;
+                block_requests(&page, pages.clone(), key, Arc::new(WindowClicks::default()), on_blocked)?;
+                // As `browser::open_page` does: what the page does moments later was asked for, not 6 s later.
+                pages.person_navigated();
                 page.navigate(page_url)?;
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let start = Instant::now();
+                    let loaded = || {
+                        let asked = watched.lock().unwrap();
+                        ["/photo.png", "/frame-photo.png"].iter().all(|want| asked.iter().any(|p| p == want))
+                            && asked.iter().any(|p| p.starts_with("/seen-"))
+                    };
                     while start.elapsed() < Duration::from_secs(60)
-                        && !["/photo.png", "/frame-photo.png"]
-                            .iter()
-                            .all(|want| watched.lock().unwrap().iter().any(|p| p == want))
+                        && !(loaded() && !seen_offer.lock().unwrap().is_empty())
                     {
                         std::thread::sleep(Duration::from_millis(100));
                     }
@@ -383,6 +750,16 @@ mod webview_tests {
             !asked.iter().any(|p| p.starts_with("/ads/")),
             "the ads are never fetched, in a frame either: {asked:?}"
         );
-        assert_eq!(blocker.shield().blocked, 3);
+        assert!(
+            asked.iter().any(|p| p == "/seen-true.png"),
+            "the site's scriptlet ran before the page's script: {asked:?}"
+        );
+        assert!(
+            !asked.iter().any(|p| p == "/elsewhere.html"),
+            "the page sending itself to another site, unasked, never gets there: {asked:?}"
+        );
+        let elsewhere = url.as_str().replace("127.0.0.1", "localhost").replace("story", "elsewhere");
+        assert_eq!(*offered.lock().unwrap(), vec![(elsewhere, false)], "and the person is offered it");
+        assert_eq!(blocker.shield().blocked, 4, "three ads, and the redirect");
     }
 }

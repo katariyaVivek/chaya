@@ -520,22 +520,42 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
   looked up as its link is, and its card is in the same panel, from the bar's pill. Nothing is ever shown
   between the bar and the page, so the page does not move once it shows. Those sites change their address without
   loading a new page, so the window follows the address the page reports each time it asks.
-- **Ads are blocked**, as on the phone, with the phone's copies of EasyList and EasyPrivacy (the lists
-  uBlock Origin starts with; the installer carries them from `app/src/main/assets/adblock`). `chaya-core`'s
-  `adblock` is the phone's engine ported: bare `||host^` rules in a set, the rest indexed by a word of
-  their pattern; exceptions, `$important`, `$third-party` (by the public suffix list), `$domain`, kinds of
-  request and page-wide exceptions honoured; regular expressions, scriptlets, procedural selectors and
-  rewriting options skipped, never half-applied. The lists are read in the background when the browser
-  first opens (pages load unblocked until then), and fresh copies are fetched from easylist.to about once
-  a week; all are fetched before any is replaced, and a copy that does not look like a list is thrown away.
+- **Ads are blocked**, as on the phone, with the phone's lists: EasyList and EasyPrivacy (the installer
+  carries the phone's copies from `app/src/main/assets/adblock`), and uBlock Origin's own (filters, badware,
+  privacy, quick fixes, unbreak, with the parts they `!#include`) and Peter Lowe's, fetched the first time the
+  browser opens. `chaya-core`'s `adblock` is the phone's engine ported: bare `||host^` rules in a set, the
+  rest indexed by a word of their pattern (a regular expression's by a word it must contain); exceptions,
+  `$important`, `$third-party` (by the public suffix list), `$domain`, `$to`, `$denyallow`, `$badfilter`,
+  `$document`, `$all`, `$popup`, `$redirect`, kinds of request, page-wide exceptions and `!#if` (as Chromium
+  on a PC) honoured; procedural selectors and options that rewrite a request skipped, never half-applied.
+  The lists are read in the background when the browser first opens (pages load unblocked until then), and
+  fresh copies are fetched about once a week; all are fetched before any is replaced, and a copy that does
+  not look like a list is thrown away.
   - *Requests* (Windows): the page's WebView2 hands the app every request it makes
-    (`WebResourceRequested`), and an ad's or a tracker's gets an empty 204. That includes the requests of
+    (`WebResourceRequested`), and an ad's or a tracker's gets an empty 204, or the stand-in its rule names
+    (`resources`: an empty VAST answer, a Google IMA that says "no ads"), so a player waiting for it goes
+    on. That includes the requests of
     its frames and workers, which WebView2 raises only when asked for by source
     (`AddWebResourceRequestedFilterWithRequestSourceKinds`): ads come in frames from their networks' sites,
     and with the plain filter everything those frames loaded got through. The page's own document is
     never blocked. The page opens on `about:blank` and is sent on once this is in place, so its first
     files are judged too.
-  - *Pop-ups*: a window the lists name as an ad is refused without asking.
+  - *Scriptlets* (Windows): the phone's `chaya_scriptlets.js` runs in every frame before the page's own
+    scripts (`initialization_script_for_all_frames`), wrapped in `src-tauri/src/bridge.js`. It asks which
+    scriptlets the document runs, and reports the link the person clicked, with a synchronous request to
+    `https://chaya.invalid/`, which the webview answers itself (`ads::answer_asked`): nothing leaves the PC.
+    The tab's random key goes in the request's body, where the page cannot see it, through
+    `XMLHttpRequest` as it was before the page's scripts ran. Chaya's own three run first everywhere: the
+    guard's click report, video-ad emptying (VAST and VMAP, JW Player, Fluid Player, Playerjs, Plyr), and
+    YouTube's.
+  - *Pop-ups and redirects* (Windows): each navigation of the page (`NavigationStarting`) and each new
+    window (`NewWindowRequested`) goes to the guard (`adblock::guard`, the phone's `NavigationGuard`): a
+    page goes to another site only on a click on a link to it, its redirects, or what follows moments after
+    the person opened an address; a window opens only on a click, and to another site only on a click on
+    a link to it. What it stops on a click is offered (*Open*, `open_blocked`); back, forward and reload
+    always go. A page whose CSP refuses the scriptlets'
+    request cannot report its clicks, so there any click's navigation or window goes through. Elsewhere
+    (WebKitGTK), a window the lists name as an ad is refused.
   - *Ad boxes*: `src-tauri/src/hider.js`, in the page's top document, notes the classes and ids the
     document holds once the app asks. The app asks four times a second, under a random name, and
     evaluates the CSS for what was reported (the site's rules, and the rules for every site that start
@@ -574,7 +594,9 @@ ffmpeg tests use `CHAYA_FFMPEG`, or an `ffmpeg` on the PATH, and say they were s
 The stream tests serve playlists and pieces from a local server, encrypted ones included. The ad
 blocker's tests read the phone's lists from `app/src/main/assets/adblock`, and fetch fresh ones from a
 local server. On Windows, `ads::webview_tests` opens a real WebView2 page served from the PC and checks
-that its ads are never fetched and the rest of it is.
+that its ads are never fetched and the rest of it is, that its scriptlets run, and that the page sending
+itself to another site unasked never gets there. `app/test/bridge.test.mjs` runs `bridge.js` as the app
+builds it, against a stand-in for the PC.
 
 On Linux, building `app/src-tauri` needs WebKitGTK (`libwebkit2gtk-4.1-dev`), the same as Tauri
 there. `core` needs nothing beyond Rust.
@@ -618,5 +640,6 @@ from that folder each time the download starts and never kept elsewhere; a strea
 file that is deleted as soon as it ends. An account's ZIP is listed with the person's sign-in only when they
 choose *Save all posts with my sign-in*: the site's cookies are written to a file for the engine, deleted as soon
 as the listing ends, and its files are fetched without them. The ad blocker decides on the PC; about once a
-week it fetches fresh lists from easylist.to, sending nothing about the person, and its settings (on or
-off, the sites allowed ads) stay on the PC.
+week it fetches fresh lists from easylist.to, ublockorigin.github.io and pgl.yoyo.org, sending nothing about
+the person, and its settings (on or off, the sites allowed ads) stay on the PC. Its scriptlets ask the app at
+`chaya.invalid`, answered on the PC, never sent.

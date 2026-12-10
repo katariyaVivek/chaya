@@ -57,8 +57,13 @@ These are deliberate scope decisions, not open bugs.
   uBlock Origin's, Peter Lowe's and AdGuard's lists are fetched the first time the browser opens, so until then, or
   offline the first time, only EasyList and EasyPrivacy apply. Procedural hiding (`:has-text`...), HTML filtering
   and a few scriptlets (`spoof-css` among them) are not supported, so some sites' ads, YouTube's among them when it
-  changes how it serves them, can get through until a list catches up with a rule Chaya can run. It can be turned off everywhere or for one site. Chaya for Windows blocks with EasyList and EasyPrivacy as
-  before; this round's additions (the guard, video ads, the new lists) are the phone's only, for now.
+  changes how it serves them, can get through until a list catches up with a rule Chaya can run. It can be turned off everywhere or for one site. Chaya for Windows does all of this too: the same lists but
+  AdGuard's Mobile Ads (made for phones), the same scriptlets, video-ad emptying and guard, a click (a middle click
+  included) standing in for a tap. On Windows, a page whose own rules forbid requests to addresses it does not name
+  (its Content-Security-Policy's `connect-src`) runs no scriptlets, as they cannot ask Chaya which apply; there a new
+  window or a navigation that follows any click goes through, since Chaya cannot see what was clicked, while one
+  with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
+  windows any frame opens; what a frame loads is still blocked by the lists.
 
 ## What Chaya does not do
 

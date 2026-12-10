@@ -209,10 +209,18 @@ Chaya for Windows keeps the same promises, with these differences:
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never
   sent anywhere.
-- **The ad blocker** works as the phone's: it decides on your PC, its settings (whether it is on, and
-  the sites you let show ads) stay on your PC, and about once a week it fetches fresh EasyList and
-  EasyPrivacy lists from easylist.to, sending nothing about you. To hide a page's ad boxes, a script of
-  Chaya's in the page notes the names of the page's elements for Chaya to read; they go nowhere else.
+- **The ad blocker** works as the phone's: it decides on your PC, and its settings (whether it is on, and
+  the sites you let show ads) stay on your PC. About once a week (and the first time the browser opens, for the lists
+  not shipped in the app) it fetches fresh lists: EasyList and EasyPrivacy from easylist.to, uBlock Origin's lists
+  and the parts they include from ublockorigin.github.io, and Peter Lowe's list from pgl.yoyo.org, with no cookies
+  and nothing about you or the pages you visit. Blocked requests never leave your PC. To hide a page's ad boxes, a
+  script of Chaya's in the page notes the names of the page's elements for Chaya to read; they go nowhere else.
+  Chaya's scriptlets in each page ask Chaya which of them apply, and report the link you clicked, with a request to
+  `chaya.invalid`, a name that cannot exist on the internet: Chaya answers it on your PC, and it never reaches the
+  network. The link you clicked is kept in memory for a few seconds, to tell a link you chose from a pop-up or
+  redirect a page made on its own. A page whose own rules forbid such requests refuses it, and the page's browser
+  may then send that page's site its usual report of a refused request, naming `chaya.invalid` and the page's
+  address (which that site already has), and nothing else.
 - **Updates.** At most once a day Chaya for Windows asks GitHub (github.com, where Chaya's releases are
   published) for a small file naming the newest Windows version. Nothing about you is sent beyond what any
   web request carries (your IP address, to GitHub). When there is a newer version, Chaya says so in its

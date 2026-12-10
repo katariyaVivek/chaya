@@ -537,11 +537,20 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   the ranker and namer. A stream found on a page is looked up by the engine for its qualities, with the
   page as referrer (`--referer`); a video site's page is looked up as its link is.
 - **Ad blocking** (`chaya-core`'s `adblock`, `desktop/app/src-tauri/src/ads.rs`) is the phone's
-  `adblock/` ported to Rust, with its tests and the same lists. On Windows the page's WebView2 hands
-  each request to the app (`WebResourceRequested`), where the phone uses `shouldInterceptRequest`.
-  Where the phone's page script asks `ChayaCosmetic` for the CSS of the classes and ids it found, the
-  desktop's `hider.js` keeps them until the app asks, under a random name, and the app evaluates the CSS
-  back into the document: again no bridge.
+  `adblock/` ported to Rust, with its tests and the same lists (but AdGuard's Mobile Ads): `engine`
+  (`FilterEngine`), `scriptlets` (`ScriptletRules`, its `NAMES` checked against the Kotlin and the JS),
+  `resources` (`RedirectResources`, checked against the Kotlin) and `guard` (`NavigationGuard`). On Windows
+  the page's WebView2 hands each request to the app (`WebResourceRequested`), where the phone uses
+  `shouldInterceptRequest`; each top-level navigation (`NavigationStarting`, after wry's own handler) and new
+  window (`NewWindowRequested`, whose `IsUserInitiated` is noted for Tauri's `on_new_window`) goes to the guard.
+  The phone's `chaya_scriptlets.js` runs in every frame at document start, wrapped in `bridge.js`, which
+  stands in for `ChayaScriptlets`: it asks with a synchronous request to `https://chaya.invalid/`, which
+  the webview answers itself, the tab's random key in the body (never the address, which the page's
+  timings show), through `XMLHttpRequest` as it was before the page's scripts ran. A page whose CSP
+  `connect-src` refuses it runs no scriptlets, and the guard, seeing no report from its top document,
+  lets a click's navigation through. Where the phone's page script asks `ChayaCosmetic` for the CSS of
+  the classes and ids it found, the desktop's `hider.js` keeps them until the app asks, under a random
+  name, and the app evaluates the CSS back into the document.
 - **The player** plays a saved video in the window, from `chaya-file://localhost/ID` with HTTP ranges
   (`chaya-core`'s `serve`). `subtitles` reads the SRT and VTT files next to a video into lines and a timeline
   of which line shows when, which the window draws over the video itself (not `<track>`, so two languages can

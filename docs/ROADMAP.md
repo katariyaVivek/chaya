@@ -197,9 +197,9 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
 7. Ads inside YouTube's own videos: the phone runs uBlock Origin's scriptlets now (most of them, the `trusted-`
    ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying. Left:
-   `trusted-edit-inbound-object`, procedural hiding, and the same for Chaya for Windows, whose blocker is still
-   EasyList and EasyPrivacy with the earlier rules (the guard, video ads and the new lists are to be ported to
-   `chaya-core`).
+   `trusted-edit-inbound-object` and procedural hiding. Chaya for Windows has the same now (`chaya-core`'s
+   `adblock`, the phone's scriptlets through `bridge.js`); left there: a frame's own navigations, and pages whose
+   CSP refuses the scriptlets' requests to the app.
 
 ## Done: watch, understand and clip (Chaya for Windows 0.2.0)
 

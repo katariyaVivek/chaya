@@ -688,6 +688,7 @@ pub fn run() {
             speech::made_subtitles,
             speech::stop_subtitles,
             browser::open_page,
+            browser::open_blocked,
             browser::place_page,
             browser::show_page,
             browser::page_picture,

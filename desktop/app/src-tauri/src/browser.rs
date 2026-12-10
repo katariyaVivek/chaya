@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chaya_core::adblock::{kind, AdBlocker, Shield};
+use chaya_core::adblock::{kind, AdBlocker, Shield, Verdict};
 use chaya_core::browse;
 use chaya_core::found::{self, Found, FoundKind, Report};
 use chaya_core::links::{self, Platform};
@@ -69,6 +69,11 @@ enum PageEvent {
     /// The page tried to open `url` in a new window.
     Popup {
         url: String,
+    },
+    /// Chaya's guard stopped the page going to `url`, or opening a window (`popup`) there, and offers it.
+    Blocked {
+        url: String,
+        popup: bool,
     },
     /// A download the page started is saved in Chaya's list as `name`.
     Saving {
@@ -357,7 +362,11 @@ pub async fn open_page(
     }
     tabs(&app).bounds = Some(bounds);
     match active_page(&app).filter(|_| !new_tab.unwrap_or(false)) {
-        Some((_, page)) => {
+        Some((id, page)) => {
+            // The person's own: where the page sends them on at once from there is part of it.
+            if let Some(blocker) = tab_blocker(&app, id) {
+                blocker.person_navigated();
+            }
             page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())?;
             let _ = page.show();
         }
@@ -366,6 +375,24 @@ pub async fn open_page(
         }
     }
     Ok(address)
+}
+
+/// Opens `url`, which Chaya's guard stopped tab `tab`'s page going to, or opening as a window (`popup`), and offered:
+/// the person chose it, so it goes. A window opens in a new tab; a redirect, in the tab.
+#[tauri::command]
+pub async fn open_blocked(tab: u64, url: String, popup: bool, app: AppHandle) -> Result<(), String> {
+    let url = Url::parse(&url).map_err(|_| "This isn't an address Chaya can open.".to_string())?;
+    if !browse::may_open(&url) {
+        return Err("Chaya opens only web pages.".into());
+    }
+    if popup {
+        return new_tab_at(&app, url).map(|_| ());
+    }
+    let page = tab_page(&app, tab).ok_or("This tab is closed.")?;
+    if let Some(blocker) = tab_blocker(&app, tab) {
+        blocker.person_navigated();
+    }
+    page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())
 }
 
 /// Opens `url` in a new tab and shows it.
@@ -431,17 +458,24 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
         (tab.key.clone(), tab.blocker.clone())
     };
     let hide_key = format!("__chaya_{}", random_word());
+    let ask_key = random_word();
+    let window_clicks = Arc::new(ads::WindowClicks::default());
     let (events, titles, popups) = (app.clone(), app.clone(), app.clone());
-    let (navigations, popup_blocker) = (blocker.clone(), blocker.clone());
+    let (navigations, popup_blocker, clicks) = (blocker.clone(), blocker.clone(), window_clicks.clone());
     let blank = Url::parse("about:blank").expect("a valid address");
-    let builder = WebviewBuilder::new(label(id), WebviewUrl::External(blank))
-        .on_navigation(move |url| {
-            let allowed = browse::may_open(url);
-            if allowed {
-                navigations.begin_page(url.as_str());
-            }
-            allowed
-        })
+    let builder = WebviewBuilder::new(label(id), WebviewUrl::External(blank)).on_navigation(move |url| {
+        let allowed = browse::may_open(url);
+        // On Windows the page's own handler (ads) judges the navigation and begins the page; elsewhere this does.
+        if allowed && !cfg!(windows) {
+            navigations.begin_page(url.as_str());
+        }
+        allowed
+    });
+    // The phone's scriptlets, before the page's own scripts in every document: on Windows, where the webview answers
+    // what they ask (ads); WebKitGTK has no such hook.
+    #[cfg(windows)]
+    let builder = builder.initialization_script_for_all_frames(ads::scriptlets(&ask_key));
+    let builder = builder
         .initialization_script_for_all_frames(detector(&key, &random_word()))
         .initialization_script(ads::hider(&hide_key))
         .on_page_load(move |_, payload| {
@@ -465,17 +499,33 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
             emit(&titles, id, PageEvent::Title { title });
         })
         .on_new_window(move |url, _| {
-            // An ad's window is refused without asking; the shield counts it. Any other opens in a new tab, as a
-            // link that opens a new window does in a browser (and on the phone); once the tabs are full, the window
-            // asks instead.
-            if browse::may_open(&url) && !popup_blocker.should_block_popup(url.as_str()) {
-                let app = popups.clone();
-                // Not from inside the page's own callback: the new tab's page is made on the window's thread.
-                tauri::async_runtime::spawn(async move {
-                    if new_tab_at(&app, url.clone()).is_err() {
-                        emit(&app, id, PageEvent::Popup { url: url.to_string() });
-                    }
-                });
+            // A window the page opened on its own, or an ad's, is refused; one the person may not have meant (a
+            // click on something other than a link to it) is refused and offered. The shield counts both. Any other
+            // opens in a new tab, as a link that opens a new window does in a browser (and on the phone); once the
+            // tabs are full, the window asks instead.
+            if !browse::may_open(&url) {
+                return NewWindowResponse::Deny;
+            }
+            // Windows says whether a click started it (ads); without a word from it, a click is taken to have.
+            let verdict = if cfg!(windows) {
+                popup_blocker.judge_window(url.as_str(), clicks.take(url.as_str()).unwrap_or(true))
+            } else if popup_blocker.should_block_popup(url.as_str()) {
+                Verdict::BlockQuietly
+            } else {
+                Verdict::Allow
+            };
+            let app = popups.clone();
+            match verdict {
+                Verdict::Allow => {
+                    // Not from inside the page's own callback: the new tab's page is made on the window's thread.
+                    tauri::async_runtime::spawn(async move {
+                        if new_tab_at(&app, url.clone()).is_err() {
+                            emit(&app, id, PageEvent::Popup { url: url.to_string() });
+                        }
+                    });
+                }
+                Verdict::BlockAndOffer => emit(&app, id, PageEvent::Blocked { url: url.to_string(), popup: true }),
+                Verdict::BlockQuietly => {}
             }
             NewWindowResponse::Deny
         })
@@ -484,9 +534,15 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     let page = window
         .add_child(builder, position(bounds), size(bounds))
         .map_err(|_| "The page couldn't be opened.".to_string())?;
-    let _ = ads::block_requests(&page, blocker);
+    let offers = app.clone();
+    let on_blocked: ads::OnBlocked = Arc::new(move |url, popup| emit(&offers, id, PageEvent::Blocked { url, popup }));
+    let first = blocker.clone();
+    let _ = ads::block_requests(&page, blocker, ask_key, window_clicks, on_blocked);
     let _ = page_input::attach(&page, app.clone(), id);
     page.on_webview_event(forward_drop(app.clone()));
+    // A new tab opens where the person asked (an address, a link, a window they chose): a link shortener's page
+    // sending them on from there at once is part of it.
+    first.person_navigated();
     page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())?;
     tauri::async_runtime::spawn(learn_agent(app.clone()));
     tauri::async_runtime::spawn(ads::hide_ads(app.clone(), hide_key, id));
