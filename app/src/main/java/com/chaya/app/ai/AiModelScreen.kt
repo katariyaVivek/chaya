@@ -41,7 +41,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.chaya.app.ChayaApplication
+import com.chaya.app.speech.CloudListener
 import com.chaya.app.speech.CloudSpeech
+import com.chaya.app.speech.OwnSpeech
+import com.chaya.app.speech.Sound16k
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -61,6 +66,10 @@ class AiModelActions(
     val listModels: () -> Unit = {},
     val test: () -> Unit = {},
     val openPage: (String) -> Unit = {},
+    /** The person's own subtitle service, as they type it. */
+    val chooseOwn: (OwnSpeech) -> Unit = {},
+    /** Sends it a second of silence, to see it answers. */
+    val testOwn: () -> Unit = {},
 )
 
 /** Settings › AI model, reached from the Library's ⋮. */
@@ -77,6 +86,11 @@ fun AiModelScreen(onNavigateBack: () -> Unit) {
     var savedKeys by remember { mutableStateOf(AiService.ALL.filter { it.key && keys.hasKey(it.id) }.map { it.id }.toSet()) }
     var models by remember { mutableStateOf(emptyList<String>()) }
     var checking by remember { mutableStateOf<Checking>(Checking.Idle) }
+    var own by remember { mutableStateOf(keys.ownSpeech) }
+    var ownKeySaved by remember { mutableStateOf(keys.hasKey(OwnSpeech.ID)) }
+    var ownChecking by remember { mutableStateOf<Checking>(Checking.Idle) }
+    // Its own, so a test never takes the place of a making's upload, which Stop cancels
+    val listener = remember { CloudListener() }
 
     fun spoken() = settings.service()?.spoken ?: "The service"
 
@@ -87,6 +101,9 @@ fun AiModelScreen(onNavigateBack: () -> Unit) {
         models = models,
         checking = checking,
         onNavigateBack = onNavigateBack,
+        own = own,
+        ownKeySaved = ownKeySaved,
+        ownChecking = ownChecking,
         actions = AiModelActions(
             choose = { asked ->
                 var chosen = asked
@@ -102,7 +119,10 @@ fun AiModelScreen(onNavigateBack: () -> Unit) {
             },
             saveKey = { service, key ->
                 keys.setKey(service, key).also {
-                    if (it == null) {
+                    if (it == null && service == OwnSpeech.ID) {
+                        ownKeySaved = true
+                        ownChecking = Checking.Idle
+                    } else if (it == null) {
                         keySaved = true
                         savedKeys = savedKeys + service
                     }
@@ -110,8 +130,12 @@ fun AiModelScreen(onNavigateBack: () -> Unit) {
             },
             forgetKey = { service ->
                 keys.forgetKey(service)
-                keySaved = false
-                savedKeys = savedKeys - service
+                if (service == OwnSpeech.ID) {
+                    ownKeySaved = false
+                } else {
+                    keySaved = false
+                    savedKeys = savedKeys - service
+                }
             },
             listModels = {
                 checking = Checking.Asking
@@ -145,6 +169,34 @@ fun AiModelScreen(onNavigateBack: () -> Unit) {
             openPage = { url ->
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             },
+            chooseOwn = { changed ->
+                own = changed
+                keys.ownSpeech = changed
+                ownChecking = Checking.Idle
+            },
+            testOwn = {
+                ownChecking = Checking.Asking
+                scope.launch {
+                    val tried = own
+                    val name = tried.host ?: "The service"
+                    ownChecking = when (val endpoint = keys.ownSpeechEndpoint(tried)) {
+                        is AiResult.Failed -> Checking.Said(endpoint.error.message(name), worked = false)
+                        is AiResult.Done -> {
+                            val started = System.nanoTime()
+                            val heard = withContext(Dispatchers.IO) {
+                                listener.transcribe(endpoint.value, CloudSpeech.OWN, FloatArray(Sound16k.RATE), null, tried.model.orEmpty().trim())
+                            }
+                            when (heard) {
+                                is AiResult.Failed -> Checking.Said(heard.error.message(name), worked = false)
+                                is AiResult.Done -> Checking.Said(
+                                    "$name answered in ${seconds((System.nanoTime() - started) / 1_000_000)}.",
+                                    worked = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
         ),
     )
 }
@@ -163,6 +215,10 @@ fun AiModelContent(
     actions: AiModelActions,
     /** The services a key is kept for. */
     savedKeys: Set<String> = emptySet(),
+    /** The person's own subtitle service, whether a key is kept for it, and its test. */
+    own: OwnSpeech = OwnSpeech(),
+    ownKeySaved: Boolean = false,
+    ownChecking: Checking = Checking.Idle,
 ) {
     val service = settings.service()
     Scaffold(
@@ -182,7 +238,7 @@ fun AiModelContent(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            InUse(settings, keySaved, savedKeys)
+            InUse(settings, keySaved, savedKeys, own)
             Text(
                 "Translation and highlights use the service chosen here, with its model: one you have a key for, or a " +
                     "model on a PC in your home. Chaya sends a video's subtitles to it only when you ask for one of them. " +
@@ -226,6 +282,8 @@ fun AiModelContent(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ServiceFields(service, settings, keySaved, models, checking, actions)
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            OwnSpeechFields(own, ownKeySaved, ownChecking, actions)
         }
     }
 }
@@ -235,7 +293,7 @@ fun AiModelContent(
  * can (a key, a model); then what *Make subtitles* can use, which is chosen on each video.
  */
 @Composable
-private fun InUse(settings: AiSettings, keySaved: Boolean, savedKeys: Set<String>) {
+private fun InUse(settings: AiSettings, keySaved: Boolean, savedKeys: Set<String>, own: OwnSpeech) {
     val service = settings.service()
     androidx.compose.material3.Surface(
         shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
@@ -255,10 +313,11 @@ private fun InUse(settings: AiSettings, keySaved: Boolean, savedKeys: Set<String
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text("Make subtitles", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
-            val clouds = CloudSpeech.entries.filter { it.service in savedKeys }
+            val clouds = CloudSpeech.entries.filter { it.service in savedKeys }.map { "${it.label} (${it.model})" } +
+                listOfNotNull(own.takeIf { it.ready }?.let { "${it.host ?: "your service"} (${it.model})" })
             Text(
-                if (clouds.isEmpty()) "On the phone. Save a Groq or OpenAI key to have them listen instead."
-                else "On the phone, or " + clouds.joinToString(" or ") { "${it.label} (${it.model})" } + ": chosen on each video.",
+                if (clouds.isEmpty()) "On the phone. Save a Groq, OpenAI or Gemini key, or set up your own service below, to have them listen instead."
+                else "On the phone, or " + clouds.joinToString(" or ") + ": chosen on each video.",
                 style = MaterialTheme.typography.bodyLarge,
             )
         }
@@ -350,8 +409,63 @@ private fun ServiceFields(
     }
 }
 
+/** The key field's service, for the person's own subtitle service. */
+private val OWN_SPEECH_KEY = AiService(OwnSpeech.ID, "your subtitle service", Protocol.OPENAI, "")
+
+/**
+ * *Subtitles from another service*: an address that answers OpenAI's `/audio/transcriptions`, the model to ask for, a
+ * key if it takes one, and *Test*, which sends it a second of silence.
+ */
 @Composable
-private fun KeyField(service: AiService, keySaved: Boolean, actions: AiModelActions) {
+private fun OwnSpeechFields(own: OwnSpeech, keySaved: Boolean, checking: Checking, actions: AiModelActions) {
+    Text("Subtitles from another service", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Make subtitles can also send a video's sound to a service you name: any that answers OpenAI's " +
+            "/audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key above.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    var address by remember { mutableStateOf(own.address.orEmpty()) }
+    OutlinedTextField(
+        value = address,
+        onValueChange = {
+            address = it
+            actions.chooseOwn(own.copy(address = it.trim().ifEmpty { null }))
+        },
+        label = { Text("Subtitle service address") },
+        placeholder = { Text("https://…/v1") },
+        supportingText = { Text("Where it answers /audio/transcriptions, ending before it. http:// only on your home network.") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    var model by remember { mutableStateOf(own.model.orEmpty()) }
+    OutlinedTextField(
+        value = model,
+        onValueChange = {
+            model = it
+            actions.chooseOwn(own.copy(model = it.trim().ifEmpty { null }))
+        },
+        label = { Text("Subtitle model") },
+        placeholder = { Text("whisper-large-v3") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    KeyField(OWN_SPEECH_KEY, keySaved, actions, save = "Save subtitle service key")
+    Button(onClick = actions.testOwn, enabled = checking != Checking.Asking && own.ready) { Text("Test subtitle service") }
+    when (checking) {
+        Checking.Idle -> Unit
+        Checking.Asking -> Text("Sending a second of silence…", style = MaterialTheme.typography.bodyMedium)
+        is Checking.Said -> Text(
+            checking.words,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (checking.worked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+        )
+    }
+}
+
+@Composable
+private fun KeyField(service: AiService, keySaved: Boolean, actions: AiModelActions, save: String = "Save key") {
     if (keySaved) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -380,7 +494,7 @@ private fun KeyField(service: AiService, keySaved: Boolean, actions: AiModelActi
         modifier = Modifier.fillMaxWidth(),
     )
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(onClick = { refused = actions.saveKey(service.id, key) }, enabled = key.isNotBlank()) { Text("Save key") }
+        Button(onClick = { refused = actions.saveKey(service.id, key) }, enabled = key.isNotBlank()) { Text(save) }
         if (service.keysAt.isNotEmpty()) {
             TextButton(onClick = { actions.openPage(service.keysAt) }) { Text("Get a key") }
         }

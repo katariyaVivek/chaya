@@ -118,13 +118,21 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.SpeechService.finished(this, id, task?.title ?: task?.fileName ?: "Subtitles", ended)
             },
             done = com.chaya.app.speech.Parakeet::release,
-            listenCloud = { speech, samples, language ->
-                // The service's own address, with the key saved for it under AI model
-                val settings = com.chaya.app.ai.AiSettings(service = speech.service)
-                when (val endpoint = aiKeys.endpoint(settings)) {
+            listenCloud = listen@{ speech, samples, language ->
+                // The service's own address, with the key saved for it under AI model; or the person's own service, as
+                // it is set up now
+                val own = aiKeys.ownSpeech
+                val endpoint = if (speech == com.chaya.app.speech.CloudSpeech.OWN) {
+                    if (!own.ready) return@listen com.chaya.app.speech.CloudHeard.Failed("Set up your service under Library › ⋮ › AI model first.")
+                    aiKeys.ownSpeechEndpoint(own)
+                } else {
+                    aiKeys.endpoint(com.chaya.app.ai.AiSettings(service = speech.service))
+                }
+                val model = if (speech == com.chaya.app.speech.CloudSpeech.OWN) own.model.orEmpty().trim() else speech.model
+                when (endpoint) {
                     is com.chaya.app.ai.AiResult.Failed ->
                         com.chaya.app.speech.CloudHeard.Failed(endpoint.error.message(speech.label))
-                    is com.chaya.app.ai.AiResult.Done -> when (val heard = cloudListener.transcribe(endpoint.value, speech, samples, language)) {
+                    is com.chaya.app.ai.AiResult.Done -> when (val heard = cloudListener.transcribe(endpoint.value, speech, samples, language, model)) {
                         is com.chaya.app.ai.AiResult.Done -> com.chaya.app.speech.CloudHeard.Said(heard.value)
                         is com.chaya.app.ai.AiResult.Failed -> com.chaya.app.speech.CloudHeard.Failed(heard.error.message(speech.label))
                     }

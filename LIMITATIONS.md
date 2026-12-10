@@ -87,6 +87,10 @@ These are deliberate scope decisions, not open bugs.
   22 more European languages only; for others (Hindi, Chinese, Japanese, Arabic…) choose Tiny or Base, or a service
   with your key. Parakeet is a 671 MB download, needs about 1 GB of free memory while it listens, and adds about
   20 MB to the app (sherpa-onnx's ONNX Runtime).
+- **Gemini Transcribe and your own service, untried with a real key in tests.** Chaya's tests check what is sent to
+  Gemini Transcribe and read back answers in the form Google documents, against a local server; no test reaches
+  Google. Your own service must answer OpenAI's `/audio/transcriptions` with `verbose_json`; one that gives only text,
+  with no times to place the lines by, is said to have answered in the wrong form. Who is speaking is not asked for.
 - **Carrying on mid-piece, and more than one video per lane.** Making subtitles carries on from the last whole
   five-minute piece heard, so a stop loses up to five minutes of listening. The phone listens to one video at a time
   and the services to one between them; others wait their turn. Android 15 stops background work of this kind after

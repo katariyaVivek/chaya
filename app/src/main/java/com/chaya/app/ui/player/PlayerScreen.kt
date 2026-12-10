@@ -222,10 +222,19 @@ fun PlayerScreen(
     // The services a key is saved for under AI model, looked at again each time the player comes back to the front,
     // so a key saved meanwhile is offered at once
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    // and the person's own service once it has an address and a model
     var clouds by remember { mutableStateOf(emptyList<com.chaya.app.speech.CloudSpeech>()) }
+    var ownSpeech by remember { mutableStateOf(com.chaya.app.speech.OwnSpeech()) }
     LaunchedEffect(lifecycleState) {
         if (lifecycleState == Lifecycle.State.RESUMED) {
-            clouds = withContext(Dispatchers.IO) { com.chaya.app.speech.CloudSpeech.entries.filter { app.aiKeys.hasKey(it.service) } }
+            val (own, offered) = withContext(Dispatchers.IO) {
+                val own = app.aiKeys.ownSpeech
+                own to com.chaya.app.speech.CloudSpeech.entries.filter {
+                    if (it == com.chaya.app.speech.CloudSpeech.OWN) own.ready else app.aiKeys.hasKey(it.service)
+                }
+            }
+            ownSpeech = own
+            clouds = offered
         }
     }
     LaunchedEffect(making) {
@@ -748,6 +757,7 @@ fun PlayerScreen(
                             onMake = { engine -> app.speech.start(taskId, engine, lengthMs) },
                             // The services a key is saved for under AI model
                             clouds = clouds,
+                            own = ownSpeech,
                             partial = partial,
                             onStartOver = {
                                 scope.launch {

@@ -110,10 +110,17 @@ Chaya talks only to the sites involved in what you do:
   is then kept in the app's files. The request carries nothing about
   you or the video. With the phone's own models, the video's sound is listened to on the phone and never sent
   anywhere.
-- for *Make subtitles* with Groq or OpenAI, only when you choose that service on the card (it is never the default,
-  and is offered only once you have saved that service's key under *AI model*): the video's sound, as five-minute
-  pieces of 16 kHz WAV, with your key, to that service only (api.groq.com or api.openai.com). The card says so before
-  you send it. Nothing else about the video is sent. What the service does with it is up to its own privacy policy.
+- for *Make subtitles* with Groq, OpenAI or Gemini, only when you choose that service on the card (it is never the
+  default, and is offered only once you have saved that service's key under *AI model*): the video's sound, as
+  five-minute pieces of 16 kHz WAV, with your key, to that service only (api.groq.com, api.openai.com, or
+  generativelanguage.googleapis.com for Gemini Transcribe). The card says so before you send it. Nothing else about the
+  video is sent. What the service does with it is up to its own privacy policy. Chaya asks Gemini not to store the
+  request (`store: false`); on Google's free tier Google says it may use what is sent to improve its products, and the
+  card says that too.
+- for *Make subtitles* with your own service, only once you give its address and model under *AI model* and choose it
+  on the card: the same pieces of sound, to that address only, with its key if you saved one. Like the AI model's own
+  address, a plain `http://` address is accepted only on your own network, so a key never crosses the internet
+  unencrypted. *Test subtitle service* there sends it one second of silence.
   While subtitles are made, a notification says so (with *Stop*), and what has been heard so far is kept in the app's
   files beside the video's subtitles, so making can carry on after it stops; it is deleted when the subtitles are made
   or the video is deleted.
