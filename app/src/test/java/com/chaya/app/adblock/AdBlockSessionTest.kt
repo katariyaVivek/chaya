@@ -43,6 +43,7 @@ class AdBlockSessionTest {
                     "news.example##.sponsor", "##.ad-banner", "@@||friendly.example^\$document",
                     "news.example##+js(nowoif, /pop/)",
                     "||imasdk.example/ima3.js\$script,redirect=google-ima.js",
+                    "news.example##.post:has-text(Sponsored)",
                 ).forEach(::add)
             }.build(),
         )
@@ -53,12 +54,13 @@ class AdBlockSessionTest {
     fun `a document gets its scriptlets as JSON, by its own address, and none where ads are allowed`() {
         session.beginPage("https://www.news.example/story")
         val calls = org.json.JSONArray(session.scriptletsFor("https://www.news.example/story"))
-        assertEquals(4, calls.length())
+        assertEquals(5, calls.length())
         assertEquals("Chaya's own come first", "chaya-guard", calls.getJSONArray(0).getString(0))
         assertEquals("chaya-video-ads", calls.getJSONArray(1).getString(0))
         assertEquals("chaya-youtube", calls.getJSONArray(2).getString(0))
         assertEquals("no-window-open-if", calls.getJSONArray(3).getString(0))
         assertEquals("/pop/", calls.getJSONArray(3).getString(1))
+        assertEquals("the site's procedural hiding comes last, in one call", "[\"chaya-hide\",\".post:has-text(Sponsored)\"]", calls.getJSONArray(4).toString())
         assertEquals(
             "a frame from elsewhere gets that site's",
             "[[\"chaya-guard\"],[\"chaya-video-ads\"],[\"chaya-youtube\"]]",
@@ -231,6 +233,25 @@ class AdBlockSessionTest {
     }
 
     @Test
+    fun `what a site's service worker fetches is judged by that site, as its pages' requests are`() {
+        val worker = "https://www.news.example/sw.js"
+        val ad = blocker.interceptForWorker(request("https://ads.example/push.js", false, dest = "script", referer = worker))
+        assertNotNull("an ad host, fetched by a worker", ad)
+        assertEquals(0, ad!!.data.readBytes().size)
+        val player = blocker.interceptForWorker(request("https://imasdk.example/ima3.js", false, dest = "script", referer = worker))
+        assertTrue("a rule's stand-in", player!!.data.readBytes().isNotEmpty())
+        assertNull(blocker.interceptForWorker(request("https://cdn.example/photo.jpg", false, dest = "image", referer = worker)))
+        assertNotNull("no referrer: judged by its own site", blocker.interceptForWorker(request("https://ads.example/a.js", false)))
+        assertEquals("nothing counted on a page", 0, session.blocked.value)
+
+        settings.setAllowed("news.example", true)
+        assertNull("a site the person allows", blocker.interceptForWorker(request("https://ads.example/push.js", false, referer = worker)))
+        settings.setAllowed("news.example", false)
+        settings.setEnabled(false)
+        assertNull("blocking off", blocker.interceptForWorker(request("https://ads.example/push.js", false, referer = worker)))
+    }
+
+    @Test
     fun `about blank and the start page have no site`() {
         session.beginPage("about:blank")
         assertEquals("", session.site.value)
@@ -238,7 +259,13 @@ class AdBlockSessionTest {
 
     private fun prefsOf(name: String) = RuntimeEnvironment.getApplication().getSharedPreferences(name, 0)
 
-    private fun request(url: String, mainFrame: Boolean, accept: String = "*/*", dest: String? = null) =
+    private fun request(
+        url: String,
+        mainFrame: Boolean,
+        accept: String = "*/*",
+        dest: String? = null,
+        referer: String? = null,
+    ) =
         object : WebResourceRequest {
             override fun getUrl(): Uri = Uri.parse(url)
             override fun isForMainFrame() = mainFrame
@@ -249,6 +276,7 @@ class AdBlockSessionTest {
                 put("Accept", accept)
                 put("Origin", "https://www.news.example")
                 if (dest != null) put("Sec-Fetch-Dest", dest)
+                if (referer != null) put("Referer", referer)
             }
         }
 }

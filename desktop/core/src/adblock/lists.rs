@@ -60,6 +60,11 @@ pub fn default_sources() -> Vec<Source> {
         Source { min_rules: 100, ..ublock("ublock-quick-fixes.txt", "quick-fixes.txt") },
         ublock("ublock-unbreak.txt", "unbreak.txt"),
         Source::new("pgl-adservers.txt", PGL),
+        // EasyList's companion for sites in India's languages, as Brave and uBlock Origin add a region's list.
+        Source::new("indianlist.txt", "https://easylist-downloads.adblockplus.org/indianlist.txt"),
+        // AdGuard's build for uBlock Origin of its Popups list: the sign-up, notification and "turn off your ad blocker"
+        // boxes pages lay over themselves.
+        Source::new("adguard-popups.txt", "https://filters.adtidy.org/extension/ublock/filters/19.txt"),
     ]
 }
 

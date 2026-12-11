@@ -1412,6 +1412,33 @@
 
   // ---- More of the lists' scriptlets -----------------------------------------------------------------------------
 
+  /**
+   * The calls that led here, written as uBlock Origin writes them for the lists' stack needles: one frame a line,
+   * joined by tabs, each `name url:line:1`, the page's own address as `inlineScript` and a script with no address
+   * (one injected, as Chaya's are) as `injectedScript`; the first frame, this one, gives way to `stackDepth:N`. A
+   * needle such as `/(?=^(?!.*\.js))/` (no script file anywhere in the calls) then means what its rule meant.
+   */
+  function stackTrace() {
+    var raw = '';
+    try { raw = String(new Error().stack); } catch (e) {}
+    var page = String(root.location && root.location.href || '').split('#')[0];
+    var frames = [];
+    raw.split(/[\n\r]+/).forEach(function (line) {
+      line = line.trim();
+      var m = /(.*?@)?(\S+)(:\d+):\d+\)?$/.exec(line);
+      if (!m) return;
+      var url = m[2];
+      if (url.charAt(0) === '(') url = url.slice(1);
+      if (url === page) url = 'inlineScript';
+      else if (url.indexOf('<anonymous>') === 0) url = 'injectedScript';
+      var name = m[1] !== undefined ? m[1].slice(0, -1) : line.slice(0, m.index).trim();
+      if (name.indexOf('at') === 0) name = name.slice(2).trim();
+      frames.push(' ' + (name + ' ' + url + m[3] + ':1').trim());
+    });
+    frames[0] = 'stackDepth:' + (frames.length - 1);
+    return frames.join('\t');
+  }
+
   /** abort-on-stack-trace: touching the property at [path] stops the script when the calls that led there match [needle]. */
   S['abort-on-stack-trace'] = function (path, needle) {
     if (!path) return;
@@ -1422,9 +1449,7 @@
       var held;
       try { held = owner[prop]; } catch (e) {}
       var check = function () {
-        var stack = '';
-        try { stack = String(new Error().stack); } catch (e) {}
-        if (wanted.matches(stack)) throw abortError();
+        if (wanted.matches(stackTrace())) throw abortError();
       };
       try {
         Object.defineProperty(owner, prop, {
@@ -1855,13 +1880,370 @@
     };
   };
 
+  // ---- uBlock Origin's procedural element hiding ------------------------------------------------------------------
+
+  /*
+   * The lists' element-hiding rules that CSS alone cannot apply (`example.com##.post:has-text(Sponsored)`,
+   * `##.ad-label:upward(2)`, `#?#div:-abp-has(> .adv)`): the app hands this document's ones over as one call,
+   * `chaya-hide` with each selector, and this runs them as uBlock Origin's procedural filters do: when the page is
+   * read, then again as it changes. What they select is hidden, unless the rule ends in an action: `:remove()` takes
+   * it out, `:style(...)` sets that style, `:remove-attr(...)` and `:remove-class(...)` take those away.
+   */
+  var PROCEDURAL_OPS = {
+    'has-text': 1, 'contains': 1, '-abp-contains': 1, 'upward': 1, 'nth-ancestor': 1, 'xpath': 1,
+    'matches-css': 1, 'matches-css-before': 1, 'matches-css-after': 1, 'matches-attr': 1, 'matches-path': 1,
+    'matches-prop': 1, 'matches-media': 1, 'min-text-length': 1, 'others': 1, 'watch-attr': 1, '-abp-has': 1,
+    'if': 1, 'if-not': 1, 'has': 1, 'not': 1, 'remove': 1, 'style': 1, 'remove-attr': 1, 'remove-class': 1,
+  };
+  var PROCEDURAL_ACTIONS = { 'remove': 1, 'style': 1, 'remove-attr': 1, 'remove-class': 1 };
+
+  /** Where the `(` opened at [open] in [s] closes, minding quotes, brackets, escapes and /regex/; -1 when it does not. */
+  function closingParen(s, open) {
+    var depth = 0, quote = '';
+    for (var i = open; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (c === '\\') { i++; continue; }
+      if (quote) { if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === '\'') { quote = c; continue; }
+      if (c === '(' || c === '[') depth++;
+      else if (c === ')' || c === ']') { depth--; if (depth === 0) return c === ')' ? i : -1; }
+    }
+    return -1;
+  }
+
+  /** Whether [s] names any of uBlock Origin's procedural operators, where CSS would not read it. */
+  function hasProceduralOp(s) {
+    return /:(?:has-text|contains|-abp-contains|-abp-has|upward|nth-ancestor|xpath|matches-css(?:-before|-after)?|matches-attr|matches-path|matches-prop|matches-media|min-text-length|others|watch-attr|if|if-not|remove|style|remove-attr|remove-class)\(/.test(s);
+  }
+
+  /**
+   * A procedural selector as steps: `{css}` (CSS to select, or a combinator and CSS to go on from what was found) and
+   * `{op, arg}`, with the action that ends it, if any. Null for one this cannot read; that rule alone is left out.
+   */
+  function compileProcedural(selector) {
+    var s = String(selector).trim();
+    var steps = [];
+    var action = null;
+    var css = '';
+    var i = 0;
+    var depth = 0, quote = '';
+    while (i < s.length) {
+      var c = s.charAt(i);
+      if (c === '\\') { css += s.substr(i, 2); i += 2; continue; }
+      if (quote) { if (c === quote) quote = ''; css += c; i++; continue; }
+      if (c === '"' || c === '\'') { quote = c; css += c; i++; continue; }
+      if (c === '[') { depth++; css += c; i++; continue; }
+      if (c === ']') { depth--; css += c; i++; continue; }
+      if (c === ':' && depth === 0) {
+        var m = /^:([a-z-]+)\(/.exec(s.slice(i));
+        if (m && PROCEDURAL_OPS[m[1]] === 1) {
+          var open = i + m[0].length - 1;
+          var close = closingParen(s, open);
+          if (close < 0) return null;
+          var op = m[1];
+          var arg = s.slice(open + 1, close);
+          // Plain :has() and :not() are CSS this browser reads, unless what they hold is procedural.
+          if ((op === 'has' || op === 'not') && !hasProceduralOp(arg)) { css += s.slice(i, close + 1); i = close + 1; continue; }
+          if (action) return null; // an action ends the rule
+          if (css.trim()) steps.push({ css: css });
+          css = '';
+          if (PROCEDURAL_ACTIONS[op] === 1) { action = { op: op, arg: arg }; i = close + 1; continue; }
+          if (op === 'contains' || op === '-abp-contains') op = 'has-text';
+          if (op === '-abp-has' || op === 'if') op = 'has';
+          if (op === 'if-not') op = 'not';
+          if (op === 'nth-ancestor') op = 'upward';
+          var step = { op: op, arg: arg };
+          if (op === 'has' || op === 'not') {
+            step.sub = compileProcedural(arg);
+            if (!step.sub || step.sub.action) return null;
+          }
+          steps.push(step);
+          i = close + 1;
+          continue;
+        }
+      }
+      if (action && !/\s/.test(c)) return null; // nothing may follow an action
+      css += c;
+      i++;
+    }
+    if (css.trim()) steps.push({ css: css });
+    if (!steps.length && !action) return null;
+    if (action && action.op === 'style' && /url\(|image-set\(|@import|expression\(|[{}<\\]|\/\*/i.test(action.arg)) return null;
+    return { steps: steps, action: action };
+  }
+
+  /** The elements [compiled] selects in [doc], or among those under [from] (for :has). */
+  function selectProcedural(compiled, doc, from) {
+    var set = null;
+    var steps = compiled.steps;
+    for (var k = 0; k < steps.length; k++) {
+      var step = steps[k];
+      if (step.css !== undefined) set = cssStep(step.css, set, doc, from);
+      else if (set === null && step.op === 'xpath') set = opStep(step, [from || doc], doc);
+      else set = opStep(step, set === null ? startSet(doc, from) : set, doc);
+      if (!set || !set.length) return [];
+    }
+    return set || [];
+  }
+
+  function startSet(doc, from) {
+    return toArray((from || doc).querySelectorAll('*'));
+  }
+
+  function toArray(list) {
+    var out = [];
+    for (var i = 0; i < list.length; i++) out.push(list[i]);
+    return out;
+  }
+
+  function uniqueElements(list) {
+    var out = [], seen = new Set();
+    for (var i = 0; i < list.length; i++) if (list[i] && !seen.has(list[i])) { seen.add(list[i]); out.push(list[i]); }
+    return out;
+  }
+
+  /** A CSS step: the first selects in the document (or under [from]); a later one goes on from [set]. */
+  function cssStep(css, set, doc, from) {
+    var lead = css.replace(/^\s+/, '');
+    var combinator = /^[>+~]/.test(lead) ? lead.charAt(0) : (/^\s/.test(css) ? ' ' : '');
+    var rest = combinator && combinator !== ' ' ? lead.slice(1).trim() : lead.trim();
+    if (set === null) {
+      if (from) {
+        if (combinator === '>' || combinator === ' ' || combinator === '') return toArray(from.querySelectorAll(':scope ' + (combinator === '>' ? '> ' : '') + rest));
+        return siblings(from, combinator, rest);
+      }
+      return toArray(doc.querySelectorAll(rest));
+    }
+    var out = [];
+    for (var i = 0; i < set.length; i++) {
+      var el = set[i];
+      if (combinator === '') { if (el.matches(rest)) out.push(el); continue; }
+      if (combinator === '>' || combinator === ' ') {
+        var found = el.querySelectorAll(':scope ' + (combinator === '>' ? '> ' : '') + rest);
+        for (var j = 0; j < found.length; j++) out.push(found[j]);
+        continue;
+      }
+      out = out.concat(siblings(el, combinator, rest));
+    }
+    return uniqueElements(out);
+  }
+
+  function siblings(el, combinator, rest) {
+    var out = [];
+    for (var sib = el.nextElementSibling; sib; sib = sib.nextElementSibling) {
+      if (sib.matches(rest)) out.push(sib);
+      if (combinator === '+') break;
+    }
+    return out;
+  }
+
+  function textNeedle(arg) {
+    var m = /^\/(.*)\/([imsu]*)$/.exec(arg);
+    if (m) { try { return new RegExp(m[1], m[2]); } catch (e) { return null; } }
+    return { test: function (s) { return String(s).indexOf(arg) !== -1; } };
+  }
+
+  function valueNeedle(arg) {
+    arg = arg.trim();
+    var quoted = /^"([\s\S]*)"$/.exec(arg) || /^'([\s\S]*)'$/.exec(arg);
+    if (quoted) arg = quoted[1];
+    var m = /^\/(.*)\/([imsu]*)$/.exec(arg);
+    if (m) { try { return new RegExp(m[1], m[2]); } catch (e) { return null; } }
+    return { test: function (s) { return String(s) === arg; } };
+  }
+
+  function opStep(step, set, doc) {
+    var op = step.op, arg = step.arg, out = [], i, el;
+    var win = doc.defaultView || root;
+    switch (op) {
+      case 'has-text': {
+        var needle = textNeedle(arg);
+        if (!needle) return [];
+        for (i = 0; i < set.length; i++) if (needle.test(set[i].textContent || '')) out.push(set[i]);
+        return out;
+      }
+      case 'min-text-length': {
+        var n = parseInt(arg, 10);
+        for (i = 0; i < set.length; i++) if ((set[i].textContent || '').length >= n) out.push(set[i]);
+        return out;
+      }
+      case 'upward': {
+        var count = /^\s*\d+\s*$/.test(arg) ? parseInt(arg, 10) : 0;
+        if (count && (count < 1 || count > 256)) return [];
+        for (i = 0; i < set.length; i++) {
+          el = set[i];
+          if (count) {
+            for (var up = 0; up < count && el; up++) el = el.parentElement;
+            if (el) out.push(el);
+          } else {
+            var parent = el.parentElement;
+            var hit = parent && parent.closest ? parent.closest(arg) : null;
+            if (hit) out.push(hit);
+          }
+        }
+        return uniqueElements(out);
+      }
+      case 'xpath': {
+        if (typeof doc.evaluate !== 'function') return [];
+        var contexts = set;
+        for (i = 0; i < contexts.length; i++) {
+          var found;
+          try { found = doc.evaluate(arg, contexts[i], null, 7, null); } catch (e) { return []; } // ORDERED_NODE_SNAPSHOT_TYPE
+          for (var j = 0; j < found.snapshotLength; j++) {
+            var node = found.snapshotItem(j);
+            if (node && node.nodeType === 1) out.push(node);
+          }
+        }
+        return uniqueElements(out);
+      }
+      case 'matches-css': case 'matches-css-before': case 'matches-css-after': {
+        var colon = arg.indexOf(':');
+        if (colon < 0 || typeof win.getComputedStyle !== 'function') return [];
+        var prop = arg.slice(0, colon).trim();
+        var want = valueNeedle(arg.slice(colon + 1));
+        if (!want) return [];
+        var pseudo = op === 'matches-css-before' ? '::before' : op === 'matches-css-after' ? '::after' : null;
+        for (i = 0; i < set.length; i++) {
+          var style = win.getComputedStyle(set[i], pseudo);
+          if (style && want.test(style.getPropertyValue(prop))) out.push(set[i]);
+        }
+        return out;
+      }
+      case 'matches-attr': {
+        var eq = arg.indexOf('=');
+        var nameNeedle = valueNeedle(eq < 0 ? arg : arg.slice(0, eq));
+        var attrNeedle = eq < 0 ? null : valueNeedle(arg.slice(eq + 1));
+        if (!nameNeedle || (eq >= 0 && !attrNeedle)) return [];
+        for (i = 0; i < set.length; i++) {
+          var attrs = set[i].attributes || [];
+          for (var a = 0; a < attrs.length; a++) {
+            if (nameNeedle.test(attrs[a].name) && (!attrNeedle || attrNeedle.test(attrs[a].value))) { out.push(set[i]); break; }
+          }
+        }
+        return out;
+      }
+      case 'matches-prop': {
+        var at = arg.indexOf('=');
+        var chain = (at < 0 ? arg : arg.slice(0, at)).trim().split('.');
+        var propNeedle = at < 0 ? null : valueNeedle(arg.slice(at + 1));
+        for (i = 0; i < set.length; i++) {
+          var v = set[i];
+          for (var c = 0; c < chain.length && v != null; c++) v = v[chain[c]];
+          if (v === undefined) continue;
+          if (!propNeedle || propNeedle.test(String(v))) out.push(set[i]);
+        }
+        return out;
+      }
+      case 'matches-path': {
+        var loc = win.location || root.location;
+        var path = loc ? String(loc.pathname || '') + String(loc.search || '') : '';
+        var pathNeedle = textNeedle(arg);
+        return pathNeedle && pathNeedle.test(path) ? set : [];
+      }
+      case 'matches-media': {
+        return typeof win.matchMedia === 'function' && win.matchMedia(arg).matches ? set : [];
+      }
+      case 'watch-attr':
+        return set;
+      case 'has': case 'not': {
+        for (i = 0; i < set.length; i++) {
+          var any = selectProcedural(step.sub, doc, set[i]).length > 0;
+          if (any === (op === 'has')) out.push(set[i]);
+        }
+        return out;
+      }
+      case 'others': {
+        var keep = new Set();
+        for (i = 0; i < set.length; i++) for (el = set[i]; el; el = el.parentElement) keep.add(el);
+        var all = doc.body ? doc.body.querySelectorAll('*') : [];
+        for (i = 0; i < all.length; i++) {
+          el = all[i];
+          if (keep.has(el)) continue;
+          var inside = false;
+          for (var p = el.parentElement; p; p = p.parentElement) if (set.indexOf(p) !== -1) { inside = true; break; }
+          if (!inside) out.push(el);
+        }
+        return out;
+      }
+    }
+    return [];
+  }
+
+  /** Applies [compiled]'s action (hiding, when it names none) to [elements]. */
+  function applyProcedural(compiled, elements) {
+    var action = compiled.action;
+    for (var i = 0; i < elements.length; i++) {
+      var el = elements[i];
+      if (!action) { el.style.setProperty('display', 'none', 'important'); continue; }
+      if (action.op === 'remove') { if (el.parentNode) el.parentNode.removeChild(el); continue; }
+      if (action.op === 'style') {
+        var declarations = action.arg.split(';');
+        for (var d = 0; d < declarations.length; d++) {
+          var colon = declarations[d].indexOf(':');
+          if (colon < 0) continue;
+          var value = declarations[d].slice(colon + 1).trim();
+          var important = /!\s*important$/i.test(value);
+          el.style.setProperty(declarations[d].slice(0, colon).trim(), value.replace(/!\s*important$/i, '').trim(), important ? 'important' : '');
+        }
+        continue;
+      }
+      var names = textNeedle(action.arg.replace(/^\s+|\s+$/g, ''));
+      var list = action.arg.split('|');
+      if (action.op === 'remove-attr') {
+        var attrs = toArray(el.attributes || []);
+        for (var a = 0; a < attrs.length; a++) {
+          var name = attrs[a].name;
+          if (/^\//.test(action.arg) ? names && names.test(name) : list.indexOf(name) !== -1) el.removeAttribute(name);
+        }
+      } else if (action.op === 'remove-class' && el.classList) {
+        for (var c = 0; c < list.length; c++) el.classList.remove(list[c].trim());
+      }
+    }
+  }
+
+  S['chaya-hide'] = function () {
+    if (typeof document === 'undefined') return;
+    var rules = [];
+    var attributes = [];
+    for (var i = 0; i < arguments.length; i++) {
+      var compiled = compileProcedural(arguments[i]);
+      if (!compiled) continue;
+      rules.push(compiled);
+      var watch = /:watch-attr\(([^)]*)\)/.exec(arguments[i]);
+      if (watch) attributes = attributes.concat(watch[1].split(',').map(function (a) { return a.trim(); }).filter(Boolean));
+    }
+    if (!rules.length) return;
+    var pending = false;
+    var run = function () {
+      pending = false;
+      for (var r = 0; r < rules.length; r++) {
+        try { applyProcedural(rules[r], selectProcedural(rules[r], document, null)); } catch (e) { /* one rule failing leaves the rest */ }
+      }
+    };
+    var later = function () {
+      if (pending) return;
+      pending = true;
+      setTimeout(run, 100);
+    };
+    var start = function () {
+      run();
+      if (typeof MutationObserver !== 'function') return;
+      var options = { childList: true, subtree: true, characterData: true };
+      if (attributes.length) { options.attributes = true; options.attributeFilter = attributes; }
+      new MutationObserver(later).observe(document.documentElement, options);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+    else start();
+  };
+
   // ---- Start ----------------------------------------------------------------------------------------------------
 
   // Node, for the tests: no window. (A page may define a global `module` of its own, so that cannot tell.)
   if (typeof window === 'undefined' && typeof module !== 'undefined' && module.exports) {
     module.exports = {
       scriptlets: S, prune: prune, requestMatcher: requestMatcher, valueOf: valueOf, emptiedVideoAd: emptiedVideoAd,
-      jsonPath: jsonPath,
+      jsonPath: jsonPath, compileProcedural: compileProcedural, selectProcedural: selectProcedural,
+      applyProcedural: applyProcedural,
     };
     return;
   }

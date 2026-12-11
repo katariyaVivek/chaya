@@ -4,6 +4,9 @@ import android.os.SystemClock
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
+import androidx.webkit.WebViewFeature
 import com.chaya.app.adblock.engine.DomainResolver
 import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.adblock.engine.PageContext
@@ -55,6 +58,47 @@ class AdBlocker(
 
     fun newSession(): AdBlockSession = AdBlockSession(this)
 
+    private val watchingWorkers = AtomicBoolean(false)
+
+    /**
+     * Judges what websites' service workers fetch, as their pages' requests are judged. WebView hands a worker's
+     * requests to no page's WebViewClient, so without this a site's worker (a push-ad network's, or one that fetches
+     * everything for its pages) could load what the lists block. Called on the main thread when the browser opens:
+     * asking for the controller starts WebView.
+     */
+    fun watchServiceWorkers() {
+        if (!watchingWorkers.compareAndSet(false, true)) return
+        // A WebView being updated can refuse to start; the browser then works as before, without this.
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+            ) {
+                ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(object : ServiceWorkerClientCompat() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                        runCatching { interceptForWorker(request) }.getOrNull()
+                })
+            }
+        }
+    }
+
+    /**
+     * A service worker's request, judged by the site the worker belongs to: the page its request names as the referrer
+     * (a worker's fetch names the worker's own script), else the request's own site. An empty answer, or the stand-in
+     * a rule names, for what the lists block; null to let it through. Nothing is counted: no page asked for it.
+     */
+    fun interceptForWorker(request: WebResourceRequest): WebResourceResponse? {
+        val engine = engine.value ?: return null
+        val url = request.url?.toString() ?: return null
+        if (!url.startsWith("http")) return null
+        val headers = request.requestHeaders.orEmpty()
+        fun header(name: String) = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+        val page = engine.page(header("Referer")?.takeIf { it.startsWith("http") } ?: url)
+        if (page.allowAll || !settings.blocksOn(page.site)) return null
+        val type = RequestTypes.of(url, headers)
+        val block = engine.block(url, type, page) ?: return null
+        return RedirectResources.answer(block.redirect, type, header("Origin"), url)
+    }
+
     internal fun useEngine(engine: FilterEngine) {
         _engine.value = engine
     }
@@ -83,10 +127,11 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
     /**
      * The WebView reports a page started. Usually its request already began the page in [intercept] (the
      * page's first files can be asked for before this report arrives); a page shown without a request, from
-     * the back-forward cache or the start screen, begins here.
+     * the back-forward cache or the start screen, begins here. The guard times a page sending itself on from now.
      */
     fun pageStarted(url: String) {
         if (url != pageUrl) beginPage(url)
+        guard.documentStarted()
     }
 
     /** A new page is loading: count afresh, and work out what the lists say about it. */
@@ -231,7 +276,8 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
         if (!frameUrl.startsWith("http")) return "[]"
         val frame = engine.page(frameUrl)
         if (frame.allowAll) return "[]"
-        val calls = BUILT_IN + engine.scriptlets(frame, top)
+        val hide = engine.procedural(frame)
+        val calls = BUILT_IN + engine.scriptlets(frame, top) + if (hide.isEmpty()) emptyList() else listOf(listOf(HIDE) + hide)
         return JSONArray().apply { calls.forEach { call -> put(JSONArray(call)) } }.toString()
     }
 
@@ -258,6 +304,9 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
          * the one that runs a YouTube ad that still plays to its end (it does nothing on other sites).
          */
         val BUILT_IN = listOf(listOf("chaya-guard"), listOf("chaya-video-ads"), listOf("chaya-youtube"))
+
+        /** Chaya's script that runs the document's procedural element-hiding rules, given as its arguments. */
+        const val HIDE = "chaya-hide"
     }
 }
 

@@ -43,6 +43,8 @@ class NavigationGuard(
     private var touchedAt = NEVER
     /** When a navigation the person asked for (or one following it) last went ahead. */
     private var hopAt = NEVER
+    /** When the page shown's own document started. */
+    private var startedAt = NEVER
     /** When each host was last offered, so a page that keeps trying is offered once. */
     private val offeredAt = HashMap<String, Long>()
 
@@ -79,6 +81,12 @@ class NavigationGuard(
         return taps.any { now - it.at <= TAP_MATCH_MILLIS && it.target == url }
     }
 
+    /** The page shown's own document started (WebView's report, which no page can make). */
+    @Synchronized
+    fun documentStarted() {
+        startedAt = clock()
+    }
+
     /** The person opened an address themselves (the address bar, a bookmark, *Open anyway*). */
     @Synchronized
     fun personNavigated() {
@@ -105,8 +113,11 @@ class NavigationGuard(
         val inChain = when {
             isRedirect -> now - hopAt <= REDIRECT_CHAIN_MILLIS
             hasGesture -> false
-            // A page sending itself on without a tap: a redirect page (t.co, a search engine's) does it at once.
-            else -> now - hopAt <= SCRIPT_CHAIN_MILLIS && touchedAt <= hopAt
+            // A page sending itself on without a tap: a redirect page (t.co, a search engine's) does it as its
+            // document starts; an ad's timer a while later.
+            startedAt >= hopAt -> touchedAt <= hopAt && now - startedAt <= SCRIPT_START_MILLIS &&
+                now - hopAt <= REDIRECT_CHAIN_MILLIS
+            else -> touchedAt <= hopAt && now - hopAt <= SCRIPT_CHAIN_MILLIS
         }
         if (listed) return offerIf(hasGesture || inChain, targetHost, now)
         val targetSite = siteOf(targetHost)
@@ -115,7 +126,7 @@ class NavigationGuard(
             pageSite.isEmpty() || targetSite == pageSite -> true
             hasGesture && matchesTap(target, targetHost, targetSite, pageSite, now) -> true
             inChain -> true
-            targetHost in SIGN_IN_HOSTS -> hasGesture || isRedirect
+            targetHost in SIGN_IN_HOSTS -> hasGesture || isRedirect || loading(now)
             else -> targetSite in historySites()
         }
         if (!asked) return offerIf(true, targetHost, now)
@@ -140,6 +151,12 @@ class NavigationGuard(
         if (tappedLink || targetSite == pageSite || targetHost in SIGN_IN_HOSTS) return Verdict.ALLOW
         return offerIf(true, targetHost, now)
     }
+
+    /**
+     * Whether the page is still on its way from a navigation the person asked for, with no tap since: an app sending
+     * the person to its sign-in page once it has loaded.
+     */
+    private fun loading(now: Long): Boolean = now - hopAt <= REDIRECT_CHAIN_MILLIS && touchedAt <= hopAt
 
     private fun offerIf(offer: Boolean, host: String, now: Long): Verdict {
         if (!offer) return Verdict.BLOCK_QUIETLY
@@ -173,8 +190,16 @@ class NavigationGuard(
         const val TAP_MATCH_MILLIS = 3_000L
         /** How long after a navigation the person asked for its server's redirects may come. */
         const val REDIRECT_CHAIN_MILLIS = 15_000L
-        /** How long after a navigation the person asked for the page may send itself on, if not touched since. */
+        /**
+         * How long after a navigation the person asked for the page may send itself on, if not touched since, when
+         * its document has not started yet.
+         */
         const val SCRIPT_CHAIN_MILLIS = 5_000L
+        /**
+         * How long after its document started a page may send itself on, if not touched since: a redirect page (t.co,
+         * a search engine's) goes on at once; an ad's timer fires later.
+         */
+        const val SCRIPT_START_MILLIS = 1_000L
         /** How long a host blocked and offered is then blocked without offering again. */
         const val OFFER_QUIET_MILLIS = 60_000L
         /** How long after a finger left the view the page's report of a tapped link is believed (a long press). */

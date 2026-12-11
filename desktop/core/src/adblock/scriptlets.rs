@@ -83,6 +83,9 @@ pub(crate) const NAMES: &[&[&str]] = &[
 /// against pop-ups and redirects nobody asked for, the emptying of video ads' data, and YouTube's ad skipping.
 pub const BUILT_IN: [&str; 3] = ["chaya-guard", "chaya-video-ads", "chaya-youtube"];
 
+/// Chaya's script that runs a document's procedural element-hiding rules, given as its arguments.
+pub const HIDE: &str = "chaya-hide";
+
 /// The full name of the scriptlet a list calls `name`, or None when Chaya does not carry it.
 pub(crate) fn full_name(name: &str) -> Option<&'static str> {
     let name = name.strip_suffix(".js").unwrap_or(name);

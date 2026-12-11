@@ -331,6 +331,15 @@ impl FilterEngine {
         self.cosmetics.generic_css(page, names)
     }
 
+    /// The procedural selectors for `page` (uBlock Origin's `:has-text()`, `:upward()`...), which the page script runs
+    /// (`chaya-hide`); empty where nothing is hidden.
+    pub fn procedural(&self, page: &PageContext) -> Vec<String> {
+        if page.allow_all || page.no_hiding {
+            return Vec::new();
+        }
+        self.cosmetics.procedural(page)
+    }
+
     /// Whether rules for every site apply on `page`, so it is worth reporting its classes and ids.
     pub fn hides_generically(&self, page: &PageContext) -> bool {
         !(page.allow_all || page.no_hiding || page.no_generic_hiding)
@@ -671,7 +680,7 @@ impl Builder {
             }
             return;
         }
-        // Procedural, scriptlet and CSS-injecting rules (`#?#`, `#$#`, `#%#`, `#@?#`...) are not applied.
+        // Scriptlet and CSS-injecting rules in AdGuard's syntax (`#$#`, `#%#`...) are not applied.
         if is_other_cosmetic(line) {
             return;
         }

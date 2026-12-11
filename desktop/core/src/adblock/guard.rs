@@ -36,8 +36,12 @@ pub enum Verdict {
 pub const TAP_MATCH_MILLIS: u64 = 3_000;
 /// How long after a navigation the person asked for its server's redirects may come.
 pub const REDIRECT_CHAIN_MILLIS: u64 = 15_000;
-/// How long after a navigation the person asked for the page may send itself on, if not clicked since.
+/// How long after a navigation the person asked for the page may send itself on, if not clicked since, when its
+/// document started is not known (a page whose rules forbid the guard's channel).
 pub const SCRIPT_CHAIN_MILLIS: u64 = 5_000;
+/// How long after its document started a page may send itself on, if not clicked since: a redirect page (t.co, a
+/// search engine's) goes on at once; an ad's timer fires later.
+pub const SCRIPT_START_MILLIS: u64 = 1_000;
 /// How long a host blocked and offered is then blocked without offering again.
 pub const OFFER_QUIET_MILLIS: u64 = 60_000;
 const MAX_TAPS: usize = 8;
@@ -84,6 +88,8 @@ pub struct Guard {
     visited: VecDeque<String>,
     /// Whether the page shown reports clicks (see the module's notes).
     reporting: bool,
+    /// When the page shown's own document started, once it asked for its scriptlets.
+    started_at: Option<u64>,
 }
 
 impl Guard {
@@ -96,6 +102,7 @@ impl Guard {
             offered_at: HashMap::new(),
             visited: VecDeque::new(),
             reporting: false,
+            started_at: None,
         }
     }
 
@@ -124,8 +131,16 @@ impl Guard {
         self.reporting = reporting;
     }
 
+    /// The page shown's own document started (it asked for its scriptlets): the first time since [`Guard::shown`]
+    /// counts, so a page asking again later cannot move it.
+    pub fn document_started(&mut self, now: u64) {
+        self.reporting = true;
+        self.started_at.get_or_insert(now);
+    }
+
     /// The tab now shows a page at `url`: a site it came from.
     pub fn shown(&mut self, url: &str) {
+        self.started_at = None;
         let site = self.site_of_url(url);
         if site.is_empty() || self.visited.back() == Some(&site) {
             return;
@@ -159,8 +174,16 @@ impl Guard {
         } else if has_gesture {
             false
         } else {
-            // A page sending itself on without a click: a redirect page (t.co, a search engine's) does it at once.
-            since_hop.is_some_and(|t| t <= SCRIPT_CHAIN_MILLIS) && self.touched_at <= self.hop_at
+            // A page sending itself on without a click: a redirect page (t.co, a search engine's) does it as its
+            // document starts; an ad's timer a while later.
+            let prompt = match (self.started_at, self.hop_at) {
+                (Some(started), Some(hop)) if started >= hop => {
+                    now.saturating_sub(started) <= SCRIPT_START_MILLIS
+                        && now.saturating_sub(hop) <= REDIRECT_CHAIN_MILLIS
+                }
+                _ => since_hop.is_some_and(|t| t <= SCRIPT_CHAIN_MILLIS),
+            };
+            prompt && self.touched_at <= self.hop_at
         };
         if listed {
             return self.offer_if(has_gesture || in_chain, &target_host, now);
@@ -172,7 +195,7 @@ impl Guard {
             || (has_gesture
                 && (!self.reporting || self.matches_tap(target, &target_host, &target_site, &page_site, now)))
             || in_chain
-            || (SIGN_IN_HOSTS.contains(&target_host.as_str()) && (has_gesture || is_redirect))
+            || (SIGN_IN_HOSTS.contains(&target_host.as_str()) && (has_gesture || is_redirect || self.loading(now)))
             || self.visited.contains(&target_site);
         if !asked {
             return self.offer_if(true, &target_host, now);
@@ -203,6 +226,13 @@ impl Guard {
             return Verdict::Allow;
         }
         self.offer_if(true, &target_host, now)
+    }
+
+    /// Whether the page is still on its way from a navigation the person asked for, with no click since: an app
+    /// sending the person to its sign-in page once it has loaded.
+    fn loading(&self, now: u64) -> bool {
+        self.hop_at.is_some_and(|hop| now.saturating_sub(hop) <= REDIRECT_CHAIN_MILLIS)
+            && self.touched_at <= self.hop_at
     }
 
     fn offer_if(&mut self, offer: bool, host: &str, now: u64) -> Verdict {

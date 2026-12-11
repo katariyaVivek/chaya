@@ -4,6 +4,11 @@ package com.chaya.app.adblock.engine
  * Element-hiding rules (`example.com##.ad-box`, `##.ad-banner`, exceptions `example.com#@#.ad-banner`), turned
  * into CSS that sets `display: none` on what they select. uBlock Origin's `:remove()` hides as well, and its
  * `:style(...)` sets the style it names instead (`##.player-ad:style(height: 0 !important)`).
+ *
+ * A site's rules that CSS cannot apply alone, uBlock Origin's procedural selectors
+ * (`example.com##.post:has-text(Sponsored)`, `#?#div:-abp-has(> .adv)`), are kept apart ([procedural]): the page
+ * script runs them (`chaya-hide` in chaya_scriptlets.js). uBlock Origin applies them only on the sites they name, and
+ * so does Chaya.
  */
 internal class CosmeticRules private constructor(
     /** Rules for particular sites, by each site they name. */
@@ -16,6 +21,8 @@ internal class CosmeticRules private constructor(
     private val genericExcept: List<SiteRule>,
     /** Exceptions for particular sites: selectors not hidden there, by site. */
     private val exceptionsBySite: HashMap<String, MutableSet<String>>,
+    /** Procedural rules for particular sites, by each site they name. */
+    private val proceduralBySite: HashMap<String, MutableList<SiteRule>>,
 ) {
     class SiteRule(val selector: String, val except: Array<String>)
 
@@ -38,6 +45,21 @@ internal class CosmeticRules private constructor(
             }
         }
         return out.toString()
+    }
+
+    /** The procedural selectors for [page]'s site, less its exceptions, for the page script to run. */
+    fun procedural(page: PageContext): List<String> {
+        if (proceduralBySite.isEmpty()) return emptyList()
+        val excepted = exceptionsFor(page)
+        val out = LinkedHashSet<String>()
+        for (key in suffixesOf(page.host) + (page.site.substringBefore('.') + ".*")) {
+            proceduralBySite[key]?.forEach { rule ->
+                if (rule.selector !in excepted && rule.except.none { DomainConstraint.covers(it, page.host, page.site) }) {
+                    out += rule.selector
+                }
+            }
+        }
+        return out.toList()
     }
 
     fun genericCss(page: PageContext, tokens: Collection<String>): String {
@@ -79,13 +101,19 @@ internal class CosmeticRules private constructor(
         private val genericExcept = ArrayList<SiteRule>()
         private val exceptionsBySite = HashMap<String, MutableSet<String>>()
         private val genericExceptions = HashSet<String>()
+        private val proceduralBySite = HashMap<String, MutableList<SiteRule>>()
 
-        /** Adds a rule; false when it is one this engine does not apply. [separator] is `##` or `#@#`. */
+        /**
+         * Adds a rule; false when it is one this engine does not apply. [separator] is `##`, `#@#`, or the same with
+         * `?` (`#?#`, `#@?#`, Adblock Plus's mark for a procedural selector).
+         */
         fun add(line: String, separator: String): Boolean {
             val at = line.indexOf(separator)
             val sites = line.substring(0, at)
             val selector = line.substring(at + separator.length).trim()
-            if (!isPlainSelector(selector) && !isStyled(selector)) return false
+            val exception = separator.startsWith("#@")
+            val plain = isPlainSelector(selector) || isStyled(selector)
+            if (!plain && !isProcedural(selector)) return false
             val constraint = if (sites.isBlank()) null else DomainConstraint.parse(sites, ',')
             // `example.com>>` (that site's pages and their frames): the page itself is what Chaya styles.
             val include = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }
@@ -93,9 +121,15 @@ internal class CosmeticRules private constructor(
             val except = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }.filter { it.startsWith("~") }
                 .map { it.substring(1) }.toTypedArray()
 
-            if (separator == "#@#") {
+            if (exception) {
                 if (include.isEmpty()) genericExceptions += selector
                 else include.forEach { exceptionsBySite.getOrPut(it) { HashSet() } += selector }
+                return true
+            }
+            if (!plain) {
+                // As uBlock Origin: a procedural rule for every site is not applied.
+                if (include.isEmpty()) return false
+                include.forEach { site -> proceduralBySite.getOrPut(site) { ArrayList(2) } += SiteRule(selector, except) }
                 return true
             }
             when {
@@ -117,8 +151,9 @@ internal class CosmeticRules private constructor(
                 genericAlways.removeAll(genericExceptions)
                 genericExcept.removeAll { it.selector in genericExceptions }
                 genericByToken.values.forEach { it.removeAll(genericExceptions) }
+                proceduralBySite.values.forEach { rules -> rules.removeAll { it.selector in genericExceptions } }
             }
-            return CosmeticRules(bySite, genericByToken, genericAlways, genericExcept, exceptionsBySite)
+            return CosmeticRules(bySite, genericByToken, genericAlways, genericExcept, exceptionsBySite, proceduralBySite)
         }
     }
 
@@ -126,13 +161,18 @@ internal class CosmeticRules private constructor(
         /** A page asking about more names than this at once gets answers for the first ones only. */
         const val MAX_TOKENS = 4000
 
-        /** The cosmetic separator in [line] (`##` or `#@#`), or null when it is not an element-hiding rule. */
+        /**
+         * The cosmetic separator in [line] (`##`, `#@#`, `#?#` or `#@?#`), or null when it is not an element-hiding
+         * rule.
+         */
         fun separatorIn(line: String): String? {
             val hash = line.indexOf('#')
             if (hash < 0) return null
             return when {
                 line.startsWith("#@#", hash) -> "#@#"
                 line.startsWith("##", hash) -> "##"
+                line.startsWith("#?#", hash) -> "#?#"
+                line.startsWith("#@?#", hash) -> "#@?#"
                 else -> null
             }
         }
@@ -168,6 +208,19 @@ internal class CosmeticRules private constructor(
             val declarations = rule.substring(at + 7, rule.length - 1).lowercase()
             if (declarations.isBlank() || UNSAFE_STYLE.any { declarations.contains(it) }) return false
             return isPlainSelector(rule.substring(0, at))
+        }
+
+        /**
+         * A procedural selector the page script can run (`chaya-hide`): one with uBlock Origin's operators, and
+         * nothing that could end the rule or load anything. The script reads it, and leaves out one it cannot.
+         */
+        fun isProcedural(selector: String): Boolean {
+            if (selector.isEmpty() || selector.startsWith("+js(") || selector.startsWith("^")) return false
+            if (selector.any { it == '{' || it == '}' || it == '<' || it == '\n' || it == '\r' }) return false
+            if (PROCEDURAL.none { selector.contains(it) }) return false
+            if (selector.contains(":shadow(")) return false
+            val lower = selector.lowercase()
+            return UNSAFE_STYLE.none { it != "{" && it != "}" && it != "<" && it != "\\" && lower.contains(it) }
         }
 
         private val UNSAFE_STYLE = listOf("{", "}", "<", "\\", "/*", "url(", "image-set(", "@import", "expression(", "\n", "\r")

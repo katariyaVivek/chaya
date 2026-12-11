@@ -284,7 +284,10 @@ fun BrowserScreen(
     fun onTabDisk(work: () -> Unit) {
         app.appScope.launch(tabDisk) { runCatching(work) }
     }
-    LaunchedEffect(Unit) { adBlocker.start() }
+    LaunchedEffect(Unit) {
+        adBlocker.start()
+        adBlocker.watchServiceWorkers()
+    }
     val detectorJs = remember {
         runCatching {
             context.assets.open("detection/chaya_media_detector.js")

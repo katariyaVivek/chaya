@@ -79,6 +79,41 @@ class NavigationGuardTest {
     }
 
     @Test
+    fun `a redirect page goes on as its document starts, however slow its server, but an ad's timer is stopped`() {
+        guard.personNavigated()
+        now += 4_000
+        guard.documentStarted()
+        now += 200
+        assertEquals(ALLOW, go("https://t.example/abc", hasGesture = false, from = "https://short.example/x"))
+
+        guard.personNavigated()
+        now += 300
+        guard.documentStarted()
+        now += NavigationGuard.SCRIPT_START_MILLIS + 500
+        assertEquals("a page's timer, moments later", BLOCK_AND_OFFER, go("https://timed-ad.example/", hasGesture = false))
+        assertEquals(
+            "a meta refresh is the same",
+            BLOCK_AND_OFFER,
+            go("https://refresh-ad.example/", hasGesture = false),
+        )
+    }
+
+    @Test
+    fun `an app sending the person to its sign-in page once it has loaded goes`() {
+        guard.personNavigated()
+        now += 300
+        guard.documentStarted()
+        now += 2_500
+        assertEquals(ALLOW, go("https://login.microsoftonline.com/common/oauth2/authorize", hasGesture = false))
+        now += NavigationGuard.REDIRECT_CHAIN_MILLIS + 1
+        assertEquals(
+            "not long after",
+            BLOCK_AND_OFFER,
+            go("https://accounts.google.com/signin", hasGesture = false),
+        )
+    }
+
+    @Test
     fun `the same site, the sites this tab came from and sign-in pages always go`() {
         assertEquals(ALLOW, go("https://m.movies.example/watch/2", hasGesture = false))
         assertEquals(ALLOW, go("https://shop.example/cart", hasGesture = false, history = listOf("shop.example")))
