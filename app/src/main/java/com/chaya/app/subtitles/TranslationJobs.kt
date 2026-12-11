@@ -66,7 +66,7 @@ class TranslationJobs(
         val chosen = settings()
         val service = chosen.service()
         val model = chosen.model?.trim()?.takeIf { it.isNotEmpty() }
-        if (service == null || model == null) return set(id, Translating.Failed("Set up your AI model first, under Library › ⋮ › AI model."))
+        if (service == null || model == null) return set(id, Translating.Failed("Set up your AI model first, under ${com.chaya.app.settings.Directions.AI_MODEL}."))
         val reached = when (val e = endpoint(chosen)) {
             is AiResult.Done -> e.value
             is AiResult.Failed -> return set(id, Translating.Failed(e.error.message(service.spoken)))

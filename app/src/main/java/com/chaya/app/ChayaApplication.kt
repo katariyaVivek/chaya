@@ -123,7 +123,7 @@ class ChayaApplication : Application() {
                 // it is set up now
                 val own = aiKeys.ownSpeech
                 val endpoint = if (speech == com.chaya.app.speech.CloudSpeech.OWN) {
-                    if (!own.ready) return@listen com.chaya.app.speech.CloudHeard.Failed("Set up your service under Library › ⋮ › AI model first.")
+                    if (!own.ready) return@listen com.chaya.app.speech.CloudHeard.Failed("Set up your service under ${com.chaya.app.settings.Directions.AI_MODEL} first.")
                     aiKeys.ownSpeechEndpoint(own)
                 } else {
                     aiKeys.endpoint(com.chaya.app.ai.AiSettings(service = speech.service))

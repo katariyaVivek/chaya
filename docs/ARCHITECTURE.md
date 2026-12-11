@@ -368,7 +368,8 @@ models and runs *Test*; it is tested against MockWebServer. `AiKeys` keeps the c
 `chaya_ai` preferences, the key sealed with AES-GCM by a key made in the Android Keystore (`KeystoreLock`, checked on a
 device by `KeystoreLockTest`); `backup_rules.xml` and `data_extraction_rules.xml` leave that file out of backups and
 transfers. On the phone a model on a PC (Ollama, LM Studio) has no address of its own: the person gives the PC's.
-Settings › AI model is `AiModelScreen`, from the Library's ⋮.
+Settings › AI model is `AiModelScreen`, from Home's Settings; messages give the way there as
+`Directions.AI_MODEL`, and the player's subtitle card links to it.
 
 ## Storage (`database/`)
 

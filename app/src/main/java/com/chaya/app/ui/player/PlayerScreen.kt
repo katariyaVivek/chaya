@@ -757,6 +757,7 @@ fun PlayerScreen(
                             onMake = { engine -> app.speech.start(taskId, engine, lengthMs) },
                             // The services a key is saved for under AI model
                             clouds = clouds,
+                            onSetUp = onOpenAiModel,
                             own = ownSpeech,
                             partial = partial,
                             onStartOver = {

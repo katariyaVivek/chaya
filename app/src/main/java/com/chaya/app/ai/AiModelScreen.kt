@@ -72,7 +72,7 @@ class AiModelActions(
     val testOwn: () -> Unit = {},
 )
 
-/** Settings › AI model, reached from the Library's ⋮. */
+/** Settings › AI model, reached from Home's Settings, and from the player's Translate, Highlights and subtitles. */
 @Composable
 fun AiModelScreen(onNavigateBack: () -> Unit) {
     val context = LocalContext.current

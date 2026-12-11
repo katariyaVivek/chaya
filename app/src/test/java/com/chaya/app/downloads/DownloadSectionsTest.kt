@@ -203,15 +203,24 @@ class DownloadSectionsTest {
     }
 
     @Test
-    fun `the Library says how many are saved and how much room they take, leaving out what is still going`() {
+    fun `the Library says how many are saved and how much room they take, leaving what is still going out of the size`() {
         val saved = listOf(
             task(1, DownloadState.COMPLETED).copy(totalBytes = 50_331_648L),
             task(2, DownloadState.COMPLETED).copy(totalBytes = null, downloadedBytes = 1_048_576L),
             task(3, DownloadState.DOWNLOADING).copy(totalBytes = 900_000_000L),
         )
 
-        assertEquals("2 saved · 49.0 MB", librarySummary(saved))
+        assertEquals("1 saving · 2 saved · 49.0 MB", librarySummary(saved))
         assertEquals("1 saved", librarySummary(listOf(task(4, DownloadState.COMPLETED))))
         assertEquals("0 saved", librarySummary(emptyList()))
+    }
+
+    @Test
+    fun `a first download under way is counted as saving, not left under 0 saved`() {
+        // The CI walkthrough's Library at 38%: "0 saved · everything stays on this phone" above the download
+        assertEquals("1 saving · 0 saved", librarySummary(listOf(task(1, DownloadState.DOWNLOADING))))
+        assertEquals("2 saving · 0 saved", librarySummary(listOf(task(1, DownloadState.DOWNLOADING), task(2, DownloadState.QUEUED))))
+        // Paused, failed or cancelled is not saving: the list's In progress shows them, with Resume or Retry
+        assertEquals("0 saved", librarySummary(listOf(task(1, DownloadState.PAUSED), task(2, DownloadState.FAILED), task(3, DownloadState.CANCELLED))))
     }
 }
