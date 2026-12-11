@@ -175,15 +175,7 @@ private fun Hero(
         // The page's own ground over the top (for Chaya's name) and the foot (for the video's), clear between
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to ground.copy(alpha = 0.55f),
-                    0.24f to ground.copy(alpha = 0f),
-                    0.48f to ground.copy(alpha = 0.25f),
-                    0.78f to ground.copy(alpha = 0.92f),
-                    // The page's own ground well before the foot, so the picture has no edge where it ends
-                    0.8f to ground,
-                    1f to ground,
-                ),
+                Brush.verticalGradient(*HeroShade.map { (at, alpha) -> at to ground.copy(alpha = alpha) }.toTypedArray()),
             ),
         )
         TopRow(onOpenSettings)
@@ -239,6 +231,22 @@ private fun Hero(
         }
     }
 }
+
+/**
+ * How much of the page's ground lies over Home's picture, from its top (0) to its foot (1). The header (Chaya and
+ * Settings, the top ~13%) sits on at least 75% of it: at 55% fading out by a quarter of the way down, a bright frame
+ * such as colour bars showed through the words. Clear in the middle, then the ground again well before the foot, so
+ * the picture has no edge where it ends.
+ */
+internal val HeroShade = listOf(
+    0f to 0.9f,
+    0.14f to 0.75f,
+    0.3f to 0f,
+    0.48f to 0.25f,
+    0.78f to 0.92f,
+    0.8f to 1f,
+    1f to 1f,
+)
 
 /** With nothing saved yet: what Chaya is for, and the way to start, which is the bar's + (one way, not two). */
 @Composable

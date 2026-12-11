@@ -3,6 +3,10 @@ package com.chaya.app.ui.player
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 import com.chaya.app.speech.CloudSpeech
 import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
@@ -11,11 +15,13 @@ import com.chaya.app.speech.SpeechModel
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -86,8 +92,12 @@ class SpeechViewsTest {
     @Test
     fun `without a key, the card says how to have a service listen, and while one does it says the sound is sent`() {
         var state by androidx.compose.runtime.mutableStateOf<Making>(Making.Idle)
-        composeRule.setContent { MakeSubtitlesCard(state = state, fetched = { true }, onMake = {}, onStop = {}) }
-        composeRule.onNodeWithText("Save a Groq, OpenAI or Gemini key under Library › ⋮ › AI model to have them listen instead: far more accurate, in seconds, for a few cents.").assertExists()
+        var setUp = 0
+        composeRule.setContent { MakeSubtitlesCard(state = state, fetched = { true }, onMake = {}, onStop = {}, onSetUp = { setUp++ }) }
+        // The way that exists, and a button that takes it: the card used to send people to a Library menu there isn't
+        composeRule.onNodeWithText("Save a Groq, OpenAI or Gemini key under Home › Settings › AI model to have them listen instead: far more accurate, in seconds, for a few cents.").assertExists()
+        composeRule.onNodeWithText("Set up AI model").performClick()
+        assertEquals(1, setUp)
         state = Making.Listening(40, service = "Groq")
         composeRule.onNodeWithText("Groq is listening · 40%").assertExists()
         composeRule.onNodeWithText("The sound is sent to Groq five minutes at a time. You can leave Chaya; it carries on with a notification.").assertExists()
@@ -115,5 +125,23 @@ class SpeechViewsTest {
         composeRule.onNodeWithText("Waiting for the video before it").assertExists()
         composeRule.onNodeWithText("Stop").performClick()
         assertEquals(1, stopped)
+    }
+
+    @Test
+    // Real text widths: the stand-in drawing measures every word as almost nothing, so everything fits
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `both models on the phone are shown whole, side by side or one under the other, not one cut off at the edge`() {
+        composeRule.setContent {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(320.dp).testTag("card")) {
+                MakeSubtitlesCard(state = Making.Idle, fetched = { false }, onMake = {}, onStop = {}, models = listOf(SpeechModel.PARAKEET, SpeechModel.TINY))
+            }
+        }
+        // Where each choice's words end, as laid out: not clipped to what the screen shows, which hid the overflow
+        fun right(node: androidx.compose.ui.semantics.SemanticsNode) = node.positionInRoot.x + node.size.width
+        val card = right(composeRule.onNodeWithTag("card").fetchSemanticsNode())
+        listOf("Parakeet", "Tiny").forEach { name ->
+            val chip = right(composeRule.onNodeWithText(name).fetchSemanticsNode())
+            assertTrue("$name ends at $chip, past the card's $card", chip <= card)
+        }
     }
 }

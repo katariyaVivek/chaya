@@ -110,6 +110,18 @@ class LibraryModelTest {
     }
 
     @Test
+    fun `a card from a site the filter doesn't name says that site, not Other`() {
+        // The CI walkthrough's grid: "Launch Event 2026" from a local page read "Other · 847.3 KB"
+        val local = task(9, "Launch Event 2026", page = "http://10.0.2.2:8080/launch.html").copy(totalBytes = 867_635L)
+        assertEquals("10.0.2.2 · 847.3 KB", cardDetails(LibraryItem.Single(local)))
+        val news = task(10, "Morning news", page = "https://www.example-news.com/video/1").copy(totalBytes = 1_048_576L)
+        assertEquals("example-news.com · 1.0 MB", cardDetails(LibraryItem.Single(news)))
+        // Nothing to say where it came from: its size alone
+        val unknown = task(11, "Clip", page = "", url = "content://somewhere/11").copy(totalBytes = 1_048_576L)
+        assertEquals("1.0 MB", cardDetails(LibraryItem.Single(unknown)))
+    }
+
+    @Test
     fun `videos and streams play in Chaya, pictures, sound and ZIPs open as before`() {
         val file = "/data/files/downloads/x"
         assertTrue(playsInChaya(task(1, "Me at the zoo").copy(filePath = file)))

@@ -148,9 +148,13 @@ fun libraryItems(tasks: List<DownloadTask>, filter: LibraryFilter = LibraryFilte
 fun unfinishedCount(tasks: List<DownloadTask>): Int =
     tasks.count { it.state.isUnfinished }
 
-/** The line under a Library card (Stage): where it came from, then its size, or for a post how many files it holds. */
+/**
+ * The line under a Library card (Stage): where it came from, then its size, or for a post how many files it holds.
+ * A site the filter doesn't name is called by its own name ("example.com"), not "Other", which read as what the file
+ * is rather than where it came from.
+ */
 fun cardDetails(item: LibraryItem): String {
-    val site = siteOf(item.cover).label
+    val site = siteOf(item.cover).let { site -> if (site == SourceSite.OTHER) sourceHost(item.cover) else site.label }
     val rest = when (item) {
         is LibraryItem.Post -> "${item.tasks.size} files"
         is LibraryItem.Single -> (item.task.totalBytes?.takeIf { it > 0 } ?: item.task.downloadedBytes)

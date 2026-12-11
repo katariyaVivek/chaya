@@ -29,7 +29,7 @@ Store account, no third-party SDKs.
   download is also copied to your phone's public media folders (Movies, Music, Pictures, Downloads), where
   other apps can see it. Download history (addresses, file names, progress) is kept in
   a database on your phone.
-- **Your own videos, only the ones you pick.** Library › ⋮ › *Add a video* opens Android's file picker; Chaya
+- **Your own videos, only the ones you pick.** Library › *Add a video* opens Android's file picker; Chaya
   can read only the video or sound you choose there, and keeps that permission so it still plays after a
   restart. It keeps the file's address, name and size in its database, on your phone only. The file stays where
   it is: Chaya never copies, changes, uploads or deletes it. Deleting it in Chaya only takes it out of the
@@ -104,8 +104,8 @@ Chaya talks only to the sites involved in what you do:
 - to keep the video-site engine current, about once a day, pypi.org, to ask whether yt-dlp,
   yt-dlp-ejs or gallery-dl have a newer release, and files.pythonhosted.org (where PyPI keeps its
   files) to fetch one when they do. The requests carry no cookies and nothing about you, the links
-  you look up or the pages you visit. Turn this off under Downloads › ⋮ › Diagnostics › *Keep it up
-  to date*.
+  you look up or the pages you visit. Turn this off under Home › Settings › Diagnostics ›
+  *Keep it up to date*.
 - for *Make subtitles*, the first time a model is used, huggingface.co (and the server it sends the file from), to
   fetch whisper.cpp's Tiny or Base model, or NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), which
   is then kept in the app's files. The request carries nothing about
@@ -125,7 +125,7 @@ Chaya talks only to the sites involved in what you do:
   While subtitles are made, a notification says so (with *Stop*), and what has been heard so far is kept in the app's
   files beside the video's subtitles, so making can carry on after it stops; it is deleted when the subtitles are made
   or the video is deleted.
-- your own AI model, only once you set one up under Downloads › ⋮ › *AI model*, and only when you ask for something
+- your own AI model, only once you set one up under Home › Settings › *AI model*, and only when you ask for something
   that needs it: *List models* and *Test* there, *Translate* and *Highlights* in the player. Chaya sends the service you chose what that needs (for translation and highlights, the video's
   subtitles and its title) with your key, to that service only: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter,
   Mistral, Groq, xAI, an address you give, or a program such as Ollama or LM Studio on a PC on your own network. What

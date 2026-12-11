@@ -32,7 +32,7 @@ These are deliberate scope decisions, not open bugs.
 - **The engine keeps itself current.** About once a day Chaya asks PyPI for newer releases of
   yt-dlp, its YouTube solver scripts (yt-dlp-ejs) and gallery-dl, and uses them from the next start
   once they pass a check, so a site's change is usually handled within days of yt-dlp's fix, without
-  a new APK. It can be turned off under Downloads › ⋮ › Diagnostics.
+  a new APK. It can be turned off under Home › Settings › Diagnostics.
 - Pause, resume and retry, with a reason shown when something fails.
 - **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
   Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),

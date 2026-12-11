@@ -1,13 +1,13 @@
 package com.chaya.app.ui.player
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -26,6 +26,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chaya.app.settings.Directions
 import com.chaya.app.speech.CloudSpeech
 import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
@@ -56,6 +57,7 @@ internal fun engineName(engine: Engine): String = when (engine) {
  * better and take seconds but are sent the sound. Each choice says its size, or where the sound goes and what it costs;
  * then how far, with *Stop*.
  */
+@OptIn(ExperimentalLayoutApi::class) // FlowRow, so a second choice wraps instead of being cut off at the edge
 @Composable
 fun MakeSubtitlesCard(
     state: Making,
@@ -72,6 +74,8 @@ fun MakeSubtitlesCard(
     /** How far an earlier making got, stopped or ended with the app: offered to carry on from. */
     partial: Partial? = null,
     onStartOver: () -> Unit = {},
+    /** Opens Settings › AI model, where a key for a service that listens is saved. */
+    onSetUp: () -> Unit = {},
 ) {
     val first = Engine.OnPhone(models.firstOrNull() ?: SpeechModel.TINY)
     var chosenKey by rememberSaveable { mutableStateOf(engineKey(first)) }
@@ -151,7 +155,8 @@ fun MakeSubtitlesCard(
                         return@Column
                     }
                     val options = models.map { Engine.OnPhone(it) } + clouds.map { Engine.Cloud(it) }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Wrapped, not scrolled: a second choice cut off at the screen's edge read as one choice
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         options.forEach { option ->
                             val on = option == chosen
                             Surface(
@@ -180,11 +185,14 @@ fun MakeSubtitlesCard(
                             color = NightMuted,
                             style = TextStyle(fontSize = 13.sp),
                         )
-                        is Engine.OnPhone -> if (clouds.isEmpty()) Text(
-                            "Save a Groq, OpenAI or Gemini key under Library › ⋮ › AI model to have them listen instead: far more accurate, in seconds, for a few cents.",
-                            color = NightMuted,
-                            style = TextStyle(fontSize = 13.sp),
-                        )
+                        is Engine.OnPhone -> if (clouds.isEmpty()) Column {
+                            Text(
+                                "Save a Groq, OpenAI or Gemini key under ${Directions.AI_MODEL} to have them listen instead: far more accurate, in seconds, for a few cents.",
+                                color = NightMuted,
+                                style = TextStyle(fontSize = 13.sp),
+                            )
+                            TextButton(onClick = onSetUp) { Text("Set up AI model", color = NightInk) }
+                        }
                     }
                     Surface(onClick = { onMake(chosen) }, shape = CircleShape, color = NightInk) {
                         Text(
@@ -204,7 +212,7 @@ fun MakeSubtitlesCard(
 }
 
 /**
- * Library › ⋮ › *Speech models*: the models fetched for *Make subtitles*, each with the room it takes and *Delete*, to
+ * Settings › *Speech models*: the models fetched for *Make subtitles*, each with the room it takes and *Delete*, to
  * free it (it is fetched again the next time it is chosen). Subtitles made with one stay.
  */
 @Composable

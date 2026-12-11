@@ -93,11 +93,19 @@ fun libraryDays(
     return byDay.map { (day, dayItems) -> LibraryDay(dayTitle(day, today, format), dayItems) }
 }
 
-/** What the Library holds, under its title: "12 saved · 1.4 GB". The size only when some is known. */
+/**
+ * What the Library holds, under its title: "12 saved · 1.4 GB", led by what is saving now ("1 saving · 12 saved"):
+ * "0 saved" alone, above a download at 38%, read as nothing happening. The size only when some is known.
+ */
 fun librarySummary(tasks: List<DownloadTask>): String {
+    val saving = tasks.count { it.state.isActive }
     val saved = tasks.filter { it.state == DownloadState.COMPLETED }
     val bytes = saved.sumOf { task -> (task.totalBytes?.takeIf { it > 0 } ?: task.downloadedBytes).coerceAtLeast(0) }
-    return listOfNotNull("${saved.size} saved", bytes.takeIf { it > 0 }?.let(::formatFileSize)).joinToString(" · ")
+    return listOfNotNull(
+        saving.takeIf { it > 0 }?.let { "$it saving" },
+        "${saved.size} saved",
+        bytes.takeIf { it > 0 }?.let(::formatFileSize),
+    ).joinToString(" · ")
 }
 
 /** What the list calls a download: its title, or the file name for downloads saved before titles existed. */

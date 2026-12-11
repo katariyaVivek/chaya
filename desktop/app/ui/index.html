@@ -71,10 +71,11 @@
     <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
   </nav>
   <div class="settings">
-    <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Appearance" aria-expanded="false" aria-controls="settings-panel">
+    <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
       <svg><use href="#i-settings"/></svg>
     </button>
     <div class="settings__panel glass" id="settings-panel" data-tauri-drag-region="false" hidden>
+      <h2 class="settings__section">Look</h2>
       <p class="settings__label">Theme</p>
       <div class="seg" role="group" aria-label="Theme">
         <button type="button" data-theme-choice="day">Day</button>
@@ -87,6 +88,7 @@
         <button type="button" data-motion-choice="reduce">Reduced</button>
       </div>
       <div class="settings__speech" id="settings-speech" hidden>
+        <h2 class="settings__section">Subtitles</h2>
         <p class="settings__label" id="speech-model-label">Speech recognition</p>
         <ul class="models" id="speech-models" aria-labelledby="speech-model-label"></ul>
         <p class="settings__note text-sm muted" id="speech-used" aria-live="polite"></p>
@@ -129,7 +131,7 @@
         <p class="settings__credit">Chaya listens on this PC unless you choose a service, which is sent the video’s sound. A model is fetched once, from Hugging Face, the first time it’s used.</p>
       </div>
       <div class="settings__copied" id="settings-copied">
-        <p class="settings__label" id="copied-label">Copied links</p>
+        <h2 class="settings__section" id="copied-label">Copied links</h2>
         <div class="seg" role="group" aria-labelledby="copied-label" id="copied-on">
           <button type="button" data-copied="false">Off</button>
           <button type="button" data-copied="true"><span class="num" id="copied-key">Ctrl+Alt+D</span> saves them</button>
@@ -147,7 +149,8 @@
         <p class="settings__credit">Copy a link to a video or post anywhere, press the key, and Chaya saves it without coming to the front. What you copied is read only when you press it.</p>
       </div>
       <div class="settings__ai" id="settings-ai">
-        <label class="settings__label" for="ai-service">AI model</label>
+        <h2 class="settings__section">AI model</h2>
+        <label class="settings__label" for="ai-service">Service</label>
         <select class="select" id="ai-service"></select>
         <div class="ai__part" id="ai-address-box" hidden>
           <label class="settings__label" for="ai-address">Address</label>
@@ -173,7 +176,7 @@
         <p class="settings__credit">Nothing is sent until you use it to translate or find highlights, and then only a video's subtitles and title, only to this service. Keys are kept in Windows Credential Manager.</p>
       </div>
       <div class="settings__update" id="settings-update" hidden>
-        <p class="settings__label">Update</p>
+        <h2 class="settings__section">Update</h2>
         <p class="settings__note" id="update-text"></p>
         <button class="pill pill--primary pressable" type="button" id="update-install">Update and restart</button>
       </div>

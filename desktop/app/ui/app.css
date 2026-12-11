@@ -163,6 +163,8 @@ body.railed .side__place { width: var(--control-height); }
 .downloads.downloads--quiet { display: none; }
 body:not(.showing-downloads) :is(#downloads-view, #downloads-find-field, #downloads-narrow, #downloads-add, #downloads-lines, #downloads-empty, #grid-running, .list__head[data-saved]) { display: none; }
 body.showing-downloads:not(.browsing) :is(.urlbar, .result, .notice, .found) { display: none; }
+/* What a page did ("Blocked a redirect to …") belongs with the page: the Library opened while browsing kept it on top */
+body.showing-downloads .notice { display: none; }
 body:not(.browsing) .main { max-width: 1200px; }
 body:not(.browsing):not(.showing-downloads) .urlbar { width: 100%; max-width: 760px; justify-self: center; }
 body.showing-downloads:not(.browsing) .main { padding-top: var(--space-4); }
@@ -265,10 +267,18 @@ body.maximized .caption__restore { display: inline; }
   border-radius: var(--radius-md);
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-/* Over the page's picture, which can be anything, glass can't keep a panel's words readable: it gets the ground */
-body.browsing .settings__panel { background: var(--bg); }
-/* Over a playing video or a picture likewise */
-body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { background: var(--bg); }
+/* The ground, not glass: over Home's picture, a page, a video or a picture, any of which can be anything, glass let its
+   colours run through the panel's words */
+.settings__panel.glass { background: var(--bg); }
+/* The settings fall into groups, each under its name: Look, Subtitles, Copied links, AI model, Update */
+.settings__section {
+  margin: var(--space-2) 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+  font: 600 var(--text-md) / var(--leading-md) var(--font-ui);
+  justify-self: stretch;
+}
+.settings__panel > .settings__section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .settings__label { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .settings__label:not(:first-child) { margin-top: var(--space-1); }
 .shield__status { max-width: 32ch; margin: 0; font-size: var(--text-md); line-height: var(--leading-md); }
