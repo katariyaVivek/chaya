@@ -286,12 +286,21 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   around it. A webview is drawn by Windows as a plain rectangle over the window, so inside a rounded
   card it looked pasted on: its square corners over the card's round ones. Below it, the window's own
   corners (Windows rounds them) finish it, as in any browser.
-- **A panel over the page lies over a still picture of it.** The page's webview is drawn over the
-  window, so nothing the window draws can cover it. While the settings or the ad blocker's panel is
-  open, the page is hidden and a still of it, taken as the panel opens, stands in its place. Before
-  this, the page went blank behind a panel, which read as broken. Over a page, a panel is the ground
-  colour, not glass: a page can be anything, and Night's glass let a white page wash out its words. (Windows only: Linux, a development
-  platform, shows the ground.)
+- **The page steps aside for a panel.** The page's webview is drawn over the window, so nothing the window draws
+  can cover it. While the settings, the ad blocker's or the found media's panel is open, the page narrows to end
+  beside it and keeps playing; where the window is too narrow for both, a still of the page stands in its place.
+  It steps aside again whenever the open panel changes size: the ad blocker's panel widens a moment after it opens,
+  when its count and lists arrive, and the page used to stay where it was and cover the panel's Block ads buttons.
+  A panel is the ground colour, not glass, wherever it opens: over a page, a video or Home's picture, any of which
+  can be anything, glass let their colours run through its words. (Windows only: Linux, a development platform,
+  shows the ground.)
+- **Settings, in named groups.** The gear is called Settings, not Appearance: its panel holds the look, subtitles,
+  copied links, the AI model and updates, each under its name, so a person after the AI key doesn't read the theme
+  first.
+- **Notices answer one thing once.** A press of the copied-link key takes the place of the last press's notice, so
+  "Nothing to save" doesn't stay beside "Saving “Origami”". Exports saved one after another share one notice, naming
+  the newest ("Saved “Under the trees” and 3 more"), instead of four stacking over the transcript. What a page did
+  ("Blocked a redirect to …") stays with the page: the Library doesn't show it.
 - **A link that couldn't be looked up has no poster box.** The empty box only made sense while
   waiting for a picture.
 - **Nothing sits between the bar and the page, and the bar is one 56px row.** What a page holds is

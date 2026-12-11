@@ -910,7 +910,8 @@ def copied_links(tour, sites):
     saving = tour.wait(lambda: [t for t in tour.js(toasts) or [] if t.startswith('Saving')], 120)
     added = tour.wait(lambda: [r for r in tour.js(rows) or [] if r not in before], 20) or []
     row = tour.js(f"return document.querySelector('#download-list .row[data-id=\"{added[0]}\"]')?.innerText ?? ''") if added else ''
-    tour.shot('copied-link-saved', nothing=nothing, saving=saving, row=row)
+    # Each press's notice takes the place of the last one's (notices.js): `shown` holds only the Saving one.
+    tour.shot('copied-link-saved', nothing=nothing, saving=saving, row=row, shown=tour.js(toasts))
     for id in added:
         tour.js(f"window.__TAURI__.core.invoke('cancel_download', {{ id: {id} }}); return 1")
 
@@ -1193,7 +1194,13 @@ def run(tour, sites, seeded=None):
     try:
         tour.click('#page-shield')
         time.sleep(1)
-        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"))
+        # How far the page reaches over the panel's left edge, in CSS pixels: 0, as the page steps aside again when
+        # the panel widens with its count and lists. It covered the panel's Block ads buttons once.
+        covered = tour.js(
+            "const p = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
+            " const r = document.getElementById('shield-panel').getBoundingClientRect();"
+            " return p.length === 4 ? Math.max(0, Math.round(p[0] + p[2] - r.left)) : null")
+        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered)
         tour.click('#page-shield')
     except Exception as e:
         tour.failed('shield', e)

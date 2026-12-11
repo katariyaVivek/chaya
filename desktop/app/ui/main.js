@@ -17,6 +17,7 @@ import {
   isRunning,
   progressWords,
   noticeOf,
+  savedWith,
   keyOf,
   gifTooLong,
   looksFor,
@@ -31,6 +32,7 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
+import { noticeSlot } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, libraryTabAfter } from './shell.js';
@@ -2672,23 +2674,22 @@ tauri?.core.invoke('copied_link').then((view) => {
   showCopied();
 }).catch(() => (document.getElementById('settings-copied').hidden = true));
 
-/** The notice for the press being looked up, replaced by what comes of it. */
-let copiedNotice = null;
+/** The notice for the last press of the key, in place of the one before: what came of that press, or the next one. */
+const copiedNotice = noticeSlot((toast) => toast.remove());
 tauri?.event.listen('copied-link', ({ payload }) => {
-  copiedNotice?.remove();
-  copiedNotice = null;
+  copiedNotice(null);
   switch (payload.kind) {
     case 'nothing':
-      noticeFor(null, { text: 'Nothing to save', detail: 'Copy a link to a video or post, then press ' + (copied?.key ?? 'the key') + '.' });
+      copiedNotice(noticeFor(null, { text: 'Nothing to save', detail: 'Copy a link to a video or post, then press ' + (copied?.key ?? 'the key') + '.' }));
       break;
     case 'looking':
-      copiedNotice = noticeFor(null, { text: 'Looking up the copied link…', detail: payload.url });
+      copiedNotice(noticeFor(null, { text: 'Looking up the copied link…', detail: payload.url }));
       break;
     case 'saving':
-      noticeFor(null, {
+      copiedNotice(noticeFor(null, {
         text: `Saving “${payload.title}”`,
         detail: payload.choice === 'post' ? 'Every picture and video in it, to Downloads' : `${payload.choice}, to Downloads`,
-      });
+      }));
       break;
     case 'show':
       // As if pasted: the card says what the site wants, or offers the choices.
@@ -3161,6 +3162,8 @@ function putPage(to, glide) {
   stopGlide();
   const from = pagePlaced;
   const ms = glide && from && !samePlace(from, to) ? motionMs() : 0;
+  // Where the page is going, for the tour to check that it leaves an open panel uncovered.
+  pageEl.dataset.placed = [to.x, to.y, to.width, to.height].map(Math.round).join(' ');
   if (!ms) {
     pagePlaced = to;
     tauri.core.invoke('place_page', { bounds: to });
@@ -3499,6 +3502,13 @@ document.getElementById('found-panel-close').addEventListener('click', () => ope
 const shieldButton = document.getElementById('page-shield');
 const shieldPanel = document.getElementById('shield-panel');
 const shieldSite = document.getElementById('shield-site');
+// A panel can grow after the page has stepped aside for it: the ad blocker's widens when its count and lists arrive,
+// a moment after it opens, and the page then covered the panel's left edge and its Block ads buttons. The page steps
+// aside again whenever the open panel's size changes.
+const panelResized = () => {
+  if (browsing && openPanel()) showPageView({ glide: true });
+};
+for (const panel of [settingsPanel, shieldPanel, mediaPanel]) new ResizeObserver(panelResized).observe(panel);
 /** The ad blocker as last heard, for the panel's buttons. */
 let ads = null;
 
@@ -5273,7 +5283,13 @@ function exportChanged(job) {
   exportJobs.set(job.job, job);
   if (before?.state !== job.state) {
     const notice = noticeOf(job);
-    if (notice) noticeFor(job, notice);
+    if (notice && job.state === 'done') {
+      // One notice for the exports saved while it is up (savedWith): four used to stack over the transcript.
+      const earlier = [...toasts.querySelectorAll('.toast[data-saved]:not(.is-leaving)')];
+      const count = earlier.reduce((n, toast) => n + Number(toast.dataset.saved), 0);
+      for (const toast of earlier) toast.remove();
+      noticeFor(job, savedWith(notice, count)).dataset.saved = String(count + 1);
+    } else if (notice) noticeFor(job, notice);
   }
   showExports();
 }
