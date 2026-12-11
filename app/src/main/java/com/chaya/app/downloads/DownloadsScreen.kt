@@ -1,6 +1,7 @@
 package com.chaya.app.downloads
 
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Tune
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -149,6 +150,8 @@ fun DownloadsScreen(
     onPlayAt: (Long, Long) -> Unit = { id, _ -> onPlay(id) },
     /** Chaya's places, at the Library's foot (Stage); none where the Library is shown on its own (tests). */
     onPlace: ((Place) -> Unit)? = null,
+    /** Settings, as Home's header has it. */
+    onOpenSettings: (() -> Unit)? = null,
     viewModel: DownloadsViewModel = viewModel()
 ) {
     val tasks by viewModel.downloads.collectAsState()
@@ -209,6 +212,7 @@ fun DownloadsScreen(
         ),
         menu = DownloadsMenu(
             onAddVideo = { runCatching { pickVideo.launch(arrayOf("video/*", "audio/*")) }.onFailure { message("No app on this phone can pick a file") } },
+            onOpenSettings = onOpenSettings,
         ),
     )
 }
@@ -238,12 +242,15 @@ internal class DownloadActions(
 private const val SEARCH_PAUSE_MS = 150L
 
 /**
- * What the header's own actions lead to beyond the Library itself. Settings (how Chaya looks, the AI and speech
- * models, Diagnostics) are Home's; Bookmarks and History are the browser's.
+ * What the header's own actions lead to beyond the Library itself: a video of the person's own, and Settings (how
+ * Chaya looks, the AI and speech models, Diagnostics), here as on Home, so changing one needs no trip there. Bookmarks
+ * and History are the browser's.
  */
 internal class DownloadsMenu(
     /** Opens the phone's picker to add a video of the person's own. */
     val onAddVideo: () -> Unit = {},
+    /** Opens Settings; none where the Library is shown on its own (tests). */
+    val onOpenSettings: (() -> Unit)? = null,
 )
 
 /** Pictures being looked at in the viewer, and which one first. */
@@ -383,7 +390,9 @@ internal fun DownloadsContent(
                                 if (grid) "Show as list" else "Show as grid",
                                 onClick = { onGridChange(!grid) },
                             )
-                            HeaderButton(Icons.Default.LibraryAdd, "Add a video", onClick = menu.onAddVideo)
+                            // Its own videos, from the phone: not "Add a video", which read as a second way to save one
+                            HeaderButton(Icons.Default.LibraryAdd, "Import from this phone", onClick = menu.onAddVideo)
+                            menu.onOpenSettings?.let { HeaderButton(Icons.Default.Tune, "Settings", onClick = it) }
                         }
                         Text(
                             "${librarySummary(tasks)} · everything stays on this phone",
@@ -535,10 +544,10 @@ internal fun DownloadsContent(
             ChayaBar(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
-                action = BarAction.Go,
+                action = BarAction.Paste,
                 progress = remember(tasks) { HomeShelf.progressOf(tasks) },
                 onPlace = onPlace,
-                onAction = PagesToOpen::openBlankTab,
+                onAction = PagesToOpen::paste,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }

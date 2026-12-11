@@ -637,7 +637,8 @@ fun PlayerScreen(
                                 Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                             }
                         }
-                        RoundButton(onClick = { showSettings = true }, label = "Settings") {
+                        // Playback (speed, loop, lock), not "Settings", which is Chaya's own place on Home and in the Library
+                        RoundButton(onClick = { showSettings = true }, label = "Playback") {
                             Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                         }
                     }
@@ -686,7 +687,7 @@ fun PlayerScreen(
                                 Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                             }
                         }
-                        RoundButton(onClick = { showSettings = true }, label = "Settings") {
+                        RoundButton(onClick = { showSettings = true }, label = "Playback") {
                             Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                         }
                         RoundButton(onClick = turn, label = "Full screen") {

@@ -79,8 +79,8 @@ fun ChayaNavHost(navController: NavHostController) {
     LaunchedEffect(sharedLink) {
         if (sharedLink != null) go(Place.BROWSE)
     }
-    // A page picked on the History or Bookmarks screen, or a blank tab from the bar's + on Home or in the Library, is
-    // opened by the browser too.
+    // A page picked on the History or Bookmarks screen, or what was copied, from the bar's Paste a link on Home or in
+    // the Library, is opened by the browser too.
     val pageToOpen by PagesToOpen.pending.collectAsState()
     LaunchedEffect(pageToOpen) {
         if (pageToOpen != null) go(Place.BROWSE)
@@ -132,6 +132,7 @@ fun ChayaNavHost(navController: NavHostController) {
                 },
                 onPlayAt = { taskId, atMs -> navController.navigate(Screen.playerRoute(taskId, atMs)) },
                 onPlace = ::go,
+                onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
             )
         }
         composable(Screen.Settings.route) {
