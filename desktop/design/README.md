@@ -306,11 +306,22 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
 - **Nothing sits between the bar and the page, and the bar is one 56px row.** What a page holds is
   named by a pill in the bar (accent-edged while new) and listed in its panel. Shown above the page, it
   pushed the page down about 100px after the page had loaded, and the bar and its spacing took 90px.
-- **Home, not a close button.** The bar's ✕ beside Downloads read as closing something else; Home beside
-  Reload says where it goes: Chaya's own start.
+- **One Home, the sidebar's.** The bar's ✕ beside Downloads read as closing something else, and Home took its
+  place beside Reload; but that was a second door to the sidebar's Home, and in a browser "Home" reads as a
+  homepage. The sidebar is the one way between places: Home, Browse (the pages open) and the Library.
 - **Home is a new tab's start, and the tabs are the title bar.** Chrome-style tabs on top, 32px pills on
-  the ground, the shown one raised on the surface, in the title bar's 40px row whenever a tab is open. Home
+  the ground, the shown one raised on the surface, in the title bar's 40px row while a page is shown. Home
   needs no page of its own: the + goes there, and what is typed there opens beside the shown tab.
+- **Only pages are tabs.** The Library was a place in the sidebar, a tab in the strip and a layer over the page
+  at once, so "Library" could be two things and which was lit was unclear. It is a place: the sidebar lights it,
+  it lies over Home or the page and leaves either as it was, and Back from it returns to the page. The strip is
+  Browse's, so it shows only over a page: not on Home, in the Library, or over the player or a picture.
+- **One door each in the player.** Translate is the Subtitles tab's, where its translations are chosen, not also a
+  button beside Export. The button that shows subtitles on the picture is *CC*, not *Subtitles*, the tab's name.
+- **✕ waits for Undo.** A row's ✕ sits beside Show in folder; it takes the row off the list (or cancels the
+  download) only after a notice saying so, with Undo, has had six seconds.
+- **Settings' groups are in reach.** The panel opens with its groups' names as chips (Look, Subtitles, Copied
+  links, AI model, Update), each going to its group; the player's *Set up an AI model* opens it at AI model.
 - **Chaya draws its own title bar.** Windows' white title bar sat above the warm ground as a third layer, and
   with tabs it would have been a fourth row. The window's top row is now the title bar: the tabs, then
   empty space to drag the window by, then Windows' minimize, maximize and close buttons, 46px wide, drawn

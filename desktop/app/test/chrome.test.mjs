@@ -35,3 +35,27 @@ test('the settings panel is the ground, not glass, so a picture behind it cannot
 test("what a page did stays with the page: the Library opened while browsing doesn't show it", () => {
   assert.match(rule('body.showing-downloads .notice') ?? '', /display:\s*none/);
 });
+
+test('each group of the settings is in reach at the panel\'s head, going to that group, in the same order', () => {
+  const panel = html.slice(html.indexOf('id="settings-panel"'), html.indexOf('id="caption"'));
+  const jumps = [...panel.matchAll(/data-jump="([^"]+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  const heads = [...panel.matchAll(/<h2 class="settings__section"[^>]*>([^<]+)<\/h2>/g)].map((m) => m[1]);
+  assert.deepEqual(jumps.map(([, name]) => name), heads);
+  for (const [id] of jumps) assert.match(html, new RegExp(`id="${id}"`), `a group with id ${id}`);
+});
+
+test('one Home: the sidebar\'s; the bar over a page has no second one beside Back and Forward', () => {
+  assert.match(html, /id="place-home"/);
+  assert.doesNotMatch(html, /id="page-home"/);
+});
+
+test('Translate is the Subtitles tab\'s own, not also a button over the player', () => {
+  assert.doesNotMatch(html, /id="player-translate-top"/);
+  assert.match(html, /id="player-translate"/);
+});
+
+test('the button for subtitles on the picture is not called Subtitles, as the tab beside the video is', () => {
+  const cc = html.match(/<button[^>]*id="player-cc"[^>]*>([^<]*)</);
+  assert.equal(cc[1], 'CC');
+  assert.match(cc[0], /aria-label="Subtitles on the picture \(C\)"/);
+});

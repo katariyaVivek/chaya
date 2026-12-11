@@ -24,3 +24,45 @@ test('a notice put again stays, and an empty slot has nothing to take away', () 
   put('Saving “Origami”');
   assert.deepEqual(removed, []);
 });
+
+/** A clock the test turns by hand. */
+function handClock() {
+  let now = 0;
+  const timers = new Map();
+  let next = 1;
+  return {
+    setTimeout(fn, ms) {
+      timers.set(next, { at: now + ms, fn });
+      return next++;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    pass(ms) {
+      now += ms;
+      for (const [id, t] of [...timers]) {
+        if (t.at <= now) {
+          timers.delete(id);
+          t.fn();
+        }
+      }
+    },
+  };
+}
+
+test("a row's ✕ is done only once its Undo has had its moment, and Undo in time takes it back", async () => {
+  const { afterUndo } = await import('../ui/notices.js');
+  const clock = handClock();
+  const done = [];
+  const removal = afterUndo(() => done.push('removed'), 6000, clock);
+  clock.pass(5999);
+  assert.deepEqual(done, [], 'not before its moment is over');
+  clock.pass(1);
+  assert.deepEqual(done, ['removed']);
+  assert.equal(removal.undo(), false, 'too late: it was done');
+
+  const taken = afterUndo(() => done.push('cancelled'), 6000, clock);
+  assert.equal(taken.undo(), true);
+  clock.pass(10000);
+  assert.deepEqual(done, ['removed'], 'Undo in time: nothing was done');
+});

@@ -32,10 +32,10 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
-import { noticeSlot } from './notices.js';
+import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, libraryTabAfter } from './shell.js';
+import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
@@ -90,6 +90,7 @@ const updateInstall = document.getElementById('update-install');
 function showUpdate(update) {
   if (!update) return;
   updateBox.hidden = false;
+  drawJumps();
   updateText.textContent = `Chaya ${update.version} is ready. It installs in a few seconds, and Chaya opens again.`;
   document.getElementById('settings-button').classList.add('has-update');
 }
@@ -167,6 +168,7 @@ function showSettings(open) {
 }
 function drawSettings(open) {
   drawPanel(settingsPanel, open);
+  drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
   fitSettings();
   // Whether Ollama or LM Studio has started since, and the services a key was saved for since, which can listen.
@@ -184,7 +186,18 @@ function fitSettings() {
   settingsPanel.style.maxHeight = `${Math.max(160, window.innerHeight - settingsPanel.getBoundingClientRect().top - 12)}px`;
 }
 window.addEventListener('resize', fitSettings);
+/** A group the panel isn't showing (Subtitles before the engine has started, Update with nothing to update) isn't
+ * offered at its head. */
+function drawJumps() {
+  for (const jump of settingsPanel.querySelectorAll('[data-jump]')) {
+    jump.hidden = document.getElementById(jump.dataset.jump)?.hidden ?? true;
+  }
+}
 settingsButton.addEventListener('click', () => panels.toggle('settings'));
+settingsPanel.querySelector('.settings__jump').addEventListener('click', (e) => {
+  const to = e.target.closest('[data-jump]');
+  if (to) document.getElementById(to.dataset.jump)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
 document.addEventListener('click', (e) => {
   // A choice in the panel can draw the panel again, taking the button clicked out of the page: still inside.
   if (panels.open === 'settings' && e.target.isConnected && !e.target.closest('.settings')) showSettings(false);
@@ -659,6 +672,36 @@ function showLibrary() {
 
 const ROW_ICON = { video: 'i-video', audio: 'i-audio', picture: 'i-post', archive: 'i-zip' };
 
+/** Rows taken off the list, or downloads cancelled, waiting out their Undo (notices.js, afterUndo): hidden till then. */
+const leaving = new Map();
+/** How long Undo can take a ✕ back: less than a notice stays up, so it is there to press. */
+const UNDO_MS = 6000;
+
+/** The row's ✕, with a notice saying what it did and Undo; done once the notice's moment is over. */
+function removeLater(id) {
+  const task = tasks.get(id);
+  if (!task || leaving.has(id)) return;
+  const completed = task.state === 'completed';
+  let toast = null;
+  const pending = afterUndo(() => {
+    leaving.delete(id);
+    if (toast) dismiss(toast);
+    tauri.core.invoke(completed ? 'remove_download' : 'cancel_download', { id }).catch(() => renderRow(id));
+  }, UNDO_MS);
+  leaving.set(id, pending);
+  renderRow(id);
+  toast = noticeFor(null, {
+    text: completed ? `Took “${task.fileName}” off the list` : `Cancelled “${task.fileName}”`,
+    detail: completed ? 'The file stays where it is.' : 'What arrived is deleted.',
+    action: 'Undo',
+    onAction: () => {
+      if (!pending.undo()) return;
+      leaving.delete(id);
+      renderRow(id);
+    },
+  });
+}
+
 function renderRow(id) {
   const task = tasks.get(id);
   let row = downloadList.querySelector(`[data-id="${id}"]`);
@@ -670,10 +713,7 @@ function renderRow(id) {
       if (tasks.get(id)?.state === 'completed') openSaved(id);
     });
     row.querySelector('.row__main').addEventListener('click', () => mainAction(id));
-    row.querySelector('.row__close').addEventListener('click', () => {
-      const state = tasks.get(id)?.state;
-      tauri.core.invoke(state === 'completed' ? 'remove_download' : 'cancel_download', { id });
-    });
+    row.querySelector('.row__close').addEventListener('click', () => removeLater(id));
     // Newest first, as the app lists them.
     const newer = [...downloadList.children].find((r) => Number(r.dataset.id) < id);
     downloadList.insertBefore(row, newer ?? null);
@@ -844,6 +884,7 @@ function inLibrary() {
 }
 
 function keeps(task) {
+  if (leaving.has(task.id)) return false;
   if (!inLibrary()) return underWay(task);
   if (narrowing.kind && task.kind !== narrowing.kind) return false;
   if (narrowing.site && task.site !== narrowing.site) return false;
@@ -2483,6 +2524,7 @@ function speechText(job) {
 
 function showSpeechSettings() {
   speechBox.hidden = !speech.available;
+  drawJumps();
   if (!speech.available) return;
   const { settings } = speech;
   speechUsed.textContent = speech.used ? `Models on this PC: ${fileSize(speech.used)}` : 'No models on this PC yet';
@@ -2895,17 +2937,16 @@ function showTabs(view) {
   }
 }
 
-/** The strip: the pages' tabs as the app last said them, then the Library's while it is open, as a browser's
- *  downloads page is a tab of its own. */
+/** The strip: the pages' tabs as the app last said them. Only pages are tabs: Home and the Library are places, in
+ *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
 function drawTabs() {
   const view = tabsNow;
-  const library = libraryTab !== 'closed';
-  tabstrip.hidden = view.tabs.length === 0 && !library;
   placeBrowse.hidden = view.tabs.length === 0;
+  showStrip();
   const tabs = view.tabs.map((tab) => {
     const el = tabTemplate.content.firstElementChild.cloneNode(true);
     el.dataset.id = tab.id;
-    el.setAttribute('aria-selected', String(tab.id === view.active && libraryTab !== 'shown'));
+    el.setAttribute('aria-selected', String(tab.id === view.active));
     el.classList.toggle('tab--loading', tab.loading);
     const title = el.querySelector('.tab__title');
     title.textContent = tabName(tab);
@@ -2918,41 +2959,17 @@ function drawTabs() {
     el.querySelector('.tab__close').addEventListener('click', () => closeTab(tab.id));
     return el;
   });
-  if (library) tabs.push(libraryTabEl());
   tabList.replaceChildren(...tabs);
 }
 
-/** The Library's tab: named, with the Library's own mark, and closed as any tab is. */
-function libraryTabEl() {
-  const el = tabTemplate.content.firstElementChild.cloneNode(true);
-  el.classList.add('tab--library');
-  el.setAttribute('aria-selected', String(libraryTab === 'shown'));
-  const title = el.querySelector('.tab__title');
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  icon.classList.add('tab__icon');
-  icon.setAttribute('aria-hidden', 'true');
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', '#i-library');
-  icon.append(use);
-  title.append(icon, 'Library');
-  title.title = 'Library: everything you have saved';
-  title.addEventListener('click', openLibrary);
-  el.addEventListener('auxclick', (e) => {
-    if (e.button === 1) closeLibrary();
-  });
-  el.querySelector('.tab__close').addEventListener('click', closeLibrary);
-  return el;
+/** The strip shows over a page only (shell.js, stripShown): not on Home, in the Library or over the player. */
+function showStrip() {
+  tabstrip.hidden = !stripShown({ tabs: tabsNow.tabs.length, browsing, library: inLibrary(), covered: !player.hidden || !viewer.hidden });
 }
 
 function openLibrary() {
   if (playing) closePlayer();
   showDownloads(true);
-}
-
-/** Closes the Library's tab, back to what it lay over: the page, or Home. */
-function closeLibrary() {
-  libraryTab = libraryTabAfter(libraryTab, 'close');
-  showDownloads(false);
 }
 
 /** Another tab is shown: the bar, the shield and what the page holds are that tab's now. */
@@ -3056,7 +3073,7 @@ function tabKey(name) {
     goHome();
   } else if (name === 'close-tab') {
     // The tab shown, never Chaya's own window.
-    if (inLibrary()) closeLibrary();
+    if (inLibrary()) showDownloads(false);
     else if (browsing && activeTab !== null) closeTab(activeTab);
   } else if (name === 'next-tab' || name === 'previous-tab') {
     cycleTabs(name === 'next-tab' ? 1 : -1);
@@ -3117,6 +3134,7 @@ function aboveToasts(bounds) {
  * the page is hidden and a still picture of it stands in its place.
  */
 async function showPageView({ glide = false } = {}) {
+  showStrip();
   if (!browsing) return;
   const view = ++pageViews;
   const panel = openPanel();
@@ -3202,16 +3220,12 @@ function hidePageStill() {
   pageStill.removeAttribute('src');
 }
 
-/** The Library's tab (shell.js, libraryTabAfter): closed, open in the strip, or shown. */
-let libraryTab = 'closed';
-
-/** The Library, over Home or over a page, in a tab of its own. Its narrowing applies only while it is shown, so rows
- *  are narrowed again. */
+/** The Library, a place: shown over Home or over a page, which it leaves as it was. Its narrowing applies only while
+ *  it is shown, so rows are narrowed again. */
 function showDownloads(on) {
   if (on) openMedia(false);
-  libraryTab = libraryTabAfter(libraryTab, on ? 'show' : 'leave');
-  document.body.classList.toggle('showing-downloads', libraryTab === 'shown');
-  drawTabs();
+  document.body.classList.toggle('showing-downloads', on);
+  showStrip();
   showPlace();
   narrow({});
   showPageView();
@@ -3264,7 +3278,6 @@ document.getElementById('page-forward').addEventListener('click', () => tauri.co
 pageReload.addEventListener('click', () =>
   tauri.core.invoke('page_action', { action: pageLoad.hasAttribute('data-loading') ? 'stop' : 'reload' }),
 );
-document.getElementById('page-home').addEventListener('click', goHome);
 
 tauri?.event.listen('page', ({ payload }) => {
   // Only the tab shown speaks to the bar; the others' titles and loading show in the strip.
@@ -5221,13 +5234,9 @@ function exportKey(e) {
 }
 
 playerExport.addEventListener('click', openExport);
-// Stage's bar over the player: Export and Translate, for the video as a whole; Clip, under the picture
+// Stage's bar over the player: Export, for the video as a whole; Clip, under the picture. Translate is the Subtitles
+// tab's own, where the translations it makes are chosen.
 document.getElementById('player-export-top').addEventListener('click', openExport);
-document.getElementById('player-translate-top').addEventListener('click', () => {
-  showTab('subtitles', true);
-  const box = document.getElementById('player-translate-box');
-  if (!box.hidden) box.scrollIntoView({ block: 'nearest' });
-});
 document.getElementById('player-clip-button').addEventListener('click', () => showTab('clips', true));
 exportGo.addEventListener('click', startExport);
 document.getElementById('export-close').addEventListener('click', closeExport);
@@ -5393,12 +5402,18 @@ function noticeFor(job, notice) {
   detail.hidden = !notice.detail;
   body.append(paragraph(notice.text, 'toast__text'), detail);
   toast.append(body);
-  if (job && notice.action) {
+  if (notice.action && (job || notice.onAction)) {
     const action = document.createElement('button');
     action.type = 'button';
     action.className = 'toast__action';
     action.textContent = notice.action;
-    action.addEventListener('click', () => (notice.failed ? retryExport(job.job, toast) : showExported(job.job, toast)));
+    action.addEventListener('click', () => {
+      if (notice.onAction) {
+        notice.onAction();
+        dismiss(toast);
+      } else if (notice.failed) retryExport(job.job, toast);
+      else showExported(job.job, toast);
+    });
     toast.append(action);
   }
   const close = document.createElement('button');

@@ -13,3 +13,23 @@ export function noticeSlot(remove) {
     return notice;
   };
 }
+
+/**
+ * Something the person asked to take away, done only once `ms` have passed without Undo: the ✕ beside Show in folder
+ * took a row off the list, or cancelled a download, at the first slip of the pointer. `undo()` takes it back, and says
+ * whether it could (false once it was done).
+ */
+export function afterUndo(act, ms, clock = globalThis) {
+  let timer = clock.setTimeout(() => {
+    timer = null;
+    act();
+  }, ms);
+  return {
+    undo() {
+      if (timer === null) return false;
+      clock.clearTimeout(timer);
+      timer = null;
+      return true;
+    },
+  };
+}

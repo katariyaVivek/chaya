@@ -402,7 +402,7 @@ def restored_tab(tour):
     answered = tour.wait(lambda: tour.js("return window.__answered"), 20)
     tour.shot('restored-tab', tabs=tabs, answers=bool(answered), shown=(answered or {}).get('active'),
               address=tour.js("return document.getElementById('address').value"))
-    tour.click('#page-home')
+    tour.click('#place-home')
     time.sleep(1)
 
 
@@ -817,12 +817,14 @@ def own_video(tour):
     tour.js("document.getElementById('player-close').click(); return 1")
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
-    # Off the list: the row goes, the file stays as it was.
+    # Off the list: the row goes, the file stays as it was. A notice says so with Undo, and it is done once that is over.
     label = tour.js(f"return {row}?.querySelector('.row__close').title ?? ''")
     tour.js(f"{row}?.querySelector('.row__close').click(); return 1")
-    gone = tour.wait(lambda: tour.js(f"return !{row}"), 5)
+    undo = tour.wait(lambda: tour.js("return [...document.querySelectorAll('.toast')].map(t => t.innerText.replace(/\\n/g, ' '))"
+                                     ".find(t => t.includes('Undo')) ?? ''"), 3)
+    gone = tour.wait(lambda: tour.js(f"return !{row}"), 12)
     after = (video.stat().st_size, video.stat().st_mtime) if video.exists() else None
-    tour.steps.append({'step': 'own-video-removed', 'remove_label': label, 'row_gone': bool(gone),
+    tour.steps.append({'step': 'own-video-removed', 'remove_label': label, 'undo_notice': undo, 'row_gone': bool(gone),
                        'file_kept': after == before, 'others_in_folder': sorted(p.name for p in folder.iterdir())})
     print(f'own video removed: row gone {bool(gone)}, file kept {after == before}', flush=True)
 
@@ -930,7 +932,7 @@ def copied_links(tour, sites):
 def search_lines(tour, clip):
     """Ctrl+F (which opens the Library), then "walk": the tour clip's lines that say it, marked, below the titles; the
     last ("The end of the walk.", at 25 s) clicked opens the clip in the player there."""
-    tour.js("if (document.body.classList.contains('browsing')) document.getElementById('page-home').click();"
+    tour.js("if (document.body.classList.contains('browsing')) document.getElementById('place-home').click();"
             " document.getElementById('address').blur(); return 1")
     time.sleep(0.5)
     tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'f', ctrlKey: true, bubbles: true})); return 1")
@@ -1097,7 +1099,8 @@ def run(tour, sites, seeded=None):
             state = tour.js("return document.querySelector('#download-list .row')?.dataset.state ?? null")
             if state not in ('completed', None):
                 tour.click('#download-list .row .row__close')
-                time.sleep(1.5)
+                # Cancelled once its Undo has had its moment (UNDO_MS in main.js)
+                time.sleep(7.5)
                 button = tour.js(f"return document.querySelector('{save}')?.dataset.state ?? null")
                 tour.shot('cancelled', button=button)
     except Exception as e:
@@ -1177,11 +1180,14 @@ def run(tour, sites, seeded=None):
         except Exception as e:
             tour.failed('page-fullscreen', e)
 
-    # The Library in the page's place, in a tab of its own, and Back from it to the page.
+    # The Library in the page's place: a place, lit in the sidebar, not a tab (the strip, Browse's, isn't shown), and
+    # Back from it to the page.
     try:
         tour.click('#place-library')
         time.sleep(1)
-        tour.shot('downloads-over-page')
+        tour.shot('downloads-over-page',
+                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
         tour.click('#page-back')
         time.sleep(1)
         back = not tour.js("return document.body.classList.contains('showing-downloads')")
@@ -1218,7 +1224,7 @@ def run(tour, sites, seeded=None):
 
     # Tabs: Home is a new tab's start, an address typed there opens a second tab, and the strip switches between them.
     try:
-        tour.click('#page-home')
+        tour.click('#place-home')
         time.sleep(0.5)
         tour.type_address(sites['page'])
         tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 2, 20)
@@ -1251,11 +1257,14 @@ def run(tour, sites, seeded=None):
     except Exception as e:
         tour.failed('maximize', e)
 
-    # Home: the window's own content again, the tab still open behind it in the strip.
+    # Home, from the sidebar (the one Home): the window's own content again, the tab still open behind it, under
+    # Browse in the sidebar; the strip is Browse's, so it isn't shown here.
     try:
-        tour.click('#page-home')
+        tour.click('#place-home')
         time.sleep(1)
-        tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"))
+        tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"),
+                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  browse_offered=not tour.js("return document.getElementById('place-browse').hidden"))
     except Exception as e:
         tour.failed('closed', e)
 

@@ -279,6 +279,8 @@ body.maximized .caption__restore { display: inline; }
   justify-self: stretch;
 }
 .settings__panel > .settings__section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+/* The groups' names at the panel's head, each going to its group */
+.settings__jump { display: flex; flex-wrap: wrap; gap: var(--space-1); max-width: 44ch; }
 .settings__label { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .settings__label:not(:first-child) { margin-top: var(--space-1); }
 .shield__status { max-width: 32ch; margin: 0; font-size: var(--text-md); line-height: var(--leading-md); }
@@ -1967,7 +1969,7 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .player__clip-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--text-md); text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .player__clip-title[hidden] { display: none; }
 .player__clip-title span { color: var(--muted); }
-.player--editing:not(.player--full) :is(.player__gap, #player-translate-top) { display: none; }
+.player--editing:not(.player--full) .player__gap { display: none; }
 
 .player--editing:not(.player--full) .player__body {
   grid-template-columns: minmax(0, 1fr) clamp(260px, 26vw, 360px);
