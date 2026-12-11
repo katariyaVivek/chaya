@@ -170,7 +170,6 @@ function drawSettings(open) {
   drawPanel(settingsPanel, open);
   drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
-  fitSettings();
   // Whether Ollama or LM Studio has started since, and the services a key was saved for since, which can listen.
   if (open) {
     loadAi();
@@ -179,13 +178,6 @@ function drawSettings(open) {
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
 }
-/** The panel ends inside the window wherever its button is (lower while browsing, beside the address bar), and
- * scrolls the rest. */
-function fitSettings() {
-  if (panels.open !== 'settings') return;
-  settingsPanel.style.maxHeight = `${Math.max(160, window.innerHeight - settingsPanel.getBoundingClientRect().top - 12)}px`;
-}
-window.addEventListener('resize', fitSettings);
 /** A group the panel isn't showing (Subtitles before the engine has started, Update with nothing to update) isn't
  * offered at its head. */
 function drawJumps() {
@@ -194,6 +186,7 @@ function drawJumps() {
   }
 }
 settingsButton.addEventListener('click', () => panels.toggle('settings'));
+document.getElementById('settings-close').addEventListener('click', () => showSettings(false));
 settingsPanel.querySelector('.settings__jump').addEventListener('click', (e) => {
   const to = e.target.closest('[data-jump]');
   if (to) document.getElementById(to.dataset.jump)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -2858,7 +2851,7 @@ function setBrowsing(on) {
   } else {
     openMedia(false);
     addressForm.after(result);
-    notice.after(foundBox);
+    result.after(foundBox);
     foundBox.classList.remove('found--open');
   }
   if (!on) {
@@ -3101,8 +3094,8 @@ let pageViews = 0;
 
 /** The narrowest a page is made to stand beside an open panel; narrower, a still picture of it stands in. */
 const NARROWEST_PAGE = 360;
-/** The room between the page and a panel beside it. */
-const PANEL_GAP = 8;
+/** The room between the page and the sheet beside it: none, the sheet's hairline edge meets the page. */
+const PANEL_GAP = 0;
 
 /** The panel open over the page, if one is. */
 function openPanel() {
@@ -3115,7 +3108,8 @@ function pageBounds() {
   const bounds = aboveToasts(boundsOf(pageEl));
   const panel = openPanel();
   if (!panel) return bounds;
-  const width = Math.min(bounds.width, panel.getBoundingClientRect().left - PANEL_GAP - bounds.x);
+  // Whole pixels, short of the sheet: a page a fraction wider covered its hairline edge.
+  const width = Math.min(bounds.width, Math.floor(panel.getBoundingClientRect().left - PANEL_GAP - bounds.x));
   return width >= NARROWEST_PAGE ? { ...bounds, width } : null;
 }
 
@@ -3241,6 +3235,8 @@ function setLoading(loading) {
 
 function showNotice(text, action, onAction) {
   notice.querySelector('.notice__text').textContent = text;
+  // In the address field it can be cut short: the whole of it under the pointer
+  notice.title = text;
   const button = notice.querySelector('.notice__action');
   button.hidden = !action;
   button.textContent = action ?? '';
@@ -3254,6 +3250,8 @@ function showNotice(text, action, onAction) {
 function hideNotice() {
   notice.hidden = true;
 }
+// It is inside the address field's label: a click on its words is not a click into the field.
+notice.addEventListener('click', (e) => e.preventDefault());
 
 /** The page's address, in the address bar unless the person is typing there. */
 function pageAt(url) {
@@ -3496,7 +3494,7 @@ function offerMedia() {
 /** Whether the page keeps NARROWEST_PAGE beside the panel, as pageBounds would place it. */
 function roomForPanel() {
   const page = boundsOf(pageEl);
-  const width = parseFloat(getComputedStyle(mediaPanel).getPropertyValue('--found-width')) || 360;
+  const width = parseFloat(getComputedStyle(mediaPanel).getPropertyValue('--sheet-width')) || 360;
   return page.width - width - 2 * PANEL_GAP >= NARROWEST_PAGE;
 }
 
@@ -3616,6 +3614,7 @@ shieldPanel.querySelectorAll('[data-all-ads]').forEach((button) =>
 document.addEventListener('click', (e) => {
   if (panels.open === 'shield' && !e.target.closest('.shield')) openShield(false);
 });
+document.getElementById('shield-close').addEventListener('click', () => openShield(false));
 
 // ── Reading the address bar ─────────────────────────────────────────────────────────────────
 
@@ -3648,6 +3647,8 @@ address.addEventListener('input', () => {
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'l') {
     e.preventDefault();
+    // The address is Home's and the page's, not the Library's: Ctrl+L goes back to it, as Ctrl+F goes to the Library.
+    if (inLibrary()) showDownloads(false);
     address.focus();
     address.select();
   } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f' && viewer.hidden && (!browsing || inLibrary())) {

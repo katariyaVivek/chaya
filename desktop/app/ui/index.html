@@ -74,7 +74,12 @@
     <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
       <svg><use href="#i-settings"/></svg>
     </button>
-    <div class="settings__panel glass" id="settings-panel" data-tauri-drag-region="false" hidden>
+    <!-- The window's one side sheet (app.css, .sheet), as the ad blocker's and what the page holds are -->
+    <div class="sheet" id="settings-panel" role="region" aria-labelledby="settings-title" data-tauri-drag-region="false" hidden>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="settings-title">Settings</h2>
+        <button class="icon-btn pressable" type="button" id="settings-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+      </div>
       <!-- Each group in reach as the panel opens: it is long, and the player's setup links go straight to theirs -->
       <nav class="settings__jump" aria-label="Go to">
         <button class="chip" type="button" data-jump="settings-look">Look</button>
@@ -208,8 +213,11 @@
     </div>
     <label class="urlbar__field glass" for="address">
       <svg class="urlbar__icon"><use href="#i-link"/></svg>
-      <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-describedby="address-hint">
+      <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <span class="kbd" id="address-hint">Ctrl L</span>
+      <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
+           between it and the page -->
+      <span class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></span>
     </label>
     <div class="page-nav" data-browsing hidden>
       <div class="media">
@@ -217,7 +225,11 @@
       </div>
       <div class="shield">
         <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
-        <div class="settings__panel shield__panel glass" id="shield-panel" hidden>
+        <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" hidden>
+          <div class="sheet__head">
+            <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
+            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+          </div>
           <p class="shield__status" id="shield-status" role="status"></p>
           <p class="settings__label" id="shield-site-label">On this site</p>
           <div class="seg" role="group" aria-labelledby="shield-site-label" id="shield-site">
@@ -236,8 +248,6 @@
   </form>
 
   <section class="result" id="result" aria-live="polite"></section>
-
-  <p class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></p>
 
   <section class="found" id="found" aria-label="Found on this page" hidden>
     <ul class="found__list"></ul>
@@ -263,11 +273,11 @@
   <div class="page-frame" data-browsing hidden>
     <span class="page-load" id="page-load" aria-hidden="true"></span>
     <div class="page" id="page"><img class="page__still" id="page-still" alt="" hidden></div>
-    <!-- Stage's "Found on this page": beside the page, which steps aside for it (main.js, pageBounds). It holds the
-         page's own video, looked up, and what its players load (main.js, setBrowsing). -->
-    <aside class="found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
-      <div class="found-panel__head">
-        <h2 class="found-panel__title" id="found-panel-title">Found on this page</h2>
+    <!-- Stage's "Found on this page", in the side sheet, which the page steps aside for (main.js, pageBounds). It
+         holds the page's own video, looked up, and what its players load (main.js, setBrowsing). -->
+    <aside class="sheet found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="found-panel-title">Found on this page</h2>
         <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="found-panel__body" id="found-panel-body"></div>

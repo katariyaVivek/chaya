@@ -50,6 +50,20 @@ SITES = {
     'news': 'https://www.theguardian.com/international',
 }
 
+# Where the window's chrome is, in CSS pixels ([left, top, right, bottom]): the first tab and Back start at one edge;
+# the open side sheet's top is the page frame's, and the page ends at its edge (page_to_sheet 0, never below); a page's
+# notice is inside the address field; Settings is in the title bar.
+LAYOUT = (
+    "const r = (s) => { const e = document.querySelector(s); if (!e || e.hidden || !e.getClientRects().length) return null;"
+    " const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); };"
+    " const sheet = ['settings-panel', 'shield-panel', 'media-panel'].map((id) => document.getElementById(id)).find((e) => !e.hidden);"
+    " const placed = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
+    " return { tab: r('#tabstrip .tab'), back: r('#page-back'), bar: r('.urlbar'), frame: r('.page-frame'),"
+    " settings: r('#settings-button'), sheet: sheet ? r('#' + sheet.id) : null,"
+    " notice_in_field: !!document.querySelector('.urlbar__field > #page-notice:not([hidden])'),"
+    " page_to_sheet: sheet && placed.length === 4 ? Math.round(sheet.getBoundingClientRect().left - placed[0] - placed[2]) : null }"
+)
+
 
 def screenshot(path):
     """The whole screen, as the person would see it."""
@@ -1135,7 +1149,8 @@ def run(tour, sites, seeded=None):
             page_top = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)")
             pill = tour.js("const b = document.getElementById('page-media'); return b.hidden ? '' : b.textContent")
             panel_open = "return !document.getElementById('media-panel').hidden"
-            tour.shot(name, address=address, found=found, shield=shield, page_top=page_top, pill=pill, panel=tour.js(panel_open))
+            tour.shot(name, address=address, found=found, shield=shield, page_top=page_top, pill=pill, panel=tour.js(panel_open),
+                      layout=tour.js(LAYOUT))
             # What the page holds, in "Found on this page" beside it: opened by itself when there was room, else by
             # the bar's pill; then closed.
             if pill:
@@ -1143,7 +1158,8 @@ def run(tour, sites, seeded=None):
                     tour.click('#page-media')
                 time.sleep(1)
                 panel_left = tour.js("return Math.round(document.getElementById('media-panel').getBoundingClientRect().left)")
-                tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left)
+                tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left,
+                          layout=tour.js(LAYOUT))
                 tour.click('#found-panel-close')
         except Exception as e:
             tour.failed(name, e)
@@ -1180,15 +1196,28 @@ def run(tour, sites, seeded=None):
         except Exception as e:
             tour.failed('page-fullscreen', e)
 
-    # The Library in the page's place: a place, lit in the sidebar, not a tab (the strip, Browse's, isn't shown), and
-    # Back from it to the page.
+    # The Library in the page's place: a place, lit in the sidebar, not a tab (the strip and the bar, Browse's, aren't
+    # shown), and the sidebar's Browse back from it to the page.
     try:
         tour.click('#place-library')
         time.sleep(1)
+        # The Library is the same over a page as over Home: the page's bar is Browse's, not shown here.
         tour.shot('downloads-over-page',
                   strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  bar_hidden=tour.js("return !document.querySelector('.urlbar').getClientRects().length"),
                   place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
-        tour.click('#page-back')
+        # Ctrl+L goes to the address, leaving the Library for the page it was over.
+        tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+        time.sleep(1)
+        ctrl_l = tour.js("return { library: document.body.classList.contains('showing-downloads'),"
+                         " address: document.activeElement === document.getElementById('address') }")
+        tour.js("document.activeElement?.blur(); return 1")
+        tour.steps.append({'step': 'ctrl-l-from-downloads', **ctrl_l})
+        print(f'ctrl+l from downloads: {ctrl_l}', flush=True)
+        # Back to the page by the sidebar's Browse, the way between places.
+        tour.click('#place-library')
+        time.sleep(1)
+        tour.click('#place-browse')
         time.sleep(1)
         back = not tour.js("return document.body.classList.contains('showing-downloads')")
         tour.steps.append({'step': 'back-from-downloads', 'to the page': back})
@@ -1206,7 +1235,8 @@ def run(tour, sites, seeded=None):
             "const p = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
             " const r = document.getElementById('shield-panel').getBoundingClientRect();"
             " return p.length === 4 ? Math.max(0, Math.round(p[0] + p[2] - r.left)) : null")
-        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered)
+        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered,
+                  layout=tour.js(LAYOUT))
         tour.click('#page-shield')
     except Exception as e:
         tour.failed('shield', e)
@@ -1216,7 +1246,7 @@ def run(tour, sites, seeded=None):
         tour.click('#settings-button')
         time.sleep(0.5)
         tour.click('[data-theme-choice="night"]')
-        tour.shot('night')
+        tour.shot('night', layout=tour.js(LAYOUT))
         tour.click('[data-theme-choice="system"]')
         tour.click('#settings-button')
     except Exception as e:
