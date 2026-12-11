@@ -57,7 +57,10 @@ internal object RedirectResources {
           AdError.prototype.getType = function () { return 'adLoadError'; };
           AdError.prototype.getInnerError = function () { return null; };
           AdError.prototype.toString = function () { return 'AdError 1009: ' + this.m; };
-          AdError.ErrorCode = { VAST_EMPTY_RESPONSE: 1009, UNKNOWN_ERROR: 900 };
+          AdError.ErrorCode = {
+            VAST_EMPTY_RESPONSE: 1009, UNKNOWN_ERROR: 900, VAST_LOAD_TIMEOUT: 301, VAST_NO_ADS_AFTER_WRAPPER: 303,
+            VIDEO_PLAY_ERROR: 400, FAILED_TO_REQUEST_ADS: 1005, ADS_REQUEST_NETWORK_ERROR: 1012, AUTOPLAY_DISALLOWED: 1205,
+          };
           AdError.Type = { AD_LOAD: 'adLoadError', AD_PLAY: 'adPlayError' };
           function AdErrorEvent(e, ctx) { this.e = e; this.c = ctx; this.type = 'adError'; }
           AdErrorEvent.prototype.getError = function () { return this.e; };
@@ -70,8 +73,13 @@ internal object RedirectResources {
             Settings.prototype[n] = function () {};
           });
           Settings.prototype.getLocale = function () { return 'en'; };
+          Settings.prototype.getNumRedirects = function () { return 4; };
+          Settings.prototype.getPlayerType = Settings.prototype.getPlayerVersion = Settings.prototype.getPpid = function () { return ''; };
+          Settings.prototype.isCookiesEnabled = Settings.prototype.isVpaidAllowed = function () { return false; };
           Settings.prototype.getFeatureFlags = function () { return {}; };
           Settings.VpaidMode = { DISABLED: 0, ENABLED: 1, INSECURE: 2 };
+          // Players read these settings' names as they set up: a missing one stops a player before its video.
+          Settings.CompanionBackfillMode = { ALWAYS: 'always', ON_MASTER_AD: 'on_master_ad' };
           var settings = new Settings();
           function AdsLoader() { Target.call(this); }
           AdsLoader.prototype = Object.create(Target.prototype);
@@ -91,11 +99,20 @@ internal object RedirectResources {
           AdsRequest.prototype.setAdWillPlayMuted = function () {};
           AdsRequest.prototype.setContinuousPlayback = function () {};
           function AdsRenderingSettings() {}
+          AdsRenderingSettings.AUTO_SCALE = -1;
+          function CompanionAdSelectionSettings() {}
+          CompanionAdSelectionSettings.CreativeType = { ALL: 'All', FLASH: 'Flash', IMAGE: 'Image' };
+          CompanionAdSelectionSettings.ResourceType = { ALL: 'All', HTML: 'Html', IFRAME: 'IFrame', STATIC: 'Static' };
+          CompanionAdSelectionSettings.SizeCriteria = {
+            IGNORE: 'IgnoreSize', SELECT_EXACT_MATCH: 'SelectExactMatch', SELECT_NEAR_MATCH: 'SelectNearMatch',
+          };
           var AdEvent = { Type: {} };
-          ['AD_BREAK_READY', 'AD_BUFFERING', 'AD_METADATA', 'AD_PROGRESS', 'ALL_ADS_COMPLETED', 'CLICK', 'COMPLETE',
+          ['AD_BREAK_FETCH_ERROR', 'AD_BREAK_READY', 'AD_BUFFERING', 'AD_CAN_PLAY', 'AD_METADATA', 'AD_PERIOD_ENDED',
+           'AD_PERIOD_STARTED', 'AD_PROGRESS', 'ALL_ADS_COMPLETED', 'CLICK', 'COMPLETE',
            'CONTENT_PAUSE_REQUESTED', 'CONTENT_RESUME_REQUESTED', 'DURATION_CHANGE', 'FIRST_QUARTILE', 'IMPRESSION',
            'INTERACTION', 'LINEAR_CHANGED', 'LOADED', 'LOG', 'MIDPOINT', 'PAUSED', 'RESUMED', 'SKIPPABLE_STATE_CHANGED',
-           'SKIPPED', 'STARTED', 'THIRD_QUARTILE', 'USER_CLOSE', 'VOLUME_CHANGED', 'VOLUME_MUTED'].forEach(function (n) {
+           'SKIPPED', 'STARTED', 'THIRD_QUARTILE', 'USER_CLOSE', 'VIDEO_CLICKED', 'VIDEO_ICON_CLICKED',
+           'VIEWABLE_IMPRESSION', 'VOLUME_CHANGED', 'VOLUME_MUTED'].forEach(function (n) {
             AdEvent.Type[n] = n.toLowerCase();
           });
           window.google = window.google || {};
@@ -105,7 +122,8 @@ internal object RedirectResources {
             AdsRenderingSettings: AdsRenderingSettings, AdsRequest: AdsRequest, ImaSdkSettings: Settings,
             UiElements: { AD_ATTRIBUTION: 'adAttribution', COUNTDOWN: 'countdown' },
             ViewMode: { NORMAL: 'normal', FULLSCREEN: 'fullscreen' }, settings: settings, VERSION: '3.0',
-            OmidVerificationVendor: {}, CompanionAdSelectionSettings: function () {},
+            OmidVerificationVendor: {}, OmidAccessMode: { DOMAIN: 'domain', FULL: 'full', LIMITED: 'limited' },
+            CompanionAdSelectionSettings: CompanionAdSelectionSettings,
           };
         })();
         """.trimIndent(),

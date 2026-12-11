@@ -528,12 +528,13 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
   loading a new page, so the window follows the address the page reports each time it asks.
 - **Ads are blocked**, as on the phone, with the phone's lists: EasyList and EasyPrivacy (the installer
   carries the phone's copies from `app/src/main/assets/adblock`), and uBlock Origin's own (filters, badware,
-  privacy, quick fixes, unbreak, with the parts they `!#include`) and Peter Lowe's, fetched the first time the
-  browser opens. `chaya-core`'s `adblock` is the phone's engine ported: bare `||host^` rules in a set, the
+  privacy, quick fixes, unbreak, with the parts they `!#include`), Peter Lowe's, IndianList and AdGuard's Popups,
+  fetched the first time the browser opens. `chaya-core`'s `adblock` is the phone's engine ported: bare `||host^` rules in a set, the
   rest indexed by a word of their pattern (a regular expression's by a word it must contain); exceptions,
   `$important`, `$third-party` (by the public suffix list), `$domain`, `$to`, `$denyallow`, `$badfilter`,
   `$document`, `$all`, `$popup`, `$redirect`, kinds of request, page-wide exceptions and `!#if` (as Chromium
-  on a PC) honoured; procedural selectors and options that rewrite a request skipped, never half-applied.
+  on a PC) honoured; options that rewrite a request skipped, never half-applied. A site's procedural hiding
+  (`:has-text`, `:upward`, `:xpath`...) is run in its pages by the phone's `chaya-hide` scriptlet.
   The lists are read in the background when the browser first opens (pages load unblocked until then), and
   fresh copies are fetched about once a week; all are fetched before any is replaced, and a copy that does
   not look like a list is thrown away.
@@ -648,6 +649,7 @@ from that folder each time the download starts and never kept elsewhere; a strea
 file that is deleted as soon as it ends. An account's ZIP is listed with the person's sign-in only when they
 choose *Save all posts with my sign-in*: the site's cookies are written to a file for the engine, deleted as soon
 as the listing ends, and its files are fetched without them. The ad blocker decides on the PC; about once a
-week it fetches fresh lists from easylist.to, ublockorigin.github.io and pgl.yoyo.org, sending nothing about
+week it fetches fresh lists from easylist.to, easylist-downloads.adblockplus.org, ublockorigin.github.io,
+pgl.yoyo.org and filters.adtidy.org, sending nothing about
 the person, and its settings (on or off, the sites allowed ads) stay on the PC. Its scriptlets ask the app at
 `chaya.invalid`, answered on the PC, never sent.

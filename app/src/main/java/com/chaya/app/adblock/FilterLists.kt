@@ -204,6 +204,10 @@ class FilterLists(
             Source("Peter Lowe's Ad and tracking server list", "pgl-adservers.txt", PGL, bundled = false),
             // AdGuard's build of it for uBlock Origin, in the syntax Chaya reads.
             Source("AdGuard Mobile Ads", "adguard-mobile.txt", "https://filters.adtidy.org/extension/ublock/filters/11.txt", bundled = false),
+            // EasyList's companion for sites in India's languages, as Brave and uBlock Origin add a region's list.
+            Source("IndianList", "indianlist.txt", "https://easylist-downloads.adblockplus.org/indianlist.txt", bundled = false),
+            // The sign-up, notification and "turn off your ad blocker" boxes pages lay over themselves.
+            Source("AdGuard Popups", "adguard-popups.txt", "https://filters.adtidy.org/extension/ublock/filters/19.txt", bundled = false),
         )
 
         fun from(context: Context) = FilterLists(

@@ -58,12 +58,13 @@ What the sheet shows:
 
 Android's WebView cannot run extensions, so Chaya blocks with uBlock Origin's lists itself: EasyList and EasyPrivacy,
 shipped in the app, and, fetched, uBlock Origin's own lists (filters, badware, privacy, quick fixes, unbreak, with the
-sub-lists they `!#include`), Peter Lowe's list and AdGuard's Mobile Ads (its uBlock Origin build). Beside the lists,
+sub-lists they `!#include`), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (their uBlock Origin
+builds). Beside the lists,
 which know ad hosts by name, Chaya has defences of its own that need no name: a guard against pop-ups and redirects,
 and video ads emptied on every site.
 
 - `adblock/engine/` is plain Kotlin with no Android in it. `FilterEngine` reads the Adblock Plus
-  format of the lists, with uBlock Origin's additions (about 178,000 rules). Bare `||host^` rules go in a set,
+  format of the lists, with uBlock Origin's additions (about 200,000 rules). Bare `||host^` rules go in a set,
   looked up by the request's host and its parents. The other rules are indexed by one whole word of their
   pattern and tried only on addresses containing it; a rule with no such word, by the sites its `$domain` names;
   the hundred or so left are tried on every request. Exceptions, `$important`, `$third-party`
@@ -72,8 +73,11 @@ and video ads emptied on every site.
   `$generichide`) are honoured, and `$document` blocking rules keep the person from scam pages. A regular
   expression rule applies when it has a word to index it by, or options that narrow it; one this phone's engine
   reads differently from a browser's is skipped. uBlock's `!#if` sections are read as uBlock Origin on a phone reads
-  them (`ListConditions`). Procedural selectors and rewriting options (`csp`, `removeparam`...) are skipped, never
-  half-applied. A request whose kind cannot be told only meets rules that name no kind.
+  them (`ListConditions`). Rewriting options (`csp`, `removeparam`...) are skipped, never half-applied. Procedural
+  hiding (uBlock's `:has-text`, `:upward`, `:xpath`, `:matches-css`... and `#?#` rules) is kept by site
+  (`CosmeticRules.procedural`) and run in the page by the `chaya-hide` scriptlet, which looks again as the page
+  changes; a procedural rule for every site is not applied, as uBlock does not apply one, and a `:style` that could
+  load something is refused. A request whose kind cannot be told only meets rules that name no kind.
   `shouldBlockNavigation` is uBlock's strict blocking: a page may not go to a host the lists block for every kind
   of request, to an ad pop-up, or to a page a `$document` rule blocks.
 - `ScriptletRules` keeps the lists' scriptlets (`##+js(...)`), by site (and for a `site>>` rule, the frames of
@@ -101,7 +105,10 @@ and video ads emptied on every site.
   always go. Anything else is stopped: quietly when no tap set it off, or with *Open* offered (`BlockedPage`, a
   snackbar, once a minute per host) when one did. A tap report is believed only just after a real touch on the
   view (`fingerOnPage`), so a page cannot vouch for its own pop-ups; an app's link (`intent:`, `market:`) opens
-  only when the tapped link was exactly it or redirected to it.
+  only when the tapped link was exactly it or redirected to it. A page sending itself to another site with no tap
+  counts as a redirect page (t.co's) only within a second of its document starting (`documentStarted`, from
+  `onPageStarted`); an ad's timer, or a meta refresh, that fires later is stopped. A sign-in page is let through
+  while the page is still on its way from what the person asked for.
 - `CosmeticRules` turns element-hiding rules into CSS. Rules for the site, and the few rules for
   every site that have no class or id to look up, go in the page script. The rest (about 13,000
   `.ad-banner`-style rules) are handed out by the classes and ids the page actually has: the script
@@ -112,10 +119,13 @@ and video ads emptied on every site.
   (before `MediaInterceptor`, so an ad is never offered for download) with the stand-in its rule names, the
   stand-in for Google's ad libraries (IMA, AdSense, GPT, Analytics) wherever they are blocked, or an empty 204,
   judges navigations and windows with the lists and its `NavigationGuard`, and counts what it blocked. A page
-  the person typed or opened from a bookmark is never blocked.
+  the person typed or opened from a bookmark is never blocked. What sites' service workers fetch reaches no
+  WebViewClient, so `AdBlocker.watchServiceWorkers` registers a `ServiceWorkerClientCompat` when the browser
+  opens; `interceptForWorker` judges each request by the site the worker belongs to (its referrer).
 - `FilterLists` reads the lists shipped in `assets/adblock/`, or fresher copies fetched once a week (EasyList's
-  from easylist.to, uBlock Origin's from ublockorigin.github.io, Peter Lowe's from pgl.yoyo.org, AdGuard's from
-  filters.adtidy.org). uBlock Origin's are not shipped (they are GPLv3; Chaya is MIT), nor the other two, so they
+  from easylist.to, IndianList from easylist-downloads.adblockplus.org, uBlock Origin's from
+  ublockorigin.github.io, Peter Lowe's from pgl.yoyo.org, AdGuard's from filters.adtidy.org). uBlock Origin's are
+  not shipped (they are GPLv3; Chaya is MIT), nor the others, so they
   are fetched the first time the browser opens. A uBlock Origin list's `!#include` lines are fetched from beside it
   (only a plain name, on the same server) and joined in, one level deep, as uBlock does; copies saved by a Chaya
   that did not (`FORMAT` 1) are fetched again at once. All lists are fetched before any is replaced, and a copy, or

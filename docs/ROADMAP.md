@@ -196,8 +196,10 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
 6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
 7. Ads inside YouTube's own videos: the phone runs uBlock Origin's scriptlets now (most of them, the `trusted-`
-   ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying. Left:
-   `trusted-edit-inbound-object` and procedural hiding. Chaya for Windows has the same now (`chaya-core`'s
+   ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying, and a
+   site's procedural hiding (`:has-text`, `:upward`, `:xpath`...). Sites' service workers are judged on the phone too,
+   and a page that sends itself to an ad on a timer is stopped. Left: `trusted-edit-inbound-object`. Chaya for Windows
+   has the same now (`chaya-core`'s
    `adblock`, the phone's scriptlets through `bridge.js`); left there: a frame's own navigations, and pages whose
    CSP refuses the scriptlets' requests to the app.
 8. **More services for Make subtitles.** The phone sends the sound to Google's Gemini Transcribe 1 with the Gemini

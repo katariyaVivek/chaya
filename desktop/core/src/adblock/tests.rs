@@ -156,8 +156,8 @@ fn rules_this_engine_cannot_apply_faithfully_are_skipped() {
         "$third-party",            // would block every third-party request
         "news.example##+js(trusted-set, ads, {})", // only uBlock Origin's own lists may use it
         "news.example##+js(no-such-scriptlet)", // a scriptlet Chaya does not carry
-        "news.example##.ad:has-text(Sponsored)", // procedural
-        "news.example#?#.ad:-abp-has(.x)", // procedural, by its own separator
+        "##.ad:has-text(Sponsored)", // procedural, for every site (uBlock Origin applies those only where named)
+        "news.example##.ad:shadow(.x)", // procedural, with an operator the page script does not run
     ]);
     assert!(!blocks(&e, "https://ads.example/"));
     assert!(!blocks(&e, "https://adserver.example/"));
@@ -167,6 +167,7 @@ fn rules_this_engine_cannot_apply_faithfully_are_skipped() {
     assert!(!blocks(&e, "https://cdn.other/a.js"));
     assert_eq!(e.page_css(&e.page("https://news.example/")), "");
     assert!(e.scriptlets(&e.page("https://news.example/"), None).is_empty());
+    assert!(e.procedural(&e.page("https://news.example/")).is_empty());
     assert_eq!(e.rule_count(), 0);
 }
 
@@ -434,6 +435,29 @@ fn styled_and_removed_elements_as_ublock_origin_writes_them() {
         e.page_css(&e.page("https://news.example/")),
         ".sticky-ad{position: static !important}\n.pop-ad{display:none!important}\n"
     );
+}
+
+#[test]
+fn a_sites_procedural_rules_are_handed_to_its_pages_minus_exceptions_and_never_applied_everywhere() {
+    let e = engine(&[
+        "news.example##.post:has-text(Sponsored)",
+        "news.example,~live.news.example##.label:upward(2)",
+        "news.example#?#div:-abp-has(> .adv)",
+        "shop.*##.tile:has-text(/^Ad$/)",
+        "news.example#@#.label:upward(2)",
+        "other.example##.x:has-text(y)",
+        "##.everywhere:has-text(Ad)",
+        "news.example##.z:has-text(y):style(background: url(https://evil.example/))",
+        "news.example##.plain-ad",
+    ]);
+    let page = e.page("https://www.news.example/story");
+    assert_eq!(e.procedural(&page), vec![".post:has-text(Sponsored)", "div:-abp-has(> .adv)"]);
+    assert_eq!(e.page_css(&page), ".plain-ad{display:none!important}\n", "plain CSS still goes the CSS way");
+    assert_eq!(e.procedural(&e.page("https://shop.co.uk/")), vec![".tile:has-text(/^Ad$/)"]);
+    assert!(e.procedural(&e.page("https://elsewhere.example/")).is_empty());
+
+    let hidden = engine(&["news.example##.post:has-text(Sponsored)", "@@||news.example^$elemhide"]);
+    assert!(hidden.procedural(&hidden.page("https://news.example/")).is_empty(), "a page where nothing is hidden");
 }
 
 #[test]
@@ -849,7 +873,8 @@ fn each_tab_has_its_own_page_and_count_and_shares_the_rules_and_the_persons_choi
 mod guard_tests {
     use super::sites;
     use crate::adblock::guard::{
-        leads_to, Guard, Verdict, OFFER_QUIET_MILLIS, REDIRECT_CHAIN_MILLIS, SCRIPT_CHAIN_MILLIS, TAP_MATCH_MILLIS,
+        leads_to, Guard, Verdict, OFFER_QUIET_MILLIS, REDIRECT_CHAIN_MILLIS, SCRIPT_CHAIN_MILLIS, SCRIPT_START_MILLIS,
+        TAP_MATCH_MILLIS,
     };
 
     const PAGE: &str = "https://www.movies.example/watch/1";
@@ -941,6 +966,45 @@ mod guard_tests {
         );
         tab.now += SCRIPT_CHAIN_MILLIS + 1;
         assert_eq!(tab.sent_to("https://later-ad.example/"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
+    fn a_redirect_page_goes_on_as_its_document_starts_however_slow_its_server_but_an_ads_timer_is_stopped() {
+        let mut tab = Tab::new();
+        tab.guard.person_navigated(tab.now);
+        tab.now += 4_000;
+        tab.guard.document_started(tab.now);
+        tab.now += 200;
+        assert_eq!(
+            tab.guard.navigation("https://t.example/abc", "https://short.example/x", false, false, false, tab.now),
+            Verdict::Allow
+        );
+
+        tab.guard.shown(PAGE);
+        tab.guard.person_navigated(tab.now);
+        tab.now += 300;
+        tab.guard.document_started(tab.now);
+        tab.now += SCRIPT_START_MILLIS + 500;
+        assert_eq!(tab.sent_to("https://timed-ad.example/"), Verdict::BlockAndOffer, "a page's timer, moments later");
+        tab.guard.document_started(tab.now);
+        tab.now += 100;
+        assert_eq!(
+            tab.sent_to("https://refresh-ad.example/"),
+            Verdict::BlockAndOffer,
+            "asking for its scriptlets again does not start the page again"
+        );
+    }
+
+    #[test]
+    fn an_app_sending_the_person_to_its_sign_in_page_once_it_has_loaded_goes() {
+        let mut tab = Tab::new();
+        tab.guard.person_navigated(tab.now);
+        tab.now += 300;
+        tab.guard.document_started(tab.now);
+        tab.now += 2_500;
+        assert_eq!(tab.sent_to("https://login.microsoftonline.com/common/oauth2/authorize"), Verdict::Allow);
+        tab.now += REDIRECT_CHAIN_MILLIS + 1;
+        assert_eq!(tab.sent_to("https://accounts.google.com/signin"), Verdict::BlockAndOffer, "not long after");
     }
 
     #[test]
@@ -1065,6 +1129,7 @@ fn clocked_blocker(now: std::sync::Arc<std::sync::atomic::AtomicU64>) -> AdBlock
         "||imasdk.example/ima3.js$script,redirect=google-ima.js",
         "news.example##+js(aopr, ads.init)",
         "news.example>>##+js(nowoif)",
+        "news.example##.post:has-text(Sponsored)",
     ]));
     blocker
 }
@@ -1118,6 +1183,8 @@ fn each_document_gets_chayas_own_scriptlets_then_the_lists_and_none_where_ads_ar
     assert_eq!(own(&frame), scriptlets::BUILT_IN);
     assert!(frame.contains(&vec!["no-window-open-if".to_string()]), "the page's rules for its frames: {frame:?}");
     assert!(!frame.iter().any(|c| c[0] == "abort-on-property-read"), "not the page's own");
+    assert_eq!(page.last(), Some(&vec!["chaya-hide".to_string(), ".post:has-text(Sponsored)".to_string()]));
+    assert!(!frame.iter().any(|c| c[0] == "chaya-hide"), "a frame from elsewhere hides by its own site's rules");
     assert!(b.scriptlets_for("about:blank", false).is_empty());
 
     b.settings().set_allowed("news.example", true).unwrap();

@@ -267,6 +267,15 @@ test('abort-on-stack-trace stops only the scripts that reach the property throug
   assert.equal(p.run('render()'), 1);
 });
 
+test("abort-on-stack-trace reads the calls as uBlock writes them: a needle for inline code spares a script file's", () => {
+  // The Times of India's rule: decodeURI is stopped only when no script file is among the calls that reach it.
+  const p = page([['abort-on-stack-trace', 'decodeURI', '/(?=^(?!.*\\.js))/']]);
+  const from = (filename, code) => vm.runInContext(code, p.context, { filename });
+  from('https://cdn.example.com/player.js', 'function play(u) { return decodeURI(u); }');
+  assert.equal(from('https://www.example.com/watch?v=1', 'play("a%20b")'), 'a b', "the player's own script goes on");
+  assert.throws(() => from('https://www.example.com/watch?v=1', 'decodeURI("a%20b")'), /Blocked by Chaya/);
+});
+
 test('nowebrtc: a page cannot open a WebRTC connection', async () => {
   let made = 0;
   const p = page([['nowebrtc']], { RTCPeerConnection: function () { made++; } });

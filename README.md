@@ -73,8 +73,8 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
   elsewhere.
 - Diagnostics stay on the device (addresses scrubbed before logging); your sign-in on a video site is
   used **only when you tap to allow it**, and the temporary copy is deleted right after.
-- The ad blocker's lists are fetched weekly (easylist.to, ublockorigin.github.io, pgl.yoyo.org,
-  filters.adtidy.org) with nothing about you attached; blocked requests never leave the device.
+- The ad blocker's lists are fetched weekly (easylist.to, easylist-downloads.adblockplus.org,
+  ublockorigin.github.io, pgl.yoyo.org, filters.adtidy.org) with nothing about you attached; blocked requests never leave the device.
 - No analytics, no ads, no account, no server. Details in [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md).
 
 On its own, Chaya only checks GitHub for a newer version (at most once a day) and fetches fresh ad lists (about

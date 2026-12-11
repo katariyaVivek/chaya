@@ -135,6 +135,13 @@ class FilterEngine private constructor(
     fun genericCss(page: PageContext, tokens: Collection<String>): String =
         if (page.allowAll || page.noHiding || page.noGenericHiding) "" else cosmetics.genericCss(page, tokens)
 
+    /**
+     * The procedural selectors for [page] (uBlock Origin's `:has-text()`, `:upward()`...), which the page script runs
+     * (`chaya-hide`); empty where nothing is hidden.
+     */
+    fun procedural(page: PageContext): List<String> =
+        if (page.allowAll || page.noHiding) emptyList() else cosmetics.procedural(page)
+
     /** Whether rules for every site apply on [page], so the page script should report its classes and ids. */
     fun hidesGenerically(page: PageContext): Boolean = !(page.allowAll || page.noHiding || page.noGenericHiding)
 
@@ -268,7 +275,7 @@ class FilterEngine private constructor(
                 if (added) count++
                 return
             }
-            // Procedural, scriptlet and CSS-injecting rules (`#?#`, `#$#`, `#%#`, `#@?#`...) are not applied.
+            // Scriptlet and CSS-injecting rules in AdGuard's syntax (`#$#`, `#%#`...) are not applied.
             if (line.contains('#') && OTHER_COSMETIC.containsMatchIn(line)) return
             if (line.contains("badfilter") && OPTION_BADFILTER.containsMatchIn(line)) {
                 badFilters += normalized(line.replace(OPTION_BADFILTER, ""))

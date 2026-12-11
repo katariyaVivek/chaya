@@ -164,7 +164,8 @@ class FilterEngineTest {
             "\$third-party", // would block every third-party request
             "news.example##+js(trusted-set, adsbygoogle, {})", // only uBlock Origin's own lists may use it
             "news.example##+js(no-such-scriptlet)", // a scriptlet Chaya does not carry
-            "news.example##.ad:has-text(Sponsored)", // procedural
+            "##.ad:has-text(Sponsored)", // procedural, for every site (uBlock Origin applies those only where named)
+            "news.example##.ad:shadow(.x)", // procedural, with an operator the page script does not run
         )
 
         assertFalse(e.blocks("https://ads.example/"))
@@ -174,6 +175,7 @@ class FilterEngineTest {
         assertFalse(e.blocks("https://z.example/a.js"))
         assertFalse(e.blocks("https://cdn.other/a.js"))
         assertEquals("", e.pageCss(e.page("https://news.example/")))
+        assertEquals(emptyList<String>(), e.procedural(e.page("https://news.example/")))
         assertEquals(0, e.ruleCount)
     }
 
@@ -381,6 +383,29 @@ class FilterEngineTest {
             ".sticky-ad{position: static !important}\n.pop-ad{display:none!important}\n",
             e.pageCss(e.page("https://news.example/")),
         )
+    }
+
+    @Test
+    fun `a site's procedural rules are handed to its pages, minus exceptions, and never applied everywhere`() {
+        val e = engine(
+            "news.example##.post:has-text(Sponsored)",
+            "news.example,~live.news.example##.label:upward(2)",
+            "news.example#?#div:-abp-has(> .adv)",
+            "shop.*##.tile:has-text(/^Ad$/)",
+            "news.example#@#.label:upward(2)",
+            "other.example##.x:has-text(y)",
+            "##.everywhere:has-text(Ad)",
+            "news.example##.z:has-text(y):style(background: url(https://evil.example/))",
+            "news.example##.plain-ad",
+        )
+        val page = e.page("https://www.news.example/story")
+        assertEquals(listOf(".post:has-text(Sponsored)", "div:-abp-has(> .adv)"), e.procedural(page))
+        assertEquals("plain CSS still goes the CSS way", ".plain-ad{display:none!important}\n", e.pageCss(page))
+        assertEquals(listOf(".tile:has-text(/^Ad\$/)"), e.procedural(e.page("https://shop.co.uk/")))
+        assertEquals(emptyList<String>(), e.procedural(e.page("https://elsewhere.example/")))
+
+        val hidden = engine("news.example##.post:has-text(Sponsored)", "@@||news.example^\$elemhide")
+        assertEquals("a page where nothing is hidden runs none", emptyList<String>(), hidden.procedural(hidden.page("https://news.example/")))
     }
 
     // ---- helpers ---- //

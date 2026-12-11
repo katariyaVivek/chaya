@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::engine::Block;
 use super::guard::{Guard, Verdict};
-use super::scriptlets::BUILT_IN;
+use super::scriptlets::{BUILT_IN, HIDE};
 use super::settings::Settings;
 use super::{host_of, kind, FilterEngine, PageContext, SiteOf};
 
@@ -209,7 +209,8 @@ impl AdBlocker {
     pub fn scriptlets_for(&self, frame_url: &str, top: bool) -> Vec<Vec<String>> {
         let mut page = self.page();
         if top {
-            self.guard().set_reporting(true);
+            let now = self.now();
+            self.guard().document_started(now);
         }
         let Some((engine, context)) = self.judge(&mut page) else { return Vec::new() };
         if !frame_url.starts_with("http://") && !frame_url.starts_with("https://") {
@@ -221,6 +222,10 @@ impl AdBlocker {
         }
         let mut calls: Vec<Vec<String>> = BUILT_IN.iter().map(|name| vec![name.to_string()]).collect();
         calls.extend(engine.scriptlets(&frame, (!top).then_some(&context)));
+        let hide = engine.procedural(&frame);
+        if !hide.is_empty() {
+            calls.push(std::iter::once(HIDE.to_string()).chain(hide).collect());
+        }
         calls
     }
 
