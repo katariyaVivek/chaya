@@ -1168,7 +1168,7 @@ body.browsing:not(.showing-downloads) .downloads { display: none; }
 body.browsing.showing-downloads .page-frame { display: none; }
 
 /* Above the page's frame, which follows it, so the ad blocker's sheet, drawn in the bar's own layer, is too */
-body.browsing .urlbar { z-index: 5; display: flex; align-items: center; gap: var(--space-1); }
+body.browsing:not(.showing-downloads) .urlbar { z-index: 5; display: flex; align-items: center; gap: var(--space-1); }
 body.browsing .urlbar__field { flex: 1; min-width: 0; }
 body.browsing .urlbar__icon { display: none; }
 /* The address is the page's own, so its key hint goes: it is for Home's empty field */

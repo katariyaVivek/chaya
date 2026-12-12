@@ -38,6 +38,33 @@ test("what a page did stays with the page: the Library hides the page's bar, and
   assert.match(field, /id="page-notice"/);
 });
 
+test('no rule shows the bar again in the Library: one that lays it out over a page leaves the Library out', () => {
+  // `body.browsing .urlbar { display: flex }` came after the Library's `display: none`, as specific, and won: the
+  // Library over a page showed the page's address and its notice.
+  // A rule's selectors, split at its own commas, not those inside :is() or :not()
+  const each = (list) => {
+    const out = [];
+    let depth = 0;
+    let at = 0;
+    [...list].forEach((c, i) => {
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === ',' && depth === 0) {
+        out.push(list.slice(at, i));
+        at = i + 1;
+      }
+    });
+    return [...out, list.slice(at)].map((s) => s.trim());
+  };
+  for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (!/display:\s*(?!none\b)[a-z]/.test(body)) continue;
+    for (const selector of each(selectors)) {
+      if (!/\.urlbar$/.test(selector)) continue;
+      assert.match(selector, /:not\(\.showing-downloads\)/, `${selector} would show the bar in the Library`);
+    }
+  }
+});
+
 test('nothing sits between the bar and the page: the page\'s notice is not a line of its own', () => {
   const main = html.slice(html.indexOf('<main class="main">'), html.indexOf('class="page-frame"'));
   const outsideField = main.slice(0, main.indexOf('<label class="urlbar__field')) + main.slice(main.indexOf('</label>'));
@@ -48,7 +75,7 @@ test('Settings has one place, the title bar, on every screen: nothing moves it i
   const top = html.slice(html.indexOf('<header class="top"'), html.indexOf('</header>'));
   assert.match(top, /id="settings-button"/);
   assert.doesNotMatch(css, /body\.browsing[^{,]*\.settings\s*\{/);
-  assert.equal(rule('body.browsing .urlbar')?.includes('margin-right'), false);
+  assert.doesNotMatch(rule('body.browsing:not(.showing-downloads) .urlbar') ?? '', /margin-right/);
 });
 
 test('Settings, the ad blocker and what the page holds open as the one side sheet, each with its name and a close', () => {
