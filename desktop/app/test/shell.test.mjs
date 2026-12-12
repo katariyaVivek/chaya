@@ -159,14 +159,11 @@ test('a gliding page stands where the eased step puts it, in whole pixels, and n
   assert.ok(!samePlace(null, to));
 });
 
-test('the Library is a tab: opened, left in the strip for another place, come back to, and closed', async () => {
-  const { libraryTabAfter } = await import('../ui/shell.js');
-  assert.equal(libraryTabAfter('closed', 'show'), 'shown');
-  assert.equal(libraryTabAfter('shown', 'leave'), 'open');
-  assert.equal(libraryTabAfter('open', 'show'), 'shown');
-  assert.equal(libraryTabAfter('open', 'close'), 'closed');
-  assert.equal(libraryTabAfter('shown', 'close'), 'closed');
-  // Leaving a place that isn't the Library opens nothing.
-  assert.equal(libraryTabAfter('closed', 'leave'), 'closed');
-  assert.equal(libraryTabAfter('open', 'leave'), 'open');
+test('the strip of tabs shows only over a page: Home and the Library are places, not tabs', async () => {
+  const { stripShown } = await import('../ui/shell.js');
+  assert.equal(stripShown({ tabs: 2, browsing: true }), true);
+  assert.equal(stripShown({ tabs: 2, browsing: false }), false, 'Home, the tabs open behind it');
+  assert.equal(stripShown({ tabs: 2, browsing: true, library: true }), false, 'the Library, opened over a page');
+  assert.equal(stripShown({ tabs: 2, browsing: true, covered: true }), false, 'the player or viewer over the page');
+  assert.equal(stripShown({ tabs: 0, browsing: true }), false);
 });

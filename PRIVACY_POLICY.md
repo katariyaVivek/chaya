@@ -29,11 +29,14 @@ Store account, no third-party SDKs.
   download is also copied to your phone's public media folders (Movies, Music, Pictures, Downloads), where
   other apps can see it. Download history (addresses, file names, progress) is kept in
   a database on your phone.
-- **Your own videos, only the ones you pick.** Library › *Add a video* opens Android's file picker; Chaya
+- **Your own videos, only the ones you pick.** Library › *Import from this phone* opens Android's file picker; Chaya
   can read only the video or sound you choose there, and keeps that permission so it still plays after a
   restart. It keeps the file's address, name and size in its database, on your phone only. The file stays where
   it is: Chaya never copies, changes, uploads or deletes it. Deleting it in Chaya only takes it out of the
   Library and gives the permission back.
+- **What you copied, only when you tap Paste.** The browser's *Paste* and the bar's *Paste a link* (on Home and in
+  the Library) read the text you last copied, once, and open it as if you had typed it. Chaya never reads the
+  clipboard otherwise.
 - **Notifications.** Download progress, only after you grant the system permission, and only after
   an in-app explanation on first use.
 

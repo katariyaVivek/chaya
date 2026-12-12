@@ -655,16 +655,18 @@ fun BrowserScreen(
     // How the downloads still going are getting on, as the bar's Library slot shows it on every screen
     val saving = remember(downloads) { HomeShelf.progressOf(downloads) }
 
+    /** What the person copied, as text; read only when they tap Paste or the bar's Paste a link. */
+    fun copiedText(): String = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+        ?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)
+        ?.coerceToText(context)
+        ?.toString()
+        ?.trim()
+        .orEmpty()
+
     /** Fills the address bar from the clipboard; a link opens straight away. The clipboard is read only when Paste is tapped. */
     fun pasteFromClipboard() {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        val text = clipboard?.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(context)
-            ?.toString()
-            ?.trim()
-            .orEmpty()
+        val text = copiedText()
         when {
             text.isEmpty() -> scope.launch {
                 snackbarHostState.showSnackbar("Your clipboard is empty", duration = SnackbarDuration.Short)
@@ -742,6 +744,26 @@ fun BrowserScreen(
             urlInput = target
             // Loaded once its WebView is on screen (at once if it already is).
             tab.webView?.let { web -> web.doOnAttach { web.loadUrl(target) } }
+        }
+    }
+
+    /**
+     * The bar's Paste a link, from Home or the Library, with what was copied: a video's link opens its sheet, as a link
+     * shared to Chaya does; any other link loads in a new tab; words wait in a new tab's field, to search for; with
+     * nothing copied, a new tab is ready to type in, and says so.
+     */
+    fun pasteFromBar(text: String) {
+        when {
+            text.isEmpty() -> {
+                openNewTab(null)
+                showMessage("Nothing is copied yet. Type or paste a link here")
+            }
+            viewModel.openLink(text) -> Unit
+            text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text)
+            else -> {
+                openNewTab(null)
+                urlInput = text
+            }
         }
     }
 
@@ -828,7 +850,11 @@ fun BrowserScreen(
     LaunchedEffect(pageToOpen) {
         val page = pageToOpen ?: return@LaunchedEffect
         PagesToOpen.consume(page)
-        if (page.newTab) openNewTab(page.text.ifBlank { null }) else navigateToUrl(page.text)
+        when {
+            page.paste -> pasteFromBar(copiedText())
+            page.newTab -> openNewTab(page.text.ifBlank { null })
+            else -> navigateToUrl(page.text)
+        }
     }
 
     LaunchedEffect(pendingNewTabUrl) {
@@ -968,8 +994,8 @@ fun BrowserScreen(
                                 homeVisible = uiState.homeVisible,
                                 input = urlInput,
                                 onInputChange = { urlInput = it },
-                                // On a new tab the field is where a link is pasted to save it, as Home's + had it: a link
-                                // to a video, post or account opens its sheet; anything else, an address or words, loads.
+                                // On a new tab the field is where a link is pasted to save it, as with Home's Paste a link:
+                                // a link to a video, post or account opens its sheet; anything else, an address or words, loads.
                                 onGo = {
                                     if (!(uiState.homeVisible && viewModel.openLink(urlInput))) navigateToUrl(urlInput)
                                 },
@@ -1000,6 +1026,8 @@ fun BrowserScreen(
                                 onSuggestion = { url -> navigateToUrl(url) },
                                 focusNow = focusAddress,
                                 onFocused = { focusAddress = false },
+                                onOpenBookmarks = onNavigateToBookmarks,
+                                onOpenHistory = onNavigateToHistory,
                             )
                         }
 

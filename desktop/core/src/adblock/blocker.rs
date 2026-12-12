@@ -197,10 +197,11 @@ impl AdBlocker {
         self.guard().tapped(target, frame_url, top, now);
     }
 
-    /// The person opened an address in this tab themselves: what follows from it moments later was asked for.
-    pub fn person_navigated(&self) {
+    /// The person opened `target` in this tab themselves: it goes, and what follows from it moments later was asked
+    /// for.
+    pub fn person_navigated(&self, target: &str) {
         let now = self.now();
-        self.guard().person_navigated(now);
+        self.guard().person_navigated(target, now);
     }
 
     /// The scriptlets for a document at `frame_url`, the page itself when `top`, each its name then its arguments:

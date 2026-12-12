@@ -160,15 +160,18 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `the header offers to add a video of the person's own, and has no Back, the Library being a place`() {
-        show(menu = DownloadsMenu(onAddVideo = { events += "add a video" }))
+    fun `the header imports a video from the phone and opens Settings, and has no Back, the Library being a place`() {
+        show(menu = DownloadsMenu(onAddVideo = { events += "import" }, onOpenSettings = { events += "settings" }))
 
         composeRule.onNodeWithText("Library").assertExists()
         composeRule.onNodeWithContentDescription("Back").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("More").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Add a video").performClick()
+        // Not "Add a video", which read as a second way to save one beside the bar's Paste a link
+        composeRule.onNodeWithContentDescription("Add a video").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Import from this phone").performClick()
+        composeRule.onNodeWithContentDescription("Settings").performClick()
 
-        assertEquals(listOf("add a video"), events)
+        assertEquals(listOf("import", "settings"), events)
     }
 
     @Test

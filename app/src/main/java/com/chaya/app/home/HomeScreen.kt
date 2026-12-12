@@ -2,6 +2,7 @@ package com.chaya.app.home
 
 import com.chaya.app.library.SavedCard
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ContentPaste
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.compose.foundation.Image
@@ -115,7 +116,7 @@ fun HomeScreen(
                     onOpenSettings = onOpenSettings,
                 )
             } else {
-                Welcome(onOpenSettings)
+                Welcome(onOpenSettings, onPaste = PagesToOpen::paste)
             }
             if (shelf.recent.isNotEmpty()) {
                 Recent(
@@ -138,11 +139,11 @@ fun HomeScreen(
         ChayaBar(
             place = Place.HOME,
             middle = BarMiddle.Browse,
-            action = BarAction.Go,
+            action = BarAction.Paste,
             progress = shelf.progress,
             onPlace = onPlace,
-            // A blank tab in Browse, its address field ready: where a link is pasted or words searched for
-            onAction = PagesToOpen::openBlankTab,
+            // What was copied, in Browse: Browse in the bar's middle already goes there, so the circle pastes
+            onAction = PagesToOpen::paste,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -248,9 +249,12 @@ internal val HeroShade = listOf(
     1f to 1f,
 )
 
-/** With nothing saved yet: what Chaya is for, and the way to start, which is the bar's + (one way, not two). */
+/**
+ * With nothing saved yet: what Chaya is for, and Paste a link, named in words: the bar's circle does the same, but an
+ * icon alone left people without a first step.
+ */
 @Composable
-private fun Welcome(onOpenSettings: () -> Unit) {
+internal fun Welcome(onOpenSettings: () -> Unit, onPaste: () -> Unit) {
     Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
         TopRow(onOpenSettings)
         Column(
@@ -263,11 +267,24 @@ private fun Welcome(onOpenSettings: () -> Unit) {
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Tap + and paste a link from YouTube, Instagram, TikTok, X or Pinterest, or go to any page " +
-                    "with a video on it.",
+                text = "Copy a link from YouTube, Instagram, TikTok, X or Pinterest and paste it here, or browse to " +
+                    "any page with a video on it.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Button(
+                onClick = onPaste,
+                modifier = Modifier.height(50.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Paste a link", style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }

@@ -223,6 +223,55 @@ class BrowserChromeTest {
         assertEquals(listOf("https://news.example/"), picked)
     }
 
+    @Test
+    fun `editing a page's address offers Bookmarks and History, which were otherwise only on a new tab`() {
+        val opened = mutableListOf<String>()
+        val address = "https://www.example.com/watch?v=1"
+        composeRule.setContent {
+            var input by remember { mutableStateOf(address) }
+            AddressBar(
+                url = address,
+                homeVisible = false,
+                input = input,
+                onInputChange = { input = it },
+                onGo = {},
+                onPaste = {},
+                onReload = {},
+                onOpenBookmarks = { opened += "bookmarks" },
+                onOpenHistory = { opened += "history" },
+            )
+        }
+
+        // Not on the page itself: its pill keeps to the site, the shield and refresh
+        composeRule.onNodeWithText("Bookmarks").assertDoesNotExist()
+        composeRule.onNodeWithText("example.com").performClick()
+        composeRule.onNodeWithText("Bookmarks").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("example.com").performClick()
+        composeRule.onNodeWithText("History").assertIsDisplayed().performClick()
+
+        assertEquals(listOf("bookmarks", "history"), opened)
+    }
+
+    @Test
+    fun `on a new tab the field leaves Bookmarks and History to the page under it, which has them`() {
+        composeRule.setContent {
+            AddressBar(
+                url = "",
+                homeVisible = true,
+                input = "",
+                onInputChange = {},
+                onGo = {},
+                onPaste = {},
+                onReload = {},
+                onOpenBookmarks = {},
+                onOpenHistory = {},
+            )
+        }
+
+        composeRule.onNode(hasSetTextAction()).performClick()
+        composeRule.onNodeWithText("Bookmarks").assertDoesNotExist()
+    }
+
     // ---- new tab page ---- //
 
     @Test

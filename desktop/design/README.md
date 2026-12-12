@@ -286,14 +286,15 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   around it. A webview is drawn by Windows as a plain rectangle over the window, so inside a rounded
   card it looked pasted on: its square corners over the card's round ones. Below it, the window's own
   corners (Windows rounds them) finish it, as in any browser.
-- **The page steps aside for a panel.** The page's webview is drawn over the window, so nothing the window draws
-  can cover it. While the settings, the ad blocker's or the found media's panel is open, the page narrows to end
-  beside it and keeps playing; where the window is too narrow for both, a still of the page stands in its place.
-  It steps aside again whenever the open panel changes size: the ad blocker's panel widens a moment after it opens,
-  when its count and lists arrive, and the page used to stay where it was and cover the panel's Block ads buttons.
-  A panel is the ground colour, not glass, wherever it opens: over a page, a video or Home's picture, any of which
-  can be anything, glass let their colours run through its words. (Windows only: Linux, a development platform,
-  shows the ground.)
+- **One side sheet, and the page steps aside for it.** Settings, the ad blocker and *Found on this page* open as
+  the same sheet: a 360px column at the window's right edge, from under the title bar (under the bar, over a page)
+  to the window's foot, its name and ✕ at its head. They were a dropdown under the gear, a dropdown under the
+  shield and a card beside the page, each its own width, top and height, with the ground showing in strips around
+  them. The page's webview is drawn over the window, so nothing the window draws can cover it: while the sheet is
+  open the page narrows to meet its hairline edge and keeps playing; where the window is too narrow for both, a still
+  of the page stands in its place. It steps aside again whenever the sheet changes size. The sheet is the ground
+  colour, not glass: over a page, a video or Home's picture, any of which can be anything, glass let their colours
+  run through its words.
 - **Settings, in named groups.** The gear is called Settings, not Appearance: its panel holds the look, subtitles,
   copied links, the AI model and updates, each under its name, so a person after the AI key doesn't read the theme
   first.
@@ -305,17 +306,38 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   waiting for a picture.
 - **Nothing sits between the bar and the page, and the bar is one 56px row.** What a page holds is
   named by a pill in the bar (accent-edged while new) and listed in its panel. Shown above the page, it
-  pushed the page down about 100px after the page had loaded, and the bar and its spacing took 90px.
-- **Home, not a close button.** The bar's ✕ beside Downloads read as closing something else; Home beside
-  Reload says where it goes: Chaya's own start.
+  pushed the page down about 100px after the page had loaded, and the bar and its spacing took 90px. What the
+  page did ("Blocked a redirect to …", Open) is a chip at the address field's end, where Home's *Ctrl L* hint is;
+  it was a loose line under the bar that pushed the page down whenever it came.
+- **One grid.** The window's chrome lines up on a few edges instead of each control finding a place. The first
+  tab and Back start at the sidebar's edge plus 24px; the bar's last control ends 24px from
+  the window's right edge; the sheet's top is the page's, so the hairline under the bar runs on along it. The bar
+  holds the page's things only: Back, Forward and Reload, the address, what it holds, the ad blocker. Home's address
+  is the column's width, edge to edge with the picture and the shelf under it, not a narrower box centred above
+  them. The Library is the same over Home or over a page: the page's bar is Browse's, so it is not shown there.
+- **One Home, the sidebar's.** The bar's ✕ beside Downloads read as closing something else, and Home took its
+  place beside Reload; but that was a second door to the sidebar's Home, and in a browser "Home" reads as a
+  homepage. The sidebar is the one way between places: Home, Browse (the pages open) and the Library.
 - **Home is a new tab's start, and the tabs are the title bar.** Chrome-style tabs on top, 32px pills on
-  the ground, the shown one raised on the surface, in the title bar's 40px row whenever a tab is open. Home
+  the ground, the shown one raised on the surface, in the title bar's 40px row while a page is shown. Home
   needs no page of its own: the + goes there, and what is typed there opens beside the shown tab.
+- **Only pages are tabs.** The Library was a place in the sidebar, a tab in the strip and a layer over the page
+  at once, so "Library" could be two things and which was lit was unclear. It is a place: the sidebar lights it,
+  it lies over Home or the page and leaves either as it was, and the sidebar's Browse (or Alt+Left) returns from
+  it to the page. The strip is Browse's, so it shows only over a page: not on Home, in the Library, or over the
+  player or a picture.
+- **One door each in the player.** Translate is the Subtitles tab's, where its translations are chosen, not also a
+  button beside Export. The button that shows subtitles on the picture is *CC*, not *Subtitles*, the tab's name.
+- **✕ waits for Undo.** A row's ✕ sits beside Show in folder; it takes the row off the list (or cancels the
+  download) only after a notice saying so, with Undo, has had six seconds.
+- **Settings' groups are in reach.** The panel opens with its groups' names as chips (Look, Subtitles, Copied
+  links, AI model, Update), each going to its group; the player's *Set up an AI model* opens it at AI model.
 - **Chaya draws its own title bar.** Windows' white title bar sat above the warm ground as a third layer, and
   with tabs it would have been a fourth row. The window's top row is now the title bar: the tabs, then
   empty space to drag the window by, then Windows' minimize, maximize and close buttons, 46px wide, drawn
-  as 10px line glyphs as Windows draws them, the close red (`--caption-close`) under the pointer. On Home
-  the settings sit beside them; while browsing they join the bar's row.
+  as 10px line glyphs as Windows draws them, the close red (`--caption-close`) under the pointer. The settings
+  sit beside them on every screen. Over a page they used to join the bar's row, so the gear moved between Home and
+  a page, and the bar mixed the window's things with the page's.
 - **The grid's tiles are surfaces, its badges dark glass.** A tile is the list's row made square (the surface,
   its shadow, `--radius-md`); a badge over a picture uses `--scrim` under white, since a picture can be any
   colour. The viewer is the ground itself under the title bar: a picture is shown on nothing but the window.

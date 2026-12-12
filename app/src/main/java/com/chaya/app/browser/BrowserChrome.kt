@@ -111,6 +111,12 @@ internal fun AddressBar(
     /** A fresh tab asks for its field ready to type in, keyboard up; [onFocused] says that was done, once. */
     focusNow: Boolean = false,
     onFocused: () -> Unit = {},
+    /**
+     * Bookmarks and History, offered under the field while a page's address is edited and nothing typed matches: on a
+     * page they were otherwise only on a new tab. Back from either returns to the page.
+     */
+    onOpenBookmarks: (() -> Unit)? = null,
+    onOpenHistory: (() -> Unit)? = null,
 ) {
     var editing by remember { mutableStateOf(false) }
     var hadFocus by remember { mutableStateOf(false) }
@@ -208,6 +214,18 @@ internal fun AddressBar(
                 onSuggestion(url)
                 keyboardController?.hide()
                 focusManager.clearFocus()
+            }
+        } else if (!homeVisible && onOpenBookmarks != null && onOpenHistory != null) {
+            // On a page the field shows only while its address is edited
+            /** Leaves the field, as picking a suggestion does, then goes. */
+            fun leaveFor(go: () -> Unit) {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                go()
+            }
+            Row(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeChip(Icons.Default.Star, "Bookmarks") { leaveFor(onOpenBookmarks) }
+                HomeChip(Icons.Default.History, "History") { leaveFor(onOpenHistory) }
             }
         }
         }

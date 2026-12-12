@@ -50,6 +50,20 @@ SITES = {
     'news': 'https://www.theguardian.com/international',
 }
 
+# Where the window's chrome is, in CSS pixels ([left, top, right, bottom]): the first tab and Back start at one edge;
+# the open side sheet's top is the page frame's, and the page ends at its edge (page_to_sheet 0, never below); a page's
+# notice is inside the address field; Settings is in the title bar.
+LAYOUT = (
+    "const r = (s) => { const e = document.querySelector(s); if (!e || e.hidden || !e.getClientRects().length) return null;"
+    " const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); };"
+    " const sheet = ['settings-panel', 'shield-panel', 'media-panel'].map((id) => document.getElementById(id)).find((e) => !e.hidden);"
+    " const placed = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
+    " return { tab: r('#tabstrip .tab'), back: r('#page-back'), bar: r('.urlbar'), frame: r('.page-frame'),"
+    " settings: r('#settings-button'), sheet: sheet ? r('#' + sheet.id) : null,"
+    " notice_in_field: !!document.querySelector('.urlbar__field > #page-notice:not([hidden])'),"
+    " page_to_sheet: sheet && placed.length === 4 ? Math.round(sheet.getBoundingClientRect().left - placed[0] - placed[2]) : null }"
+)
+
 
 def screenshot(path):
     """The whole screen, as the person would see it."""
@@ -402,7 +416,7 @@ def restored_tab(tour):
     answered = tour.wait(lambda: tour.js("return window.__answered"), 20)
     tour.shot('restored-tab', tabs=tabs, answers=bool(answered), shown=(answered or {}).get('active'),
               address=tour.js("return document.getElementById('address').value"))
-    tour.click('#page-home')
+    tour.click('#place-home')
     time.sleep(1)
 
 
@@ -817,12 +831,14 @@ def own_video(tour):
     tour.js("document.getElementById('player-close').click(); return 1")
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
-    # Off the list: the row goes, the file stays as it was.
+    # Off the list: the row goes, the file stays as it was. A notice says so with Undo, and it is done once that is over.
     label = tour.js(f"return {row}?.querySelector('.row__close').title ?? ''")
     tour.js(f"{row}?.querySelector('.row__close').click(); return 1")
-    gone = tour.wait(lambda: tour.js(f"return !{row}"), 5)
+    undo = tour.wait(lambda: tour.js("return [...document.querySelectorAll('.toast')].map(t => t.innerText.replace(/\\n/g, ' '))"
+                                     ".find(t => t.includes('Undo')) ?? ''"), 3)
+    gone = tour.wait(lambda: tour.js(f"return !{row}"), 12)
     after = (video.stat().st_size, video.stat().st_mtime) if video.exists() else None
-    tour.steps.append({'step': 'own-video-removed', 'remove_label': label, 'row_gone': bool(gone),
+    tour.steps.append({'step': 'own-video-removed', 'remove_label': label, 'undo_notice': undo, 'row_gone': bool(gone),
                        'file_kept': after == before, 'others_in_folder': sorted(p.name for p in folder.iterdir())})
     print(f'own video removed: row gone {bool(gone)}, file kept {after == before}', flush=True)
 
@@ -930,7 +946,7 @@ def copied_links(tour, sites):
 def search_lines(tour, clip):
     """Ctrl+F (which opens the Library), then "walk": the tour clip's lines that say it, marked, below the titles; the
     last ("The end of the walk.", at 25 s) clicked opens the clip in the player there."""
-    tour.js("if (document.body.classList.contains('browsing')) document.getElementById('page-home').click();"
+    tour.js("if (document.body.classList.contains('browsing')) document.getElementById('place-home').click();"
             " document.getElementById('address').blur(); return 1")
     time.sleep(0.5)
     tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'f', ctrlKey: true, bubbles: true})); return 1")
@@ -1097,7 +1113,8 @@ def run(tour, sites, seeded=None):
             state = tour.js("return document.querySelector('#download-list .row')?.dataset.state ?? null")
             if state not in ('completed', None):
                 tour.click('#download-list .row .row__close')
-                time.sleep(1.5)
+                # Cancelled once its Undo has had its moment (UNDO_MS in main.js)
+                time.sleep(7.5)
                 button = tour.js(f"return document.querySelector('{save}')?.dataset.state ?? null")
                 tour.shot('cancelled', button=button)
     except Exception as e:
@@ -1132,7 +1149,8 @@ def run(tour, sites, seeded=None):
             page_top = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)")
             pill = tour.js("const b = document.getElementById('page-media'); return b.hidden ? '' : b.textContent")
             panel_open = "return !document.getElementById('media-panel').hidden"
-            tour.shot(name, address=address, found=found, shield=shield, page_top=page_top, pill=pill, panel=tour.js(panel_open))
+            tour.shot(name, address=address, found=found, shield=shield, page_top=page_top, pill=pill, panel=tour.js(panel_open),
+                      layout=tour.js(LAYOUT))
             # What the page holds, in "Found on this page" beside it: opened by itself when there was room, else by
             # the bar's pill; then closed.
             if pill:
@@ -1140,7 +1158,8 @@ def run(tour, sites, seeded=None):
                     tour.click('#page-media')
                 time.sleep(1)
                 panel_left = tour.js("return Math.round(document.getElementById('media-panel').getBoundingClientRect().left)")
-                tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left)
+                tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left,
+                          layout=tour.js(LAYOUT))
                 tour.click('#found-panel-close')
         except Exception as e:
             tour.failed(name, e)
@@ -1177,12 +1196,28 @@ def run(tour, sites, seeded=None):
         except Exception as e:
             tour.failed('page-fullscreen', e)
 
-    # The Library in the page's place, in a tab of its own, and Back from it to the page.
+    # The Library in the page's place: a place, lit in the sidebar, not a tab (the strip and the bar, Browse's, aren't
+    # shown), and the sidebar's Browse back from it to the page.
     try:
         tour.click('#place-library')
         time.sleep(1)
-        tour.shot('downloads-over-page')
-        tour.click('#page-back')
+        # The Library is the same over a page as over Home: the page's bar is Browse's, not shown here.
+        tour.shot('downloads-over-page',
+                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  bar_hidden=tour.js("return !document.querySelector('.urlbar').getClientRects().length"),
+                  place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
+        # Ctrl+L goes to the address, leaving the Library for the page it was over.
+        tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+        time.sleep(1)
+        ctrl_l = tour.js("return { library: document.body.classList.contains('showing-downloads'),"
+                         " address: document.activeElement === document.getElementById('address') }")
+        tour.js("document.activeElement?.blur(); return 1")
+        tour.steps.append({'step': 'ctrl-l-from-downloads', **ctrl_l})
+        print(f'ctrl+l from downloads: {ctrl_l}', flush=True)
+        # Back to the page by the sidebar's Browse, the way between places.
+        tour.click('#place-library')
+        time.sleep(1)
+        tour.click('#place-browse')
         time.sleep(1)
         back = not tour.js("return document.body.classList.contains('showing-downloads')")
         tour.steps.append({'step': 'back-from-downloads', 'to the page': back})
@@ -1200,7 +1235,8 @@ def run(tour, sites, seeded=None):
             "const p = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
             " const r = document.getElementById('shield-panel').getBoundingClientRect();"
             " return p.length === 4 ? Math.max(0, Math.round(p[0] + p[2] - r.left)) : null")
-        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered)
+        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered,
+                  layout=tour.js(LAYOUT))
         tour.click('#page-shield')
     except Exception as e:
         tour.failed('shield', e)
@@ -1210,7 +1246,7 @@ def run(tour, sites, seeded=None):
         tour.click('#settings-button')
         time.sleep(0.5)
         tour.click('[data-theme-choice="night"]')
-        tour.shot('night')
+        tour.shot('night', layout=tour.js(LAYOUT))
         tour.click('[data-theme-choice="system"]')
         tour.click('#settings-button')
     except Exception as e:
@@ -1218,7 +1254,7 @@ def run(tour, sites, seeded=None):
 
     # Tabs: Home is a new tab's start, an address typed there opens a second tab, and the strip switches between them.
     try:
-        tour.click('#page-home')
+        tour.click('#place-home')
         time.sleep(0.5)
         tour.type_address(sites['page'])
         tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 2, 20)
@@ -1251,11 +1287,14 @@ def run(tour, sites, seeded=None):
     except Exception as e:
         tour.failed('maximize', e)
 
-    # Home: the window's own content again, the tab still open behind it in the strip.
+    # Home, from the sidebar (the one Home): the window's own content again, the tab still open behind it, under
+    # Browse in the sidebar; the strip is Browse's, so it isn't shown here.
     try:
-        tour.click('#page-home')
+        tour.click('#place-home')
         time.sleep(1)
-        tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"))
+        tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"),
+                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+                  browse_offered=not tour.js("return document.getElementById('place-browse').hidden"))
     except Exception as e:
         tour.failed('closed', e)
 

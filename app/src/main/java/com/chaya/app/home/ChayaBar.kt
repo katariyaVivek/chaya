@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Public
@@ -69,9 +70,12 @@ sealed interface BarMiddle {
 sealed interface BarAction {
     val label: String
 
-    /** Home and the Library: open a link or search, in the browser. */
-    data object Go : BarAction {
-        override val label = "Open a link or search"
+    /**
+     * Home and the Library: paste a link, the one thing Browse in the bar's middle doesn't already do. A video's link
+     * opens its sheet, any other link loads in a new tab, and with nothing copied a new tab's field is ready to type in.
+     */
+    data object Paste : BarAction {
+        override val label = "Paste a link"
     }
 
     /** Browsing with nothing found to save: a new tab. */
@@ -239,7 +243,8 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             label = "Tabs",
             enabled = true,
             onClick = onTabs,
-            description = if (page.tabsShown) "Close tabs" else "Tabs (${page.tabCount})",
+            // Back to the page, not "Close tabs", which sounded like it closed them
+            description = if (page.tabsShown) "Back to the page" else "Tabs (${page.tabCount})",
         ) { tint ->
             // The tab count in a rounded square, as browsers show it; filled while the tabs are shown.
             Box(
@@ -293,7 +298,7 @@ private fun RowScope.PageButton(
     }
 }
 
-/** The ink circle: + to go somewhere new, or Save with an amber dot when the page has something to save. */
+/** The ink circle: paste a link, + for a new tab, or Save with an amber dot when the page has something to save. */
 @Composable
 private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
     Surface(
@@ -306,8 +311,8 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (action) {
-                BarAction.Go, BarAction.NewTab ->
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
+                BarAction.Paste -> Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(24.dp))
+                BarAction.NewTab -> Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
                         modifier = Modifier.size(54.dp),

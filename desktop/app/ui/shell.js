@@ -149,15 +149,10 @@ export function samePlace(a, b) {
 }
 
 /**
- * The Library's tab in the title bar, as a browser's downloads page is a tab of its own: `closed`; `open`, in the
- * strip while a page or Home is shown; or `shown`. `show` opens it or comes back to it; `leave` goes to another place
- * and leaves it in the strip; `close` closes it.
- * @param {'closed' | 'open' | 'shown'} now
- * @param {'show' | 'leave' | 'close'} event
+ * Whether the strip of tabs shows: only over a page, as Browse's own tabs. Home and the Library are places in the
+ * sidebar, not tabs, and the player and the viewer cover the page they were opened over.
+ * @param {{ tabs: number, browsing: boolean, library?: boolean, covered?: boolean }} view
  */
-export function libraryTabAfter(now, event) {
-  if (event === 'show') return 'shown';
-  if (event === 'close') return 'closed';
-  if (event === 'leave') return now === 'shown' ? 'open' : now;
-  return now;
+export function stripShown({ tabs, browsing, library = false, covered = false }) {
+  return tabs > 0 && placeOf({ browsing, library }) === 'browse' && !covered;
 }

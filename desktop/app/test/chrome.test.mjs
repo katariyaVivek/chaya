@@ -28,10 +28,106 @@ test('the settings panel falls into named groups, in order', () => {
   assert.deepEqual(heads, ['Look', 'Subtitles', 'Copied links', 'AI model', 'Update']);
 });
 
-test('the settings panel is the ground, not glass, so a picture behind it cannot run through its words', () => {
-  assert.match(rule('.settings__panel.glass') ?? '', /background:\s*var\(--bg\)/);
+test('the side sheet is the ground, not glass, so a picture behind it cannot run through its words', () => {
+  assert.match(rule('.sheet') ?? '', /background:\s*var\(--bg\)/);
 });
 
-test("what a page did stays with the page: the Library opened while browsing doesn't show it", () => {
-  assert.match(rule('body.showing-downloads .notice') ?? '', /display:\s*none/);
+test("what a page did stays with the page: the Library hides the page's bar, and the notice is in it", () => {
+  assert.match(rule('body.showing-downloads :is(.urlbar, .result, .found)') ?? '', /display:\s*none/);
+  const field = html.slice(html.indexOf('<label class="urlbar__field'), html.indexOf('</label>', html.indexOf('<label class="urlbar__field')));
+  assert.match(field, /id="page-notice"/);
+});
+
+test('no rule shows the bar again in the Library: one that lays it out over a page leaves the Library out', () => {
+  // `body.browsing .urlbar { display: flex }` came after the Library's `display: none`, as specific, and won: the
+  // Library over a page showed the page's address and its notice.
+  // A rule's selectors, split at its own commas, not those inside :is() or :not()
+  const each = (list) => {
+    const out = [];
+    let depth = 0;
+    let at = 0;
+    [...list].forEach((c, i) => {
+      if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === ',' && depth === 0) {
+        out.push(list.slice(at, i));
+        at = i + 1;
+      }
+    });
+    return [...out, list.slice(at)].map((s) => s.trim());
+  };
+  for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (!/display:\s*(?!none\b)[a-z]/.test(body)) continue;
+    for (const selector of each(selectors)) {
+      if (!/\.urlbar$/.test(selector)) continue;
+      assert.match(selector, /:not\(\.showing-downloads\)/, `${selector} would show the bar in the Library`);
+    }
+  }
+});
+
+test('nothing sits between the bar and the page: the page\'s notice is not a line of its own', () => {
+  const main = html.slice(html.indexOf('<main class="main">'), html.indexOf('class="page-frame"'));
+  const outsideField = main.slice(0, main.indexOf('<label class="urlbar__field')) + main.slice(main.indexOf('</label>'));
+  assert.doesNotMatch(outsideField, /class="notice"/);
+});
+
+test('Settings has one place, the title bar, on every screen: nothing moves it into the bar over a page', () => {
+  const top = html.slice(html.indexOf('<header class="top"'), html.indexOf('</header>'));
+  assert.match(top, /id="settings-button"/);
+  assert.doesNotMatch(css, /body\.browsing[^{,]*\.settings\s*\{/);
+  assert.doesNotMatch(rule('body.browsing:not(.showing-downloads) .urlbar') ?? '', /margin-right/);
+});
+
+test('Settings, the ad blocker and what the page holds open as the one side sheet, each with its name and a close', () => {
+  for (const [id, name] of [['settings-panel', 'Settings'], ['shield-panel', 'Ad blocker'], ['media-panel', 'Found on this page']]) {
+    const open = html.match(new RegExp(`<[a-z]+ class="([^"]*)" id="${id}"[^>]*>`));
+    assert.ok(open, id);
+    assert.ok(open[1].split(' ').includes('sheet'), `${id} is a sheet`);
+    const head = html.slice(open.index, html.indexOf('</div>', open.index));
+    assert.match(head, new RegExp(`class="sheet__title"[^>]*>${name}<`), `${id} is named ${name}`);
+    assert.match(head, /aria-label="Close"/, `${id} has a close`);
+  }
+  const sheet = rule('.sheet') ?? '';
+  assert.match(sheet, /position:\s*fixed/);
+  assert.match(sheet, /right:\s*0/);
+  assert.match(sheet, /bottom:\s*0/);
+  assert.match(sheet, /top:\s*var\(--sheet-top\)/);
+  assert.match(sheet, /var\(--sheet-width\)/);
+});
+
+test('over a page the sheet starts under the bar, where the page does, so the hairline runs on along its top', () => {
+  assert.match(rule('body.browsing:not(.showing-downloads)') ?? '', /--sheet-top:\s*calc\(var\(--titlebar-height\) \+ var\(--bar-row\)\)/);
+  assert.match(css, /--bar-row:\s*calc\(var\(--control-height\) \+ var\(--space-1\) \* 2\)/);
+  const page = rule('body.browsing:not(.showing-downloads) .main') ?? '';
+  assert.match(page, /gap:\s*var\(--space-1\)/);
+  assert.match(page, /padding:\s*var\(--space-1\)/);
+});
+
+test('Home\'s address runs the column\'s width, as the picture under it does, and its key hint is not shown over a page', () => {
+  assert.doesNotMatch(rule('body:not(.browsing):not(.showing-downloads) .urlbar') ?? '', /max-width/);
+  assert.match(rule('body.browsing .urlbar__field .kbd') ?? '', /display:\s*none/);
+});
+
+test('each group of the settings is in reach at the panel\'s head, going to that group, in the same order', () => {
+  const panel = html.slice(html.indexOf('id="settings-panel"'), html.indexOf('id="caption"'));
+  const jumps = [...panel.matchAll(/data-jump="([^"]+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  const heads = [...panel.matchAll(/<h2 class="settings__section"[^>]*>([^<]+)<\/h2>/g)].map((m) => m[1]);
+  assert.deepEqual(jumps.map(([, name]) => name), heads);
+  for (const [id] of jumps) assert.match(html, new RegExp(`id="${id}"`), `a group with id ${id}`);
+});
+
+test('one Home: the sidebar\'s; the bar over a page has no second one beside Back and Forward', () => {
+  assert.match(html, /id="place-home"/);
+  assert.doesNotMatch(html, /id="page-home"/);
+});
+
+test('Translate is the Subtitles tab\'s own, not also a button over the player', () => {
+  assert.doesNotMatch(html, /id="player-translate-top"/);
+  assert.match(html, /id="player-translate"/);
+});
+
+test('the button for subtitles on the picture is not called Subtitles, as the tab beside the video is', () => {
+  const cc = html.match(/<button[^>]*id="player-cc"[^>]*>([^<]*)</);
+  assert.equal(cc[1], 'CC');
+  assert.match(cc[0], /aria-label="Subtitles on the picture \(C\)"/);
 });

@@ -131,9 +131,10 @@ class TabGridTest {
     }
 
     @Test
-    fun `the bar's Tabs closes the grid, its Back and Forward wait for the page`() {
+    fun `the bar's Tabs goes back to the page, said so rather than Close tabs, its Back and Forward wait for it`() {
         show()
-        composeRule.onNodeWithContentDescription("Close tabs").performClick()
+        composeRule.onNodeWithContentDescription("Close tabs").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Back to the page").performClick()
         assertEquals(listOf("tabs"), events)
         composeRule.onNodeWithContentDescription("Back").assertIsNotEnabled()
     }
