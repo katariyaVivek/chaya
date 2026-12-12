@@ -656,6 +656,20 @@ mod tests {
     }
 
     #[test]
+    fn an_address_the_person_opened_goes_though_webview2_says_a_click_started_it() {
+        use chaya_core::adblock::Verdict;
+        let blocker = blocking_tab();
+        // A page that reports its clicks, long after the last one.
+        ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        // The address bar's: WebView2 calls the app's own navigation user-initiated, with no click in the page.
+        blocker.person_navigated("https://other.example/international");
+        let verdict = navigation_starting(&blocker, "https://other.example/international", true, false, false);
+        assert_eq!(verdict, Verdict::Allow);
+        assert_eq!(blocker.shield().site, "other.example");
+    }
+
+    #[test]
     fn an_address_that_is_not_a_web_page_is_left_to_tauri_and_the_page_shown_stays_judged_as_itself() {
         use chaya_core::adblock::Verdict;
         let blocker = blocking_tab();
@@ -838,7 +852,7 @@ mod webview_tests {
                 let page = window.add_child(builder, LogicalPosition::new(0.0, 0.0), LogicalSize::new(800.0, 600.0))?;
                 block_requests(&page, pages.clone(), key, told, on_blocked)?;
                 // As `browser::open_page` does: what the page does moments later was asked for, not 6 s later.
-                pages.person_navigated();
+                pages.person_navigated(page_url.as_str());
                 page.navigate(page_url)?;
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {

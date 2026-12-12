@@ -948,7 +948,7 @@ mod guard_tests {
     #[test]
     fn a_page_sending_itself_on_after_the_person_clicked_it_again_is_stopped() {
         let mut tab = Tab::new();
-        tab.guard.person_navigated(tab.now);
+        tab.guard.person_navigated(PAGE, tab.now);
         tab.now += 1_000;
         tab.click("");
         tab.now += 1_000;
@@ -958,7 +958,7 @@ mod guard_tests {
     #[test]
     fn an_address_the_person_opened_may_send_them_on_at_once_but_not_much_later() {
         let mut tab = Tab::new();
-        tab.guard.person_navigated(tab.now);
+        tab.guard.person_navigated("https://short.example/x", tab.now);
         tab.now += 500;
         assert_eq!(
             tab.guard.navigation("https://t.example/abc", "https://short.example/x", false, false, false, tab.now),
@@ -969,9 +969,36 @@ mod guard_tests {
     }
 
     #[test]
+    fn an_address_the_person_opened_goes_though_windows_calls_it_a_click_with_none_in_the_page_to_match() {
+        // WebView2 counts a navigation the app starts (the address bar, a bookmark, Open) as the person's gesture. On a
+        // page that reports its clicks, the guard looked for one leading there, found none, and stopped the person's
+        // own address on another site as a redirect (the tour: w3schools, then theguardian.com typed).
+        let mut tab = Tab::new();
+        tab.now += 60_000;
+        tab.guard.person_navigated("https://www.news.example/international", tab.now);
+        tab.now += 40;
+        assert_eq!(tab.clicked_to("https://www.news.example/international"), Verdict::Allow, "what was opened");
+        assert_eq!(
+            tab.go("https://www.news.example/international/", false, true, false),
+            Verdict::Allow,
+            "its server's redirect"
+        );
+
+        // Only that address: the page going somewhere else on a click on nothing is still the page's.
+        tab.guard.shown(PAGE);
+        tab.now += 60_000;
+        tab.guard.person_navigated("https://docs.example/guide", tab.now);
+        tab.click("");
+        assert_eq!(tab.clicked_to("https://win-a-prize.example/lp"), Verdict::BlockAndOffer);
+        // And not long after: the address opened a while ago, then gone to again by the page, needs a click of its own.
+        tab.now += TAP_MATCH_MILLIS + REDIRECT_CHAIN_MILLIS;
+        assert_eq!(tab.clicked_to("https://docs.example/guide"), Verdict::BlockAndOffer);
+    }
+
+    #[test]
     fn a_redirect_page_goes_on_as_its_document_starts_however_slow_its_server_but_an_ads_timer_is_stopped() {
         let mut tab = Tab::new();
-        tab.guard.person_navigated(tab.now);
+        tab.guard.person_navigated("https://short.example/x", tab.now);
         tab.now += 4_000;
         tab.guard.document_started(tab.now);
         tab.now += 200;
@@ -981,7 +1008,7 @@ mod guard_tests {
         );
 
         tab.guard.shown(PAGE);
-        tab.guard.person_navigated(tab.now);
+        tab.guard.person_navigated(PAGE, tab.now);
         tab.now += 300;
         tab.guard.document_started(tab.now);
         tab.now += SCRIPT_START_MILLIS + 500;
@@ -998,7 +1025,7 @@ mod guard_tests {
     #[test]
     fn an_app_sending_the_person_to_its_sign_in_page_once_it_has_loaded_goes() {
         let mut tab = Tab::new();
-        tab.guard.person_navigated(tab.now);
+        tab.guard.person_navigated(PAGE, tab.now);
         tab.now += 300;
         tab.guard.document_started(tab.now);
         tab.now += 2_500;
@@ -1152,7 +1179,7 @@ fn the_tab_judges_navigations_and_windows_by_the_lists_and_the_guard_and_counts_
     assert_eq!(b.judge_window("https://popunder.example/", true), Verdict::BlockAndOffer);
     assert_eq!(b.shield().blocked, 3);
     // The person said where to go themselves: a page sending them on at once is part of it.
-    b.person_navigated();
+    b.person_navigated("https://shop.example/item");
     now.fetch_add(500, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(b.judge_navigation("https://t.example/next", false, false), Verdict::Allow);
 

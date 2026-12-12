@@ -365,7 +365,7 @@ pub async fn open_page(
         Some((id, page)) => {
             // The person's own: where the page sends them on at once from there is part of it.
             if let Some(blocker) = tab_blocker(&app, id) {
-                blocker.person_navigated();
+                blocker.person_navigated(url.as_str());
             }
             page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())?;
             let _ = page.show();
@@ -390,7 +390,7 @@ pub async fn open_blocked(tab: u64, url: String, popup: bool, app: AppHandle) ->
     }
     let page = tab_page(&app, tab).ok_or("This tab is closed.")?;
     if let Some(blocker) = tab_blocker(&app, tab) {
-        blocker.person_navigated();
+        blocker.person_navigated(url.as_str());
     }
     page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())
 }
@@ -546,7 +546,7 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     page.on_webview_event(forward_drop(app.clone()));
     // A new tab opens where the person asked (an address, a link, a window they chose): a link shortener's page
     // sending them on from there at once is part of it.
-    first.person_navigated();
+    first.person_navigated(url.as_str());
     page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())?;
     tauri::async_runtime::spawn(learn_agent(app.clone()));
     tauri::async_runtime::spawn(ads::hide_ads(app.clone(), hide_key, id));

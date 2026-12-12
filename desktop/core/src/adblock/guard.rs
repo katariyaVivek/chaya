@@ -82,6 +82,8 @@ pub struct Guard {
     touched_at: Option<u64>,
     /// When a navigation the person asked for (or one following it) last went ahead.
     hop_at: Option<u64>,
+    /// The address the person last opened themselves, and when.
+    opened: Option<(String, u64)>,
     /// When each host was last offered, so a page that keeps trying is offered once.
     offered_at: HashMap<String, u64>,
     /// The sites this tab has shown, latest last: a site sending the person back to one is not an ad.
@@ -99,6 +101,7 @@ impl Guard {
             taps: VecDeque::new(),
             touched_at: None,
             hop_at: None,
+            opened: None,
             offered_at: HashMap::new(),
             visited: VecDeque::new(),
             reporting: false,
@@ -120,9 +123,11 @@ impl Guard {
         }
     }
 
-    /// The person opened an address themselves (the address bar, a bookmark, *Open*).
-    pub fn person_navigated(&mut self, now: u64) {
+    /// The person opened `target` themselves (the address bar, a bookmark, *Open*): it goes, and so does what follows
+    /// from it moments later.
+    pub fn person_navigated(&mut self, target: &str, now: u64) {
         self.hop_at = Some(now);
+        self.opened = Some((target.to_string(), now));
     }
 
     /// Whether the page shown reports clicks: false from the start of each page until its own document asks for its
@@ -169,7 +174,14 @@ impl Guard {
             return Verdict::Allow;
         }
         let since_hop = self.hop_at.map(|at| now.saturating_sub(at));
-        let in_chain = if is_redirect {
+        // The address the person opened, on its way. WebView2 counts a navigation the app starts as the person's
+        // gesture, with no click in the page to match it: a typed address on another site was stopped as a redirect.
+        let opened = self.opened.as_ref().is_some_and(|(address, at)| {
+            now.saturating_sub(*at) <= TAP_MATCH_MILLIS && leads_to(address, target, &target_host)
+        });
+        let in_chain = if opened {
+            true
+        } else if is_redirect {
             since_hop.is_some_and(|t| t <= REDIRECT_CHAIN_MILLIS)
         } else if has_gesture {
             false
