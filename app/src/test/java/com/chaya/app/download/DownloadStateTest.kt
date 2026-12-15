@@ -18,17 +18,27 @@ class DownloadStateTest {
     }
 
     @Test
-    fun `unfinished adds paused to active`() {
+    fun `unfinished adds paused and waiting for network to active`() {
         assertEquals(
-            setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.PAUSED),
+            setOf(
+                DownloadState.QUEUED,
+                DownloadState.DOWNLOADING,
+                DownloadState.WAITING_FOR_NETWORK,
+                DownloadState.PAUSED,
+            ),
             where { it.isUnfinished },
         )
     }
 
     @Test
-    fun `resume and retry carry on from a pause, a failure or a cancel`() {
+    fun `resume and retry carry on from a pause, waiting for network, a failure or a cancel`() {
         assertEquals(
-            setOf(DownloadState.PAUSED, DownloadState.FAILED, DownloadState.CANCELLED),
+            setOf(
+                DownloadState.WAITING_FOR_NETWORK,
+                DownloadState.PAUSED,
+                DownloadState.FAILED,
+                DownloadState.CANCELLED,
+            ),
             where { it.canResume },
         )
     }

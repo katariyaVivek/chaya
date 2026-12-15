@@ -11,7 +11,8 @@
   var told = [];
   var MAX_REPORTS = 40;
   var reportCount = 0;
-  // Bodies read to recognize a manifest: only small text responses, and only their first characters.
+  // Bodies read to recognize a manifest: sniff only the first 4 KB, and cap full HLS playlist reads at 2 MB.
+  var SNIFF_BYTES = 4096;
   var MAX_BODY_BYTES = 2 * 1024 * 1024;
   // Once this frame's player has loaded a stream manifest, the video and audio it fetches are that stream's pieces
   // (hls.js and the like fetch every piece themselves), whatever their addresses and types say.
@@ -87,6 +88,159 @@
     if (length && Number(length) > MAX_BODY_BYTES) return false;
     return type === '' || type.indexOf('text/') === 0 || type === 'application/octet-stream' ||
       type === 'binary/octet-stream' || type === 'application/json';
+  }
+
+  function hasBoundedContentLength(length) {
+    if (length === null || length === undefined || length === '') return false;
+    var n = Number(length);
+    return isFinite(n) && n >= 0 && n <= MAX_BODY_BYTES;
+  }
+
+  function cancelReader(reader) {
+    try {
+      var p = reader.cancel();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function readBoundedText(response, maxBytes) {
+    var length = response.headers && response.headers.get('Content-Length');
+    if (length && Number(length) > maxBytes) return Promise.reject(new Error('too large'));
+    var clone = response.clone();
+    if (clone.body && typeof clone.body.getReader === 'function' && typeof TextDecoder === 'function') {
+      var reader = clone.body.getReader();
+      var decoder = new TextDecoder();
+      var total = 0;
+      var text = '';
+      return new Promise(function (resolve, reject) {
+        function step() {
+          reader.read().then(function (result) {
+            if (result.done) {
+              text += decoder.decode();
+              resolve(text);
+              return;
+            }
+            var value = result.value;
+            var size = value ? value.byteLength : 0;
+            total += size;
+            if (total > maxBytes) {
+              cancelReader(reader);
+              reject(new Error('too large'));
+              return;
+            }
+            if (size) text += decoder.decode(value, { stream: true });
+            step();
+          }, function (err) {
+            cancelReader(reader);
+            reject(err);
+          });
+        }
+        step();
+      });
+    }
+    if (hasBoundedContentLength(length)) {
+      return clone.text();
+    }
+    return Promise.reject(new Error('unbounded'));
+  }
+
+  function sniffResponse(response) {
+    var length = response.headers && response.headers.get('Content-Length');
+    if (length && Number(length) > MAX_BODY_BYTES) return Promise.resolve(null);
+    var clone = response.clone();
+    if (clone.body && typeof clone.body.getReader === 'function' && typeof TextDecoder === 'function') {
+      var reader = clone.body.getReader();
+      var prefixDecoder = new TextDecoder();
+      var fullDecoder = new TextDecoder();
+      var totalBytes = 0;
+      var prefixBytes = 0;
+      var prefixText = '';
+      var fullText = '';
+      var kind = null;
+      var decided = false;
+
+      return new Promise(function (resolve) {
+        function step() {
+          reader.read().then(function (res) {
+            if (res.done) {
+              if (!decided) {
+                prefixText += prefixDecoder.decode();
+                kind = kindOfBody(prefixText);
+              }
+              if (kind === 'hls') {
+                fullText += fullDecoder.decode();
+                resolve({ kind: 'hls', text: fullText });
+              } else if (kind === 'dash') {
+                resolve({ kind: 'dash', text: '' });
+              } else {
+                resolve(null);
+              }
+              return;
+            }
+
+            var value = res.value;
+            var size = value ? value.byteLength : 0;
+            totalBytes += size;
+
+            if (!decided) {
+              if (size > 0 && prefixBytes < SNIFF_BYTES) {
+                var take = Math.min(size, SNIFF_BYTES - prefixBytes);
+                var slice = take < size ? value.subarray(0, take) : value;
+                prefixBytes += take;
+                prefixText += prefixDecoder.decode(slice, { stream: true });
+              }
+              if (totalBytes <= MAX_BODY_BYTES && size > 0) {
+                fullText += fullDecoder.decode(value, { stream: true });
+              }
+              if (prefixBytes >= SNIFF_BYTES) {
+                prefixText += prefixDecoder.decode();
+                kind = kindOfBody(prefixText);
+                decided = true;
+                if (kind === 'dash') {
+                  cancelReader(reader);
+                  resolve({ kind: 'dash', text: '' });
+                  return;
+                }
+                if (kind !== 'hls') {
+                  cancelReader(reader);
+                  resolve(null);
+                  return;
+                }
+                if (totalBytes > MAX_BODY_BYTES) {
+                  cancelReader(reader);
+                  resolve({ kind: 'hls', text: null });
+                  return;
+                }
+              }
+              step();
+              return;
+            }
+
+            if (totalBytes > MAX_BODY_BYTES) {
+              cancelReader(reader);
+              resolve({ kind: 'hls', text: null });
+              return;
+            }
+            if (size > 0) {
+              fullText += fullDecoder.decode(value, { stream: true });
+            }
+            step();
+          }, function () {
+            cancelReader(reader);
+            resolve(null);
+          });
+        }
+        step();
+      });
+    }
+
+    if (hasBoundedContentLength(length)) {
+      return clone.text().then(function (text) {
+        var byBody = kindOfBody(text);
+        return byBody ? { kind: byBody, text: text } : null;
+      }, function () { return null; });
+    }
+    return Promise.resolve(null);
   }
 
   function report(rawUrl, tag, kind, type) {
@@ -185,14 +339,14 @@
             var type = response.headers && response.headers.get('Content-Type');
             var byType = byName || kindOfType(type);
             if (byType === 'hls') {
-              reportPlaylist(url, 'fetch', type, response.clone().text());
+              reportPlaylist(url, 'fetch', type, readBoundedText(response, MAX_BODY_BYTES));
             } else if (byType) {
               report(url, 'fetch', byType, type);
-            } else if (response.ok && bodyWorthReading(type, response.headers.get('Content-Length'))) {
-              response.clone().text().then(function (text) {
-                var byBody = kindOfBody(text);
-                if (byBody === 'hls' && isImagePlaylist(text)) return;
-                if (byBody) report(url, 'fetch', byBody, '');
+            } else if (response.ok && bodyWorthReading(type, response.headers && response.headers.get('Content-Length'))) {
+              sniffResponse(response).then(function (sniffed) {
+                if (!sniffed) return;
+                if (sniffed.kind === 'hls' && sniffed.text !== null && isImagePlaylist(sniffed.text)) return;
+                report(url, 'fetch', sniffed.kind, '');
               }, function () {});
             }
           } catch (e) {}
