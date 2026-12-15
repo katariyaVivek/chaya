@@ -12,17 +12,16 @@ class StreamHeadersTest {
         assertEquals(
             mapOf(
                 "User-Agent" to "UA",
-                "Cookie" to "a=1",
                 "Referer" to "https://player.example/e/1?x=2",
                 "Origin" to "https://player.example",
             ),
-            StreamHeaders.of("UA", "a=1", "https://player.example/e/1?x=2"),
+            StreamHeaders.of("UA", "https://player.example/e/1?x=2"),
         )
     }
 
     @Test
     fun `nothing is sent that is not known`() {
-        assertEquals(emptyMap<String, String>(), StreamHeaders.of(null, "", null))
+        assertEquals(emptyMap<String, String>(), StreamHeaders.of(null, ""))
     }
 
     @Test

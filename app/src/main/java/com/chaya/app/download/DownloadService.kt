@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.chaya.app.ChayaApplication
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -23,6 +25,7 @@ import kotlinx.coroutines.launch
  */
 class DownloadService : Service() {
     private var observerJob: Job? = null
+    private var waitingTimeoutJob: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -48,11 +51,14 @@ class DownloadService : Service() {
 
         // ALWAYS promote to foreground immediately — startForegroundService
         // gives us ~5 seconds or the system crashes the app.
-        val active = app.downloadManager.downloads.value.filter { it.state.isActive }
+        val tasksNow = app.downloadManager.downloads.value
+        val active = tasksNow.filter { it.state.isActive }
+        val waiting = tasksNow.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
+        val shown = active.lastOrNull() ?: waiting.lastOrNull()
         startForeground(
             DownloadNotification.NOTIFICATION_ID,
-            if (active.isNotEmpty()) {
-                DownloadNotification.buildProgressNotification(this, active.last())
+            if (shown != null) {
+                DownloadNotification.buildProgressNotification(this, shown)
             } else {
                 DownloadNotification.buildIdleNotification(this)
             }
@@ -62,6 +68,7 @@ class DownloadService : Service() {
             observerJob = scope.launch {
                 app.downloadManager.downloads.collectLatest { tasks ->
                     val currentActive = tasks.filter { it.state.isActive }
+                    val currentWaiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
 
                     // As each one finishes, not only when the last one does.
                     app.completionNotices.toAnnounce(tasks).forEach { t ->
@@ -71,17 +78,39 @@ class DownloadService : Service() {
                         )
                     }
 
-                    if (currentActive.isNotEmpty()) {
-                        startForeground(
-                            DownloadNotification.NOTIFICATION_ID,
-                            DownloadNotification.buildProgressNotification(
-                                this@DownloadService,
-                                currentActive.last()
+                    when {
+                        currentActive.isNotEmpty() -> {
+                            waitingTimeoutJob?.cancel()
+                            waitingTimeoutJob = null
+                            startForeground(
+                                DownloadNotification.NOTIFICATION_ID,
+                                DownloadNotification.buildProgressNotification(
+                                    this@DownloadService,
+                                    currentActive.last()
+                                )
                             )
-                        )
-                    } else {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        }
+                        currentWaiting.isNotEmpty() -> {
+                            startForeground(
+                                DownloadNotification.NOTIFICATION_ID,
+                                DownloadNotification.buildProgressNotification(
+                                    this@DownloadService,
+                                    currentWaiting.last()
+                                )
+                            )
+                            if (waitingTimeoutJob?.isActive != true) {
+                                waitingTimeoutJob = scope.launch {
+                                    delay(offlineGraceMillis)
+                                    app.downloadManager.pauseWaitingTasks()
+                                }
+                            }
+                        }
+                        else -> {
+                            waitingTimeoutJob?.cancel()
+                            waitingTimeoutJob = null
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf()
+                        }
                     }
                 }
             }
@@ -101,7 +130,16 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        waitingTimeoutJob?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        /** Bounded offline foreground wait (30 minutes) so Android 15 dataSync quota is not exhausted. */
+        const val OFFLINE_GRACE_WINDOW_MILLIS = 30L * 60L * 1000L
+
+        @VisibleForTesting
+        internal var offlineGraceMillis: Long = OFFLINE_GRACE_WINDOW_MILLIS
     }
 }
