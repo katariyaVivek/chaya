@@ -129,5 +129,5 @@ test('Translate is the Subtitles tab\'s own, not also a button over the player',
 test('the button for subtitles on the picture is not called Subtitles, as the tab beside the video is', () => {
   const cc = html.match(/<button[^>]*id="player-cc"[^>]*>([^<]*)</);
   assert.equal(cc[1], 'CC');
-  assert.match(cc[0], /aria-label="Subtitles on the picture \(C\)"/);
+  assert.match(cc[0], /aria-label="CC: Subtitles on the picture \(C\)"/);
 });
