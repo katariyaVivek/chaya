@@ -167,6 +167,9 @@ function showUpdate(update) {
   updateBox.hidden = false;
   drawJumps();
   updateText.textContent = `Chaya ${update.version} is ready. It installs in a few seconds, and Chaya opens again.`;
+  updateInstall.hidden = false;
+  updateInstall.disabled = false;
+  updateInstall.textContent = 'Update and restart';
   document.getElementById('settings-button').classList.add('has-update');
 }
 
@@ -180,7 +183,9 @@ updateInstall.addEventListener('click', () => {
   updateInstall.textContent = 'Updating…';
   tauri.core.invoke('install_update').catch((message) => {
     updateText.textContent = String(message);
-    updateInstall.hidden = true;
+    updateInstall.hidden = false;
+    updateInstall.disabled = false;
+    updateInstall.textContent = 'Try again';
   });
 });
 
@@ -877,6 +882,10 @@ function renderRow(id) {
   showEmpty();
 }
 
+function fileActionFailed(message) {
+  noticeFor(null, { text: String(message), detail: '', failed: true });
+}
+
 function mainAction(id) {
   const command = {
     downloading: 'pause_download',
@@ -885,7 +894,8 @@ function mainAction(id) {
     completed: 'show_download',
     failed: 'retry_download',
   }[tasks.get(id)?.state];
-  if (command) tauri.core.invoke(command, { id });
+  if (command === 'show_download') tauri.core.invoke(command, { id }).catch(fileActionFailed);
+  else if (command) tauri.core.invoke(command, { id });
 }
 
 function metaOf(task) {
@@ -1044,7 +1054,7 @@ function showNarrowing() {
   const saidIn = [...tasks.values()].some((t) => t.state === 'completed' && (t.kind === 'video' || t.kind === 'audio'));
   findField.hidden = tasks.size < 2 && !narrowing.words && !saidIn;
   const kept = [...tasks.values()].filter(keeps).length;
-  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0;
+  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0 || said.failed;
   // The grid holds what was saved: offered once something has been.
   viewSwitch.hidden = ![...tasks.values()].some((t) => t.state === 'completed');
   showView(viewSwitch.hidden ? 'list' : view, false);
@@ -1557,7 +1567,7 @@ viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
 document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
-  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] });
+  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] }).catch(fileActionFailed);
 });
 viewer.addEventListener('keydown', (e) => {
   // The viewer's own keys; the window's (Ctrl+L, the tab keys) wait until it is closed.
@@ -1635,7 +1645,7 @@ let captionsOn = remembered('chaya.player.captions', 'on') === 'on';
 function openSaved(id) {
   const task = tasks.get(id);
   if (task?.kind === 'video' || task?.kind === 'audio') openPlayer(id);
-  else tauri.core.invoke('open_download', { id });
+  else tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
 }
 
 /** "1:05", or "1:02:05" past an hour. */
@@ -2511,11 +2521,11 @@ for (const open of ['player-open', 'player-problem-open']) {
   document.getElementById(open).addEventListener('click', () => {
     const id = playing?.id;
     playerVideo.pause();
-    if (id !== undefined) tauri.core.invoke('open_download', { id });
+    if (id !== undefined) tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
   });
 }
 document.getElementById('player-folder').addEventListener('click', () => {
-  if (playing) tauri.core.invoke('show_download', { id: playing.id });
+  if (playing) tauri.core.invoke('show_download', { id: playing.id }).catch(fileActionFailed);
 });
 // The player's own keys, wherever the focus is while it is open; the window's (Ctrl+L, the tab keys) wait until it is
 // closed. Taken before anything else hears them.
@@ -3805,6 +3815,7 @@ async function recognise({ fallbackToPage = true } = {}) {
     if (ask === asked) show(link, text, { fallbackToPage });
   } catch (error) {
     console.error('recognise_link failed', error);
+    if (ask === asked) showProblem(text, "Chaya couldn't check this link. Try again.");
   }
 }
 

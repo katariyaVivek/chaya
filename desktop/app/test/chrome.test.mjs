@@ -171,6 +171,41 @@ test('the tab strip is a semantic navigation list, not nested ARIA tabs', () => 
   assert.equal(rule('.tab[aria-selected="true"]'), null);
 });
 
+test('Settings update text announces changes politely and #downloads-lines has an inline error slot', () => {
+  const updateText = html.match(/<p[^>]*id="update-text"[^>]*>/)[0];
+  assert.match(updateText, /aria-live="polite"/);
+
+  const lines = html.slice(html.indexOf('id="downloads-lines"'), html.indexOf('</section>', html.indexOf('id="downloads-lines"')));
+  assert.match(lines, /class="lines__error"/);
+  assert.match(rule('.lines__error') ?? '', /color:\s*var\(--muted\)/);
+});
+
+test('main.js handles IPC rejections for file actions, recognise_link, update retry, and line search failure', () => {
+  const main = read('main.js');
+  // Update retry keeps #update-install visible, re-enables it, and relabels it Try again
+  const updateBlock = main.slice(main.indexOf("updateInstall.addEventListener('click'"), main.indexOf('// ── The title bar'));
+  assert.match(updateBlock, /updateInstall\.hidden\s*=\s*false/);
+  assert.match(updateBlock, /updateInstall\.disabled\s*=\s*false/);
+  assert.match(updateBlock, /updateInstall\.textContent\s*=\s*'Try again'/);
+
+  // Every open_download and show_download invoke in main.js has a catch handler
+  const fileInvokes = [...main.matchAll(/tauri\.core\.invoke\('(?:open_download|show_download)',\s*\{[^}]*\}\)[^\n;]*/g)].map((m) => m[0]);
+  assert.equal(fileInvokes.length, 4, 'expected viewer-folder, openSaved, player-open/player-problem-open, and player-folder');
+  for (const call of fileInvokes) {
+    assert.match(call, /\.catch\(fileActionFailed\)/, `missing catch handler on: ${call}`);
+  }
+  const mainActionBlock = main.slice(main.indexOf('function mainAction(id)'), main.indexOf('function metaOf(task)'));
+  assert.match(mainActionBlock, /if \(command === 'show_download'\) tauri\.core\.invoke\(command, \{ id \}\)\.catch\(fileActionFailed\)/);
+
+  // showNarrowing hides #downloads-none when lineSearch failed
+  assert.match(main, /downloadsNone\.hidden\s*=[^;\n]*\|\|\s*said\.failed/);
+
+  // recognise() shows a problem card when recognise_link rejects for the latest query
+  const recogniseStart = main.indexOf('async function recognise(');
+  const recogniseBlock = main.slice(recogniseStart, main.indexOf("document.getElementById('address-form')", recogniseStart));
+  assert.match(recogniseBlock, /if \(ask === asked\) showProblem\(text,\s*"Chaya couldn't check this link\. Try again\."\)/);
+});
+
 test('clip editing lends mute, speed, and CC into #clip-transport-extras without clipping the upward speed panel', () => {
   const transportStart = html.indexOf('id="clip-transport"');
   assert.notEqual(transportStart, -1);

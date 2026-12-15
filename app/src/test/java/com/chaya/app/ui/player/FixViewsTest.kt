@@ -1,5 +1,8 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -7,10 +10,12 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import com.chaya.app.subtitles.SubtitleLine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,5 +132,29 @@ class FixViewsTest {
         composeRule.onNodeWithText("Undo").performClick()
 
         assertEquals(listOf("undo"), events)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w800dp-h360dp-land")
+    fun `in landscape at large font scale, the fix sheet with a translation scrolls to the later nudge`() {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                FixSheet(
+                    line = line,
+                    atMs = 15_000,
+                    synced = null,
+                    translation = "Hola." to "Spanish",
+                    onKeep = { _, _ -> },
+                    onSaidNow = { events += "said now" },
+                    onNudge = { events += "nudge $it" },
+                    onDismiss = { events += "dismiss" },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("+0.5 s").performScrollTo().assertIsDisplayed().performClick()
+
+        assertEquals(listOf("nudge 500"), events)
     }
 }
