@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
@@ -93,7 +95,7 @@ fun Transcript(
                     modifier = Modifier.padding(start = 4.dp).weight(1f),
                 )
                 if (onDelete != null) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(MinTouchTarget)) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Delete these subtitles", tint = NightMuted, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -113,7 +115,10 @@ fun Transcript(
                         onLongClick = (onChoose ?: onFix)?.let { act -> { act(index) } },
                         onClick = { if (chosen != null && onChoose != null) onChoose(index) else onSeek(line.start) },
                     )
-                    .semantics { selected = now }
+                    .semantics {
+                        selected = if (chosen != null) lit else now
+                        if (chosen != null && now) stateDescription = "Playing"
+                    }
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
@@ -144,7 +149,7 @@ fun Transcript(
                 }
                 // Beside each line: its words, and its translation's, put right
                 if (onFix != null && chosen == null) {
-                    IconButton(onClick = { onFix(index) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onFix(index) }, modifier = Modifier.size(MinTouchTarget)) {
                         Icon(
                             Icons.Default.Edit,
                             contentDescription = "Put the line at ${clockOf(line.start)} right",

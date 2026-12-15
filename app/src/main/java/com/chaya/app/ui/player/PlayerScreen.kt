@@ -35,9 +35,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -83,6 +85,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.TouchTargetCircleButton
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -602,46 +606,15 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RoundButton(onClick = onNavigateBack, label = "Close player") {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayTitle(task),
-                                color = NightInk,
-                                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            currentChapter?.let { chapters.getOrNull(it) }?.let { chapter ->
-                                Text(
-                                    text = chapter.title,
-                                    color = NightMuted,
-                                    style = TextStyle(fontSize = 13.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable(onClickLabel = "Chapters") { showChapters = true },
-                                )
-                            }
-                        }
-                        if (task.filePath != null || task.exportedUri != null) {
-                            RoundButton(onClick = { share(app, task) }, label = "Share") {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        // Playback (speed, loop, lock), not "Settings", which is Chaya's own place on Home and in the Library
-                        RoundButton(onClick = { showSettings = true }, label = "Playback") {
-                            Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                        }
-                    }
+                    FullScreenTopBar(
+                        title = displayTitle(task),
+                        chapterTitle = currentChapter?.let { chapters.getOrNull(it) }?.title,
+                        canShare = task.filePath != null || task.exportedUri != null,
+                        onClose = onNavigateBack,
+                        onChapters = { showChapters = true },
+                        onShare = { share(app, task) },
+                        onSettings = { showSettings = true },
+                    )
                     SlimControls(
                         // Upright the row is narrow: the seek bar gets a row of its own
                         stacked = layout == PlayerLayout.TALL,
@@ -660,47 +633,31 @@ fun PlayerScreen(
 
         PlayerLayout.UPRIGHT -> Box(modifier = Modifier.fillMaxSize().background(NightGround)) {
             Column(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxSize().statusBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RoundButton(onClick = onNavigateBack, label = "Close player") {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
-                    }
-                    // Up to six round buttons beside Close: 4dp apart, they fit a 360dp-wide phone
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (subtitles != null) {
-                            RoundButton(onClick = { showHighlights = true }, label = "Highlights") {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                            RoundButton(onClick = { showTranslate = true }, label = "Translate") {
-                                Icon(Icons.Default.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        SubtitlesButton(subtitles = if (subtitles == null) null else showSubtitles, onClick = toggleSubtitles)
-                        if (task.filePath != null || task.exportedUri != null) {
-                            RoundButton(onClick = { share(app, task) }, label = "Share") {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        RoundButton(onClick = { showSettings = true }, label = "Playback") {
-                            Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                        }
-                        RoundButton(onClick = turn, label = "Full screen") {
-                            Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                }
-
-                // The picture, the light of the screen
-                Picture(
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)),
-                    subtitlesLift = 0.dp,
+                UprightTopBar(
+                    hasSubtitles = subtitles != null,
+                    subtitlesShown = showSubtitles,
+                    canShare = task.filePath != null || task.exportedUri != null,
+                    onClose = onNavigateBack,
+                    onHighlights = { showHighlights = true },
+                    onTranslate = { showTranslate = true },
+                    onSubtitles = toggleSubtitles,
+                    onShare = { share(app, task) },
+                    onSettings = { showSettings = true },
+                    onTurn = turn,
                 )
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    // The picture, the light of the screen
+                    Picture(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)),
+                        subtitlesLift = 0.dp,
+                    )
 
                 Column(modifier = Modifier.padding(horizontal = 4.dp)) {
                     Text(
@@ -777,6 +734,7 @@ fun PlayerScreen(
                     }
                 } else {
                     Spacer(Modifier.weight(1f))
+                }
                 }
             }
 
@@ -1086,7 +1044,7 @@ private data class Fixed(val said: String, val canUndo: Boolean)
 private enum class PlayerStatus { PLAYING, PAUSED, FAILED }
 
 /** What the controls do, the same in either layout. */
-private class ControlActions(
+internal class ControlActions(
     val onSeeking: (Float) -> Unit,
     val onSeekDone: () -> Unit,
     val onBack: () -> Unit,
@@ -1095,6 +1053,114 @@ private class ControlActions(
     val onSubtitles: () -> Unit,
     val onTurn: () -> Unit,
 )
+
+@Composable
+internal fun FullScreenTopBar(
+    title: String,
+    chapterTitle: String?,
+    canShare: Boolean,
+    onClose: () -> Unit,
+    onChapters: () -> Unit,
+    onShare: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundButton(onClick = onClose, label = "Close player") {
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = NightInk,
+                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            chapterTitle?.let { chapter ->
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+                        .clickable(onClickLabel = "Chapters", onClick = onChapters),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = chapter,
+                        color = NightMuted,
+                        style = TextStyle(fontSize = 13.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (canShare) {
+            RoundButton(onClick = onShare, label = "Share") {
+                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+            }
+        }
+        // Playback (speed, loop, lock), not "Settings", which is Chaya's own place on Home and in the Library
+        RoundButton(onClick = onSettings, label = "Playback") {
+            Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+internal fun UprightTopBar(
+    hasSubtitles: Boolean,
+    subtitlesShown: Boolean,
+    canShare: Boolean,
+    onClose: () -> Unit,
+    onHighlights: () -> Unit,
+    onTranslate: () -> Unit,
+    onSubtitles: () -> Unit,
+    onShare: () -> Unit,
+    onSettings: () -> Unit,
+    onTurn: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Up to seven 48dp hit boxes (44dp visual circles) fit a 360dp-wide phone with 8dp side padding and 0dp gap
+    // (preserving the 4dp visual gap between adjacent 44dp circles).
+    Row(
+        modifier = modifier.fillMaxWidth().padding(top = 8.dp, start = 8.dp, end = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundButton(onClick = onClose, label = "Close player") {
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (hasSubtitles) {
+                RoundButton(onClick = onHighlights, label = "Highlights") {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+                RoundButton(onClick = onTranslate, label = "Translate") {
+                    Icon(Icons.Default.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+            }
+            SubtitlesButton(subtitles = if (hasSubtitles) subtitlesShown else null, onClick = onSubtitles)
+            if (canShare) {
+                RoundButton(onClick = onShare, label = "Share") {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+            }
+            RoundButton(onClick = onSettings, label = "Playback") {
+                Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+            }
+            RoundButton(onClick = onTurn, label = "Full screen") {
+                Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+}
 
 /**
  * The seek bar; a video with chapters has its track in pieces, one a chapter ([marks], from 0 to 1), and its highlights
@@ -1118,7 +1184,7 @@ private fun SeekBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SeekSlider(atMs: Long, lengthMs: Long, marks: List<Float>, actions: ControlActions, modifier: Modifier = Modifier) {
+internal fun SeekSlider(atMs: Long, lengthMs: Long, marks: List<Float>, actions: ControlActions, modifier: Modifier = Modifier) {
     val value = if (lengthMs > 0) (atMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
     val enabled = lengthMs > 0
     val colors = SliderDefaults.colors(
@@ -1128,41 +1194,45 @@ private fun SeekSlider(atMs: Long, lengthMs: Long, marks: List<Float>, actions: 
         disabledThumbColor = NightMuted,
         disabledInactiveTrackColor = Color.White.copy(alpha = 0.12f),
     )
-    val seekBar = modifier.height(28.dp).semantics { contentDescription = "Seek" }
-    if (marks.isEmpty()) {
-        Slider(
-            value = value,
-            onValueChange = actions.onSeeking,
-            onValueChangeFinished = actions.onSeekDone,
-            enabled = enabled,
-            colors = colors,
-            modifier = seekBar,
-        )
-    } else {
-        Slider(
-            value = value,
-            onValueChange = actions.onSeeking,
-            onValueChangeFinished = actions.onSeekDone,
-            enabled = enabled,
-            colors = colors,
-            track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
-            modifier = seekBar,
-        )
+    Box(
+        modifier = modifier
+            .heightIn(min = MinTouchTarget)
+            .semantics(mergeDescendants = true) { contentDescription = "Seek" },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (marks.isEmpty()) {
+            Slider(
+                value = value,
+                onValueChange = actions.onSeeking,
+                onValueChangeFinished = actions.onSeekDone,
+                enabled = enabled,
+                colors = colors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Slider(
+                value = value,
+                onValueChange = actions.onSeeking,
+                onValueChangeFinished = actions.onSeekDone,
+                enabled = enabled,
+                colors = colors,
+                track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
 @Composable
-private fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Surface(
+internal fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    TouchTargetCircleButton(
         onClick = onClick,
-        shape = CircleShape,
-        color = NightInk,
+        visualSize = size,
+        containerColor = NightInk,
         contentColor = NightGround,
-        modifier = Modifier.size(size).semantics { contentDescription = if (playing) "Pause" else "Play" },
+        contentDescription = if (playing) "Pause" else "Play",
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
-        }
+        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
     }
 }
 
@@ -1234,7 +1304,7 @@ private fun Controls(
  * a tall video full screen) the row is too narrow for the seek bar, which takes a row of its own above the buttons.
  */
 @Composable
-private fun SlimControls(
+internal fun SlimControls(
     atMs: Long,
     lengthMs: Long,
     marks: List<Float>,
@@ -1313,15 +1383,15 @@ private fun SubtitlesButton(subtitles: Boolean?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(onClick: () -> Unit, label: String, content: @Composable () -> Unit) {
-    IconButton(
+internal fun RoundButton(onClick: () -> Unit, label: String, content: @Composable () -> Unit) {
+    TouchTargetCircleButton(
         onClick = onClick,
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.1f))
-            .semantics { contentDescription = label },
-    ) { content() }
+        visualSize = 44.dp,
+        containerColor = Color.White.copy(alpha = 0.1f),
+        contentColor = NightInk,
+        contentDescription = label,
+        content = content,
+    )
 }
 
 /** What plays: a saved file from the file; a stream saved only in Media3's cache through that cache. */
