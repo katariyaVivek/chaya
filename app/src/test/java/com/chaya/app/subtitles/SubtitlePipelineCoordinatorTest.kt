@@ -127,8 +127,8 @@ class SubtitlePipelineCoordinatorTest {
             val coordinator = SubtitlePipelineCoordinator(
                 scope = scope,
                 downloads = downloads,
-                speechStates = speechStates,
-                translationStates = translationStates,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
                 loadSubtitles = { savedSubs },
                 startSpeech = { id, _, _ ->
                     speechStarted += id
@@ -191,8 +191,8 @@ class SubtitlePipelineCoordinatorTest {
             val coordinator = SubtitlePipelineCoordinator(
                 scope = scope,
                 downloads = downloads,
-                speechStates = speechStates,
-                translationStates = translationStates,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
                 loadSubtitles = { null },
                 startSpeech = { id, _, _ ->
                     speechStarts++
@@ -231,6 +231,39 @@ class SubtitlePipelineCoordinatorTest {
     }
 
     @Test
+    fun `a start with no subtitle work asks nothing of speech or translation`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val downloads = MutableStateFlow(
+                listOf(
+                    task(4L, DownloadState.COMPLETED, pipeline = null),
+                    task(5L, DownloadState.DOWNLOADING, pipeline = SubtitlePipeline.requested(true, null)),
+                ),
+            )
+            var asked = 0
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = scope,
+                downloads = downloads,
+                speechStates = { asked++; MutableStateFlow(emptyMap()) },
+                translationStates = { asked++; MutableStateFlow(emptyMap()) },
+                loadSubtitles = { null },
+                startSpeech = { _, _, _ -> },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> },
+                stopTranslation = {},
+                updatePipeline = { _, _ -> },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 0L },
+            )
+            coordinator.start()
+            delay(100)
+            assertEquals(0, asked)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `coordinator ignores audio-only downloads`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
@@ -241,8 +274,8 @@ class SubtitlePipelineCoordinatorTest {
             val coordinator = SubtitlePipelineCoordinator(
                 scope = scope,
                 downloads = downloads,
-                speechStates = MutableStateFlow(emptyMap()),
-                translationStates = MutableStateFlow(emptyMap()),
+                speechStates = { MutableStateFlow(emptyMap()) },
+                translationStates = { MutableStateFlow(emptyMap()) },
                 loadSubtitles = { null },
                 startSpeech = { _, _, _ -> speechStarts++ },
                 stopSpeech = {},

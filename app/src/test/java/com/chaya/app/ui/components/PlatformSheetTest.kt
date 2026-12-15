@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
@@ -122,8 +123,8 @@ class PlatformSheetTest {
         composeRule.onNodeWithText("FOUND ON YOUTUBE").assertIsDisplayed()
         composeRule.onNodeWithText("Never Gonna Give You Up").assertIsDisplayed()
         composeRule.onNodeWithText("Rick Astley · 3:33 · YouTube").assertIsDisplayed()
-        composeRule.onNodeWithText("Save 1080p").assertIsDisplayed()
-        composeRule.onNodeWithText("MP4 · ≈ 48.0 MB").assertIsDisplayed()
+        composeRule.onNodeWithText("Save 1080p").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("MP4 · ≈ 48.0 MB").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -131,12 +132,12 @@ class PlatformSheetTest {
         val chosen = mutableListOf<PlatformChoice>()
         show(found(best, medium, sound), onChoose = { chosen += it })
 
-        composeRule.onNodeWithText("Save 1080p").performClick()
-        composeRule.onNodeWithText("720p").performClick()
-        composeRule.onNodeWithText("MP4 · ≈ 22.0 MB").assertIsDisplayed()
-        composeRule.onNodeWithText("Save 720p").performClick()
-        composeRule.onNodeWithText("Audio").performClick()
-        composeRule.onNodeWithText("Save audio").performClick()
+        composeRule.onNodeWithText("Save 1080p").performScrollTo().performClick()
+        composeRule.onNodeWithText("720p").performScrollTo().performClick()
+        composeRule.onNodeWithText("MP4 · ≈ 22.0 MB").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Save 720p").performScrollTo().performClick()
+        composeRule.onNodeWithText("Audio").performScrollTo().performClick()
+        composeRule.onNodeWithText("Save audio").performScrollTo().performClick()
 
         assertEquals(listOf(best, medium, sound), chosen)
     }
@@ -146,21 +147,21 @@ class PlatformSheetTest {
         show(found(choice("2160p", "MP4 · ≈ 310 MB", 2160), best))
 
         composeRule.onNodeWithText("2160p").assertIsDisplayed()
-        composeRule.onNodeWithText("Save 1080p").assertIsDisplayed()
+        composeRule.onNodeWithText("Save 1080p").performScrollTo().assertIsDisplayed()
     }
 
     @Test
     fun `sound alone offers Save audio`() {
         show(found(sound))
 
-        composeRule.onNodeWithText("Save audio").assertIsDisplayed()
+        composeRule.onNodeWithText("Save audio").performScrollTo().assertIsDisplayed()
     }
 
     @Test
     fun `a bare file with no quality to name just says Save`() {
         show(found(choice("Video", "MP4", quality = null)))
 
-        composeRule.onNodeWithText("Save").assertIsDisplayed()
+        composeRule.onNodeWithText("Save").performScrollTo().assertIsDisplayed()
     }
 
     @Test

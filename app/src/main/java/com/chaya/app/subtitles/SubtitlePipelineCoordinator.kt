@@ -9,7 +9,6 @@ import com.chaya.app.speech.SpeechModel
 import com.chaya.app.speech.SpeechModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -69,8 +68,10 @@ fun nextPipelineAction(
 class SubtitlePipelineCoordinator(
     private val scope: CoroutineScope,
     private val downloads: StateFlow<List<DownloadTask>>,
-    private val speechStates: StateFlow<Map<Long, Making>>,
-    private val translationStates: StateFlow<Map<Long, Translating>>,
+    // Asked for only once a download has subtitle work: making them up builds speech and the AI model, which most
+    // starts of the app never need.
+    speechStates: () -> StateFlow<Map<Long, Making>>,
+    translationStates: () -> StateFlow<Map<Long, Translating>>,
     private val loadSubtitles: (Long) -> SavedSubtitles?,
     private val awaitSubtitles: suspend (Long) -> Unit = {},
     private val startSpeech: (Long, Engine, Long) -> Unit,
@@ -86,24 +87,31 @@ class SubtitlePipelineCoordinator(
     private val speechWorking = ConcurrentHashMap.newKeySet<Long>()
     private val translationWorking = ConcurrentHashMap.newKeySet<Long>()
     private val stoppedByUser = ConcurrentHashMap.newKeySet<Long>()
-    private val jobs = mutableListOf<Job>()
+    private val speechStates by lazy(speechStates)
+    private val translationStates by lazy(translationStates)
+    private val watchingJobs = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Begins observing downloads, speech, and translation flows. Safe to call more than once. */
     fun start() {
         if (!started.add(1)) return
-        jobs += scope.launch {
+        scope.launch {
             downloads.collect { tasks ->
                 for (task in tasks) {
                     maybeAdvance(task)
                 }
             }
         }
-        jobs += scope.launch {
+    }
+
+    /** Follows speech and translation from the first download with subtitle work on. */
+    private fun watchJobs() {
+        if (!watchingJobs.compareAndSet(false, true)) return
+        scope.launch {
             speechStates.collect { states ->
                 onSpeechStates(states)
             }
         }
-        jobs += scope.launch {
+        scope.launch {
             translationStates.collect { states ->
                 onTranslationStates(states)
             }
@@ -136,6 +144,7 @@ class SubtitlePipelineCoordinator(
         val pipeline = task.subtitlePipeline ?: return
         if (!pipeline.isInFlight) return
         if (task.id in stoppedByUser) return
+        watchJobs()
 
         // Avoid duplicating work if SpeechJobs or TranslationJobs is already running for this item
         // (for instance, if the user opened PlayerScreen and triggered it there).
