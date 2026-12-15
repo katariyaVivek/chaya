@@ -459,15 +459,19 @@ class DownloadManagerTest {
     }
 
     /** Polls the manager flow until [id] reaches [state], then returns it. */
-    private suspend fun awaitTaskState(id: Long, state: DownloadState): DownloadTask {
+    private suspend fun awaitTaskState(
+        id: Long,
+        state: DownloadState,
+        target: DownloadManager = manager,
+    ): DownloadTask {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
-            manager.downloads.value.firstOrNull { it.id == id }
+            target.downloads.value.firstOrNull { it.id == id }
                 ?.takeIf { it.state == state }
                 ?.let { return it }
             delay(20)
         }
-        throw AssertionError("task $id never reached $state; downloads=${manager.downloads.value}")
+        throw AssertionError("task $id never reached $state; downloads=${target.downloads.value}")
     }
 
     /** Polls the Room row until [id] reaches [state], then returns it. */
@@ -507,6 +511,197 @@ class DownloadManagerTest {
         throw AssertionError("downloader never recorded a start for task $taskId; starts=${downloader.starts}")
     }
 
+    // ---- live transfer speed ---- //
+
+    @Test
+    fun `progress samples compute smoothed EMA speed after the 300 ms minimum window`() = runBlocking {
+        var now = 1_000L
+        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        clocked.restore()
+
+        clocked.startDownload(media())
+        val call = awaitStart(1L)
+
+        // First progress callback establishes baseline with 0 B/s.
+        call.onProgress(100_000L, 10_000_000L)
+        assertEquals(0L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Sub-300 ms callback holds the baseline and keeps speed at 0 B/s.
+        now += 200L
+        call.onProgress(300_000L, 10_000_000L)
+        assertEquals(0L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Crossing >= 300 ms computes initial speed: (500_000 - 100_000) / 0.4 s = 1_000_000 B/s.
+        now += 200L
+        call.onProgress(500_000L, 10_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Another sub-300 ms callback preserves previous smoothed speed without spiking.
+        now += 100L
+        call.onProgress(700_000L, 10_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Full 1 s since last anchor (t=1400 -> t=2400): delta = 2_000_000 B -> instant = 2_000_000 B/s.
+        // EMA with alpha=0.3: 0.3 * 2_000_000 + 0.7 * 1_000_000 = 1_300_000 B/s.
+        now += 900L
+        call.onProgress(2_500_000L, 10_000_000L)
+        assertEquals(1_300_000L, clocked.downloads.value.single().bytesPerSecond)
+    }
+
+    @Test
+    fun `resuming a paused download resets the speed baseline and clears speed while paused`() = runBlocking {
+        var now = 1_000L
+        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        clocked.restore()
+
+        clocked.startDownload(media())
+        val first = awaitStart(1L)
+        first.saveFile.writeBytes(ByteArray(1_000_000))
+        first.onProgress(0L, 10_000_000L)
+        now += 500L
+        first.onProgress(1_000_000L, 10_000_000L)
+        assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Pausing clears bytesPerSecond immediately.
+        clocked.pauseDownload(1L)
+        assertEquals(DownloadState.PAUSED, clocked.downloads.value.single().state)
+        assertEquals(0L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Resuming starts a fresh baseline so already-downloaded bytes never cause a spike.
+        now += 100L
+        clocked.resumeDownload(1L)
+        assertTrue(awaitUntil { synchronized(downloader.starts) { downloader.starts.size } == 2 })
+        val resumed = synchronized(downloader.starts) { downloader.starts.last() }
+
+        now += 400L
+        resumed.onProgress(1_000_000L, 10_000_000L)
+        assertEquals(0L, clocked.downloads.value.single().bytesPerSecond)
+
+        now += 500L
+        resumed.onProgress(1_500_000L, 10_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
+    }
+
+    @Test
+    fun `a 200 restart dropping downloadedBytes resets the speed baseline to zero`() = runBlocking {
+        var now = 1_000L
+        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        clocked.restore()
+
+        clocked.startDownload(media())
+        val call = awaitStart(1L)
+
+        call.onProgress(1_000_000L, 10_000_000L)
+        now += 500L
+        call.onProgress(2_000_000L, 10_000_000L)
+        assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Server ignored Range and restarted from 0: speed resets to 0 instead of going negative or stale.
+        now += 500L
+        call.onProgress(200_000L, 10_000_000L)
+        assertEquals(0L, clocked.downloads.value.single().bytesPerSecond)
+
+        now += 500L
+        call.onProgress(700_000L, 10_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
+    }
+
+    @Test
+    fun `terminal states clear bytesPerSecond and unknown-size transfers still track speed`() = runBlocking {
+        var now = 1_000L
+        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        clocked.restore()
+
+        // Unknown-size transfer (totalBytes = null) still tracks speed, then clears on COMPLETED.
+        clocked.startDownload(media())
+        val first = awaitStart(1L)
+        first.saveFile.writeBytes(ByteArray(500_000))
+        first.onProgress(0L, null)
+        now += 500L
+        first.onProgress(500_000L, null)
+        assertEquals(1_000_000L, clocked.downloads.value.single { it.id == 1L }.bytesPerSecond)
+
+        downloader.completeLast(1L)
+        val done = awaitTaskState(1L, DownloadState.COMPLETED, target = clocked)
+        assertEquals(0L, done.bytesPerSecond)
+
+        // Failed and cancelled tasks also clear bytesPerSecond.
+        clocked.startDownload(media().copy(url = "https://cdn.example/fail.mp4", title = "Fail"))
+        val second = awaitStart(2L)
+        second.onProgress(0L, 2_000_000L)
+        now += 500L
+        second.onProgress(500_000L, 2_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single { it.id == 2L }.bytesPerSecond)
+        downloader.completeLastWithFailure(2L, IOException("reset"))
+        val failed = awaitTaskState(2L, DownloadState.FAILED, target = clocked)
+        assertEquals(0L, failed.bytesPerSecond)
+
+        clocked.startDownload(media().copy(url = "https://cdn.example/cancel.mp4", title = "Cancel"))
+        val third = awaitStart(3L)
+        third.onProgress(0L, 2_000_000L)
+        now += 500L
+        third.onProgress(500_000L, 2_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single { it.id == 3L }.bytesPerSecond)
+        clocked.cancelDownload(3L)
+        assertEquals(0L, clocked.downloads.value.single { it.id == 3L }.bytesPerSecond)
+    }
+
+    @Test
+    fun `entering a non-transfer step clears bytesPerSecond`() = runBlocking {
+        var now = 1_000L
+        val joinEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val finishJoin = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val blockingMerger = object : MediaMerger {
+            override fun merge(picture: File, sound: File, output: File) {
+                joinEntered.complete(Unit)
+                runBlocking { finishJoin.await() }
+                output.writeBytes(byteArrayOf(1, 2, 3))
+            }
+        }
+        val clocked = DownloadManager(
+            context = context,
+            dao = dao,
+            downloader = downloader,
+            merger = blockingMerger,
+            nowMillis = { now },
+        ).also { extraManagers += it }
+        clocked.restore()
+
+        clocked.startDownload(
+            DownloadRequest(
+                url = "https://cdn.example/video.mp4",
+                fileName = "Concert.mp4",
+                mimeType = "video/mp4",
+                title = "Concert",
+                audioUrl = "https://cdn.example/audio.m4a",
+            ),
+        )
+        val pic = awaitStart(1L)
+        pic.saveFile.writeBytes(ByteArray(1_000_000))
+        pic.onProgress(0L, 2_000_000L)
+        now += 500L
+        pic.onProgress(1_000_000L, 2_000_000L)
+        assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
+        downloader.completeLast(1L)
+
+        assertTrue(awaitUntil { synchronized(downloader.starts) { downloader.starts.size } == 2 })
+        val sound = synchronized(downloader.starts) { downloader.starts.last() }
+        sound.saveFile.writeBytes(ByteArray(1_000_000))
+        now += 500L
+        sound.onProgress(1_000_000L, 2_000_000L)
+        assertTrue(clocked.downloads.value.single().bytesPerSecond > 0L)
+        downloader.completeLast(1L)
+
+        joinEntered.await()
+        val joining = clocked.downloads.value.single()
+        assertEquals(DownloadStep.Joining, joining.step)
+        assertEquals(0L, joining.bytesPerSecond)
+
+        finishJoin.complete(Unit)
+        val done = awaitTaskState(1L, DownloadState.COMPLETED, target = clocked)
+        assertEquals(0L, done.bytesPerSecond)
+    }
+
     private companion object {
         const val TIMEOUT_MS = 10_000L
     }
@@ -526,6 +721,7 @@ private class FakeDownloader : MediaDownloader {
         val saveFile: File,
         val referer: String?,
         val fromBytes: Long,
+        val onProgress: (Long, Long?) -> Unit,
         val onComplete: (Result<File>) -> Unit,
         val onMeta: ((String?) -> Unit)? = null,
     )
@@ -547,7 +743,7 @@ private class FakeDownloader : MediaDownloader {
         onComplete: (Result<File>) -> Unit
     ) {
         synchronized(starts) {
-            starts += Start(taskId, url, saveFile, referer, fromBytes, onComplete, onMeta)
+            starts += Start(taskId, url, saveFile, referer, fromBytes, onProgress, onComplete, onMeta)
         }
     }
 

@@ -18,7 +18,7 @@ use chaya_core::speech::models::{self, Model};
 use chaya_core::speech::whisper::{Device, Whisper};
 use chaya_core::speech::{Settings, Speech, SpeechError, Step, Tools};
 use chaya_core::subtitles;
-use chaya_core::video::Videos;
+use chaya_core::video::{VideoData, Videos};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{watch, Notify};
@@ -369,13 +369,16 @@ pub struct MadeView {
     on: Option<Device>,
 }
 
-#[tauri::command]
-pub fn made_subtitles(id: u64, videos: State<'_, Videos>) -> Option<MadeView> {
-    let data = videos.load(id);
-    let language = subtitles::file_language(&data.transcript?.language)?;
-    let id = data.transcript_model?;
+pub fn made_from_meta(data: &VideoData) -> Option<MadeView> {
+    let language = subtitles::file_language(data.transcript_language.as_deref()?)?;
+    let id = data.transcript_model.clone()?;
     let model = models::find(&id).map_or(id, |m| m.name.clone());
     Some(MadeView { language, model, on: data.transcript_on })
+}
+
+#[tauri::command]
+pub fn made_subtitles(id: u64, videos: State<'_, Videos>) -> Option<MadeView> {
+    made_from_meta(&videos.load_metadata(id))
 }
 
 #[tauri::command]
