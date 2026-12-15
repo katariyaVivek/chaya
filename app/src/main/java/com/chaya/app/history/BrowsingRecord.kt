@@ -2,6 +2,7 @@ package com.chaya.app.history
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.chaya.app.database.BookmarkDao
 import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
@@ -41,7 +42,7 @@ class BrowsingRecord(
     val recording: StateFlow<Boolean> = _recording.asStateFlow()
 
     fun setRecording(on: Boolean) {
-        prefs.edit().putBoolean(KEY_RECORDING, on).apply()
+        prefs.edit { putBoolean(KEY_RECORDING, on) }
         _recording.value = on
     }
 

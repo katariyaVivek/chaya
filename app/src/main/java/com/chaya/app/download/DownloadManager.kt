@@ -545,7 +545,7 @@ class DownloadManager(
                 }
             }
             t.exportedUri?.let { u ->
-                runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
+                runCatching { context.contentResolver.delete(u.toUri(), null, null) }
             }
         }
         speedSamples.remove(id)
@@ -586,7 +586,7 @@ class DownloadManager(
         val sd = obtainStreamDownloader()
         return StreamPlayback(
             factory = sd.playbackDataSourceFactory(userAgent(), t.pageUrl, url = t.url),
-            uri = Uri.parse(t.url),
+            uri = t.url.toUri(),
             mimeType = t.mimeType
         )
     }

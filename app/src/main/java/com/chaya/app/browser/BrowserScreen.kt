@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnAttach
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -254,7 +255,7 @@ fun BrowserScreen(
     fun dismissOnboardingHint() {
         showOnboardingHint = false
         context.getSharedPreferences("chaya_prefs", android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean("onboarding_seen", true).apply()
+            .edit { putBoolean("onboarding_seen", true) }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
