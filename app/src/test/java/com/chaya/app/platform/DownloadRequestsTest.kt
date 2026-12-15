@@ -40,6 +40,43 @@ class DownloadRequestsTest {
     }
 
     @Test
+    fun `HEVC and AV1 joins save as MP4 with video mp4 MIME type`() {
+        val hevc = PlatformFormatFixtures.format(
+            id = "hevc", ext = "mp4", width = 3840, height = 2160, vcodec = "hvc1.1.6.L150.B0", acodec = "none",
+        )
+        val av1 = PlatformFormatFixtures.format(
+            id = "401", ext = "mp4", width = 3840, height = 2160, vcodec = "av01.0.12M.08", acodec = "none",
+        )
+
+        val hevcRequest = choice("2160p", quality = 2160, file = hevc, sound = sound).toDownloadRequest(media(title = "4K"))
+        val av1Request = choice("2160p", quality = 2160, file = av1, sound = sound).toDownloadRequest(media(title = "4K"))
+
+        assertEquals("4K (2160p).mp4", hevcRequest.fileName)
+        assertEquals("video/mp4", hevcRequest.mimeType)
+        assertEquals("4K (2160p).mp4", av1Request.fileName)
+        assertEquals("video/mp4", av1Request.mimeType)
+    }
+
+    @Test
+    fun `VP9 WebM joins save as WebM with video webm MIME type`() {
+        val vp9 = PlatformFormatFixtures.format(
+            id = "313", ext = "webm", width = 3840, height = 2160, vcodec = "vp09.00.51.08", acodec = "none",
+            size = 90_000_000,
+        )
+        val opus = PlatformFormatFixtures.format(
+            id = "251", ext = "webm", vcodec = "none", acodec = "opus", size = 3_000_000,
+        )
+
+        val request = choice("2160p", quality = 2160, file = vp9, sound = opus).toDownloadRequest(media(title = "4K"))
+
+        assertEquals("4K (2160p).webm", request.fileName)
+        assertEquals("video/webm", request.mimeType)
+        assertEquals(vp9.url, request.url)
+        assertEquals(opus.url, request.audioUrl)
+        assertEquals(93_000_000L, request.expectedBytes)
+    }
+
+    @Test
     fun `a ready-made file keeps its own container and has no second file`() {
         val webm = PlatformFormatFixtures.format(
             id = "w", ext = "webm", width = 1920, height = 1080, vcodec = "vp9", acodec = "opus",

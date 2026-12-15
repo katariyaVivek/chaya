@@ -1,36 +1,67 @@
 package com.chaya.app.download
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
- * Which pictures the muxer is trusted with. The joining itself needs a real media framework and is
- * checked on a device; what can be decided without one is which codecs are offered at all.
+ * Which pictures the merger is trusted with and how target containers are selected. The joining itself
+ * needs a real media framework and is checked on a device; what can be decided without one is which codecs
+ * are offered at all.
  */
 class Mp4MergerTest {
 
     @Test
-    fun `H264 pictures can be joined`() {
-        assertTrue(Mp4Merger.canJoinPicture("avc1.640028"))
-        assertTrue(Mp4Merger.canJoinPicture("avc1.4D400C"))
-        assertTrue(Mp4Merger.canJoinPicture("avc3.640028"))
-        assertTrue(Mp4Merger.canJoinPicture("AVC1.640028"))
+    fun `H264, HEVC, and AV1 pictures can be joined into MP4`() {
+        listOf(
+            "avc1.640028",
+            "avc1.4D400C",
+            "avc3.640028",
+            "AVC1.640028",
+            "hvc1.1.6.L93.B0",
+            "hev1.1.6.L93.B0",
+            "HVC1.1.6.L93.B0",
+            "av01.0.08M.08",
+            "AV01.0.12M.10",
+        ).forEach { codec ->
+            assertTrue("expected MP4 joinable: $codec", Mp4Merger.canJoinMp4Picture(codec))
+            assertTrue("expected joinable: $codec", Mp4Merger.canJoinPicture(codec))
+            assertFalse("expected not WebM joinable: $codec", Mp4Merger.canJoinWebmPicture(codec))
+        }
     }
 
     @Test
-    fun `other codecs are not offered until their muxing is verified`() {
-        assertFalse(Mp4Merger.canJoinPicture("av01.0.08M.08"))
-        assertFalse(Mp4Merger.canJoinPicture("vp09.00.40.08"))
-        assertFalse(Mp4Merger.canJoinPicture("vp9"))
-        assertFalse(Mp4Merger.canJoinPicture("hvc1.1.6.L93.B0"))
-        assertFalse(Mp4Merger.canJoinPicture("hev1.1.6.L93.B0"))
+    fun `VP8 and VP9 pictures can be joined into WebM`() {
+        listOf(
+            "vp8",
+            "VP8",
+            "vp9",
+            "vp09.00.40.08",
+            "VP09.00.51.08",
+        ).forEach { codec ->
+            assertTrue("expected WebM joinable: $codec", Mp4Merger.canJoinWebmPicture(codec))
+            assertTrue("expected joinable: $codec", Mp4Merger.canJoinPicture(codec))
+            assertFalse("expected not MP4 joinable: $codec", Mp4Merger.canJoinMp4Picture(codec))
+        }
     }
 
     @Test
-    fun `an unknown codec is not joined`() {
-        assertFalse(Mp4Merger.canJoinPicture(null))
-        assertFalse(Mp4Merger.canJoinPicture(""))
-        assertFalse(Mp4Merger.canJoinPicture("none"))
+    fun `an unknown or missing codec is not joined`() {
+        listOf(null, "", "none", "theora", "mpeg4", "mp4v.20.8").forEach { codec ->
+            assertFalse("expected rejected: $codec", Mp4Merger.canJoinPicture(codec))
+            assertFalse("expected rejected MP4: $codec", Mp4Merger.canJoinMp4Picture(codec))
+            assertFalse("expected rejected WebM: $codec", Mp4Merger.canJoinWebmPicture(codec))
+        }
+    }
+
+    @Test
+    fun `JoinContainer picks WebM for webm files and MP4 otherwise`() {
+        assertEquals(JoinContainer.WEBM, JoinContainer.forFile(File("video (2160p).webm")))
+        assertEquals(JoinContainer.WEBM, JoinContainer.forFile(File("video.WEBM")))
+        assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video (2160p).mp4")))
+        assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video.m4v")))
+        assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video")))
     }
 }
