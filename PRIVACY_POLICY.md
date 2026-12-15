@@ -8,7 +8,8 @@ Store account, no third-party SDKs.
 - **Your browsing session (WebView cookies, User-Agent, Referer).** Used for one purpose: downloading
   media you are already viewing, including content behind your own login. Cookies are sent with the
   download request for that file and are not stored anywhere except Android's own WebView cookie
-  jar.
+  jar. A stream's requests, redirects included, each carry only the cookies the browser holds for
+  that request's own address, as the page itself would send them.
 - **Your sign-in on YouTube, Instagram, TikTok or X, only if you choose it.** When a video needs a
   sign-in and the browser is signed in, Chaya offers *Use my sign-in*. If you tap it, that site's
   cookies are written to a temporary file in the app's private storage for yt-dlp (or gallery-dl,

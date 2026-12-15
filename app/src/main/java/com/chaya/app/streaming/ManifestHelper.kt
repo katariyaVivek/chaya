@@ -6,7 +6,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.hls.HlsManifest
@@ -32,22 +31,20 @@ object ManifestHelper {
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String? = null,
         /** The embedded player's page for a stream found inside a frame; its server may expect it. */
         referer: String? = null,
+        /** The cookies the browser would send to an address; asked at every request and redirect. */
+        cookiesFor: (url: String) -> String? = ::browserCookies,
     ): Result<List<StreamTrack>> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             try {
-                val dataSourceFactory = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(15_000)
-                    .setReadTimeoutMs(30_000)
-                if (userAgent != null) {
-                    dataSourceFactory.setUserAgent(userAgent)
-                }
-                // The user agent is set above; the rest as the page's player sends them.
-                val headers = StreamHeaders.of(userAgent = null, cookies = cookies, referer = referer)
-                if (headers.isNotEmpty()) dataSourceFactory.setDefaultRequestProperties(headers)
+                val headers = StreamHeaders.of(userAgent = userAgent, referer = referer)
+                val dataSourceFactory = BrowserCookieHttpDataSource.Factory(
+                    connectTimeoutMs = 15_000L,
+                    readTimeoutMs = 30_000L,
+                    headersFor = { headers },
+                    cookiesFor = cookiesFor,
+                )
 
                 val mediaItem = if (mimeType != null) {
                     MediaItem.Builder().setUri(url).setMimeType(StreamMime.forMedia3(mimeType)).build()
