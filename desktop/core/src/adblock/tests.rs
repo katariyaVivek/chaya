@@ -178,6 +178,133 @@ fn a_redirect_rule_still_blocks() {
 }
 
 #[test]
+fn priority_tier_precedence_for_bare_host_redirect_important_and_exception() {
+    let page_url = "https://news.example/story";
+    // Bare-host + non-important redirect: redirect wins when not excepted.
+    let e1 = engine(&["||ads.example^", "||ads.example/player.js$script,redirect=noop.js"]);
+    let p1 = e1.page(page_url);
+    assert_eq!(
+        e1.block("https://ads.example/player.js", SCRIPT, &p1),
+        Some(Block { redirect: Some("noop.js".into()) }),
+    );
+    assert_eq!(e1.block("https://ads.example/other.js", SCRIPT, &p1), Some(Block { redirect: None }));
+
+    // Bare-host + non-important redirect + exception: exception wins over both.
+    let e2 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=noop.js",
+        "@@||ads.example/player.js$script",
+    ]);
+    let p2 = e2.page(page_url);
+    assert_eq!(e2.block("https://ads.example/player.js", SCRIPT, &p2), None);
+
+    // Bare-host + redirect + exception + plain important: important beats exception.
+    let e3 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=noop.js",
+        "@@||ads.example/player.js$script",
+        "||ads.example/player.js$script,important",
+    ]);
+    let p3 = e3.page(page_url);
+    assert_eq!(e3.block("https://ads.example/player.js", SCRIPT, &p3), Some(Block { redirect: None }));
+
+    // Important with redirect beats both exceptions and non-important redirects.
+    let e4 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=other.js",
+        "@@||ads.example/player.js$script",
+        "||ads.example/player.js$script,important,redirect=google-ima.js",
+    ]);
+    let p4 = e4.page(page_url);
+    assert_eq!(
+        e4.block("https://ads.example/player.js", SCRIPT, &p4),
+        Some(Block { redirect: Some("google-ima.js".into()) }),
+    );
+}
+
+#[test]
+fn iterative_wildcards_handle_multi_star_end_separator_and_end_anchor() {
+    let e = engine(&["/a/*/b/*/c^", "|https://track.example/*foo|", "||cdn.example/x**y^|", "||end.example/path*^"]);
+    // Multi-`*` with `^` matching both separator and end-of-URL.
+    assert!(blocks(&e, "https://site.example/a/1/b/2/c?k=v"));
+    assert!(blocks(&e, "https://site.example/a/1/2/b/3/4/c"));
+    assert!(!blocks(&e, "https://site.example/a/1/b/2/cat"));
+    assert!(!blocks(&e, "https://site.example/a/1/b/2/d"));
+
+    // `end_anchored` with `*` requiring backtracking past an earlier match of `foo`.
+    assert!(blocks(&e, "https://track.example/barfoobazfoo"));
+    assert!(!blocks(&e, "https://track.example/barfoobaz"));
+
+    // Consecutive `*` with `^` at end of URL and `end_anchored`.
+    assert!(blocks(&e, "https://cdn.example/x123y"));
+    assert!(blocks(&e, "https://cdn.example/x123y/"));
+    assert!(!blocks(&e, "https://cdn.example/x123y/extra"));
+
+    // `*` followed by `^` at end of URL.
+    assert!(blocks(&e, "https://end.example/path"));
+    assert!(blocks(&e, "https://end.example/path/sub"));
+
+    // Pathological multi-`*` non-match finishes cleanly without exponential backtracking.
+    let nasty = engine(&["a*a*a*a*a*a*a*a*b"]);
+    let long = format!("https://x.example/{}", "a".repeat(60));
+    assert!(!blocks(&nasty, &long));
+}
+
+#[test]
+fn bundled_lists_parity_across_1000_mixed_requests() {
+    use super::kind::XHR;
+    let engine = real_engine();
+    let templates: [(&str, &str, u16); 25] = [
+        ("https://www.theguardian.com/story", "https://securepubads.g.doubleclick.net/tag/js/gpt.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://www.googletagmanager.com/gtm.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://www.google-analytics.com/g/collect", XHR),
+        ("https://www.theguardian.com/story", "https://c.amazon-adsystem.com/aax2/apstag.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://cdn.taboola.com/libtrc/x/loader.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://pixel.quantserve.com/pixel/p-123.gif", IMAGE),
+        ("https://www.theguardian.com/story", "https://sb.scorecardresearch.com/beacon.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://connect.facebook.net/en_US/fbevents.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://bat.bing.com/bat.js", SCRIPT),
+        ("https://news.example/article", "https://cdn.example.org/ads/banner/300x250.js", SCRIPT),
+        ("https://news.example/article", "https://assets.example.org/prebid/adserver.js", SCRIPT),
+        ("https://news.example/article", "https://static.example.org/js/popunder.js", SCRIPT),
+        ("https://news.example/article", "https://img.example.org/advert/leaderboard.png", IMAGE),
+        ("https://news.example/article", "https://static.chartbeat.com/js/chartbeat.js", SCRIPT),
+        ("https://news.example/article", "https://static.chartbeat.com/js/chartbeat_mab.js", SCRIPT),
+        ("https://news.example/article", "https://d21y75miwcfqoq.cloudfront.net/436f3341", IMAGE),
+        (
+            "https://news.example/article",
+            "https://pcoptimizedsettings.com/wp-content/plugins/koko-analytics/a.js",
+            SCRIPT,
+        ),
+        ("https://phileweb.com/news/1", "https://clarity.ms/tag/abc123", SCRIPT),
+        ("https://abema.tv/video/1", "https://bam.nr-data.net/1/abc", XHR),
+        ("https://abema.tv/video/1", "https://js-agent.newrelic.com/nr-1.js", SCRIPT),
+        ("https://news.example/article", "https://code.jquery.com/jquery-3.7.1.min.js", SCRIPT),
+        ("https://news.example/article", "https://fonts.googleapis.com/css2?family=Inter", STYLESHEET),
+        ("https://www.youtube.com/watch?v=1", "https://www.youtube.com/s/player/abc/base.js", SCRIPT),
+        ("https://www.youtube.com/watch?v=1", "https://i.ytimg.com/vi/abc/hqdefault.jpg", IMAGE),
+    ];
+    let pages: Vec<PageContext> = templates.iter().map(|(p, _, _)| engine.page(p)).collect();
+    let (mut plain_blocks, mut redirects, mut allowed) = (0usize, 0usize, 0usize);
+    for i in 0..40 {
+        for (idx, (_, base_url, k)) in templates.iter().enumerate() {
+            let sep = if base_url.contains('?') { '&' } else { '?' };
+            let url = format!("{base_url}{sep}id={i}&src=cdn&ref=cdn&tag=js&ext=js");
+            match engine.block(&url, *k, &pages[idx]) {
+                None => allowed += 1,
+                Some(Block { redirect: None }) => plain_blocks += 1,
+                Some(Block { redirect: Some(_) }) => redirects += 1,
+            }
+        }
+    }
+    assert_eq!(plain_blocks + redirects + allowed, 1000);
+    assert_eq!(plain_blocks, 520);
+    assert_eq!(redirects, 160);
+    assert_eq!(allowed, 320);
+}
+
+#[test]
 fn only_http_and_https_requests_are_ever_blocked() {
     let e = engine(&["/ad."]);
     assert!(!blocks(&e, "data:text/plain,/ad.x"));
@@ -1257,4 +1384,274 @@ fn a_list_is_known_by_its_header_and_its_length() {
     assert!(looks_like_list(b"\xef\xbb\xbf![Adblock Plus 2.0]\n||a.example^\n", 1));
     assert!(!looks_like_list(b"<html>Captive portal</html>\n||a.example^\n", 1));
     assert!(!looks_like_list(b"[Adblock Plus 2.0]\n", 1));
+}
+
+#[test]
+fn retain_unblocked_filters_batch_without_counting_and_preserves_own_document() {
+    let b = blocker();
+    b.begin_page("https://ads.example/landing");
+    let mut items = vec![
+        "https://ads.example/landing".to_string(),
+        "https://ads.example/frame.html".to_string(),
+        "https://cdn.example/frame.html".to_string(),
+    ];
+    b.retain_unblocked(&mut items, kind::DOCUMENT, |u| u.as_str());
+    assert_eq!(items, vec!["https://ads.example/landing", "https://cdn.example/frame.html"]);
+    assert_eq!(b.shield().blocked, 0);
+
+    b.begin_page("https://www.news.example/");
+    let mut media = vec![
+        "https://ads.example/promo.mp4".to_string(),
+        "https://cdn.example/story.mp4".to_string(),
+        "https://ads.example/bumper.mp4".to_string(),
+    ];
+    b.retain_unblocked(&mut media, MEDIA, |u| u.as_str());
+    assert_eq!(media, vec!["https://cdn.example/story.mp4"]);
+    assert_eq!(b.shield().blocked, 0);
+
+    // When ads are allowed on the site, nothing is removed.
+    b.settings().set_allowed("news.example", true).unwrap();
+    let mut all = vec!["https://ads.example/promo.mp4".to_string(), "https://cdn.example/story.mp4".to_string()];
+    b.retain_unblocked(&mut all, MEDIA, |u| u.as_str());
+    assert_eq!(all.len(), 2);
+}
+
+#[test]
+fn begin_page_discards_late_increments_and_stale_page_context_writes() {
+    use std::sync::atomic::Ordering;
+
+    let b = blocker();
+    // Page A is exempted by `@@||friendly.example^$document`, so its PageContext has `allow_all = true`.
+    b.begin_page("https://friendly.example/");
+    let eng = b.engine().expect("engine installed");
+    let stale_snapshot = b.snapshot_page(&eng).expect("snapshot for friendly.example");
+    assert!(stale_snapshot.cached.is_none());
+    let stale_context = eng.page(&stale_snapshot.url);
+    assert!(stale_context.allow_all);
+
+    // Navigate to Page B where ads are blocked and blocked count resets to 0.
+    b.begin_page("https://www.news.example/story");
+    assert_eq!(b.shield().blocked, 0);
+
+    // Simulate Page A's in-flight match finishing after `begin_page`:
+    // 1. Stale PageContext cache write must be ignored because generation advanced.
+    b.cache_page_context(stale_snapshot.generation, &eng, &stale_context);
+    // 2. Late increment on Page A's Arc<AtomicU32> must not leak into Page B's count.
+    stale_snapshot.blocked.fetch_add(1, Ordering::Relaxed);
+
+    assert_eq!(b.shield().blocked, 0, "late increment from previous page must not affect new page");
+    assert!(
+        b.should_block("https://ads.example/a.js", SCRIPT),
+        "stale allow_all PageContext from previous page must not overwrite new page"
+    );
+    assert_eq!(b.shield().blocked, 1);
+}
+
+#[test]
+fn use_engine_refreshes_cached_page_and_hiding_contexts() {
+    let b = AdBlocker::new(Settings::in_memory(), sites);
+    b.use_engine(engine(&["||old-ad.example^", "news.example##.old-ad"]));
+    b.begin_page("https://www.news.example/story");
+
+    // Populate both `page.judged` and `hiding` caches.
+    assert!(b.should_block("https://old-ad.example/a.js", SCRIPT));
+    assert!(!b.should_block("https://new-ad.example/a.js", SCRIPT));
+    assert_eq!(b.hiding_css("https://www.news.example/story", true, []), ".old-ad{display:none!important}\n");
+
+    // Swapping in a new engine invalidates both caches via Arc::ptr_eq.
+    b.use_engine(engine(&["||new-ad.example^", "news.example##.new-ad"]));
+    assert!(!b.should_block("https://old-ad.example/a.js", SCRIPT));
+    assert!(b.should_block("https://new-ad.example/a.js", SCRIPT));
+    assert_eq!(b.hiding_css("https://www.news.example/story", true, []), ".new-ad{display:none!important}\n");
+}
+
+#[test]
+fn scriptlets_for_still_reports_document_started_when_top_and_site_is_allowed() {
+    let now = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let b = clocked_blocker(now.clone());
+    b.begin_page("https://www.news.example/story");
+    b.settings().set_allowed("news.example", true).unwrap();
+
+    // Even when ads are allowed on the site, `top: true` must still notify the guard.
+    assert!(b.scriptlets_for("https://www.news.example/story", true).is_empty());
+
+    // Re-enable blocking and verify the guard knows the document is reporting clicks:
+    // a click on nothing followed by a cross-site navigation must be blocked and offered.
+    b.settings().set_allowed("news.example", false).unwrap();
+    b.tapped("", "https://www.news.example/story", true);
+    assert_eq!(b.judge_navigation("https://win-a-prize.example/lp", true, false), Verdict::BlockAndOffer);
+}
+
+#[test]
+fn concurrent_blocker_operations_remain_consistent_without_deadlock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let blocker = Arc::new(AdBlocker::new(Settings::in_memory(), sites));
+    blocker.use_engine(engine(&[
+        "||ads.example^",
+        "||popads.example^$popup",
+        "news.example##.sponsor",
+        "##.ad-banner",
+        "news.example##+js(aopr, ads.init)",
+        "@@||friendly.example^$document",
+    ]));
+    blocker.begin_page("https://www.news.example/story");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut handles = Vec::new();
+
+    // Thread 1: cycles begin_page and use_engine.
+    {
+        let b = blocker.clone();
+        let stop = stop.clone();
+        handles.push(std::thread::spawn(move || {
+            let pages = ["https://www.news.example/story", "https://friendly.example/", "https://www.shop.example/"];
+            let mut i = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                b.begin_page(pages[i % pages.len()]);
+                if i.is_multiple_of(5) {
+                    b.use_engine(engine(&[
+                        "||ads.example^",
+                        "||popads.example^$popup",
+                        "news.example##.sponsor",
+                        "##.ad-banner",
+                        "news.example##+js(aopr, ads.init)",
+                        "@@||friendly.example^$document",
+                    ]));
+                }
+                i += 1;
+            }
+        }));
+    }
+
+    // Thread 2: block + blocks + retain_unblocked.
+    {
+        let b = blocker.clone();
+        let stop = stop.clone();
+        handles.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = b.block("https://ads.example/a.js", SCRIPT);
+                let _ = b.blocks("https://ads.example/b.mp4", MEDIA);
+                let mut batch = vec!["https://ads.example/c.mp4", "https://cdn.example/video.mp4"];
+                b.retain_unblocked(&mut batch, MEDIA, |u| u);
+                assert!(batch.contains(&"https://cdn.example/video.mp4"));
+            }
+        }));
+    }
+
+    // Thread 3: judge_navigation + scriptlets_for + hiding_css.
+    {
+        let b = blocker.clone();
+        let stop = stop.clone();
+        handles.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _ = b.judge_navigation("https://ads.example/landing", false, false);
+                let _ = b.scriptlets_for("https://www.news.example/story", true);
+                let _ = b.hiding_css("https://www.news.example/story", true, [".ad-banner", ".article"]);
+                let _ = b.shield();
+            }
+        }));
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    stop.store(true, Ordering::Relaxed);
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // After contention stops, a fresh page starts cleanly with count 0 and accurate matching.
+    blocker.begin_page("https://www.news.example/clean");
+    assert_eq!(blocker.shield().blocked, 0);
+    assert!(blocker.should_block("https://ads.example/final.js", SCRIPT));
+    assert_eq!(blocker.shield().blocked, 1);
+}
+
+#[test]
+fn block_latency_under_concurrent_media_polling_and_hiding_css() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let real = Lists::new(bundled_dir(), PathBuf::from("/nonexistent"), lists::default_sources())
+        .build_engine(public_suffix_site)
+        .expect("the lists the app carries");
+    let blocker = Arc::new(AdBlocker::new(Settings::in_memory(), public_suffix_site));
+    blocker.use_engine(real);
+    let page_url = "https://www.theguardian.com/world/2026/oct/10/story";
+    blocker.begin_page(page_url);
+    // Warm PageContext.
+    let _ = blocker.blocks("https://cdn.example/warmup.mp4", MEDIA);
+
+    let media_urls: Vec<String> = (0..200)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!("https://securepubads.g.doubleclick.net/video/ad_{i}.mp4")
+            } else {
+                format!("https://cdn.theguardian.com/media/segment_{i}.m4s?token=abc{i}")
+            }
+        })
+        .collect();
+    let css_names: Vec<String> =
+        (0..200).map(|i| if i % 20 == 0 { format!(".ad-slot-{i}") } else { format!(".article-block-{i}") }).collect();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let media_handle = {
+        let blocker = blocker.clone();
+        let stop = stop.clone();
+        let urls = media_urls.clone();
+        std::thread::spawn(move || {
+            let mut polls = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                let mut batch = urls.clone();
+                blocker.retain_unblocked(&mut batch, MEDIA, |u| u.as_str());
+                assert_eq!(batch.len(), 180);
+                polls += 1;
+            }
+            polls
+        })
+    };
+    let hiding_handle = {
+        let blocker = blocker.clone();
+        let stop = stop.clone();
+        let names = css_names.clone();
+        std::thread::spawn(move || {
+            let mut polls = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                let _ = blocker.hiding_css(page_url, false, names.iter().map(String::as_str));
+                polls += 1;
+            }
+            polls
+        })
+    };
+
+    // Let background threads start contending.
+    std::thread::sleep(std::time::Duration::from_millis(10));
+
+    let request_urls = [
+        "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+        "https://cdn.theguardian.com/static/app.js",
+        "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1",
+        "https://assets.guim.co.uk/javascripts/boot.js",
+    ];
+    let mut samples_us = Vec::with_capacity(400);
+    for i in 0..400 {
+        let url = request_urls[i % request_urls.len()];
+        let start = Instant::now();
+        let _ = blocker.block(url, SCRIPT);
+        samples_us.push(start.elapsed().as_micros() as u64);
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let media_polls = media_handle.join().unwrap();
+    let hiding_polls = hiding_handle.join().unwrap();
+
+    samples_us.sort_unstable();
+    let p50 = samples_us[samples_us.len() / 2];
+    let p99 = samples_us[(samples_us.len() * 99) / 100];
+    let max = *samples_us.last().unwrap();
+    eprintln!(
+        "block() under contention: p50={p50}us p99={p99}us max={max}us (media_polls={media_polls}, hiding_polls={hiding_polls})"
+    );
+    assert_eq!(blocker.shield().blocked, 200);
 }

@@ -101,6 +101,8 @@ pub struct PageContext {
     pub url: String,
     pub host: String,
     pub site: String,
+    /// Precomputed `name.*` wildcard key for `by_page`, cosmetic, and scriptlet lookups.
+    pub(crate) site_wildcard: String,
     /// A `$document` exception: nothing on this page is blocked or hidden.
     pub allow_all: bool,
     /// An `$elemhide` exception: nothing on this page is hidden.
