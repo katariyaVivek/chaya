@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -40,8 +41,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +60,10 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.HistoryEntity
 import com.chaya.app.detection.MediaUrlClassifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.time.Instant
@@ -64,15 +72,74 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
 
+/** Initial and incremental row window size for the History screen. */
+internal const val HISTORY_PAGE_SIZE = 100
+
+/** How close to the bottom of the list the user scrolls before loading the next window. */
+private const val HISTORY_LOAD_MORE_THRESHOLD = 10
+
+/** Pause before running a history search query against SQLite. */
+internal const val HISTORY_SEARCH_DEBOUNCE_MILLIS = 150L
+
 /** The pages seen, by day, newest first; search, delete one, clear a span, or stop recording. */
 @Composable
 fun HistoryScreen(onNavigateBack: () -> Unit, onOpen: (String) -> Unit) {
     val record = (LocalContext.current.applicationContext as ChayaApplication).browsing
-    val rows by remember(record) { record.historyRows }.collectAsState(initial = emptyList())
+    HistoryScreen(
+        record = record,
+        onNavigateBack = onNavigateBack,
+        onOpen = onOpen,
+    )
+}
+
+@Composable
+internal fun HistoryScreen(
+    record: BrowsingRecord,
+    onNavigateBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    now: Long = remember { System.currentTimeMillis() },
+    zone: ZoneId = ZoneId.systemDefault(),
+    pageSize: Int = HISTORY_PAGE_SIZE,
+    searchDebounceMillis: Long = HISTORY_SEARCH_DEBOUNCE_MILLIS,
+) {
     val recording by record.recording.collectAsState()
     val scope = rememberCoroutineScope()
-    HistoryContent(
-        rows = rows,
+    var query by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
+    var limit by remember(pageSize) { mutableIntStateOf(pageSize) }
+    var loadedCount by remember(record) { mutableIntStateOf(0) }
+    var days by remember(record) { mutableStateOf(emptyList<Pair<String, List<HistoryEntity>>>()) }
+
+    LaunchedEffect(query, pageSize, searchDebounceMillis) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            debouncedQuery = ""
+        } else {
+            delay(searchDebounceMillis)
+            debouncedQuery = trimmed
+        }
+        limit = pageSize
+    }
+
+    LaunchedEffect(record, debouncedQuery, limit, now, zone) {
+        val flow = if (debouncedQuery.isEmpty()) {
+            record.recentHistory(limit)
+        } else {
+            record.matchingHistory(debouncedQuery, limit)
+        }
+        flow
+            .map { rows -> rows.size to historyByDay(rows, now, zone) }
+            .flowOn(Dispatchers.Default)
+            .collect { (count, grouped) ->
+                loadedCount = count
+                days = grouped
+            }
+    }
+
+    HistoryScaffold(
+        days = days,
+        query = query,
+        onQueryChange = { query = it },
         recording = recording,
         onRecordingChange = record::setRecording,
         // The navigation host goes back to the browser once a page is picked.
@@ -80,6 +147,9 @@ fun HistoryScreen(onNavigateBack: () -> Unit, onOpen: (String) -> Unit) {
         onDelete = { url -> scope.launch { record.removeFromHistory(url) } },
         onClear = { range -> scope.launch { record.clearHistory(range) } },
         onNavigateBack = onNavigateBack,
+        hasMore = loadedCount >= limit,
+        loadedCount = loadedCount,
+        onLoadMore = { limit += pageSize },
     )
 }
 
@@ -97,10 +167,63 @@ internal fun HistoryContent(
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
     var query by remember { mutableStateOf("") }
+    val shown = remember(rows, query) {
+        if (query.isBlank()) {
+            rows
+        } else {
+            val needle = query.trim()
+            rows.filter { it.holds(needle) }
+        }
+    }
+    val days = remember(shown, now, zone) { historyByDay(shown, now, zone) }
+
+    HistoryScaffold(
+        days = days,
+        query = query,
+        onQueryChange = { query = it },
+        recording = recording,
+        onRecordingChange = onRecordingChange,
+        onOpen = onOpen,
+        onDelete = onDelete,
+        onClear = onClear,
+        onNavigateBack = onNavigateBack,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistoryScaffold(
+    days: List<Pair<String, List<HistoryEntity>>>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    recording: Boolean,
+    onRecordingChange: (Boolean) -> Unit,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onClear: (ClearRange) -> Unit,
+    onNavigateBack: () -> Unit,
+    hasMore: Boolean = false,
+    loadedCount: Int = 0,
+    onLoadMore: (() -> Unit)? = null,
+) {
     var menuOpen by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
-    val shown = rows.filter { query.isBlank() || it.url.contains(query.trim(), true) || it.title.contains(query.trim(), true) }
-    val days = remember(shown, now, zone) { historyByDay(shown, now, zone) }
+    val listState = rememberLazyListState()
+
+    if (onLoadMore != null && hasMore) {
+        val shouldLoadMore by remember(listState) {
+            derivedStateOf {
+                val layoutInfo = listState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@derivedStateOf false
+                val threshold = minOf(HISTORY_LOAD_MORE_THRESHOLD, (totalItems / 4).coerceAtLeast(1))
+                totalItems > 0 && lastVisible >= totalItems - 1 - threshold
+            }
+        }
+        LaunchedEffect(shouldLoadMore, loadedCount) {
+            if (shouldLoadMore) onLoadMore()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -122,6 +245,7 @@ internal fun HistoryContent(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
@@ -145,7 +269,7 @@ internal fun HistoryContent(
                 }
             }
             item(key = "search") {
-                SearchField(query, onChange = { query = it }, placeholder = "Search history")
+                SearchField(query, onChange = onQueryChange, placeholder = "Search history")
             }
             if (days.isEmpty()) {
                 item(key = "empty") {
@@ -288,10 +412,12 @@ private fun timeOf(millis: Long): String = DateFormat.getTimeInstance(DateFormat
 
 /** Pages grouped by the day they were last seen, newest day first: "Today", "Yesterday", then dates. */
 internal fun historyByDay(rows: List<HistoryEntity>, now: Long, zone: ZoneId): List<Pair<String, List<HistoryEntity>>> {
+    if (rows.isEmpty()) return emptyList()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val format = DateTimeFormatter.ofPattern("EEEE, d MMMM")
     val formatWithYear = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")
-    return rows.sortedByDescending { it.visitedAt }
+    val ordered = if (isSortedDescendingByVisitedAt(rows)) rows else rows.sortedByDescending { it.visitedAt }
+    return ordered
         .groupBy { Instant.ofEpochMilli(it.visitedAt).atZone(zone).toLocalDate() }
         .map { (day: LocalDate, pages) ->
             val label = when (day) {
@@ -301,4 +427,14 @@ internal fun historyByDay(rows: List<HistoryEntity>, now: Long, zone: ZoneId): L
             }
             label to pages
         }
+}
+
+/** Whether the page's address or title holds [query], whatever its case. */
+internal fun HistoryEntity.holds(query: String): Boolean = url.contains(query, true) || title.contains(query, true)
+
+private fun isSortedDescendingByVisitedAt(rows: List<HistoryEntity>): Boolean {
+    for (i in 1 until rows.size) {
+        if (rows[i].visitedAt > rows[i - 1].visitedAt) return false
+    }
+    return true
 }

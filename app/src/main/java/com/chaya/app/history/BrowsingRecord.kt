@@ -7,10 +7,13 @@ import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryDao
 import com.chaya.app.database.HistoryEntity
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 
 /** A match under the address bar while typing: a bookmark, or a page from history. */
 data class Suggestion(val url: String, val title: String, val bookmarked: Boolean)
@@ -44,6 +47,17 @@ class BrowsingRecord(
 
     val historyRows: Flow<List<HistoryEntity>> get() = history.all()
     val bookmarkRows: Flow<List<BookmarkEntity>> get() = bookmarks.all()
+
+    fun recentHistory(limit: Int): Flow<List<HistoryEntity>> = history.recent(limit)
+
+    /**
+     * Pages whose address or title holds [query], newest first, at most [limit]. Matched here rather than with SQL's
+     * LIKE, which ignores case only for unaccented Latin letters and reads `%` and `_` as wildcards.
+     */
+    fun matchingHistory(query: String, limit: Int): Flow<List<HistoryEntity>> =
+        history.all().map { rows -> rows.asSequence().filter { it.holds(query) }.take(limit).toList() }
+
+    fun recentBookmarks(limit: Int): Flow<List<BookmarkEntity>> = bookmarks.recent(limit)
 
     fun isBookmarked(url: String): Flow<Boolean> = bookmarks.isBookmarked(url)
 
@@ -88,9 +102,14 @@ class BrowsingRecord(
     suspend fun suggestions(typed: String, limit: Int = SUGGESTIONS): List<Suggestion> {
         val query = typed.trim()
         if (query.isEmpty()) return emptyList()
-        val starred = bookmarks.matching(query, limit).map { Suggestion(it.url, it.title, bookmarked = true) }
+        val (bookmarkMatches, historyMatches) = coroutineScope {
+            val starredDeferred = async { bookmarks.matching(query, limit) }
+            val historyDeferred = async { history.matching(query, CANDIDATES) }
+            starredDeferred.await() to historyDeferred.await()
+        }
+        val starred = bookmarkMatches.map { Suggestion(it.url, it.title, bookmarked = true) }
         val seen = starred.map { it.url }.toSet()
-        val pages = rank(history.matching(query, CANDIDATES), clock())
+        val pages = rank(historyMatches, clock())
             .filter { it.url !in seen }
             .map { Suggestion(it.url, it.title, bookmarked = false) }
         return (starred + pages).take(limit)

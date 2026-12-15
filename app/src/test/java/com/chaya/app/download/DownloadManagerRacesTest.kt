@@ -876,7 +876,7 @@ private class RaceMerger : MediaMerger {
     /** What each join read, in order, recorded as soon as it starts. */
     val reads = CopyOnWriteArrayList<String>()
 
-    override fun merge(picture: File, sound: File, output: File) {
+    override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
         val read = "joined ${picture.length()} + ${sound.length()}"
         reads += read
         try {

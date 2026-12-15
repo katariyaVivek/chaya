@@ -176,8 +176,9 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    memory the solver needs on YouTube's current player (`ChayaDevice` in `device-numbers.txt`, a
    run artifact). The first full run (all 17 device tests passing) has those numbers; read them
    before deciding.
-3. **More picture formats for joining.** Only H.264 is joined today. HEVC and AV1 muxing depends on
-   the Android version and has not been verified, so those qualities are not offered.
+3. **More picture formats for joining.** Done. Android now joins H.264, HEVC, and AV1 tracks with AAC into MP4 via
+   Media3's `Mp4Muxer` (uniform across API 26–36) and VP8/VP9 tracks with Opus or Vorbis into WebM via Android's
+   `MediaMuxer`, unlocking 1440p and 4K qualities.
 4. **Time YouTube's three pieces at once on a phone** (#38). Compare a long YouTube download with
    one piece at a time. If YouTube limits speed by address rather than by connection, change
    `HttpDownloader.PIECES_AT_ONCE`.

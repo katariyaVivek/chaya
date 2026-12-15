@@ -1,5 +1,6 @@
 package com.chaya.app.history
 
+import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasScrollAction
@@ -12,13 +13,17 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.room.Room
 import com.chaya.app.database.BookmarkEntity
+import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryEntity
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.ZoneOffset
@@ -195,5 +200,92 @@ class HistoryScreenTest {
 
         composeRule.onNodeWithText("Daily News").assertExists()
         composeRule.onAllNodesWithText("Weather").assertCountEquals(0)
+    }
+
+    @Test
+    fun `historyByDay produces identical grouping for already-descending and unsorted rows`() {
+        val extra = rows + listOf(
+            HistoryEntity("https://a.example/", "A", at("2026-10-01T08:00:00Z"), 1),
+            HistoryEntity("https://b.example/", "B", at("2025-12-31T08:00:00Z"), 1),
+        )
+        val sortedDesc = extra.sortedByDescending { it.visitedAt }
+
+        assertEquals(historyByDay(extra, now, utc), historyByDay(sortedDesc, now, utc))
+    }
+
+    @Test
+    fun `HistoryScreen loads incremental windows and merges day headers across page boundaries`() {
+        val context = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        val prefs = context.getSharedPreferences("history-screen-window-test", Context.MODE_PRIVATE)
+            .apply { edit().clear().commit() }
+        val record = BrowsingRecord(db.historyDao(), db.bookmarkDao(), prefs, clock = { now })
+
+        try {
+            runBlocking {
+                // 20 rows from Today (spanning across page 1 of 15 and page 2 of 30) and 5 rows from Yesterday.
+                for (i in 0 until 20) {
+                    db.historyDao().recordVisit(
+                        url = "https://today-$i.example/",
+                        title = "Today Page $i",
+                        at = now - i * 60_000L,
+                    )
+                }
+                val yesterdayBase = at("2026-10-09T20:00:00Z")
+                for (i in 0 until 5) {
+                    db.historyDao().recordVisit(
+                        url = "https://yesterday-$i.example/",
+                        title = "Yesterday Page $i",
+                        at = yesterdayBase - i * 60_000L,
+                    )
+                }
+            }
+
+            composeRule.setContent {
+                HistoryScreen(
+                    record = record,
+                    onNavigateBack = {},
+                    onOpen = { events += "open $it" },
+                    now = now,
+                    zone = utc,
+                    pageSize = 15,
+                    searchDebounceMillis = 0L,
+                )
+            }
+
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("Today Page 0").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Today").assertExists()
+            // Initial window (15 rows) holds only Today items; Yesterday is beyond page 1.
+            composeRule.onAllNodesWithText("Yesterday").assertCountEquals(0)
+
+            // Scroll toward the end of the first window to trigger loading the second window.
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Today Page 14"))
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday"))
+                    true
+                }.getOrDefault(false)
+            }
+            composeRule.onNodeWithText("Yesterday").assertExists()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday Page 4"))
+            composeRule.onNodeWithText("Yesterday Page 4").assertExists()
+            // Scroll back to top and confirm Today header was merged (only one "Today" header).
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Today"))
+            composeRule.onAllNodesWithText("Today").assertCountEquals(1)
+
+            // Search queries SQLite for matching rows beyond the initial window.
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasSetTextAction())
+            composeRule.onNode(hasSetTextAction()).performTextInput("yesterday-4")
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText("Yesterday Page 4").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithText("Today Page 0").fetchSemanticsNodes().isEmpty()
+            }
+            composeRule.onNodeWithText("Yesterday Page 4").assertExists()
+            composeRule.onAllNodesWithText("Today Page 0").assertCountEquals(0)
+        } finally {
+            db.close()
+        }
     }
 }
