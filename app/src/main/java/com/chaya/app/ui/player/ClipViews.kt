@@ -308,6 +308,12 @@ fun ClipTimeline(
     val currentOnEdge by rememberUpdatedState(onEdge)
     val currentOnEdgeDone by rememberUpdatedState(onEdgeDone)
     val handleReach = with(LocalDensity.current) { 28.dp.toPx() }
+    // A trim from an accessibility action is finished at once, like a drag that has ended
+    fun trim(start: Boolean, ms: Long): Boolean {
+        currentOnEdge(start, ms)
+        currentOnEdgeDone()
+        return true
+    }
     Box(
         modifier
             .fillMaxWidth()
@@ -317,22 +323,10 @@ fun ClipTimeline(
                 contentDescription = "Clip timeline"
                 stateDescription = clipFacts(clip.start, clip.end)
                 customActions = listOf(
-                    CustomAccessibilityAction("Move start earlier") {
-                        onEdge(true, maxOf(0L, current.start - TRIM_STEP_MS))
-                        true
-                    },
-                    CustomAccessibilityAction("Move start later") {
-                        onEdge(true, current.start + TRIM_STEP_MS)
-                        true
-                    },
-                    CustomAccessibilityAction("Move end earlier") {
-                        onEdge(false, current.end - TRIM_STEP_MS)
-                        true
-                    },
-                    CustomAccessibilityAction("Move end later") {
-                        onEdge(false, current.end + TRIM_STEP_MS)
-                        true
-                    },
+                    CustomAccessibilityAction("Move start earlier") { trim(true, maxOf(0L, current.start - TRIM_STEP_MS)) },
+                    CustomAccessibilityAction("Move start later") { trim(true, current.start + TRIM_STEP_MS) },
+                    CustomAccessibilityAction("Move end earlier") { trim(false, current.end - TRIM_STEP_MS) },
+                    CustomAccessibilityAction("Move end later") { trim(false, current.end + TRIM_STEP_MS) },
                     CustomAccessibilityAction("Seek to clip start") {
                         onSeek(current.start)
                         true
