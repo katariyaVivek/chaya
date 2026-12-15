@@ -225,10 +225,44 @@ pub struct FromSite {
     pub headers: BTreeMap<String, String>,
 }
 
-/// The subtitles to save with a video from `media`, fetched with `headers` (its file's).
-pub fn to_save(media: &Media, headers: &BTreeMap<String, String>) -> Option<FromSite> {
+/// The headers to send for subtitles at `subtitles_url`, from those of the video's file at `file_url`: all of them
+/// when both use HTTP(S) and share the same origin, otherwise without credential headers (`Cookie`, `Authorization`,
+/// `Proxy-Authorization`) so a sign-in never goes to another origin.
+pub fn headers_for(
+    subtitles_url: &str,
+    file_url: &str,
+    headers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let same_origin = match (url::Url::parse(subtitles_url), url::Url::parse(file_url)) {
+        (Ok(sub), Ok(file)) => {
+            matches!(sub.scheme(), "http" | "https")
+                && matches!(file.scheme(), "http" | "https")
+                && sub.origin() == file.origin()
+        }
+        _ => false,
+    };
+    if same_origin {
+        return headers.clone();
+    }
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            !name.eq_ignore_ascii_case("cookie")
+                && !name.eq_ignore_ascii_case("authorization")
+                && !name.eq_ignore_ascii_case("proxy-authorization")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The subtitles to save with a video from `media`, fetched with `headers` (its file's, filtered for `file_url`).
+pub fn to_save(media: &Media, file_url: &str, headers: &BTreeMap<String, String>) -> Option<FromSite> {
     let track = pick(&media.subtitles, media.language.as_deref())?;
-    Some(FromSite { language: file_language(&track.language)?, url: track.url.clone(), headers: headers.clone() })
+    Some(FromSite {
+        language: file_language(&track.language)?,
+        url: track.url.clone(),
+        headers: headers_for(&track.url, file_url, headers),
+    })
 }
 
 /// Which of a site's tracks is saved with a video in `language` (the video's own, when the site says): its own
@@ -571,5 +605,77 @@ mod tests {
         assert_eq!(texts(&tracks[0].lines), ["1000", "3000"]);
         assert_eq!(line_at(&tracks[0].spans, 3500), Some(1));
         assert_eq!(texts(&tracks[1].lines), ["Hola"]);
+    }
+
+    fn header_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    #[test]
+    fn headers_for_keeps_credentials_only_on_same_http_origin() {
+        let all = header_map(&[
+            ("Cookie", "sid=secret"),
+            ("Authorization", "Bearer token"),
+            ("Proxy-Authorization", "Basic creds"),
+            ("User-Agent", "Mozilla/5.0"),
+            ("Referer", "https://video.example/watch"),
+        ]);
+        let stripped = header_map(&[("User-Agent", "Mozilla/5.0"), ("Referer", "https://video.example/watch")]);
+
+        // Same origin (exact match, implicit default port, host casing).
+        assert_eq!(headers_for("https://video.example/subs.vtt", "https://video.example/video.mp4", &all), all);
+        assert_eq!(headers_for("https://video.example:443/subs.vtt", "https://video.example/video.mp4", &all), all);
+        assert_eq!(headers_for("https://VIDEO.EXAMPLE/subs.vtt", "https://video.example/video.mp4", &all), all);
+        assert_eq!(headers_for("http://video.example:80/subs.vtt", "http://video.example/video.mp4", &all), all);
+
+        // Different host.
+        assert_eq!(headers_for("https://subs.example/subs.vtt", "https://video.example/video.mp4", &all), stripped);
+        // Different port.
+        assert_eq!(
+            headers_for("https://video.example:8443/subs.vtt", "https://video.example/video.mp4", &all),
+            stripped
+        );
+        // HTTPS-to-HTTP downgrade and HTTP-to-HTTPS scheme mismatch.
+        assert_eq!(headers_for("http://video.example/subs.vtt", "https://video.example/video.mp4", &all), stripped);
+        assert_eq!(headers_for("https://video.example/subs.vtt", "http://video.example/video.mp4", &all), stripped);
+        // Non-HTTP(S) schemes and invalid URLs fail closed.
+        assert_eq!(headers_for("ftp://video.example/subs.vtt", "ftp://video.example/video.mp4", &all), stripped);
+        assert_eq!(headers_for("file:///tmp/subs.vtt", "file:///tmp/video.mp4", &all), stripped);
+        assert_eq!(headers_for("not a url", "https://video.example/video.mp4", &all), stripped);
+        assert_eq!(headers_for("https://video.example/subs.vtt", "not a url", &all), stripped);
+
+        // Case-insensitive credential header names.
+        let mixed = header_map(&[
+            ("cookie", "a=1"),
+            ("COOKIE", "b=2"),
+            ("authorization", "Bearer x"),
+            ("PROXY-AUTHORIZATION", "Basic y"),
+            ("User-Agent", "Mozilla/5.0"),
+        ]);
+        assert_eq!(
+            headers_for("https://other.example/subs.vtt", "https://video.example/video.mp4", &mixed),
+            header_map(&[("User-Agent", "Mozilla/5.0")])
+        );
+    }
+
+    #[test]
+    fn to_save_filters_credential_headers_using_the_video_file_url() {
+        let media = Media {
+            language: Some("en".into()),
+            subtitles: vec![SubtitleTrack {
+                language: "en".into(),
+                url: "https://subs.example/en.vtt".into(),
+                automatic: false,
+            }],
+            ..Media::default()
+        };
+        let headers =
+            header_map(&[("Cookie", "sid=secret"), ("Authorization", "Bearer token"), ("User-Agent", "Mozilla/5.0")]);
+
+        let cross = to_save(&media, "https://video.example/file.mp4", &headers).unwrap();
+        assert_eq!(cross.headers, header_map(&[("User-Agent", "Mozilla/5.0")]));
+
+        let same = to_save(&media, "https://subs.example/file.mp4", &headers).unwrap();
+        assert_eq!(same.headers, headers);
     }
 }
