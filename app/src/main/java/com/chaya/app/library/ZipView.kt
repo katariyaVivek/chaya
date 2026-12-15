@@ -8,21 +8,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,10 +47,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.StaggeredAppear
+import com.chaya.app.ui.theme.pressScale
 import java.io.File
+
+/** Loading, ready, or failed state when reading an account's ZIP. */
+sealed interface ZipLoadState {
+    data object Loading : ZipLoadState
+    data class Ready(val items: List<ZipItem>) : ZipLoadState
+    data class Failed(val message: String) : ZipLoadState
+}
 
 /**
  * What an account's ZIP holds, as a grid. A picture opens in the viewer; anything else opens in another app.
@@ -52,11 +73,11 @@ import java.io.File
 @Composable
 fun ZipView(
     title: String,
-    /** Null while the listing is read. */
-    items: List<ZipItem>?,
+    state: ZipLoadState,
     /** The file taken out for [ZipItem], or null when it cannot be. */
     fileFor: suspend (ZipItem) -> File?,
     onClose: () -> Unit,
+    onRetry: () -> Unit,
     onView: (ZipItem) -> Unit,
     onShare: (ZipItem) -> Unit,
     onSave: (ZipItem) -> Unit,
@@ -64,48 +85,160 @@ fun ZipView(
     BackHandler(onBack = onClose)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = when {
-                            items == null -> "Reading the ZIP"
-                            items.size == 1 -> "1 file"
-                            else -> "${items.size} files"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            ScreenHeader(title = title, onBack = onClose)
+            Text(
+                text = when (state) {
+                    ZipLoadState.Loading -> "Opening archive"
+                    is ZipLoadState.Failed -> "Couldn't read archive"
+                    is ZipLoadState.Ready -> when (state.items.size) {
+                        1 -> "1 file"
+                        else -> "${state.items.size} files"
+                    }
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+            )
+            when (state) {
+                ZipLoadState.Loading -> ZipLoadingState(modifier = Modifier.weight(1f))
+                is ZipLoadState.Failed -> ZipErrorState(
+                    message = state.message,
+                    onRetry = onRetry,
+                    modifier = Modifier.weight(1f),
+                )
+                is ZipLoadState.Ready -> if (state.items.isEmpty()) {
+                    ZipEmptyState(modifier = Modifier.weight(1f))
+                } else {
+                    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp + navBarBottom),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        itemsIndexed(state.items, key = { _, item -> item.path }) { _, item ->
+                            ZipTile(item, fileFor, onView, onShare, onSave)
+                        }
+                    }
                 }
             }
-            when {
-                items == null -> Unit
-                items.isEmpty() -> Text(
+        }
+    }
+}
+
+@Composable
+private fun ZipLoadingState(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(32.dp),
+                color = LocalChayaColors.current.signal,
+                strokeWidth = 3.dp,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Reading the ZIP",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZipEmptyState(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        StaggeredAppear(index = 0) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderZip,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "No files in this ZIP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
                     text = "Nothing in this ZIP can be shown.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 40.dp),
                 )
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 112.dp),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZipErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxWidth().navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        StaggeredAppear(index = 0) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.path }) { _, item ->
-                        ZipTile(item, fileFor, onView, onShare, onSave)
-                    }
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "Couldn't open this ZIP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 40.dp),
+                )
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = onRetry,
+                    shape = CircleShape,
+                    modifier = Modifier.height(48.dp).pressScale(0.98f),
+                ) {
+                    Text("Try again", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

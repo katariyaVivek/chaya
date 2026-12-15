@@ -135,12 +135,14 @@ import com.chaya.app.library.PictureViewer
 import com.chaya.app.library.SourceSite
 import com.chaya.app.library.ViewerPage
 import com.chaya.app.library.ZipItem
+import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
 import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
 import com.chaya.app.library.playsInChaya
 import com.chaya.app.library.unfinishedCount
 import java.io.File
+import java.io.FileNotFoundException
 
 @Composable
 fun DownloadsScreen(
@@ -491,9 +493,23 @@ internal fun DownloadsContent(
         val zipTask = zipTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
         if (zipTaskId != null && zipTask == null) zipTaskId = null
         if (zipTask != null) {
-            val zipItems by produceState<List<ZipItem>?>(initialValue = null, zipTask.id) {
-                value = files?.zipItems(zipTask) ?: emptyList()
+            var zipRetry by remember(zipTask.id) { mutableIntStateOf(0) }
+            val zipState by produceState<ZipLoadState>(initialValue = ZipLoadState.Loading, zipTask.id, zipRetry) {
+                value = ZipLoadState.Loading
+                val result = files?.zipItems(zipTask) ?: Result.success(emptyList())
+                value = result.fold(
+                    onSuccess = { ZipLoadState.Ready(it) },
+                    onFailure = { error ->
+                        ZipLoadState.Failed(
+                            when (error) {
+                                is FileNotFoundException -> "This ZIP file isn't on this phone anymore."
+                                else -> "Couldn't read this ZIP. Check that the file is still on your phone and try again."
+                            }
+                        )
+                    },
+                )
             }
+            val zipItems = (zipState as? ZipLoadState.Ready)?.items.orEmpty()
             suspend fun fileOf(item: ZipItem) = files?.zipFile(zipTask, item)
             fun withFile(item: ZipItem, use: (File) -> Unit) {
                 scope.launch {
@@ -503,11 +519,12 @@ internal fun DownloadsContent(
             }
             ZipView(
                 title = displayTitle(zipTask),
-                items = zipItems,
+                state = zipState,
                 fileFor = ::fileOf,
                 onClose = { zipTaskId = null },
+                onRetry = { zipRetry++ },
                 onView = { item ->
-                    val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
+                    val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
                     if (item.kind == FileKind.PICTURE) {
                         zipViewing = Viewing(
                             pictures.map { picture ->
@@ -524,7 +541,7 @@ internal fun DownloadsContent(
                 onSave = { item -> withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) } },
             )
             zipViewing?.let { shown ->
-                val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
+                val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
                 PictureViewer(
                     pages = shown.pages,
                     start = shown.start,
@@ -540,7 +557,7 @@ internal fun DownloadsContent(
             }
         }
 
-        if (onPlace != null && !choosing) {
+        if (onPlace != null && !choosing && zipTask == null) {
             ChayaBar(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
