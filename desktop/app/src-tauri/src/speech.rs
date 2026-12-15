@@ -85,6 +85,27 @@ impl Speaking {
     }
 
     /// Asks for download `id`'s subtitles to be made, after any already asked for.
+    pub(crate) fn ask_for(&self, app: &AppHandle, id: u64) {
+        self.ask(app, id);
+    }
+
+    /// Stops making download `id`'s subtitles, or takes it out of the queue.
+    pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) {
+        let mut jobs = lock(&self.jobs);
+        if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
+            let _ = stop.send(true);
+            return;
+        }
+        let had = jobs.waiting.iter().any(|waiting| *waiting == id) || jobs.views.contains_key(&id);
+        jobs.waiting.retain(|waiting| *waiting != id);
+        jobs.views.remove(&id);
+        drop(jobs);
+        if had {
+            let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+        }
+    }
+
+    /// Asks for download `id`'s subtitles to be made, after any already asked for.
     fn ask(&self, app: &AppHandle, id: u64) {
         {
             let mut jobs = lock(&self.jobs);
@@ -131,13 +152,20 @@ impl Speaking {
             let result = speaking.make(&app, id, &stop).await;
             lock(&speaking.jobs).running = None;
             match result {
-                Ok(done) => speaking.show(&app, JobView { id, state: "done", ..done }),
+                Ok(done) => {
+                    speaking.show(&app, JobView { id, state: "done", ..done });
+                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "done", None);
+                }
                 Err(SpeechError::Stopped) => {
                     lock(&speaking.jobs).views.remove(&id);
                     let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "stopped", None);
                 }
-                Err(error) => speaking
-                    .show(&app, JobView { id, state: "failed", message: Some(error.message()), ..JobView::default() }),
+                Err(error) => {
+                    let message = error.message();
+                    speaking.show(&app, JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() });
+                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "failed", Some(message));
+                }
             }
         }
     }
@@ -386,13 +414,6 @@ pub fn make_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
 /// Stops making download `id`'s subtitles, or takes it out of the queue. A model's fetch keeps what arrived.
 #[tauri::command]
 pub fn stop_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
-    let mut jobs = lock(&speaking.jobs);
-    if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
-        let _ = stop.send(true);
-        return;
-    }
-    jobs.waiting.retain(|waiting| *waiting != id);
-    jobs.views.remove(&id);
-    drop(jobs);
-    let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+    speaking.stop_for(&app, id);
+    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "stopped", None);
 }

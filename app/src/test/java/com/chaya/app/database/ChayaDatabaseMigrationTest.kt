@@ -386,6 +386,7 @@ class ChayaDatabaseMigrationTest {
             .addMigrations(
                 ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
                 ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7, ChayaDatabase.MIGRATION_7_8,
+                ChayaDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -466,5 +467,50 @@ class ChayaDatabaseMigrationTest {
         assertNull(kind)
         assertNull(code)
         assertNull(message)
+    }
+
+    @Test
+    fun `migrate 8 to 9 adds nullable subtitle pipeline columns and preserves rows`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3,
+            ChayaDatabase.MIGRATION_3_4,
+            ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6,
+            ChayaDatabase.MIGRATION_6_7,
+            ChayaDatabase.MIGRATION_7_8,
+            ChayaDatabase.MIGRATION_8_9,
+        ) { db ->
+            db.query(
+                "SELECT id, subtitle_make, subtitle_target_language, subtitle_stage, subtitle_error FROM downloads ORDER BY id",
+            ).use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1L, cursor.getLong(0))
+                assertTrue(cursor.isNull(1))
+                assertTrue(cursor.isNull(2))
+                assertTrue(cursor.isNull(3))
+                assertTrue(cursor.isNull(4))
+            }
+        }
+    }
+
+    @Test
+    fun `subtitle pipeline round-trips through DownloadEntity`() {
+        val pipeline = com.chaya.app.subtitles.SubtitlePipeline(
+            makeSubtitles = true,
+            targetLanguage = "es",
+            stage = com.chaya.app.subtitles.SubtitlePipelineStage.TRANSLATING,
+            error = null,
+        )
+        val task = com.chaya.app.download.DownloadTask(
+            id = 42L,
+            url = "https://example.com/v.mp4",
+            pageUrl = "https://example.com/watch?v=1",
+            fileName = "v.mp4",
+            mimeType = "video/mp4",
+            subtitlePipeline = pipeline,
+        )
+        val restored = DownloadEntity.fromTask(task).toTask()
+        assertEquals(pipeline, restored.subtitlePipeline)
     }
 }

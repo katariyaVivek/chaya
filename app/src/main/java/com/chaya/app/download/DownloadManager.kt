@@ -27,6 +27,7 @@ import com.chaya.app.streaming.Media3StreamExporter
 import com.chaya.app.streaming.StreamDownloader
 import com.chaya.app.streaming.StreamExporter
 import com.chaya.app.subtitles.Chapter
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
 import kotlinx.coroutines.CancellationException
@@ -129,6 +130,9 @@ class DownloadManager(
 
     private var streamDownloader: StreamDownloader? = null
 
+    /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
+    private val subtitleFetches = ConcurrentHashMap<Long, Job>()
+
     init {
         DownloadNotification.createChannel(context)
     }
@@ -217,14 +221,19 @@ class DownloadManager(
      * A stream the engine found for a link, with the site's [subtitles] and [chapters] for it, kept as the stream
      * saves.
      */
-    fun startDownload(media: DetectedMedia, subtitles: SubtitleSource?, chapters: List<Chapter> = emptyList()) {
+    fun startDownload(
+        media: DetectedMedia,
+        subtitles: SubtitleSource?,
+        chapters: List<Chapter> = emptyList(),
+        subtitlePipeline: SubtitlePipeline? = null,
+    ) {
         ensureServiceRunning()
         scope.launch {
             val id = nextId()
             keepSubtitles(id, subtitles)
             keepChapters(id, chapters)
             val (ua, ck) = sessionHeaders(media.url)
-            startStream(id, media, ua, ck, null)
+            startStream(id, media, ua, ck, null, subtitlePipeline)
         }
     }
 
@@ -235,7 +244,28 @@ class DownloadManager(
     private fun keepSubtitles(id: Long, source: SubtitleSource?) {
         val store = subtitles ?: return
         source ?: return
-        scope.launch { store.save(id, source) }
+        val job = scope.launch { store.save(id, source) }
+        subtitleFetches[id] = job
+        job.invokeOnCompletion { subtitleFetches.remove(id, job) }
+    }
+
+    /** Waits for any site-subtitle fetch started with download [id] to settle before checking local subtitles. */
+    suspend fun awaitSubtitles(id: Long) {
+        subtitleFetches[id]?.join()
+    }
+
+    /** Updates download [id]'s persisted subtitle pipeline state both in memory and in Room. */
+    fun updateSubtitlePipeline(id: Long, transform: (SubtitlePipeline) -> SubtitlePipeline) {
+        var updated: SubtitlePipeline? = null
+        changeNow(id) { task ->
+            val current = task.subtitlePipeline ?: return@changeNow task
+            val next = transform(current)
+            if (next == current) return@changeNow task
+            updated = next
+            task.copy(subtitlePipeline = next)
+        }
+        val persisted = updated ?: return
+        scope.launch { dao.updateSubtitlePipeline(id, persisted.stage.name, persisted.error) }
     }
 
     /** Keeps a video's [chapters] with download [id], for the player; a video with none keeps nothing. */
@@ -281,6 +311,7 @@ class DownloadManager(
                 audioRequestHeaders = request.audioHeaders,
                 groupKey = request.groupKey,
                 lookup = request.lookup,
+                subtitlePipeline = request.subtitlePipeline,
             )
 
             val copies = if (request.audioUrl != null) 2 else 1
@@ -615,7 +646,8 @@ class DownloadManager(
         media: DetectedMedia,
         ua: String?,
         ck: String?,
-        streamKeys: List<StreamKey>?
+        streamKeys: List<StreamKey>?,
+        subtitlePipeline: SubtitlePipeline? = null,
     ) {
         val task = DownloadTask(
             id = id,
@@ -628,6 +660,7 @@ class DownloadManager(
             title = media.title,
             thumbnailUrl = media.thumbnailUrl,
             qualityHeight = media.qualityHeight,
+            subtitlePipeline = subtitlePipeline,
         )
         append(task)
         dao.insert(DownloadEntity.fromTask(task))

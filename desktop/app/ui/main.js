@@ -30,6 +30,7 @@ import {
 import { lineSearch } from './search.js';
 import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
+import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
 import { noticeSlot, afterUndo } from './notices.js';
@@ -294,7 +295,7 @@ function lookUp(link, useSignIn = false) {
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
     ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn }),
-    save: (choice) => tauri.core.invoke('download', { url: link.url, choice }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan }),
     again: () => lookUp(link),
     site: link.site,
     // Only when the person taps it: some sites limit accounts that download a lot.
@@ -352,25 +353,107 @@ function showFound(card, lookup, found) {
     row.append(downloadButton(() => lookup.save('post'), 'Save all', state));
     parts.push(row);
   } else {
-    parts.push(...qualityPicker(found.choices, (choice) => lookup.save(choice.label), state));
+    parts.push(...qualityPicker(found.choices, (choice, subtitlePlan) => lookup.save(choice.label, subtitlePlan), state));
     if (found.moreLater) {
       parts.push(paragraph("Some of this video's qualities come in a form Chaya for Windows can't save yet.", 'card__note'));
     }
   }
   state.replaceChildren(...parts);
+  enhanceSelects(state);
 }
 
 /**
- * The qualities as one choice, then one Save for the one picked (Stage). Each quality keeps its own Save, so one
- * already saving or saved shows that again when it is picked again; only the picked one's is shown.
+ * The qualities as one choice, an inline Subtitles row for videos, then one Save for the one picked (Stage).
+ * Each quality keeps its own Save, so one already saving or saved shows that again when it is picked again;
+ * only the picked one's is shown.
  */
 function qualityPicker(choices, save, state) {
   const list = document.createElement('div');
   list.className = 'choices stagger';
   list.setAttribute('role', 'radiogroup');
   list.setAttribute('aria-label', 'Quality');
+
+  // Inline Subtitles row below quality radios and above the Save button (hidden for Audio only).
+  let makeSubtitles = Boolean(speech.settings?.everyDownload);
+  let targetLanguage = remembered('chaya.paste.translateTo', '');
+
+  const subtitlesBox = document.createElement('div');
+  subtitlesBox.className = 'paste-subs';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'paste-subs__row';
+
+  const makeWrap = document.createElement('label');
+  makeWrap.className = 'paste-subs__toggle';
+  const makeInput = document.createElement('input');
+  makeInput.type = 'checkbox';
+  makeInput.className = 'paste-subs__check';
+  makeInput.checked = makeSubtitles;
+  const makeLabel = span('paste-subs__label', 'Make subtitles');
+  makeWrap.append(makeInput, makeLabel);
+
+  const translateWrap = document.createElement('div');
+  translateWrap.className = 'paste-subs__translate';
+  const translateId = `paste-translate-${Math.random().toString(36).slice(2, 8)}`;
+  const translateLabel = document.createElement('label');
+  translateLabel.className = 'paste-subs__translate-label';
+  translateLabel.htmlFor = translateId;
+  translateLabel.textContent = 'Translate into';
+  const translateSelect = document.createElement('select');
+  translateSelect.className = 'select paste-subs__select';
+  translateSelect.id = translateId;
+  const offOption = new Option('Off', '');
+  const own = (navigator.language || 'en').split('-')[0];
+  const ordered = [...new Set([own, ...LANGUAGES].filter((c) => LANGUAGES.includes(c)))];
+  const rest = ordered.slice(1).map((code) => [code, languageName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const options = ordered.length ? [[ordered[0], languageName(ordered[0])], ...rest] : [];
+  translateSelect.replaceChildren(offOption, ...options.map(([code, name]) => new Option(name, code)));
+  translateSelect.value = options.some(([code]) => code === targetLanguage) ? targetLanguage : '';
+  targetLanguage = translateSelect.value;
+  translateWrap.append(translateLabel, translateSelect);
+
+  topRow.append(makeWrap, translateWrap);
+
+  const aiNote = document.createElement('div');
+  aiNote.className = 'paste-subs__note';
+  const aiNoteText = span('', 'Translation needs an AI model. ');
+  const aiSettingsLink = document.createElement('button');
+  aiSettingsLink.type = 'button';
+  aiSettingsLink.className = 'paste-subs__link';
+  aiSettingsLink.textContent = 'Settings';
+  aiSettingsLink.addEventListener('click', () => {
+    showSettings(true);
+    document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  });
+  aiNote.append(aiNoteText, aiSettingsLink);
+
+  subtitlesBox.append(topRow, aiNote);
+
   const saves = document.createElement('div');
   saves.className = 'card__save';
+  const caption = document.createElement('p');
+  caption.className = 'paste-subs__caption';
+
+  let pickedChoice = choices[0];
+  function syncSubtitlesUi() {
+    const audioOnly = isAudioChoice(pickedChoice);
+    subtitlesBox.hidden = audioOnly;
+    aiNote.hidden = audioOnly || !targetLanguage || Boolean(translator);
+    const text = audioOnly ? '' : pipelineCaption({ makeSubtitles, targetLanguage, languageName });
+    caption.textContent = text;
+    caption.hidden = !text;
+  }
+
+  makeInput.addEventListener('change', () => {
+    makeSubtitles = makeInput.checked;
+    syncSubtitlesUi();
+  });
+  translateSelect.addEventListener('change', () => {
+    targetLanguage = translateSelect.value;
+    remember('chaya.paste.translateTo', targetLanguage);
+    syncSubtitlesUi();
+  });
+
   const radios = choices.map((choice, i) => {
     const radio = document.createElement('button');
     radio.type = 'button';
@@ -379,16 +462,22 @@ function qualityPicker(choices, save, state) {
     radio.append(span('choice__ring', ''), span('choice__label', choice.label), span('choice__detail num', choice.detail));
     radio.addEventListener('click', () => pick(i));
     list.append(radio);
-    const button = downloadButton(() => save(choice), `Save ${choice.label}`, state);
+    const button = downloadButton(
+      () => save(choice, buildSubtitlePlan({ choice, makeSubtitles, targetLanguage })),
+      `Save ${choice.label}`,
+      state,
+    );
     saves.append(button);
     return { radio, button };
   });
   function pick(at, focus = false) {
+    pickedChoice = choices[at];
     radios.forEach(({ radio, button }, i) => {
       radio.setAttribute('aria-checked', String(i === at));
       radio.tabIndex = i === at ? 0 : -1;
       button.hidden = i !== at;
     });
+    syncSubtitlesUi();
     if (focus) radios[at].radio.focus();
   }
   // A radio group's keys: the arrows move the choice, as Windows' own do
@@ -400,7 +489,7 @@ function qualityPicker(choices, save, state) {
     pick((at + step + radios.length) % radios.length, true);
   });
   pick(Math.max(0, firstPick(choices)));
-  return [list, saves];
+  return [list, subtitlesBox, saves, caption];
 }
 
 function showFailed(card, lookup, failed) {
@@ -498,6 +587,7 @@ showMark();
 
 /** How making each video's subtitles is getting on (`speech.rs`'s JobView), by download. */
 const speechJobs = new Map();
+const pipelineStates = new Map();
 /** The Download buttons on show, each with the downloads it started (a post's "Save all" starts several). */
 const buttons = new Set();
 /** Set while a button follows the app's events, so it does not send them back as clicks. */
@@ -719,23 +809,40 @@ function renderRow(id) {
     const img = row.querySelector('.row__thumb img');
     showCover(img, task, () => img.removeAttribute('src'));
   }
-  row.dataset.state = task.state;
+  const subStage = rowSubtitleStage({
+    task,
+    speechJob: speechJobs.get(task.id),
+    translateJob: translateJobs.get(task.id),
+    pipeline: pipelineStates.get(task.id),
+    speechText,
+    translatingText,
+    languageName,
+  });
+  row.dataset.state = subStage?.active ? 'downloading' : subStage?.failed ? 'failed' : task.state;
   row.querySelector('.row__title').textContent = task.fileName;
-  row.querySelector('.row__meta').textContent = metaOf(task);
+  row.querySelector('.row__meta').textContent = subStage ? subStage.text : metaOf(task);
   const share = shareOf(task);
-  const percent = share === null ? null : Math.min(99, Math.floor(share * 100));
+  const percent = subStage
+    ? subStage.percent
+    : share === null
+      ? null
+      : Math.min(99, Math.floor(share * 100));
   row.querySelector('.row__pct').textContent =
-    (task.state === 'downloading' || task.state === 'paused') && percent !== null ? `${percent}%` : '';
+    (subStage?.active || task.state === 'downloading' || task.state === 'paused') && percent !== null
+      ? `${percent}%`
+      : '';
   row.querySelector('.row__bar > span').style.setProperty('--p', String(percent ?? 0));
 
   const main = row.querySelector('.row__main');
-  const action = {
-    downloading: ['i-pause', 'Pause'],
-    queued: ['i-pause', 'Pause'],
-    paused: ['i-play', 'Resume'],
-    completed: ['i-folder', 'Show in folder'],
-    failed: task.retryable ? ['i-retry', 'Try again'] : null,
-  }[task.state];
+  const action = subStage?.action
+    ? [subStage.action[0], subStage.action[1]]
+    : {
+        downloading: ['i-pause', 'Pause'],
+        queued: ['i-pause', 'Pause'],
+        paused: ['i-play', 'Resume'],
+        completed: ['i-folder', 'Show in folder'],
+        failed: task.retryable ? ['i-retry', 'Try again'] : null,
+      }[task.state];
   main.hidden = !action;
   if (action) {
     main.querySelector('use').setAttribute('href', `#${action[0]}`);
@@ -751,13 +858,27 @@ function renderRow(id) {
 }
 
 function mainAction(id) {
+  const task = tasks.get(id);
+  const subStage = rowSubtitleStage({
+    task,
+    speechJob: speechJobs.get(id),
+    translateJob: translateJobs.get(id),
+    pipeline: pipelineStates.get(id),
+    speechText,
+    translatingText,
+    languageName,
+  });
+  if (subStage?.action?.[2]) {
+    tauri.core.invoke(subStage.action[2], { id });
+    return;
+  }
   const command = {
     downloading: 'pause_download',
     queued: 'pause_download',
     paused: 'resume_download',
     completed: 'show_download',
     failed: 'retry_download',
-  }[tasks.get(id)?.state];
+  }[task?.state];
   if (command) tauri.core.invoke(command, { id });
 }
 
@@ -3338,7 +3459,7 @@ function lookUpFound(item) {
     finding: 'Finding its qualities…',
     noun: FOUND_NOUN[item.kind],
     ask: () => tauri.core.invoke('look_up_found', { url: item.url }),
-    save: (choice) => tauri.core.invoke('download_found', { url: item.url, choice }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download_found', { url: item.url, choice, subtitlePlan }),
     again: () => lookUpFound(item),
   });
 }
@@ -3947,6 +4068,7 @@ tauri?.event.listen('translate', ({ payload: job }) => {
   const from = translateJobs.get(job.id)?.from;
   if (job.state === 'stopped') translateJobs.delete(job.id);
   else translateJobs.set(job.id, { ...job, from });
+  if (tasks.has(job.id)) renderRow(job.id);
   if (playing?.id !== job.id) return;
   showTranslate();
   // Done: listed with the video's other subtitles, and shown.
@@ -3955,6 +4077,19 @@ tauri?.event.listen('translate', ({ payload: job }) => {
     reloadSubtitles(job.id, job.language);
   }
 });
+tauri?.event.listen('pipeline', ({ payload: view }) => {
+  pipelineStates.set(view.id, view);
+  if (tasks.has(view.id)) renderRow(view.id);
+});
+tauri?.core
+  .invoke('pipeline_status')
+  .then((views) => {
+    for (const view of views) {
+      pipelineStates.set(view.id, view);
+      if (tasks.has(view.id)) renderRow(view.id);
+    }
+  })
+  .catch(() => {});
 tauri?.core.invoke('translations_status').then((jobs) => jobs.forEach((job) => translateJobs.set(job.id, job))).catch(() => {});
 loadTranslator();
 

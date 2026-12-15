@@ -3,6 +3,7 @@ package com.chaya.app.platform
 import com.chaya.app.download.DownloadRequest
 import com.chaya.app.download.LookupSource
 import com.chaya.app.download.TrackIdentity
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
 import com.chaya.app.subtitles.Subtitles
@@ -15,6 +16,7 @@ fun PlatformChoice.toDownloadRequest(
     media: PlatformMedia,
     pageUrl: String? = null,
     usedSignIn: Boolean = false,
+    subtitlePipeline: SubtitlePipeline? = null,
 ): DownloadRequest {
     require(file.isDirectFile) { "A streaming manifest is not a plain file" }
     val title = media.title.trim().ifEmpty { "Video" }
@@ -43,6 +45,7 @@ fun PlatformChoice.toDownloadRequest(
         lookup = (pageUrl ?: media.pageUrl)?.let {
             LookupSource(it, usedSignIn, label, file.identity(), audioToMerge?.identity())
         },
+        subtitlePipeline = if (isAudioOnly) null else subtitlePipeline,
     )
 }
 

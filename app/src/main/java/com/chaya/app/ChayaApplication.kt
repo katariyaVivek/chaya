@@ -60,6 +60,29 @@ class ChayaApplication : Application() {
     /** The open tabs on disk, so they come back after Android closes the app. */
     val tabStore: com.chaya.app.browser.TabStore by lazy { com.chaya.app.browser.TabStore(File(filesDir, "tabs")) }
 
+    /** Last chosen paste-time subtitle translation language and recent picks. */
+    val subtitlePipelinePreferences: com.chaya.app.subtitles.SubtitlePipelinePreferences by lazy {
+        com.chaya.app.subtitles.SubtitlePipelinePreferences.from(this)
+    }
+
+    /** Advances each download's persisted post-download subtitle pipeline (transcribe -> translate). */
+    val subtitlePipelineCoordinator: com.chaya.app.subtitles.SubtitlePipelineCoordinator by lazy {
+        com.chaya.app.subtitles.SubtitlePipelineCoordinator(
+            scope = appScope,
+            downloads = downloadManager.downloads,
+            speechStates = speech.states,
+            translationStates = translations.states,
+            loadSubtitles = subtitles::load,
+            awaitSubtitles = downloadManager::awaitSubtitles,
+            startSpeech = speech::start,
+            stopSpeech = speech::stop,
+            startTranslation = translations::start,
+            stopTranslation = translations::stop,
+            updatePipeline = downloadManager::updateSubtitlePipeline,
+            defaultEngine = { com.chaya.app.subtitles.SubtitlePipelineCoordinator.preferredOnPhoneEngine(speechModels) },
+        )
+    }
+
     /** Settings › AI model: the service chosen and its keys, sealed with a key in the Android Keystore. */
     val aiKeys: com.chaya.app.ai.AiKeys by lazy { com.chaya.app.ai.AiKeys.from(this) }
     /** Asks the person's AI model, only when they ask for something that needs it. */
@@ -207,9 +230,10 @@ class ChayaApplication : Application() {
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
         )
-        // Restore persisted downloads from Room
+        // Restore persisted downloads from Room, then resume any unfinished post-download subtitle pipelines.
         appScope.launch {
             downloadManager.restore()
+            subtitlePipelineCoordinator.start()
         }
     }
 

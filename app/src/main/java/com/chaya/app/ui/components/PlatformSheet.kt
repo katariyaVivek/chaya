@@ -1,14 +1,20 @@
 package com.chaya.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import com.chaya.app.platform.firstPick
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +24,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +74,10 @@ import com.chaya.app.detection.MediaNamer
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PostItem
+import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.subtitles.pipelineCaption
+import com.chaya.app.subtitles.pipelineLanguageName
+import com.chaya.app.ui.player.translateTargets
 import com.chaya.app.ui.theme.pressScale
 
 /**
@@ -78,10 +90,15 @@ import com.chaya.app.ui.theme.pressScale
 fun PlatformSheet(
     state: LinkState,
     onDismiss: () -> Unit,
-    onChoose: (PlatformChoice) -> Unit,
+    onChoose: (PlatformChoice) -> Unit = {},
     onRetry: () -> Unit,
     onRetryWithSignIn: () -> Unit,
     onSavePost: (List<Int>) -> Unit = {},
+    onChooseWithSubtitles: ((PlatformChoice, SubtitlePipeline?) -> Unit)? = null,
+    initialTargetLanguage: String? = null,
+    quickLanguages: List<String> = listOf("en", "es", "ja"),
+    aiConfigured: Boolean = true,
+    onOpenAiModel: (() -> Unit)? = null,
 ) {
     if (state is LinkState.Idle) return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -94,7 +111,17 @@ fun PlatformSheet(
         when (state) {
             LinkState.Idle -> Unit
             is LinkState.Looking -> Looking(state)
-            is LinkState.Found -> Found(state, onChoose)
+            is LinkState.Found -> Found(
+                state = state,
+                onChoose = { choice, pipeline ->
+                    if (onChooseWithSubtitles != null) onChooseWithSubtitles(choice, pipeline)
+                    else onChoose(choice)
+                },
+                initialTargetLanguage = initialTargetLanguage,
+                quickLanguages = quickLanguages,
+                aiConfigured = aiConfigured,
+                onOpenAiModel = onOpenAiModel,
+            )
             is LinkState.FoundPost -> Post(state, onSavePost)
             is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn)
         }
@@ -124,14 +151,31 @@ private fun Looking(state: LinkState.Looking) {
 
 /**
  * A video found (Stage): its picture, "Found on YouTube" and its name; its qualities as tiles, one picked (the best at
- * most 1080p, [firstPick]); and one Save for the pick, in ink.
+ * most 1080p, [firstPick]); inline subtitle options for video choices; and one Save for the pick, in ink.
  */
 @Composable
-private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit) {
+private fun Found(
+    state: LinkState.Found,
+    onChoose: (PlatformChoice, SubtitlePipeline?) -> Unit,
+    initialTargetLanguage: String?,
+    quickLanguages: List<String>,
+    aiConfigured: Boolean,
+    onOpenAiModel: (() -> Unit)?,
+) {
     val choices = state.choices
     if (choices.isEmpty()) return
     var picked by remember(state.media.title, choices.size) { mutableIntStateOf(firstPick(choices).coerceAtLeast(0)) }
     val choice = choices[picked.coerceIn(0, choices.lastIndex)]
+    var makeSubtitles by remember(state.media.id) { mutableStateOf(false) }
+    var targetLanguage by remember(state.media.id, initialTargetLanguage) { mutableStateOf(initialTargetLanguage) }
+    var moreLanguagesOpen by remember { mutableStateOf(false) }
+
+    val caption = if (choice.isAudioOnly) {
+        choice.detail.takeIf { it.isNotEmpty() }
+    } else {
+        pipelineCaption(makeSubtitles, targetLanguage) ?: choice.detail.takeIf { it.isNotEmpty() }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -141,8 +185,23 @@ private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit) {
     ) {
         FoundHeader(state)
         Qualities(choices, picked, onPick = { picked = it })
+        if (!choice.isAudioOnly) {
+            SubtitlesSection(
+                makeSubtitles = makeSubtitles,
+                onMakeSubtitlesChange = { makeSubtitles = it },
+                targetLanguage = targetLanguage,
+                quickLanguages = quickLanguages,
+                onSelectLanguage = { targetLanguage = it },
+                onOpenMore = { moreLanguagesOpen = true },
+                aiConfigured = aiConfigured,
+                onOpenAiModel = onOpenAiModel,
+            )
+        }
         Button(
-            onClick = { onChoose(choice) },
+            onClick = {
+                val pipeline = if (choice.isAudioOnly) null else SubtitlePipeline.requested(makeSubtitles, targetLanguage)
+                onChoose(choice, pipeline)
+            },
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -154,15 +213,212 @@ private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit) {
             Spacer(Modifier.width(8.dp))
             Text(saveLabel(choice), style = MaterialTheme.typography.titleMedium)
         }
-        if (choice.detail.isNotEmpty()) {
+        if (caption != null) {
             Text(
-                text = choice.detail,
+                text = caption,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    if (moreLanguagesOpen) {
+        LanguagePickerDialog(
+            selected = targetLanguage,
+            onSelect = { tag ->
+                targetLanguage = tag
+                moreLanguagesOpen = false
+            },
+            onDismiss = { moreLanguagesOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitlesSection(
+    makeSubtitles: Boolean,
+    onMakeSubtitlesChange: (Boolean) -> Unit,
+    targetLanguage: String?,
+    quickLanguages: List<String>,
+    onSelectLanguage: (String?) -> Unit,
+    onOpenMore: () -> Unit,
+    aiConfigured: Boolean,
+    onOpenAiModel: (() -> Unit)?,
+) {
+    val displayedLanguages = remember(targetLanguage, quickLanguages) {
+        buildList {
+            if (!targetLanguage.isNullOrBlank()) add(targetLanguage)
+            addAll(quickLanguages)
+        }.distinct().take(3)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Make subtitles",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Runs automatically after download",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = makeSubtitles,
+                    onCheckedChange = onMakeSubtitlesChange,
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Translate into",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LanguageChip(
+                        label = "Off",
+                        chosen = targetLanguage == null,
+                        onClick = { onSelectLanguage(null) },
+                    )
+                    displayedLanguages.forEach { tag ->
+                        LanguageChip(
+                            label = pipelineLanguageName(tag),
+                            chosen = targetLanguage == tag,
+                            onClick = { onSelectLanguage(tag) },
+                        )
+                    }
+                    LanguageChip(
+                        label = "More",
+                        chosen = false,
+                        onClick = onOpenMore,
+                    )
+                }
+            }
+
+            if (targetLanguage != null && !aiConfigured) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Set up an AI model to translate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (onOpenAiModel != null) {
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = onOpenAiModel),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageChip(label: String, chosen: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = if (chosen) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.semantics { selected = chosen },
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun LanguagePickerDialog(
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val allLanguages = remember { translateTargets() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Translate into", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(320.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(key = "off") {
+                    LanguageDialogRow(
+                        label = "Off",
+                        chosen = selected == null,
+                        onClick = { onSelect(null) },
+                    )
+                }
+                items(allLanguages, key = { it }) { tag ->
+                    LanguageDialogRow(
+                        label = pipelineLanguageName(tag),
+                        chosen = selected == tag,
+                        onClick = { onSelect(tag) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun LanguageDialogRow(label: String, chosen: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().semantics { selected = chosen },
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 

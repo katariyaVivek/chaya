@@ -122,6 +122,7 @@ fun ChayaNavHost(navController: NavHostController) {
                 onPlace = ::go,
                 onNavigateToHistory = { navController.navigate(Screen.History.route) },
                 onNavigateToBookmarks = { navController.navigate(Screen.Bookmarks.route) },
+                onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
                 viewModel = viewModel(viewModelStoreOwner = activityOwner),
             )
         }

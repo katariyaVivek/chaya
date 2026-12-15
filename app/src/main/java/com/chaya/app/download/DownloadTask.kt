@@ -1,6 +1,7 @@
 package com.chaya.app.download
 
 import com.chaya.app.streaming.StreamDownloader
+import com.chaya.app.subtitles.SubtitlePipeline
 
 data class DownloadTask(
     val id: Long,
@@ -35,6 +36,8 @@ data class DownloadTask(
     val saveNote: String? = null,
     /** The link this was looked up from, kept so an expired address can be looked up again; null for a file saved from a page. */
     val lookup: LookupSource? = null,
+    /** Post-download subtitle plan chosen at paste time, persisted in Room (v9+); null when none was requested. */
+    val subtitlePipeline: SubtitlePipeline? = null,
 ) {
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {

@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use crate::chapters::Chapter;
 use crate::clips::{self, Clip, NewClip};
 use crate::highlights::Highlight;
+use crate::pipeline::{PipelineStage, SubtitlePipeline};
 use crate::speech::whisper::{Device, Transcript};
 
 /// The folder in Chaya's data folder that holds the videos' files.
@@ -61,6 +62,9 @@ pub struct VideoData {
     /// The subtitle files Chaya wrote next to the video (their names), which it may write again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written: Vec<String>,
+    /// Per-item subtitle pipeline plan chosen at paste time, persisted across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<SubtitlePipeline>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -181,6 +185,21 @@ impl Videos {
             return Ok(());
         }
         self.change(id, |data| data.chapters = chapters.to_vec())
+    }
+
+    /// Saves or clears the paste-time subtitle pipeline plan for download `id`.
+    pub fn set_pipeline(&self, id: u64, pipeline: Option<SubtitlePipeline>) -> std::io::Result<()> {
+        self.change(id, |data| data.pipeline = pipeline)
+    }
+
+    /// Updates the current stage and optional error of download `id`'s subtitle pipeline.
+    pub fn set_pipeline_stage(&self, id: u64, stage: PipelineStage, error: Option<String>) -> std::io::Result<()> {
+        self.change(id, |data| {
+            if let Some(plan) = data.pipeline.as_mut() {
+                plan.stage = stage;
+                plan.error = error;
+            }
+        })
     }
 
     /// Keeps what whisper.cpp heard in download `id`, listening with `model` `on` the graphics card or not.
@@ -580,5 +599,29 @@ mod tests {
         assert_eq!(kept["stopped_at"], 30.0);
         std::fs::write(dir.path().join("6.json"), "not json").unwrap();
         assert_eq!(videos.load(6), VideoData::default());
+    }
+
+    #[test]
+    fn subtitle_pipeline_plan_survives_reload_and_stage_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = Videos::in_folder(dir.path().to_path_buf());
+        let plan = SubtitlePipeline::new(true, Some("en".into()));
+        videos.set_pipeline(9, Some(plan.clone())).unwrap();
+        assert_eq!(videos.load(9).pipeline, Some(plan));
+
+        videos.set_pipeline_stage(9, PipelineStage::Transcribing, None).unwrap();
+        let loaded = videos.load(9).pipeline.unwrap();
+        assert_eq!(loaded.stage, PipelineStage::Transcribing);
+        assert_eq!(loaded.target_language.as_deref(), Some("en"));
+        assert!(loaded.make_subtitles);
+        assert_eq!(loaded.error, None);
+
+        videos.set_pipeline_stage(9, PipelineStage::Failed, Some("No AI model".into())).unwrap();
+        let failed = videos.load(9).pipeline.unwrap();
+        assert_eq!(failed.stage, PipelineStage::Failed);
+        assert_eq!(failed.error.as_deref(), Some("No AI model"));
+
+        videos.set_pipeline(9, None).unwrap();
+        assert_eq!(videos.load(9).pipeline, None);
     }
 }
