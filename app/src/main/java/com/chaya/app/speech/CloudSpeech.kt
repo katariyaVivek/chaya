@@ -189,6 +189,8 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
             .connectTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.MINUTES)
             .readTimeout(5, TimeUnit.MINUTES)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
 
         /** [samples] (16 kHz mono, -1 to 1) as a 16-bit WAV file. */
