@@ -15,6 +15,10 @@ These are deliberate scope decisions, not open bugs.
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on
   the phone, with one choice per quality. Where a site serves picture and sound separately, Chaya
   downloads both and joins them into one MP4.
+- **A link to a video on another site**, pasted, shared or typed into the address bar, is looked up by yt-dlp
+  too. It works where yt-dlp knows the site; where it does not, a typed or pasted address opens as a page
+  instead, and a shared one says no video was found. Only the five sites above are recognised while
+  browsing, and only they have the extras below (photos, accounts, sign-in).
 - **Pictures in Instagram and X posts**, carousels and tweets of several photos included: every
   picture and video in the post, saved together or one at a time. A public Instagram post needs no
   sign-in. A tweet with one video and some photos offers only the video.
