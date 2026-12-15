@@ -1337,7 +1337,7 @@ body.showing-downloads .found { display: none !important; }
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
 .tabstrip[hidden] { display: none; }
-.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; overflow: hidden; }
+.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; margin: 0; padding: 0; overflow: hidden; list-style: none; }
 .tab {
   display: flex;
   align-items: center;
@@ -1349,7 +1349,7 @@ body.showing-downloads .found { display: none !important; }
   transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
 .tab:hover { background: var(--wash); color: var(--text); }
-.tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.tab--active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .tab__title {
   flex: 1;
   min-width: 0;

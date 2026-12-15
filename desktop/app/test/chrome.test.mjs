@@ -149,3 +149,23 @@ test('the timeline trim handles expose initial slider ARIA values and meet the 2
   assert.match(rule('.cut__edge--start') ?? '', /left:\s*-13px/);
   assert.match(rule('.cut__edge--end') ?? '', /right:\s*-13px/);
 });
+
+test('the tab strip is a semantic navigation list, not nested ARIA tabs', () => {
+  const strip = html.slice(html.indexOf('id="tabstrip"'), html.indexOf('</nav>', html.indexOf('id="tabstrip"')));
+  assert.match(strip, /<ul class="tabstrip__tabs">/);
+  assert.doesNotMatch(strip, /role="tablist"/);
+
+  const tpl = html.slice(html.indexOf('id="tab-template"'), html.indexOf('</template>', html.indexOf('id="tab-template"')));
+  assert.match(tpl, /<li class="tab">/);
+  assert.doesNotMatch(tpl, /role="tab"/);
+  assert.doesNotMatch(tpl, /aria-selected=/);
+  assert.match(tpl, /class="tab__close"[^>]*><svg aria-hidden="true">/);
+
+  const tabListRule = rule('.tabstrip__tabs') ?? '';
+  assert.match(tabListRule, /list-style:\s*none/);
+  assert.match(tabListRule, /margin:\s*0/);
+  assert.match(tabListRule, /padding:\s*0/);
+
+  assert.match(rule('.tab--active') ?? '', /background:\s*var\(--surface\)/);
+  assert.equal(rule('.tab[aria-selected="true"]'), null);
+});
