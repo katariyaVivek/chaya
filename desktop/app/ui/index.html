@@ -67,7 +67,7 @@
 
 <header class="top" data-tauri-drag-region="deep">
   <nav class="tabstrip" id="tabstrip" aria-label="Tabs" hidden>
-    <div class="tabstrip__tabs" role="tablist"></div>
+    <ul class="tabstrip__tabs"></ul>
     <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
   </nav>
   <div class="settings">
@@ -383,10 +383,10 @@
 </template>
 
 <template id="tab-template">
-  <div class="tab" role="tab" aria-selected="false">
+  <li class="tab">
     <button class="tab__title" type="button"></button>
-    <button class="tab__close" type="button" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg><use href="#i-close"/></svg></button>
-  </div>
+    <button class="tab__close" type="button" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  </li>
 </template>
 
 <template id="found-template">

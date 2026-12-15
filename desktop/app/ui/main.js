@@ -2934,25 +2934,45 @@ function showTabs(view) {
  *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
 function drawTabs() {
   const view = tabsNow;
+  const focused = tabList.contains(document.activeElement)
+    ? {
+        id: document.activeElement.closest('.tab')?.dataset.id,
+        close: document.activeElement.classList.contains('tab__close'),
+      }
+    : null;
   placeBrowse.hidden = view.tabs.length === 0;
   showStrip();
   const tabs = view.tabs.map((tab) => {
     const el = tabTemplate.content.firstElementChild.cloneNode(true);
+    const isActive = tab.id === view.active;
+    const name = tabName(tab);
     el.dataset.id = tab.id;
-    el.setAttribute('aria-selected', String(tab.id === view.active));
+    el.classList.toggle('tab--active', isActive);
     el.classList.toggle('tab--loading', tab.loading);
     const title = el.querySelector('.tab__title');
-    title.textContent = tabName(tab);
-    title.title = tab.url ? `${tabName(tab)}\n${tab.url}` : tabName(tab);
+    title.textContent = name;
+    title.title = tab.url ? `${name}\n${tab.url}` : name;
+    if (isActive) title.setAttribute('aria-current', 'page');
+    else title.removeAttribute('aria-current');
     title.addEventListener('click', () => switchTab(tab.id));
     // A middle click closes a tab, as in any browser.
     el.addEventListener('auxclick', (e) => {
       if (e.button === 1) closeTab(tab.id);
     });
-    el.querySelector('.tab__close').addEventListener('click', () => closeTab(tab.id));
+    const close = el.querySelector('.tab__close');
+    close.setAttribute('aria-label', `Close ${name}`);
+    close.addEventListener('click', () => closeTab(tab.id));
     return el;
   });
   tabList.replaceChildren(...tabs);
+  if (focused && !tabstrip.hidden) {
+    const same = focused.id ? tabs.find((el) => el.dataset.id === focused.id) : null;
+    const target =
+      (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
+      tabList.querySelector('.tab--active .tab__title') ||
+      document.getElementById('tab-new');
+    target?.focus();
+  }
 }
 
 /** The strip shows over a page only (shell.js, stripShown): not on Home, in the Library or over the player. */
