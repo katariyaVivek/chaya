@@ -1,10 +1,9 @@
 package com.chaya.app.ui.player
 
-import androidx.compose.foundation.layout.imePadding
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,26 +11,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +57,6 @@ import com.chaya.app.subtitles.Clip
 import com.chaya.app.subtitles.Clips
 import com.chaya.app.subtitles.PeakMeter
 import com.chaya.app.ui.theme.NightContainer
-import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
@@ -126,37 +118,29 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
 }
 
 /** Every clip of the video, in order: its name and span; a tap opens it on its timeline. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Heading("CLIPS")
-            clips.forEach { clip ->
-                Surface(
-                    onClick = { onOpen(clip) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = NightContainer,
-                    border = BorderStroke(1.dp, NightOutlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text(clip.name, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
-                        Text(clipFacts(clip.start, clip.end), color = NightMuted, style = TextStyle(fontSize = 13.sp))
-                    }
+    PlayerSheet(onDismiss = onDismiss, spacing = 8.dp) {
+        Heading("CLIPS")
+        clips.forEach { clip ->
+            Surface(
+                onClick = { onOpen(clip) },
+                shape = RoundedCornerShape(14.dp),
+                color = NightContainer,
+                border = BorderStroke(1.dp, NightOutlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(clip.name, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                    Text(clipFacts(clip.start, clip.end), color = NightMuted, style = TextStyle(fontSize = 13.sp))
                 }
             }
-            Text(
-                "Make one by choosing lines in the transcript (a long press, then tap the last line), or from a highlight.",
-                color = NightMuted,
-                style = TextStyle(fontSize = 13.sp),
-            )
         }
+        Text(
+            "Make one by choosing lines in the transcript (a long press, then tap the last line), or from a highlight.",
+            color = NightMuted,
+            style = TextStyle(fontSize = 13.sp),
+        )
     }
 }
 
@@ -166,7 +150,6 @@ fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit)
  * the video is. Name and trim edits save automatically; *Play* and *Delete* sit under the timeline, and [extra] adds
  * export controls with a callback to flush pending edits before exporting.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipEditor(
     clip: Clip,
@@ -183,7 +166,6 @@ fun ClipEditor(
     onEdit: () -> Unit = {},
     extra: @Composable (clip: Clip, flush: () -> Unit) -> Unit = { _, _ -> },
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var edited by remember(clip.id) { mutableStateOf(clip) }
     var persisted by remember(clip.id) { mutableStateOf(clip) }
     val currentOnChange by rememberUpdatedState(onChange)
@@ -210,76 +192,63 @@ fun ClipEditor(
         val times = (0 until FRAMES).map { window.first + (window.last - window.first) * (2 * it + 1) / (2 * FRAMES) }
         value = withContext(Dispatchers.IO) { times.map { ClipMedia.frameAt(context, uri, it, frameHeight)?.asImageBitmap() } }
     }
-    ModalBottomSheet(
-        onDismissRequest = {
+    PlayerSheet(
+        onDismiss = {
             flush()
             onDismiss()
         },
-        sheetState = sheetState,
-        containerColor = NightGround,
     ) {
-        Column(
-            // Above the keyboard while the clip's name is typed; scrollable on 360dp-wide phones
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")
-                Text("Saved", color = NightMuted, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium))
-            }
-            TextField(
-                value = edited.name,
-                onValueChange = {
-                    if (it != edited.name) {
-                        edited = edited.copy(name = it)
-                        currentOnEdit()
-                    }
-                },
-                singleLine = true,
-                textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
-                shape = RoundedCornerShape(14.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = NightContainer,
-                    unfocusedContainerColor = NightContainer,
-                    focusedIndicatorColor = NightContainer,
-                    unfocusedIndicatorColor = NightContainer,
-                    cursorColor = NightInk,
-                ),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The clip's name" },
-            )
-            ClipTimeline(
-                window = window,
-                clip = edited,
-                atMsProvider = atMsProvider,
-                peaks = peaks,
-                frames = frames,
-                onEdge = { start, ms ->
-                    val next = Clips.moveEdge(edited, start, ms, if (start) edges.first else edges.second, durationMs)
-                    if (next != edited) {
-                        edited = next
-                        currentOnEdit()
-                    }
-                },
-                onEdgeDone = ::flush,
-                onSeek = onSeek,
-            )
-            Text("Drag an edge to trim it; it settles on the nearest line.", color = NightMuted, style = TextStyle(fontSize = 13.sp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { flush(); onPlay(edited) }) { Text("Play", color = NightInk) }
-                TextButton(onClick = onDelete) { Text("Delete", color = NightMuted) }
-            }
-            HorizontalDivider(color = NightOutlineVariant)
-            extra(edited, ::flush)
+            Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")
+            Text("Saved", color = NightMuted, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium))
         }
+        TextField(
+            value = edited.name,
+            onValueChange = {
+                if (it != edited.name) {
+                    edited = edited.copy(name = it)
+                    currentOnEdit()
+                }
+            },
+            singleLine = true,
+            textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
+            shape = RoundedCornerShape(14.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = NightContainer,
+                unfocusedContainerColor = NightContainer,
+                focusedIndicatorColor = NightContainer,
+                unfocusedIndicatorColor = NightContainer,
+                cursorColor = NightInk,
+            ),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The clip's name" },
+        )
+        ClipTimeline(
+            window = window,
+            clip = edited,
+            atMsProvider = atMsProvider,
+            peaks = peaks,
+            frames = frames,
+            onEdge = { start, ms ->
+                val next = Clips.moveEdge(edited, start, ms, if (start) edges.first else edges.second, durationMs)
+                if (next != edited) {
+                    edited = next
+                    currentOnEdit()
+                }
+            },
+            onEdgeDone = ::flush,
+            onSeek = onSeek,
+        )
+        Text("Drag an edge to trim it; it settles on the nearest line.", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { flush(); onPlay(edited) }) { Text("Play", color = NightInk) }
+            TextButton(onClick = onDelete) { Text("Delete", color = NightMuted) }
+        }
+        HorizontalDivider(color = NightOutlineVariant)
+        extra(edited, ::flush)
     }
 }
 
@@ -347,7 +316,7 @@ fun ClipTimeline(
             .pointerInput(window) {
                 var dragging: Boolean? = null
                 var moved = false
-                detectDragGestures(
+                detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val x = { ms: Long -> (ms - window.first).toFloat() / span * size.width }
                         val toStart = abs(offset.x - x(current.start))
@@ -370,7 +339,7 @@ fun ClipTimeline(
                         moved = false
                     },
                 ) { change, _ ->
-                    val start = dragging ?: return@detectDragGestures
+                    val start = dragging ?: return@detectHorizontalDragGestures
                     change.consume()
                     moved = true
                     currentOnEdge(start, window.first + (change.position.x.coerceIn(0f, size.width.toFloat()) / size.width * span).toLong())

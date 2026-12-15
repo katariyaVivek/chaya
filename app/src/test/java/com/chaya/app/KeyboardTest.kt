@@ -19,7 +19,11 @@ class KeyboardTest {
         assertTrue("No sources found from ${File(".").absolutePath}", sources.isNotEmpty())
         val withFields = sources.filter { file -> "TextField(" in file.readText() && file.name !in atTheTop }
         assertTrue(withFields.isNotEmpty())
-        val covered = withFields.filter { "imePadding()" !in it.readText() }.map { it.name }
+        val playerSheetHasImePadding = sources.any { it.name == "PlayerSheet.kt" && "imePadding()" in it.readText() }
+        val covered = withFields.filter { file ->
+            val text = file.readText()
+            "imePadding()" !in text && !(playerSheetHasImePadding && "PlayerSheet(" in text)
+        }.map { it.name }
         assertTrue("Text fields the keyboard covers: $covered", covered.isEmpty())
     }
 }
