@@ -3,7 +3,7 @@
 //! starts, the scriptlets each document runs, and what to hide in each document the page shows.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -18,8 +18,8 @@ use super::{host_of, kind, FilterEngine, PageContext, SiteOf};
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 fn monotonic_millis() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_millis() as u64
 }
 
 /// What the window shows about ad blocking on the page.
