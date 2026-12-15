@@ -3,18 +3,28 @@ package com.chaya.app
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.Mp4OrientationData
+import androidx.media3.muxer.Mp4Muxer
+import androidx.media3.muxer.Muxer
+import com.chaya.app.download.JoinContainer
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
  * Makes tiny but real media on the device, with its own encoders, and reads back what a media file holds.
- * Tests get genuine H.264 and AAC without shipping fixtures or needing ffmpeg.
+ * Tests get genuine H.264, HEVC, AV1, VP9, AAC, and Opus without shipping fixtures or needing ffmpeg.
  */
 object TestMedia {
     const val VIDEO_FRAMES = 30
@@ -24,7 +34,14 @@ object TestMedia {
     private const val TIMEOUT_US = 10_000L
     private const val GIVE_UP_AFTER_NANOS = 30_000_000_000L
 
-    /** An MP4 with only a picture: [frames] frames of a moving gradient, H.264. */
+    /** Whether this device exposes an encoder for [mimeType]. */
+    fun hasEncoder(mimeType: String): Boolean =
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            info.isEncoder && info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+        }
+
+    /** A video-only file: [frames] frames of a moving gradient encoded as [mimeType]. */
+    @OptIn(UnstableApi::class)
     fun pictureOnly(
         file: File,
         frames: Int = VIDEO_FRAMES,
@@ -32,18 +49,18 @@ object TestMedia {
         width: Int = 320,
         height: Int = 180,
         rotation: Int = 0,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC,
+        container: JoinContainer = JoinContainer.MP4,
     ) {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        val format = MediaFormat.createVideoFormat(mimeType, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setInteger(MediaFormat.KEY_BIT_RATE, 500_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        if (rotation != 0) muxer.setOrientationHint(rotation)
+        val codec = MediaCodec.createEncoderByType(mimeType)
+        val sink = TrackSink.open(file, container, rotation)
         var codecStarted = false
-        var muxerStarted = false
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
@@ -52,7 +69,7 @@ object TestMedia {
             val info = MediaCodec.BufferInfo()
             val frameBytes = width * height * 3 / 2
             val deadline = System.nanoTime() + GIVE_UP_AFTER_NANOS
-            var track = -1
+            var started = false
             var submitted = 0
             var inputDone = false
             var outputDone = false
@@ -76,39 +93,50 @@ object TestMedia {
                 val out = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
                     out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        track = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
+                        sink.start(codec.outputFormat)
+                        started = true
                     }
                     out >= 0 -> {
                         val data = requireNotNull(codec.getOutputBuffer(out))
                         if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) info.size = 0
-                        if (info.size > 0 && muxerStarted) {
+                        if (info.size > 0 && started) {
                             data.position(info.offset)
                             data.limit(info.offset + info.size)
-                            muxer.writeSampleData(track, data, info)
+                            sink.write(data, info)
                         }
                         outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         codec.releaseOutputBuffer(out, false)
                     }
                 }
             }
+            sink.finish()
         } finally {
             runCatching { if (codecStarted) codec.stop() }
             runCatching { codec.release() }
-            runCatching { if (muxerStarted) muxer.stop() }
-            runCatching { muxer.release() }
+            runCatching { sink.close() }
         }
     }
 
-    /** An M4A with only sound: a 440 Hz tone, AAC-LC. */
-    fun soundOnly(file: File, seconds: Int = AUDIO_SECONDS, sampleRate: Int = 44_100) {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+    /** An audio-only file: a 440 Hz tone, AAC-LC in M4A by default or Opus in WebM. */
+    fun soundOnly(
+        file: File,
+        seconds: Int = AUDIO_SECONDS,
+        sampleRate: Int = 44_100,
+        mimeType: String = MediaFormat.MIMETYPE_AUDIO_AAC,
+        container: JoinContainer = JoinContainer.MP4,
+    ) {
+        val format = MediaFormat.createAudioFormat(mimeType, sampleRate, 1).apply {
+            if (mimeType == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            }
             setInteger(MediaFormat.KEY_BIT_RATE, 64_000)
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val codec = MediaCodec.createEncoderByType(mimeType)
+        val outputFormat = when (container) {
+            JoinContainer.MP4 -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            JoinContainer.WEBM -> MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+        }
+        val muxer = MediaMuxer(file.absolutePath, outputFormat)
         var codecStarted = false
         var muxerStarted = false
         try {
@@ -171,6 +199,80 @@ object TestMedia {
             runCatching { codec.release() }
             runCatching { if (muxerStarted) muxer.stop() }
             runCatching { muxer.release() }
+        }
+    }
+
+    /** Writes one encoded track to MP4 (via Media3 [Mp4Muxer]) or WebM (via Android [MediaMuxer]). */
+    @OptIn(UnstableApi::class)
+    private sealed class TrackSink {
+        abstract fun start(format: MediaFormat)
+        abstract fun write(data: ByteBuffer, info: MediaCodec.BufferInfo)
+        abstract fun finish()
+        abstract fun close()
+
+        private class Mp4(file: File, private val rotation: Int) : TrackSink() {
+            private val stream = FileOutputStream(file)
+            private val muxer = Mp4Muxer.Builder(stream).build()
+            private var track: Muxer.TrackToken? = null
+            private var closed = false
+
+            override fun start(format: MediaFormat) {
+                if (rotation != 0) muxer.addMetadataEntry(Mp4OrientationData(rotation))
+                track = muxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(format))
+            }
+
+            override fun write(data: ByteBuffer, info: MediaCodec.BufferInfo) {
+                val token = requireNotNull(track) { "TrackSink.start must be called before write" }
+                muxer.writeSampleData(token, data, info)
+            }
+
+            override fun finish() {
+                muxer.close()
+                closed = true
+            }
+
+            override fun close() {
+                if (!closed) {
+                    runCatching { muxer.close() }
+                    runCatching { stream.close() }
+                }
+            }
+        }
+
+        private class Webm(file: File) : TrackSink() {
+            private val muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
+            private var track = -1
+            private var started = false
+            private var stopped = false
+
+            override fun start(format: MediaFormat) {
+                track = muxer.addTrack(format)
+                muxer.start()
+                started = true
+            }
+
+            override fun write(data: ByteBuffer, info: MediaCodec.BufferInfo) {
+                muxer.writeSampleData(track, data, info)
+            }
+
+            override fun finish() {
+                if (started) {
+                    muxer.stop()
+                    stopped = true
+                }
+            }
+
+            override fun close() {
+                if (started && !stopped) runCatching { muxer.stop() }
+                runCatching { muxer.release() }
+            }
+        }
+
+        companion object {
+            fun open(file: File, container: JoinContainer, rotation: Int): TrackSink = when (container) {
+                JoinContainer.MP4 -> Mp4(file, rotation)
+                JoinContainer.WEBM -> Webm(file)
+            }
         }
     }
 

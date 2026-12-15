@@ -1059,8 +1059,9 @@ class DownloadManager(
             return
         }
         val joined = File("${output.path}$JOINING_SUFFIX")
+        val container = JoinContainer.forFile(output)
         val failure = try {
-            merger.merge(picture, sound, joined)
+            merger.merge(picture, sound, joined, container)
             null
         } catch (e: CancellationException) {
             joined.delete()
