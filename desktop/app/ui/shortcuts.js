@@ -52,7 +52,8 @@ export function playerShortcutLabels(shortcuts, muted = false) {
   const full = on ? 'Full window (F)' : 'Full window';
   return {
     mute: { label: mute, title: mute },
-    cc: { label: cc, title: cc },
+    // Its name starts with the CC it shows (#184), so speaking what is on the button reaches it.
+    cc: { label: `CC: ${cc}`, title: cc },
     full: { label: full, title: full },
     cutStart: {
       label: on ? 'Clip start (I)' : 'Clip start',
