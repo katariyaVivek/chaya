@@ -534,6 +534,99 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .card__save { display: grid; justify-items: start; }
 .card__error { margin: 0; color: var(--text); font-size: var(--text-sm); }
 
+/* Paste-time Subtitles row: Make subtitles toggle + Translate into picker, using only design tokens */
+.paste-subs {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--wash);
+}
+.paste-subs[hidden] { display: none; }
+.paste-subs__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+.paste-subs__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text);
+}
+.paste-subs__check {
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--wash-strong);
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out), border-color var(--dur-hover) var(--ease-out);
+}
+.paste-subs__check::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
+}
+.paste-subs__check:checked {
+  background: var(--text);
+  border-color: var(--text);
+}
+.paste-subs__check:checked::after {
+  transform: translateX(14px);
+  background: var(--bg);
+}
+.paste-subs__check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.paste-subs__translate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.paste-subs__translate-label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.paste-subs__note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.paste-subs__note[hidden] { display: none; }
+.paste-subs__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.paste-subs__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.paste-subs__caption {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.paste-subs__caption[hidden] { display: none; }
+
 @media (max-width: 640px) {
   .card--media { grid-template-columns: minmax(0, 1fr); }
 }

@@ -132,4 +132,63 @@ class LibraryModelTest {
         assertTrue(!playsInChaya(task(5, "A song", "A song.m4a", "audio/mp4").copy(filePath = file)))
         assertTrue(!playsInChaya(task(7, "All", "someone.zip", "application/zip", url = "chaya-archive://x/someone").copy(filePath = file)))
     }
+
+    @Test
+    fun `openTargetOf maps tasks and library items to Player, Pictures, Zip, or External`() {
+        val file = "/data/files/downloads/x"
+        val video = task(1, "Me at the zoo").copy(filePath = file)
+        val stream = task(9, "Live", "Live", "application/x-mpegURL", url = "https://cdn.example/9.m3u8")
+        val postPic = task(2, "Sunset (1 of 3)", "Sunset (1 of 3).jpg", "image/jpeg", "https://www.instagram.com/p/abc/", groupKey = post).copy(filePath = file)
+        val postVideo = task(4, "Sunset (3 of 3)", "Sunset (3 of 3).mp4", "video/mp4", "https://www.instagram.com/p/abc/", groupKey = post).copy(filePath = file)
+        val singlePic = task(8, "Cat", "Cat.webp", "image/webp").copy(filePath = file)
+        val zip = task(7, "All", "someone.zip", "application/zip", url = "chaya-archive://x/someone").copy(filePath = file)
+        val zipNoFile = zip.copy(filePath = null, exportedUri = "content://downloads/7")
+        val audio = task(5, "A song", "A song.m4a", "audio/mp4").copy(filePath = file)
+        val doc = task(10, "Notes", "notes.pdf", "application/pdf").copy(filePath = file)
+
+        assertEquals(SavedOpenTarget.Player(1L), openTargetOf(video))
+        assertEquals(SavedOpenTarget.Player(9L), openTargetOf(stream))
+        assertEquals(SavedOpenTarget.Pictures(2L, post = true), openTargetOf(postPic))
+        assertEquals(SavedOpenTarget.Player(4L), openTargetOf(postVideo))
+        assertEquals(SavedOpenTarget.Pictures(8L, post = false), openTargetOf(singlePic))
+        assertEquals(SavedOpenTarget.Zip(7L), openTargetOf(zip))
+        assertEquals(SavedOpenTarget.External(zipNoFile), openTargetOf(zipNoFile))
+        assertEquals(SavedOpenTarget.External(audio), openTargetOf(audio))
+        assertEquals(SavedOpenTarget.External(doc), openTargetOf(doc))
+
+        assertTrue(opensInChaya(video))
+        assertTrue(opensInChaya(stream))
+        assertTrue(opensInChaya(postPic))
+        assertTrue(opensInChaya(singlePic))
+        assertTrue(opensInChaya(zip))
+        assertTrue(!opensInChaya(zipNoFile))
+        assertTrue(!opensInChaya(audio))
+        assertTrue(!opensInChaya(doc))
+
+        val postItem = LibraryItem.Post(post, listOf(postPic, postVideo))
+        assertEquals(SavedOpenTarget.Pictures(2L, post = true), openTargetOf(postItem))
+        assertEquals(SavedOpenTarget.Pictures(8L, post = false), openTargetOf(LibraryItem.Single(singlePic)))
+        assertEquals(SavedOpenTarget.Zip(7L), openTargetOf(LibraryItem.Single(zip)))
+        assertEquals(SavedOpenTarget.Player(1L), openTargetOf(LibraryItem.Single(video)))
+        assertEquals(SavedOpenTarget.External(audio), openTargetOf(LibraryItem.Single(audio)))
+    }
+
+    @Test
+    fun `resolvePictureViewerPages resolves post siblings, standalone pictures, and missing tasks`() {
+        val pic2 = task(9, "Dog", "Dog.webp", "image/webp", "https://x.com/someone/status/9")
+        val all = tasks + pic2
+
+        // Post mode starts at the tapped sibling in saved order
+        val postPages = resolvePictureViewerPages(all, taskId = 3L, post = true)!!
+        assertEquals(listOf(2L, 3L, 4L), postPages.tasks.map { it.id })
+        assertEquals(1, postPages.startIndex)
+
+        // Single mode swipes across standalone pictures newest first
+        val singlePages = resolvePictureViewerPages(all, taskId = 8L, post = false)!!
+        assertEquals(listOf(9L, 8L), singlePages.tasks.map { it.id })
+        assertEquals(1, singlePages.startIndex)
+
+        // Missing task returns null
+        assertNull(resolvePictureViewerPages(all, taskId = 999L, post = false))
+    }
 }

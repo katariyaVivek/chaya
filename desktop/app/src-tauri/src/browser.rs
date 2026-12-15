@@ -1091,11 +1091,17 @@ pub async fn look_up_found(url: String, app: AppHandle) -> Result<Lookup, ()> {
 
 /// Saves `choice` ("720p", "Audio only") of a stream found on the page, as `look_up_found` offered it.
 #[tauri::command]
-pub async fn download_found(url: String, choice: String, app: AppHandle) -> Result<Vec<crate::TaskView>, String> {
+pub async fn download_found(
+    url: String,
+    choice: String,
+    subtitle_plan: Option<crate::pipeline::SubtitlePlanInput>,
+    app: AppHandle,
+) -> Result<Vec<crate::TaskView>, String> {
     let item = found_stream(&app, &url).ok_or("This is no longer on the page.")?;
     let page_url = active_page(&app).and_then(|(_, p)| p.url().ok()).map(|u| u.to_string()).unwrap_or_default();
     let lookups = app.state::<Lookups>();
     let downloads = app.state::<Downloads>();
+    let videos = app.state::<chaya_core::video::Videos>();
     let sign_in = stream_sign_in(&app, &item.url).await;
     let media =
         lookups.stream_media(item.url.clone(), item.referer.clone(), sign_in).await.map_err(|f| f.kind.message())?;
@@ -1109,7 +1115,20 @@ pub async fn download_found(url: String, choice: String, app: AppHandle) -> Resu
             sound.session = true;
         }
     }
-    Ok(plans.into_iter().map(|p| crate::TaskView::from(&downloads.manager.add(p))).collect())
+    let pipeline = subtitle_plan.map(crate::pipeline::SubtitlePlanInput::into_pipeline);
+    Ok(plans
+        .into_iter()
+        .map(|p| {
+            let video = p.kind == chaya_core::download::manager::Kind::Video;
+            let task = downloads.manager.add(p);
+            if video {
+                if let Some(plan) = pipeline.clone() {
+                    let _ = videos.set_pipeline(task.id, Some(plan));
+                }
+            }
+            crate::TaskView::from(&task)
+        })
+        .collect())
 }
 
 /// What was last found on the tab shown at `url` that `wanted` accepts.

@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,6 +62,29 @@ class ChayaApplication : Application() {
 
     /** The open tabs on disk, so they come back after Android closes the app. */
     val tabStore: com.chaya.app.browser.TabStore by lazy { com.chaya.app.browser.TabStore(File(filesDir, "tabs")) }
+
+    /** Last chosen paste-time subtitle translation language and recent picks. */
+    val subtitlePipelinePreferences: com.chaya.app.subtitles.SubtitlePipelinePreferences by lazy {
+        com.chaya.app.subtitles.SubtitlePipelinePreferences.from(this)
+    }
+
+    /** Advances each download's persisted post-download subtitle pipeline (transcribe -> translate). */
+    val subtitlePipelineCoordinator: com.chaya.app.subtitles.SubtitlePipelineCoordinator by lazy {
+        com.chaya.app.subtitles.SubtitlePipelineCoordinator(
+            scope = appScope,
+            downloads = downloadManager.downloads,
+            speechStates = { speech.states },
+            translationStates = { translations.states },
+            loadSubtitles = subtitles::load,
+            awaitSubtitles = downloadManager::awaitSubtitles,
+            startSpeech = { id, engine, length -> speech.start(id, engine, length) },
+            stopSpeech = { id -> speech.stop(id) },
+            startTranslation = { id, title, to -> translations.start(id, title, to) },
+            stopTranslation = { id -> translations.stop(id) },
+            updatePipeline = downloadManager::updateSubtitlePipeline,
+            defaultEngine = { com.chaya.app.subtitles.SubtitlePipelineCoordinator.preferredOnPhoneEngine(speechModels) },
+        )
+    }
 
     /** Settings › AI model: the service chosen and its keys, sealed with a key in the Android Keystore. */
     val aiKeys: com.chaya.app.ai.AiKeys by lazy { com.chaya.app.ai.AiKeys.from(this) }
@@ -214,9 +238,14 @@ class ChayaApplication : Application() {
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
             networkMonitor = networkMonitor,
         )
-        // Restore persisted downloads from Room
+        // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
+        // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).
         appScope.launch {
             downloadManager.restore()
+            downloadManager.downloads.first { tasks ->
+                tasks.any { it.subtitlePipeline?.isInFlight == true }
+            }
+            subtitlePipelineCoordinator.start()
         }
     }
 

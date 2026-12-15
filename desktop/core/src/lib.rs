@@ -19,6 +19,7 @@ pub mod links;
 pub mod lookup;
 pub mod media;
 pub mod own;
+pub mod pipeline;
 pub mod placement;
 pub mod program;
 pub mod search;

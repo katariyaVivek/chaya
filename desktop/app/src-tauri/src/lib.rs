@@ -10,6 +10,7 @@ mod export;
 mod fix;
 mod highlights;
 mod own;
+mod pipeline;
 mod search;
 mod speech;
 mod translate;
@@ -208,29 +209,45 @@ impl Downloads {
 async fn download(
     url: String,
     choice: String,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<TaskView>, String> {
     let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
     let media = lookups.media(link.url.clone(), false).await.map_err(|f| f.kind.message().to_string())?;
-    save_media(&media, &choice, &link.url, &downloads, &videos)
+    save_media_with_pipeline(&media, &choice, &link.url, subtitle_plan, &downloads, &videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
 }
 
 /// Starts saving `choice` of `media`, looked up at `url`: what the Download button and the copied-link key both do.
 /// `None` when there is no such choice, or not one the app can save.
 fn save_media(media: &Media, choice: &str, url: &str, downloads: &Downloads, videos: &Videos) -> Option<Vec<TaskView>> {
+    save_media_with_pipeline(media, choice, url, None, downloads, videos)
+}
+
+fn save_media_with_pipeline(
+    media: &Media,
+    choice: &str,
+    url: &str,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
+    downloads: &Downloads,
+    videos: &Videos,
+) -> Option<Vec<TaskView>> {
     let plans = plan(media, choice, url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)?;
+    let pipeline = subtitle_plan.map(pipeline::SubtitlePlanInput::into_pipeline);
     Some(
         plans
             .into_iter()
             .map(|p| {
                 let video = p.kind == Kind::Video;
                 let task = downloads.manager.add(p);
-                // A video's chapters, for its seek bar and timeline; the sound alone has neither.
+                // A video's chapters and paste-time subtitle pipeline; audio-only and pictures have neither.
                 if video {
                     let _ = videos.keep_chapters(task.id, &media.chapters);
+                    if let Some(plan) = pipeline.clone() {
+                        let _ = videos.set_pipeline(task.id, Some(plan));
+                    }
                 }
                 TaskView::from(&task)
             })
@@ -616,6 +633,8 @@ pub fn run() {
             app.manage(speech::Speaking::new(app.path().app_data_dir()?.join("speech"), &engine_dir, client.clone()));
             tauri::async_runtime::spawn(speech::Speaking::work(app.handle().clone()));
             app.manage(translate::Translating::default());
+            app.manage(Videos::in_folder(app.path().app_data_dir()?.join(video::FOLDER)));
+            app.manage(pipeline::Pipeline);
             app.manage(highlights::Finding::default());
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
@@ -628,9 +647,9 @@ pub fn run() {
                 client,
                 tauri::async_runtime::handle().inner().clone(),
                 Box::new(move |event| {
-                    // A video just saved gets its subtitles made, when the person asked that of every download.
+                    // A video just saved runs its paste-time subtitle pipeline (or `every_download` when none was set).
                     if let Event::Changed(task) = &event {
-                        handle.state::<speech::Speaking>().downloaded(&handle, task);
+                        handle.state::<pipeline::Pipeline>().on_download_changed(&handle, task);
                     }
                     let _ = handle.emit("download", DownloadEvent::from(event));
                 }),
@@ -653,7 +672,7 @@ pub fn run() {
             let folder =
                 app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))?;
             app.manage(Downloads { manager, folder, joins });
-            app.manage(Videos::in_folder(app.path().app_data_dir()?.join(video::FOLDER)));
+            app.state::<pipeline::Pipeline>().restore(app.handle());
             app.manage(ai::AiPlace(app.path().app_data_dir()?.join("ai.json")));
             let tabs =
                 browser::Tabs::open(app.path().app_data_dir()?.join("tabs.json"), &app.state::<ads::Ads>().blocker);
@@ -732,6 +751,9 @@ pub fn run() {
             speech::make_subtitles,
             speech::made_subtitles,
             speech::stop_subtitles,
+            pipeline::pipeline_status,
+            pipeline::stop_pipeline,
+            pipeline::retry_pipeline,
             browser::open_page,
             browser::open_blocked,
             browser::place_page,

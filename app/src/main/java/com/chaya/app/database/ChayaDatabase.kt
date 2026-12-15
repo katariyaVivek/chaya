@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, HistoryEntity::class, BookmarkEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -107,6 +107,16 @@ abstract class ChayaDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the per-item post-download subtitle pipeline plan and stage; older rows keep NULLs. */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitle_make INTEGER")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitle_target_language TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitle_stage TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitle_error TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: ChayaDatabase? = null
 
@@ -120,7 +130,7 @@ abstract class ChayaDatabase : RoomDatabase() {
                     // Explicit migration chain — never wipe user history on upgrade.
                     .addMigrations(
                         MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
                     )
                     .build().also { INSTANCE = it }
             }

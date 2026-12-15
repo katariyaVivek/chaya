@@ -61,6 +61,49 @@ pub struct TranslateView {
 }
 
 impl Translating {
+    /// Queues a translation for download `id` into `to` ("es", named `into`, "Spanish"). Deduplicates active jobs.
+    pub(crate) fn ask(
+        &self,
+        app: &AppHandle,
+        id: u64,
+        from: Option<String>,
+        to: String,
+        into: String,
+    ) -> Result<(), String> {
+        let to = subtitles::file_language(&to).ok_or("Chaya doesn't know that language.")?;
+        if from.as_deref() == Some(to.as_str()) {
+            return Err("These subtitles are already in that language.".into());
+        }
+        let into = into.trim().chars().take(60).collect::<String>();
+        {
+            let mut jobs = lock(&self.jobs);
+            let busy = jobs.waiting.iter().any(|w| w.id == id) || jobs.running.as_ref().is_some_and(|(r, _)| *r == id);
+            if busy {
+                return Ok(());
+            }
+            jobs.waiting.push_back(Wanted { id, from, to: to.clone(), into });
+        }
+        self.show(app, TranslateView { id, state: "waiting", language: to, ..TranslateView::default() });
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Stops translating download `id`, or removes it from the queue.
+    pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) {
+        let mut jobs = lock(&self.jobs);
+        if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
+            let _ = stop.send(true);
+            return;
+        }
+        let had = jobs.waiting.iter().any(|w| w.id == id) || jobs.views.contains_key(&id);
+        jobs.waiting.retain(|w| w.id != id);
+        jobs.views.remove(&id);
+        drop(jobs);
+        if had {
+            let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+        }
+    }
+
     fn show(&self, app: &AppHandle, view: TranslateView) {
         lock(&self.jobs).views.insert(view.id, view.clone());
         let _ = app.emit("translate", view);
@@ -81,13 +124,23 @@ impl Translating {
             let result = translating.translate(&app, &wanted, &stop).await;
             lock(&translating.jobs).running = None;
             match result {
-                Ok(view) => translating.show(&app, TranslateView { state: "done", ..view }),
+                Ok(view) => {
+                    translating.show(&app, TranslateView { state: "done", ..view });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, wanted.id, "done", None);
+                }
                 Err((TranslateError::Stopped, _)) => {
                     lock(&translating.jobs).views.remove(&wanted.id);
                     let _ = app.emit("translate", TranslateView { state: "stopped", ..base });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, wanted.id, "stopped", None);
                 }
                 Err((_, message)) => {
-                    translating.show(&app, TranslateView { state: "failed", message: Some(message), ..base })
+                    translating.show(&app, TranslateView { state: "failed", message: Some(message.clone()), ..base });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(
+                        &app,
+                        wanted.id,
+                        "failed",
+                        Some(message),
+                    );
                 }
             }
         }
@@ -241,36 +294,14 @@ pub fn translate_video(
     app: AppHandle,
     translating: State<'_, Translating>,
 ) -> Result<(), String> {
-    let to = subtitles::file_language(&to).ok_or("Chaya doesn't know that language.")?;
-    if from.as_deref() == Some(to.as_str()) {
-        return Err("These subtitles are already in that language.".into());
-    }
-    let into = into.trim().chars().take(60).collect::<String>();
-    {
-        let mut jobs = lock(&translating.jobs);
-        let busy = jobs.waiting.iter().any(|w| w.id == id) || jobs.running.as_ref().is_some_and(|(r, _)| *r == id);
-        if busy {
-            return Ok(());
-        }
-        jobs.waiting.push_back(Wanted { id, from, to: to.clone(), into });
-    }
-    translating.show(&app, TranslateView { id, state: "waiting", language: to, ..TranslateView::default() });
-    translating.wake.notify_one();
-    Ok(())
+    translating.ask(&app, id, from, to, into)
 }
 
 /// Stops translating download `id`, or takes it out of the queue; what is translated is kept.
 #[tauri::command]
 pub fn stop_translation(id: u64, app: AppHandle, translating: State<'_, Translating>) {
-    let mut jobs = lock(&translating.jobs);
-    if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
-        let _ = stop.send(true);
-        return;
-    }
-    jobs.waiting.retain(|w| w.id != id);
-    jobs.views.remove(&id);
-    drop(jobs);
-    let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+    translating.stop_for(&app, id);
+    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, id, "stopped", None);
 }
 
 /// How each video asked for is getting on, for a window opened again.

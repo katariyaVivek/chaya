@@ -16,7 +16,9 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.OwnVideos
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryIntents
+import com.chaya.app.speech.Making
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.subtitles.Translating
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +38,8 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     val files: LibraryFiles get() = app.libraryFiles
 
     val downloads: StateFlow<List<DownloadTask>> = manager.downloads
+    val speechStates: StateFlow<Map<Long, Making>> = app.speech.states
+    val translationStates: StateFlow<Map<Long, Translating>> = app.translations.states
 
     private val prefs = application.getSharedPreferences("chaya_prefs", Context.MODE_PRIVATE)
 
@@ -57,6 +61,8 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     fun cancel(id: Long) = manager.cancelDownload(id)
     fun delete(id: Long) = deleteNow(id)
     fun saveAsFile(id: Long) = manager.saveAsFile(id)
+    fun stopPipeline(id: Long) = app.subtitlePipelineCoordinator.stop(id)
+    fun retryPipeline(id: Long) = app.subtitlePipelineCoordinator.retry(id)
 
     /** Deletes a download with what the library made for it: its frame, files taken out of its ZIP, where it was left. */
     private fun deleteNow(id: Long) {

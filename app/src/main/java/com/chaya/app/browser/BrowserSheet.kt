@@ -2,6 +2,7 @@ package com.chaya.app.browser
 
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.QualityPickerState
 
 /**
@@ -42,8 +43,11 @@ sealed interface AskedDownload {
     /** A file found on the page. */
     data class File(val media: DetectedMedia) : AskedDownload
 
-    /** A quality chosen in a link's sheet. */
-    data class LinkQuality(val choice: PlatformChoice) : AskedDownload
+    /** A quality chosen in a link's sheet, with any post-download subtitle plan chosen alongside it. */
+    data class LinkQuality(
+        val choice: PlatformChoice,
+        val subtitlePipeline: SubtitlePipeline? = null,
+    ) : AskedDownload
 }
 
 /**
