@@ -37,7 +37,6 @@ object ChayaMotion {
 
     const val DurationShort = 180
     const val DurationMedium = 300
-    const val DurationLong = 450
 
     /** Critically-damped spring: settles fast, zero overshoot. */
     fun <T> springSmooth(): SpringSpec<T> = spring(

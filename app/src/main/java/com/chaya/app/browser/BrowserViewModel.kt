@@ -132,10 +132,6 @@ class BrowserViewModel @JvmOverloads constructor(
     /** Generation-scoped keys of stream pieces already counted, so both detection layers count each once. */
     private val countedSegments = ConcurrentHashMap.newKeySet<String>()
 
-    fun onUrlChanged(url: String) {
-        _uiState.value = _uiState.value.copy(url = url)
-    }
-
     /** Retires the current document immediately so late callbacks cannot revive its media state before the next page starts. */
     fun onNavigationInvalidated() {
         cancelMediaVerifications()
