@@ -1,5 +1,6 @@
 package com.chaya.app.speech
 
+import com.chaya.app.subtitles.writeTextAtomically
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -32,10 +33,7 @@ class SpeechProgress(private val dir: File) {
 
     /** Kept whole to a file beside it first, so a crash never leaves half. */
     fun keep(id: Long, partial: Partial): Boolean = runCatching {
-        dir.mkdirs()
-        val part = File(dir, "$id.partial.json.part")
-        part.writeText(encode(partial))
-        part.renameTo(file(id)).also { if (!it) part.delete() }
+        writeTextAtomically(file(id), encode(partial))
     }.getOrDefault(false)
 
     fun clear(id: Long) {

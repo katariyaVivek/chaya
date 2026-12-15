@@ -37,11 +37,11 @@ pub fn place(window: &WebviewWindow, path: PathBuf) {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             let left_as_is = !watched.is_maximized().unwrap_or(false) && !watched.is_minimized().unwrap_or(false);
             if let (true, Some(bounds)) = (left_as_is, bounds_of(&watched)) {
-                *normal.lock().unwrap_or_else(|e| e.into_inner()) = Some(bounds);
+                *crate::lock(&normal) = Some(bounds);
             }
         }
         WindowEvent::CloseRequested { .. } => {
-            let bounds = *normal.lock().unwrap_or_else(|e| e.into_inner());
+            let bounds = *crate::lock(&normal);
             if let Some(bounds) = bounds {
                 let maximized = watched.is_maximized().unwrap_or(false);
                 if let Err(e) = placement::write(&path, &Placement { bounds, maximized }) {

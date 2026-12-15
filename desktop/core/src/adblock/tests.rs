@@ -648,12 +648,12 @@ fn bundled_dir() -> PathBuf {
 }
 
 fn real_engine() -> &'static FilterEngine {
-    static ENGINE: std::sync::OnceLock<FilterEngine> = std::sync::OnceLock::new();
-    ENGINE.get_or_init(|| {
+    static ENGINE: std::sync::LazyLock<FilterEngine> = std::sync::LazyLock::new(|| {
         Lists::new(bundled_dir(), PathBuf::from("/nonexistent"), lists::default_sources())
             .build_engine(public_suffix_site)
             .expect("the lists the app carries")
-    })
+    });
+    &ENGINE
 }
 
 #[test]

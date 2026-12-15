@@ -10,10 +10,21 @@ enum class Platform(val displayName: String) {
     TIKTOK("TikTok"),
     TWITTER("X"),
     PINTEREST("Pinterest"),
+    OTHER("Other"),
 }
 
 /** [url] is the link as given; [id] identifies the video within [platform]. */
-data class PlatformMatch(val platform: Platform, val id: String, val url: String) {
+data class PlatformMatch(
+    val platform: Platform,
+    val id: String,
+    val url: String,
+    /** Normalized lowercase hostname (without leading `www.`) for [Platform.OTHER]. */
+    val host: String? = null,
+) {
+    /** The site name shown in the UI: a known platform's brand name, or the normalized hostname for [Platform.OTHER]. */
+    val siteName: String
+        get() = if (platform == Platform.OTHER && !host.isNullOrBlank()) host else platform.displayName
+
     /**
      * What the lookup is finding, for "Finding the video…": an Instagram post or a tweet may hold only pictures,
      * so for those it is the post, and a Pinterest pin is a pin; a reel, a YouTube or a TikTok link is a video.
@@ -56,6 +67,36 @@ object PlatformMatcher {
             else -> null
         }
     }
+
+    /**
+     * Recognizes a link on the five fast-matched sites, or any other valid `http`/`https` URL as [Platform.OTHER]
+     * carrying its normalized hostname. Non-media pages on the five known sites (such as channels, profiles, or
+     * home pages) still return null.
+     */
+    fun matchAny(input: String): PlatformMatch? {
+        match(input)?.let { return it }
+        val url = input.trim()
+        val uri = runCatching { URI(url) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+        if (isKnownSiteHost(host)) return null
+        return PlatformMatch(Platform.OTHER, id = url, url = url, host = normalizeHost(host))
+    }
+
+    /** Normalizes a hostname for display: lowercase, without a leading `www.`. */
+    fun normalizeHost(host: String): String =
+        host.lowercase(Locale.ROOT).removePrefix("www.")
+
+    private fun isKnownSiteHost(host: String): Boolean =
+        host in youtubeHosts ||
+            host.endsWith(".youtube.com") ||
+            host == "youtu.be" ||
+            host in tiktokHosts ||
+            host in instagramHosts ||
+            host in twitterHosts ||
+            host == "mobile.x.com" ||
+            pinterestHost.matches(host)
 
     private fun matchYouTube(uri: URI, host: String, url: String): PlatformMatch? {
         if (host == "youtu.be") {

@@ -38,7 +38,7 @@ import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
-import { DEFAULT_APPEARANCE, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
+import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -81,6 +81,8 @@ function syncShortcutHints(shortcuts) {
     el.setAttribute('aria-label', text.label);
     el.title = text.title;
   }
+  const speedButton = document.getElementById('player-speed-button');
+  if (speedButton) speedButton.title = labels.speed.title;
 }
 
 function applyAppearance({ theme, motion, shortcuts }) {
@@ -114,6 +116,9 @@ function showUpdate(update) {
   updateBox.hidden = false;
   drawJumps();
   updateText.textContent = `Chaya ${update.version} is ready. It installs in a few seconds, and Chaya opens again.`;
+  updateInstall.hidden = false;
+  updateInstall.disabled = false;
+  updateInstall.textContent = 'Update and restart';
   document.getElementById('settings-button').classList.add('has-update');
 }
 
@@ -127,7 +132,9 @@ updateInstall.addEventListener('click', () => {
   updateInstall.textContent = 'Updating…';
   tauri.core.invoke('install_update').catch((message) => {
     updateText.textContent = String(message);
-    updateInstall.hidden = true;
+    updateInstall.hidden = false;
+    updateInstall.disabled = false;
+    updateInstall.textContent = 'Try again';
   });
 });
 
@@ -258,13 +265,26 @@ function hostOf(url) {
   }
 }
 
-/** A video or post is looked up; anything else (a page, an account, words to search for) opens in the page. */
-function show(link, text) {
+/** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
+function show(link, text, { fallbackToPage = true } = {}) {
   if (link.kind === 'media' || link.kind === 'account') {
     if (link.kind === 'media') lookUp(link);
     else showAccount(link);
     // While a page is open the card is in the panel beside it, opened since the person asked for it.
     if (browsing) openMedia(true);
+  } else if (link.kind === 'web') {
+    const generic = {
+      kind: 'media',
+      platform: 'other',
+      id: link.url,
+      url: link.url,
+      site: hostOf(link.url),
+      lookingFor: 'video',
+    };
+    lookUp(generic, false, { fallbackToPage });
+    // When triggered explicitly without fallback (e.g. Ctrl+Alt+D Show), open the panel right away;
+    // otherwise wait until media is found so pasting a normal webpage while browsing doesn't flash the panel.
+    if (browsing && !fallbackToPage) openMedia(true);
   } else openPage(text);
 }
 
@@ -334,16 +354,19 @@ function forget() {
 const RETRYABLE = new Set(['network', 'engine', 'unknown', 'bot_check']);
 
 /** Looks a link to a video or post up, and shows what it can be saved as. */
-function lookUp(link, useSignIn = false) {
+function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {
   return showLookup({
     title: `${link.site} ${link.lookingFor}`,
     meta: link.url,
+    url: link.url,
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
     ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn }),
     save: (choice) => tauri.core.invoke('download', { url: link.url, choice }),
     again: () => lookUp(link),
     site: link.site,
+    fallbackToPage,
+    openWebpage: () => openPage(link.url, true),
     // Only when the person taps it: some sites limit accounts that download a lot.
     withSignIn: () => lookUp(link, true),
     // The site asks for its sign-in on its own page; once signed in there, that page is looked up again.
@@ -372,13 +395,21 @@ async function showLookup(lookup) {
     answer = { kind: 'failed', reason: 'engine', message: "The video finder couldn't start. Try again in a moment." };
   }
   if (ask !== looking) return;
-  if (answer.kind === 'found') showFound(card, lookup, answer);
-  else showFailed(card, lookup, answer);
+  if (answer.kind === 'found') {
+    showFound(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  } else if (answer.reason === 'unsupported' && lookup.fallbackToPage && lookup.url) {
+    forget();
+    openPage(lookup.url);
+  } else {
+    showFailed(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  }
 }
 
 function showFound(card, lookup, found) {
   card.querySelector('.card__title').textContent = found.title;
-  card.querySelector('.card__meta').textContent = found.author ?? '';
+  card.querySelector('.card__meta').textContent = [found.author, lookup.site].filter(Boolean).join(' · ');
   const length = card.querySelector('.poster__length');
   length.textContent = found.duration ?? '';
   length.hidden = !found.duration;
@@ -460,6 +491,7 @@ function showFailed(card, lookup, failed) {
   if (RETRYABLE.has(failed.reason)) actions.append(pill('Try again', () => lookup.again()));
   if (failed.signIn === 'use' && lookup.withSignIn) {
     actions.append(pill('Use my sign-in', () => lookup.withSignIn(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `This uses the ${lookup.site} account you're signed in to in Chaya's browser. Some sites limit accounts ` +
         'that download a lot, so it is only done when you ask.',
@@ -469,12 +501,14 @@ function showFailed(card, lookup, failed) {
   }
   if (failed.signIn === 'signInFirst' && lookup.signInFirst) {
     actions.append(pill(`Sign in to ${lookup.site}`, () => lookup.signInFirst(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `Sign in to ${lookup.site} in Chaya's browser. Once you're signed in, this link is looked up there again.`,
       'card__note',
     ));
     return;
   }
+  if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
   if (actions.childElementCount) state.append(actions);
 }
 
@@ -797,6 +831,10 @@ function renderRow(id) {
   showEmpty();
 }
 
+function fileActionFailed(message) {
+  noticeFor(null, { text: String(message), detail: '', failed: true });
+}
+
 function mainAction(id) {
   const command = {
     downloading: 'pause_download',
@@ -805,7 +843,8 @@ function mainAction(id) {
     completed: 'show_download',
     failed: 'retry_download',
   }[tasks.get(id)?.state];
-  if (command) tauri.core.invoke(command, { id });
+  if (command === 'show_download') tauri.core.invoke(command, { id }).catch(fileActionFailed);
+  else if (command) tauri.core.invoke(command, { id });
 }
 
 function metaOf(task) {
@@ -964,7 +1003,7 @@ function showNarrowing() {
   const saidIn = [...tasks.values()].some((t) => t.state === 'completed' && (t.kind === 'video' || t.kind === 'audio'));
   findField.hidden = tasks.size < 2 && !narrowing.words && !saidIn;
   const kept = [...tasks.values()].filter(keeps).length;
-  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0;
+  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0 || said.failed;
   // The grid holds what was saved: offered once something has been.
   viewSwitch.hidden = ![...tasks.values()].some((t) => t.state === 'completed');
   showView(viewSwitch.hidden ? 'list' : view, false);
@@ -1477,7 +1516,7 @@ viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
 document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
-  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] });
+  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] }).catch(fileActionFailed);
 });
 viewer.addEventListener('keydown', (e) => {
   // The viewer's own keys; the window's (Ctrl+L, the tab keys) wait until it is closed.
@@ -1505,6 +1544,7 @@ const playerLines = document.getElementById('player-lines');
 const playerLinesHead = document.getElementById('player-lines-head');
 const playerSubtitles = document.getElementById('player-subtitles');
 const playerSpeed = document.getElementById('player-speed');
+const playerSpeedBox = playerSpeed.closest('.player__speed');
 const playerSpeedButton = document.getElementById('player-speed-button');
 const playerSpeedPanel = document.getElementById('player-speed-panel');
 const playerResumed = document.getElementById('player-resumed');
@@ -1512,6 +1552,9 @@ const playerProblem = document.getElementById('player-problem');
 const playerPlay = document.getElementById('player-play');
 const playerMute = document.getElementById('player-mute');
 const playerCc = document.getElementById('player-cc');
+const playerClipButton = document.getElementById('player-clip-button');
+const playerControlsRow = document.querySelector('#player-controls .controls__row');
+const clipTransportExtras = document.getElementById('clip-transport-extras');
 const playerTime = document.getElementById('player-time');
 const playerSeek = document.getElementById('player-seek');
 const playerHover = document.getElementById('player-hover');
@@ -1519,7 +1562,6 @@ const playerTabs = document.getElementById('player-tabs');
 const playerNone = document.getElementById('player-none');
 const playerMakeBox = document.getElementById('player-make-box');
 const playerMaking = document.getElementById('player-making');
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TABS = {
   transcript: ['tab-transcript', 'panel-transcript'],
   highlights: ['tab-highlights', 'panel-highlights'],
@@ -1558,7 +1600,7 @@ let captionsOn = remembered('chaya.player.captions', 'on') === 'on';
 function openSaved(id) {
   const task = tasks.get(id);
   if (task?.kind === 'video' || task?.kind === 'audio') openPlayer(id);
-  else tauri.core.invoke('open_download', { id });
+  else tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
 }
 
 /** "1:05", or "1:02:05" past an hour. */
@@ -1713,6 +1755,7 @@ function closePlayer() {
   dropFrames();
   player.classList.remove('player--full', 'player--idle');
   openSpeeds(false);
+  syncClipControls();
   player.hidden = true;
   playerVideo.pause();
   playerVideo.removeAttribute('src');
@@ -1991,6 +2034,14 @@ function showSpeeds() {
   refill(playerSpeed, buttons);
   playerSpeedButton.textContent = `${rate}×`;
   playerSpeedButton.setAttribute('aria-label', `Speed, ${rate}×`);
+}
+
+function stepSpeed(delta) {
+  const current = playerVideo.playbackRate || Number(remembered('chaya.player.speed', '1')) || 1;
+  const next = nextSpeed(current, delta);
+  playerVideo.playbackRate = next;
+  remember('chaya.player.speed', String(next));
+  showSpeeds();
 }
 
 /** Fills a group of choices again, the focus staying on the chosen one if it was in the group. */
@@ -2359,6 +2410,8 @@ playerVideo.addEventListener('dblclick', (e) => {
 
 function fullWindow(on = !player.classList.contains('player--full')) {
   player.classList.toggle('player--full', on);
+  openSpeeds(false);
+  syncClipControls();
   if (on && panels.open === 'settings') showSettings(false);
   modals.sync();
   showControls();
@@ -2428,11 +2481,11 @@ for (const open of ['player-open', 'player-problem-open']) {
   document.getElementById(open).addEventListener('click', () => {
     const id = playing?.id;
     playerVideo.pause();
-    if (id !== undefined) tauri.core.invoke('open_download', { id });
+    if (id !== undefined) tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
   });
 }
 document.getElementById('player-folder').addEventListener('click', () => {
-  if (playing) tauri.core.invoke('show_download', { id: playing.id });
+  if (playing) tauri.core.invoke('show_download', { id: playing.id }).catch(fileActionFailed);
 });
 // The player's own keys, wherever the focus is while it is open; the window's (Ctrl+L, the tab keys) wait until it is
 // closed. Taken before anything else hears them.
@@ -2499,6 +2552,9 @@ document.addEventListener(
         setCaptions(!captionsOn);
       } else if ((key === 'i' || key === 'o') && cutClip()) {
         edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+      } else if (e.key === '<' || e.key === '>') {
+        e.preventDefault();
+        stepSpeed(e.key === '>' ? 1 : -1);
       }
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
@@ -2802,7 +2858,7 @@ tauri?.event.listen('copied-link', ({ payload }) => {
     case 'show':
       // As if pasted: the card says what the site wants, or offers the choices.
       address.value = payload.url;
-      recognise();
+      recognise({ fallbackToPage: false });
       break;
   }
 });
@@ -3707,7 +3763,7 @@ document.getElementById('shield-close').addEventListener('click', () => openShie
 // ── Reading the address bar ─────────────────────────────────────────────────────────────────
 
 let asked = 0;
-async function recognise() {
+async function recognise({ fallbackToPage = true } = {}) {
   const text = address.value.trim();
   if (!text) {
     forget();
@@ -3716,9 +3772,10 @@ async function recognise() {
   const ask = ++asked;
   try {
     const link = await tauri.core.invoke('recognise_link', { text });
-    if (ask === asked) show(link, text);
+    if (ask === asked) show(link, text, { fallbackToPage });
   } catch (error) {
     console.error('recognise_link failed', error);
+    if (ask === asked) showProblem(text, "Chaya couldn't check this link. Try again.");
   }
 }
 
@@ -4462,12 +4519,28 @@ const cutClipEl = document.getElementById('cut-clip');
 const clipCardName = document.getElementById('clip-card-name');
 const clipPlay = document.getElementById('clip-play');
 
+/** Lends mute, speed and CC to `#clip-transport` while editing outside full window, and returns them otherwise. */
+function syncClipControls(clip = playing ? dragging?.clip ?? cutClip() : null) {
+  const lend = Boolean(clip) && !player.classList.contains('player--full');
+  const isLent = playerSpeedBox.parentElement === clipTransportExtras;
+  if (lend === isLent) return;
+  openSpeeds(false);
+  if (lend) {
+    clipTransportExtras.append(playerMute, playerSpeedBox, playerCc);
+  } else {
+    playerControlsRow.insertBefore(playerMute, playerTime);
+    playerControlsRow.insertBefore(playerSpeedBox, playerClipButton);
+    playerControlsRow.insertBefore(playerCc, playerClipButton);
+  }
+}
+
 function showEditing() {
   const clip = playing ? dragging?.clip ?? cutClip() : null;
   player.classList.toggle('player--editing', !!clip);
   for (const id of ['clip-transport', 'clip-card', 'player-clip-title']) document.getElementById(id).hidden = !clip;
   document.getElementById('player-export-top').textContent = clip ? 'Export clip' : 'Export';
   showBack();
+  syncClipControls(clip);
   // The name field is the timeline's own, lent to the card while a clip is edited
   if (!clip) {
     if (cutClipEl.parentElement !== cutBar) cutBar.prepend(cutClipEl);

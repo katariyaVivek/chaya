@@ -855,7 +855,24 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   pointer-events: none;
 }
 .player__speed { position: relative; }
-.player__speed-panel { top: auto; bottom: calc(100% + var(--space-1)); background: var(--bg); color: var(--text); }
+.player__speed-panel {
+  position: absolute;
+  top: auto;
+  bottom: calc(100% + var(--space-1));
+  right: 0;
+  z-index: 10;
+  display: grid;
+  gap: var(--space-1);
+  width: max-content;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
+}
+.player__speed-panel[hidden] { display: none; }
 
 .player__note {
   position: absolute;
@@ -1895,6 +1912,9 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .lines { display: grid; gap: var(--space-1); }
 .lines[hidden] { display: none; }
 .lines .list__head { margin: 0; }
+.lines__summary:not(:empty)::before { content: ' · '; }
+.lines__error { margin: 0; color: var(--muted); font-size: var(--text-md); line-height: var(--leading-md); }
+.lines__error[hidden] { display: none; }
 .lines__list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .lines__video { display: grid; gap: var(--space-half); }
 .lines__title { margin: 0; padding: 0 var(--space-1); font: 600 var(--text-md) / var(--leading-md) var(--font-ui); color: var(--text); }
@@ -1993,8 +2013,8 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .player--editing:not(.player--full) :is(#player-controls, .player__about, #cut-play) { display: none; }
 .player--editing:not(.player--full) .player__panel > :is(.tabs, .tabpanel) { display: none; }
 
-/* Back to the clip's start, play it, and how long it is and where */
-.clip-transport { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
+/* Back to the clip's start, play it, how long it is and where, plus lent mute, speed and CC controls */
+.clip-transport { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2); }
 .clip-transport[hidden], .player--full .clip-transport { display: none; }
 .clip-transport__btn, .clip-transport__play {
   display: grid;
@@ -2013,6 +2033,14 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .clip-transport__play svg { width: 18px; height: 18px; }
 .clip-transport__span { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
 .clip-transport__span b { color: var(--text); font: 700 22px / 1 var(--font-ui); letter-spacing: -0.02em; }
+.clip-transport__extras { display: flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
+.clip-transport__extras > * { order: 0; flex-shrink: 0; }
+.clip-transport__extras .controls__btn { height: 36px; min-width: 36px; background: var(--wash-strong); }
+.clip-transport__extras .controls__btn:hover,
+.clip-transport__extras .controls__btn[aria-expanded="true"] { background: var(--wash-strong); box-shadow: var(--shadow); }
+.clip-transport__extras .controls__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.clip-transport__extras .controls__btn svg { width: 18px; height: 18px; }
+.clip-transport__extras .controls__btn[aria-pressed="false"] { background: none; }
 
 /* The clip beside the picture: its name (the timeline's own field), then what is said in it */
 .clip-card {

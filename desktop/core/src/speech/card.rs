@@ -27,8 +27,8 @@ pub const VISIBLE: &str = "GGML_VK_VISIBLE_DEVICES";
 
 /// The device whisper.cpp should listen on (`pick`), from Vulkan's list on this PC, read once.
 pub fn chosen() -> Option<usize> {
-    static CHOSEN: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *CHOSEN.get_or_init(|| pick(&kinds()))
+    static CHOSEN: std::sync::LazyLock<Option<usize>> = std::sync::LazyLock::new(|| pick(&kinds()));
+    *CHOSEN
 }
 
 /// Vulkan's devices, in its order; none where Vulkan can't be loaded or lists nothing.
