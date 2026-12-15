@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -215,6 +216,20 @@ class SpeechLanesTest {
         assertNull(store.load(4))
         assertEquals(Engine.OnPhone(SpeechModel.BASE), Engine.of(Engine.OnPhone(SpeechModel.BASE).key))
         assertNull(Engine.of("phone:GONE"))
+    }
+
+    @Test
+    fun `non-finite word confidence returns false without throwing`() {
+        val store = SpeechProgress(folder.newFolder())
+        val bad = Partial(
+            Engine.Cloud(CloudSpeech.OPENAI),
+            1,
+            2,
+            "en",
+            listOf(Segment(0, 1_000, "Hello", listOf(Word("Hello", 0, 1_000, Float.NaN)))),
+        )
+        assertFalse(store.keep(4, bad))
+        assertNull(store.load(4))
     }
 
     @Test

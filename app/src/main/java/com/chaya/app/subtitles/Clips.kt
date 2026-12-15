@@ -148,12 +148,7 @@ class ClipStore(private val dir: File) {
                 clips.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("start", it.start).put("end", it.end)) }
             },
         )
-        runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "${file(id).name}.part")
-            partial.writeText(json.toString())
-            if (!partial.renameTo(file(id))) partial.delete()
-        }
+        writeTextAtomically(file(id), json.toString())
         return clips
     }
 }
