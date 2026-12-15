@@ -33,7 +33,7 @@ class DeleteAndSentencesTest {
     @Test
     fun `deleting subtitles takes what was made from them, and leaves chapters and clips`() {
         val dir = folder.newFolder()
-        listOf("12.en.srt", "12.translations.json", "12.highlights.json", "12.chapters", "12.clips.json", "13.en.srt")
+        listOf("12.en.srt", "12.words.json", "12.translations.json", "12.highlights.json", "12.chapters", "12.clips.json", "13.en.srt")
             .forEach { File(dir, it).writeText("x") }
         assertTrue(SubtitleStore(dir).forgetSubtitles(12))
         assertEquals(setOf("12.chapters", "12.clips.json", "13.en.srt"), dir.list()!!.toSet())
