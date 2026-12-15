@@ -342,6 +342,8 @@ struct Inner {
     lister: Mutex<Option<Lister>>,
     #[cfg(test)]
     save_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    before_save: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -379,6 +381,8 @@ impl Manager {
                 lister: Mutex::new(None),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                before_save: Mutex::new(None),
             }),
         };
         manager.save();
@@ -805,39 +809,62 @@ impl Manager {
         task.source = fresh.source;
         task.sound = fresh.sound;
         task.subtitles = fresh.subtitles.or(task.subtitles.take());
-        let (prev_source, prev_sound, prev_subtitles, prev_reset) = {
-            let mut tasks = lock(&self.inner.tasks);
-            let Some(saved) = tasks.iter_mut().find(|t| t.id == task.id) else {
-                return Ok(RefreshOutcome::NotTried);
-            };
-            let prev_source = std::mem::replace(&mut saved.source, task.source.clone());
-            let prev_sound = std::mem::replace(&mut saved.sound, task.sound.clone());
-            let prev_subtitles = std::mem::replace(&mut saved.subtitles, task.subtitles.clone());
-            let prev_reset = if !keep_picture || !keep_sound {
-                let prev = (saved.done, saved.total, saved.step);
-                saved.done = 0;
-                saved.total = None;
-                saved.step = None;
-                Some(prev)
-            } else {
-                None
-            };
-            (prev_source, prev_sound, prev_subtitles, prev_reset)
-        };
-        // Keep the new addresses before writing any bytes from them.
-        if let Err(error) = self.save_async().await {
-            let mut tasks = lock(&self.inner.tasks);
-            if let Some(current) = tasks.iter_mut().find(|t| t.id == task.id) {
-                current.source = prev_source;
-                current.sound = prev_sound;
-                current.subtitles = prev_subtitles;
-                if let Some((done, total, step)) = prev_reset {
-                    current.done = done;
-                    current.total = total;
-                    current.step = step;
+        let manager = self.clone();
+        let task_id = task.id;
+        let new_source = task.source.clone();
+        let new_sound = task.sound.clone();
+        let new_subtitles = task.subtitles.clone();
+        let reset_progress = !keep_picture || !keep_sound;
+        let saved = self
+            .inner
+            .runtime
+            .spawn_blocking(move || {
+                // Hold save_lock across mutate, disk write, and rollback so concurrent saves
+                // or Event::Changed notifications never observe uncommitted refreshed fields,
+                // while releasing tasks immediately so readers/mutations never stall on disk I/O.
+                let _guard = lock(&manager.inner.save_lock);
+                let (snapshot, rollback) = {
+                    let mut tasks = lock(&manager.inner.tasks);
+                    let Some(saved) = tasks.iter_mut().find(|t| t.id == task_id) else {
+                        return Ok(false);
+                    };
+                    let prev_source = std::mem::replace(&mut saved.source, new_source);
+                    let prev_sound = std::mem::replace(&mut saved.sound, new_sound);
+                    let prev_subtitles = std::mem::replace(&mut saved.subtitles, new_subtitles);
+                    let prev_reset = if reset_progress {
+                        let prev = (saved.done, saved.total, saved.step);
+                        saved.done = 0;
+                        saved.total = None;
+                        saved.step = None;
+                        Some(prev)
+                    } else {
+                        None
+                    };
+                    (tasks.clone(), (prev_source, prev_sound, prev_subtitles, prev_reset))
+                };
+                // Keep the new addresses before writing any bytes from them.
+                if let Err(error) = manager.save_tasks(&snapshot) {
+                    let (prev_source, prev_sound, prev_subtitles, prev_reset) = rollback;
+                    let mut tasks = lock(&manager.inner.tasks);
+                    if let Some(current) = tasks.iter_mut().find(|t| t.id == task_id) {
+                        current.source = prev_source;
+                        current.sound = prev_sound;
+                        current.subtitles = prev_subtitles;
+                        if let Some((done, total, step)) = prev_reset {
+                            current.done = done;
+                            current.total = total;
+                            current.step = step;
+                        }
+                    }
+                    return Err(error);
                 }
-            }
-            return Err(DownloadError::from_io(&error));
+                Ok(true)
+            })
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+            .map_err(|error| DownloadError::from_io(&error))?;
+        if !saved {
+            return Ok(RefreshOutcome::NotTried);
         }
         self.notify_changed(task.id);
         Ok(RefreshOutcome::Fresh)
@@ -1181,7 +1208,13 @@ impl Manager {
     /// Written whole to a temporary file and moved into place, so a crash never leaves half a list.
     fn save_tasks(&self, tasks: &[Task]) -> std::io::Result<()> {
         #[cfg(test)]
-        self.inner.save_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            self.inner.save_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let hook = lock(&self.inner.before_save).clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let json = serde_json::to_vec_pretty(tasks)?;
         let temporary = self.inner.store.with_extension("json.saving");
         if let Some(folder) = self.inner.store.parent() {
@@ -2849,39 +2882,35 @@ mod tests {
             Fresh { source: fresh_source.clone(), sound: Some(fresh_sound), subtitles: Some(fresh_subtitles) },
         );
 
-        // Force save_tasks to fail by making the temporary saving file read-only.
+        // Force save_tasks to fail on all platforms by placing a directory at the temporary saving path.
         let store = s.folder.path().join("data").join("downloads.json");
         let saving_path = store.with_extension("json.saving");
-        std::fs::write(&saving_path, b"locked").unwrap();
-        let mut perms = std::fs::metadata(&saving_path).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&saving_path, perms).unwrap();
+        std::fs::create_dir(&saving_path).unwrap();
 
-        // Hold save_lock on a helper thread so refresh mutates tasks, drops tasks, and blocks in spawn_blocking.
-        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        // Pause refresh right inside save_tasks (while it holds save_lock and has released tasks).
+        let (in_save_tx, in_save_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let holder_manager = s.manager.clone();
-        let lock_holder = std::thread::spawn(move || {
-            let _guard = lock(&holder_manager.inner.save_lock);
-            locked_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-        });
-        locked_rx.recv().unwrap();
+        let in_save_tx = Mutex::new(Some(in_save_tx));
+        let release_rx = Mutex::new(Some(release_rx));
+        *lock(&s.manager.inner.before_save) = Some(Arc::new(move || {
+            if let Some(tx) = lock(&in_save_tx).take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = lock(&release_rx).take() {
+                let _ = rx.recv();
+            }
+        }));
 
         let (_stop_tx, stop_rx) = watch::channel(false);
         let refresh_manager = s.manager.clone();
         let mut task_arg = original.clone();
         let refresh_handle = tokio::spawn(async move { refresh_manager.refresh(&mut task_arg, &stop_rx).await });
 
-        for _ in 0..200 {
-            if s.manager.get(1).is_some_and(|t| t.source.url == fresh_source.url) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        in_save_rx.recv().unwrap();
         assert_eq!(s.manager.get(1).unwrap().source.url, fresh_source.url);
 
-        // Concurrently pause while refresh is awaiting save_lock; pause acquires tasks immediately.
+        // Concurrently pause while refresh is inside save_tasks; pause acquires tasks immediately
+        // and then waits on save_lock until refresh rolls back and releases save_lock.
         let pause_manager = s.manager.clone();
         let pause_handle = std::thread::spawn(move || pause_manager.pause(1));
         for _ in 0..200 {
@@ -2893,24 +2922,9 @@ mod tests {
         assert_eq!(s.manager.get(1).unwrap().state, State::Paused);
 
         release_tx.send(()).unwrap();
-        lock_holder.join().unwrap();
         let result = refresh_handle.await.unwrap();
         pause_handle.join().unwrap();
-
-        // Restore write permission so TempDir cleans up cleanly on all platforms.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&saving_path).unwrap().permissions();
-            perms.set_mode(0o644);
-            std::fs::set_permissions(&saving_path, perms).unwrap();
-        }
-        #[cfg(not(unix))]
-        {
-            let mut perms = std::fs::metadata(&saving_path).unwrap().permissions();
-            perms.set_readonly(false);
-            std::fs::set_permissions(&saving_path, perms).unwrap();
-        }
+        *lock(&s.manager.inner.before_save) = None;
 
         assert_eq!(result, Err(DownloadError::CantWrite));
         let after = s.manager.get(1).unwrap();
