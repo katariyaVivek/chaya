@@ -5,7 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,9 @@ pub struct Model {
 
 /// Every model offered, smallest first.
 pub fn all() -> &'static [Model] {
-    static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
-    MODELS.get_or_init(|| serde_json::from_str(include_str!("models.json")).expect("models.json is a list of models"))
+    static MODELS: LazyLock<Vec<Model>> =
+        LazyLock::new(|| serde_json::from_str(include_str!("models.json")).expect("models.json is a list of models"));
+    &MODELS
 }
 
 /// The model `id`, if it is one Chaya offers.

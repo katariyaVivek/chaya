@@ -477,7 +477,7 @@
         <span class="controls__chapter" id="player-chapter" title="Ctrl+← and Ctrl+→ go between chapters" hidden></span>
         <span class="controls__gap"></span>
         <div class="player__speed">
-          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" title="Speed">1×</button>
+          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" title="Speed (< / >)">1×</button>
           <div class="settings__panel player__speed-panel" id="player-speed-panel" hidden>
             <p class="settings__label">Speed</p>
             <div class="seg" role="group" aria-label="Speed" id="player-speed"></div>
@@ -493,6 +493,7 @@
       <button class="clip-transport__btn pressable" type="button" id="clip-start" aria-label="Back to the clip's start" title="Back to the clip's start"><svg><use href="#i-start"/></svg></button>
       <button class="clip-transport__play pressable" type="button" id="clip-play" aria-label="Play clip" title="Play clip"><svg><use href="#i-play"/></svg></button>
       <p class="clip-transport__span"><b id="clip-length"></b><span id="clip-where"></span></p>
+      <div class="clip-transport__extras" id="clip-transport-extras"></div>
     </div>
     <div class="player__about">
       <h1 class="player__heading" id="player-title"></h1>

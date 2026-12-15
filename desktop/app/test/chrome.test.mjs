@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { SPEEDS, nextSpeed } from '../ui/shortcuts.js';
 
 const read = (name) => readFileSync(new URL(`../ui/${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -203,4 +204,44 @@ test('main.js handles IPC rejections for file actions, recognise_link, update re
   const recogniseStart = main.indexOf('async function recognise()');
   const recogniseBlock = main.slice(recogniseStart, main.indexOf("document.getElementById('address-form')", recogniseStart));
   assert.match(recogniseBlock, /if \(ask === asked\) showProblem\(text,\s*"Chaya couldn't check this link\. Try again\."\)/);
+});
+
+test('clip editing lends mute, speed, and CC into #clip-transport-extras without clipping the upward speed panel', () => {
+  const transportStart = html.indexOf('id="clip-transport"');
+  assert.notEqual(transportStart, -1);
+  const transportEnd = html.indexOf('<div class="player__about">', transportStart);
+  const transport = html.slice(transportStart, transportEnd);
+  assert.match(transport, /<div class="clip-transport__extras" id="clip-transport-extras"><\/div>/);
+  assert.ok(transport.indexOf('class="clip-transport__span"') < transport.indexOf('id="clip-transport-extras"'));
+
+  const speedButton = html.match(/<button[^>]*id="player-speed-button"[\s\S]*?<\/button>/)[0];
+  assert.match(speedButton, /title="Speed \(< \/ >\)"/);
+
+  const transportRule = rule('.clip-transport') ?? '';
+  assert.match(transportRule, /display:\s*flex/);
+  assert.doesNotMatch(transportRule, /overflow:\s*hidden/);
+
+  const extrasRule = rule('.clip-transport__extras') ?? '';
+  assert.match(extrasRule, /display:\s*flex/);
+  assert.doesNotMatch(extrasRule, /overflow:\s*hidden/);
+
+  const extrasBtnRule = rule('.clip-transport__extras .controls__btn') ?? '';
+  assert.match(extrasBtnRule, /height:\s*36px/);
+
+  const speedPanelRule = rule('.player__speed-panel') ?? '';
+  assert.match(speedPanelRule, /position:\s*absolute/);
+  assert.match(speedPanelRule, /bottom:\s*calc\(100% \+ var\(--space-1\)\)/);
+  assert.doesNotMatch(speedPanelRule, /display:\s*none/);
+});
+
+test('playback speed stepping walks SPEEDS and clamps cleanly at 0.5x and 2x', () => {
+  assert.deepEqual([...SPEEDS], [0.5, 0.75, 1, 1.25, 1.5, 2]);
+  assert.equal(nextSpeed(1, 1), 1.25);
+  assert.equal(nextSpeed(1.25, 1), 1.5);
+  assert.equal(nextSpeed(1.5, 1), 2);
+  assert.equal(nextSpeed(2, 1), 2);
+  assert.equal(nextSpeed(1, -1), 0.75);
+  assert.equal(nextSpeed(0.75, -1), 0.5);
+  assert.equal(nextSpeed(0.5, -1), 0.5);
+  assert.equal(nextSpeed(NaN, 1), 1.25);
 });
