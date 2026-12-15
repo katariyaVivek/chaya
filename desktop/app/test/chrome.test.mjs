@@ -201,7 +201,7 @@ test('main.js handles IPC rejections for file actions, recognise_link, update re
   assert.match(main, /downloadsNone\.hidden\s*=[^;\n]*\|\|\s*said\.failed/);
 
   // recognise() shows a problem card when recognise_link rejects for the latest query
-  const recogniseStart = main.indexOf('async function recognise()');
+  const recogniseStart = main.indexOf('async function recognise(');
   const recogniseBlock = main.slice(recogniseStart, main.indexOf("document.getElementById('address-form')", recogniseStart));
   assert.match(recogniseBlock, /if \(ask === asked\) showProblem\(text,\s*"Chaya couldn't check this link\. Try again\."\)/);
 });
