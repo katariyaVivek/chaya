@@ -1,16 +1,25 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Density
 import com.chaya.app.subtitles.Clip
 import com.chaya.app.subtitles.SubtitleLine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,5 +73,77 @@ class ClipViewsTest {
         composeRule.onNodeWithText("1:00–1:04 · 4.5 s").assertExists()
         composeRule.onNodeWithText("The turn").performClick()
         assertEquals(listOf(clip), opened)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w800dp-h360dp-land")
+    fun `in landscape at large font scale, the clip editor scrolls to Save clip`() {
+        val exported = mutableListOf<Pair<ExportKind, Int?>>()
+        val clip = Clip(1, "The key takeaway", 12_000, 31_000)
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                ClipEditor(
+                    clip = clip,
+                    durationMs = 120_000,
+                    atMs = 20_000,
+                    edges = emptyList<Long>() to emptyList(),
+                    videoId = 1,
+                    file = null,
+                    onPlay = {},
+                    onSeek = {},
+                    onSave = {},
+                    onDelete = {},
+                    onDismiss = {},
+                    extra = {
+                        ExportPanel(
+                            hasSubtitles = true,
+                            state = Exporting.Idle,
+                            onExport = { kind, size -> exported += kind to size },
+                            onStop = {},
+                            onShare = { _, _ -> },
+                            onSave = { _, _ -> },
+                        )
+                    },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Save clip").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("10 MB").performScrollTo().performClick()
+        composeRule.onNodeWithText("Save clip").performClick()
+        assertEquals(listOf(ExportKind.WITH_SUBTITLES to 10), exported)
+    }
+
+    @Test
+    fun `dragging a clip timeline handle horizontally moves its edge`() {
+        val moved = mutableListOf<Pair<Boolean, Long>>()
+        val clip = Clip(1, "The key takeaway", 20_000, 80_000)
+        composeRule.setContent {
+            ClipTimeline(
+                window = 0L..100_000L,
+                clip = clip,
+                atMs = 50_000L,
+                peaks = null,
+                frames = emptyList(),
+                onEdge = { start, ms -> moved += start to ms },
+                onSeek = {},
+            )
+        }
+        composeRule.onNodeWithContentDescription("Clip timeline").performTouchInput {
+            swipe(
+                start = Offset(centerX, bottom - 4f),
+                end = Offset(centerX, top + 4f),
+            )
+        }
+        assertTrue(moved.isEmpty())
+        composeRule.onNodeWithContentDescription("Clip timeline").performTouchInput {
+            swipe(
+                start = Offset(width * 0.2f, centerY),
+                end = Offset(width * 0.35f, centerY),
+            )
+        }
+        assertTrue(moved.isNotEmpty())
+        assertTrue(moved.all { it.first })
+        assertTrue(moved.last().second > 20_000L)
     }
 }
