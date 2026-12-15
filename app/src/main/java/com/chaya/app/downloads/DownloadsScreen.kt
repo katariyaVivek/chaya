@@ -124,7 +124,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.TopAppBarDefaults
 import com.chaya.app.history.SearchField
+import com.chaya.app.speech.Making
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.subtitles.SubtitlePipelineStage
+import com.chaya.app.subtitles.Translating
+import com.chaya.app.subtitles.pipelineLanguageName
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryFilter
@@ -154,6 +158,8 @@ fun DownloadsScreen(
     viewModel: DownloadsViewModel = viewModel()
 ) {
     val tasks by viewModel.downloads.collectAsState()
+    val speechStates by viewModel.speechStates.collectAsState()
+    val translationStates by viewModel.translationStates.collectAsState()
     val hidden by viewModel.pendingDeletes.collectAsState()
     val grid by viewModel.grid.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -190,6 +196,8 @@ fun DownloadsScreen(
     DownloadsContent(
         onPlace = onPlace,
         tasks = shown,
+        speechStates = speechStates,
+        translationStates = translationStates,
         grid = grid,
         onGridChange = viewModel::setGrid,
         files = viewModel.files,
@@ -207,6 +215,8 @@ fun DownloadsScreen(
             openZip = onOpenZip,
             saveAsFile = viewModel::saveAsFile,
             share = { chosen -> viewModel.share(chosen, ::message) },
+            stopPipeline = viewModel::stopPipeline,
+            retryPipeline = viewModel::retryPipeline,
         ),
         menu = DownloadsMenu(
             onAddVideo = { runCatching { pickVideo.launch(arrayOf("video/*", "audio/*")) }.onFailure { message("No app on this phone can pick a file") } },
@@ -234,6 +244,8 @@ internal class DownloadActions(
     val openZip: (Long) -> Unit = {},
     val saveAsFile: (Long) -> Unit = {},
     val share: (List<DownloadTask>) -> Unit = {},
+    val stopPipeline: (Long) -> Unit = {},
+    val retryPipeline: (Long) -> Unit = {},
 )
 
 /** How long typing must pause before what is said in the saved videos is searched. */
@@ -261,6 +273,8 @@ internal class DownloadsMenu(
 internal fun DownloadsContent(
     tasks: List<DownloadTask>,
     onPlace: ((Place) -> Unit)? = null,
+    speechStates: Map<Long, Making> = emptyMap(),
+    translationStates: Map<Long, Translating> = emptyMap(),
     grid: Boolean,
     onGridChange: (Boolean) -> Unit,
     files: LibraryFiles?,
@@ -430,8 +444,10 @@ internal fun DownloadsContent(
                         sections.forEach { section ->
                             item(key = "section:${section.title}") { SectionLabel(section.title) }
                             items(section.items, key = { "task:${it.id}" }) { task ->
+                                val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
                                 SwipeableDownloadCard(
                                     task = task,
+                                    subtitleStage = subtitleStage,
                                     modifier = Modifier.animateItem(),
                                     onPause = { actions.pause(task.id) },
                                     onResume = { actions.resume(task.id) },
@@ -442,6 +458,8 @@ internal fun DownloadsContent(
                                     onPlay = { actions.play(task.id) },
                                     onSaveAsFile = { actions.saveAsFile(task.id) },
                                     onShare = { actions.share(listOf(task)) },
+                                    onStopPipeline = { actions.stopPipeline(task.id) },
+                                    onRetryPipeline = { actions.retryPipeline(task.id) },
                                 )
                             }
                         }
@@ -624,7 +642,6 @@ private fun EmptyDownloads(
 @Composable
 private fun SwipeableDownloadCard(
     task: DownloadTask,
-    modifier: Modifier = Modifier,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -633,10 +650,14 @@ private fun SwipeableDownloadCard(
     onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
-    onShare: () -> Unit = {}
+    modifier: Modifier = Modifier,
+    subtitleStage: SubtitleRowStage? = null,
+    onShare: () -> Unit = {},
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
     val currentDelete by rememberUpdatedState(onDelete)
-    val inFlight = task.state.isActive || task.state == DownloadState.WAITING_FOR_NETWORK
+    val inFlight = task.state.isUnderway || subtitleStage?.inFlight == true
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -655,7 +676,21 @@ private fun SwipeableDownloadCard(
         enableDismissFromEndToStart = !inFlight,
         backgroundContent = { DeleteBackdrop() }
     ) {
-        DownloadCard(task, onPause, onResume, onCancel, onDelete, onOpen, onView, onPlay, onSaveAsFile, onShare)
+        DownloadCard(
+            task = task,
+            subtitleStage = subtitleStage,
+            onPause = onPause,
+            onResume = onResume,
+            onCancel = onCancel,
+            onDelete = onDelete,
+            onOpen = onOpen,
+            onView = onView,
+            onPlay = onPlay,
+            onSaveAsFile = onSaveAsFile,
+            onShare = onShare,
+            onStopPipeline = onStopPipeline,
+            onRetryPipeline = onRetryPipeline,
+        )
     }
 }
 
@@ -681,6 +716,7 @@ private fun DeleteBackdrop() {
 @Composable
 private fun DownloadCard(
     task: DownloadTask,
+    subtitleStage: SubtitleRowStage? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -689,7 +725,9 @@ private fun DownloadCard(
     onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
     // Videos play in Chaya, pictures and ZIPs open in Chaya's built-in viewers, anything else opens externally.
     val openAction = when (openTargetOf(task)) {
@@ -728,11 +766,25 @@ private fun DownloadCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
-                StateArea(task)
+                StateArea(task, subtitleStage)
             }
 
             Spacer(Modifier.width(4.dp))
-            ActionsRow(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare, onView)
+            ActionsRow(
+                task = task,
+                onPause = onPause,
+                onResume = onResume,
+                onCancel = onCancel,
+                onDelete = onDelete,
+                onOpen = onOpen,
+                onPlay = onPlay,
+                onSaveAsFile = onSaveAsFile,
+                onShare = onShare,
+                onView = onView,
+                subtitleStage = subtitleStage,
+                onStopPipeline = onStopPipeline,
+                onRetryPipeline = onRetryPipeline,
+            )
         }
     }
 }
@@ -766,11 +818,93 @@ private fun DownloadThumb(task: DownloadTask) {
     }
 }
 
-/** Animated state area: progress while downloading, a status line otherwise. */
+/** Unified post-download subtitle stage displayed on a completed download row. */
+internal data class SubtitleRowStage(
+    val label: String,
+    val detail: String,
+    val fraction: Float?,
+    val failed: Boolean,
+    val inFlight: Boolean,
+)
+
+/** Derives the row's subtitle pipeline status when the download has finished and subtitle work is active or failed. */
+internal fun subtitleRowStage(
+    task: DownloadTask,
+    making: Making?,
+    translating: Translating?,
+): SubtitleRowStage? {
+    if (task.state != DownloadState.COMPLETED) return null
+    if (making != null && making.isWorking) {
+        return when (making) {
+            Making.Waiting -> SubtitleRowStage("Making subtitles", "Waiting…", null, failed = false, inFlight = true)
+            is Making.Fetching -> SubtitleRowStage(
+                label = "Making subtitles",
+                detail = "Fetching ${making.model.label}…",
+                fraction = if (making.total > 0) making.done.toFloat() / making.total else null,
+                failed = false,
+                inFlight = true,
+            )
+            is Making.Listening -> SubtitleRowStage(
+                label = "Making subtitles",
+                detail = "${making.percent}%",
+                fraction = making.percent / 100f,
+                failed = false,
+                inFlight = true,
+            )
+            else -> null
+        }
+    }
+    if (translating is Translating.Running) {
+        val lang = pipelineLanguageName(translating.to)
+        val frac = if (translating.total > 0) translating.done.toFloat() / translating.total else null
+        val detail = if (translating.total > 0) "${translating.done} of ${translating.total}" else "Starting…"
+        return SubtitleRowStage("Translating into $lang", detail, frac, failed = false, inFlight = true)
+    }
+    val pipeline = task.subtitlePipeline ?: return null
+    return when (pipeline.stage) {
+        SubtitlePipelineStage.PENDING -> SubtitleRowStage(
+            label = if (pipeline.makeSubtitles) "Making subtitles" else "Translating",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.TRANSCRIBING -> SubtitleRowStage(
+            label = "Making subtitles",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.TRANSLATING -> SubtitleRowStage(
+            label = pipeline.targetLanguage?.let { "Translating into ${pipelineLanguageName(it)}" } ?: "Translating",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.FAILED -> SubtitleRowStage(
+            label = "Failed",
+            detail = pipeline.error?.takeIf { it.isNotBlank() } ?: "Couldn't finish subtitles",
+            fraction = null,
+            failed = true,
+            inFlight = false,
+        )
+        SubtitlePipelineStage.DONE, SubtitlePipelineStage.STOPPED -> null
+    }
+}
+
+/** Animated state area: progress while downloading or running subtitles, a status line otherwise. */
 @Composable
-private fun StateArea(task: DownloadTask) {
+private fun StateArea(task: DownloadTask, subtitleStage: SubtitleRowStage? = null) {
+    val key = when {
+        task.state == DownloadState.DOWNLOADING -> "downloading"
+        subtitleStage?.inFlight == true -> "subtitles-running"
+        subtitleStage?.failed == true -> "subtitles-failed"
+        else -> task.state.name
+    }
     AnimatedContent(
-        targetState = task.state,
+        targetState = key,
         transitionSpec = {
             (fadeIn(ChayaMotion.tweenShort()) +
                     slideInVertically(ChayaMotion.tweenShort()) { it / 2 }) togetherWith
@@ -778,11 +912,87 @@ private fun StateArea(task: DownloadTask) {
                     slideOutVertically(ChayaMotion.tweenShort()) { -it / 2 })
         },
         label = "stateArea"
-    ) { state ->
-        when (state) {
-            DownloadState.DOWNLOADING -> ProgressBlock(task)
-            else -> StateLine(task, state)
+    ) { mode ->
+        when (mode) {
+            "downloading" -> ProgressBlock(task)
+            "subtitles-running" -> if (subtitleStage != null) SubtitleProgressBlock(subtitleStage) else StateLine(task, task.state)
+            "subtitles-failed" -> if (subtitleStage != null) SubtitleFailedLine(subtitleStage) else StateLine(task, task.state)
+            else -> StateLine(task, task.state)
         }
+    }
+}
+
+@Composable
+private fun SubtitleProgressBlock(stage: SubtitleRowStage) {
+    val fraction by animateFloatAsState(
+        targetValue = (stage.fraction ?: 0f).coerceIn(0f, 1f),
+        animationSpec = ChayaMotion.tweenStandard(),
+        label = "subtitleProgressFraction",
+    )
+    val barModifier = Modifier
+        .fillMaxWidth()
+        .height(5.dp)
+        .clip(CircleShape)
+
+    Column {
+        if (stage.fraction != null) {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = barModifier,
+                color = LocalChayaColors.current.signal,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = barModifier,
+                color = LocalChayaColors.current.signal,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stage.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stage.detail,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleFailedLine(stage: SubtitleRowStage) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.error)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = "${stage.label} · ${stage.detail}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 
@@ -904,6 +1114,9 @@ internal fun ActionsRow(
     onSaveAsFile: () -> Unit = {},
     onShare: () -> Unit = {},
     onView: () -> Unit = onOpen,
+    subtitleStage: SubtitleRowStage? = null,
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -919,20 +1132,22 @@ internal fun ActionsRow(
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        when (task.state) {
-            DownloadState.DOWNLOADING, DownloadState.WAITING_FOR_NETWORK ->
+        when {
+            subtitleStage?.inFlight == true -> PrimaryAction(Icons.Default.Close, "Stop", onStopPipeline)
+            subtitleStage?.failed == true -> PrimaryAction(Icons.Default.Refresh, "Try again", onRetryPipeline, highlighted = true)
+            task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
                 PrimaryAction(Icons.Default.Pause, "Pause", onPause)
-            DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
-            DownloadState.PAUSED, DownloadState.CANCELLED ->
+            task.state == DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
+            task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
-            DownloadState.FAILED -> {
+            task.state == DownloadState.FAILED -> {
                 // Retry only when it could help (pointless for 404s; a denied link is worth trying again
                 // when it was looked up from a link, since a fresh lookup gives a new address).
                 if (task.canTryAgain) {
                     PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
                 }
             }
-            DownloadState.COMPLETED -> when (openTargetOf(task)) {
+            task.state == DownloadState.COMPLETED -> when (openTargetOf(task)) {
                 is SavedOpenTarget.Player -> PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
                 is SavedOpenTarget.Pictures -> PrimaryAction(Icons.Default.Collections, "View", onView, highlighted = true)
                 is SavedOpenTarget.Zip -> PrimaryAction(Icons.Default.FolderZip, "View", onView, highlighted = true)

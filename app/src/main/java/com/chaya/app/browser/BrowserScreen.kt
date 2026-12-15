@@ -115,6 +115,8 @@ import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
+import com.chaya.app.ai.AiResult
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.PlatformSheet
 import com.chaya.app.ui.components.ProfileSheet
 import com.chaya.app.ui.components.QualitySelectorSheet
@@ -164,6 +166,7 @@ fun BrowserScreen(
     onPlace: (Place) -> Unit,
     onNavigateToHistory: () -> Unit = {},
     onNavigateToBookmarks: () -> Unit = {},
+    onOpenAiModel: () -> Unit = {},
     viewModel: BrowserViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -237,7 +240,7 @@ fun BrowserScreen(
                 viewModel.downloadMedia(asked.media)
                 say(if (notificationsOn) "Downloading ${downloadLabel(asked.media)}" else "Downloading (notifications off)")
             }
-            is AskedDownload.LinkQuality -> viewModel.downloadLink(asked.choice) { label ->
+            is AskedDownload.LinkQuality -> viewModel.downloadLink(asked.choice, asked.subtitlePipeline) { label ->
                 say(if (notificationsOn) "Downloading $label" else "Downloading (notifications off)")
             }
         }
@@ -629,15 +632,15 @@ fun BrowserScreen(
     }
 
     /** Starts a quality chosen in a link's sheet, asking about notifications first as a detected file does. */
-    fun requestPermissionAndDownloadLink(choice: PlatformChoice) {
+    fun requestPermissionAndDownloadLink(choice: PlatformChoice, subtitlePipeline: SubtitlePipeline? = null) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            viewModel.askAboutNotifications(AskedDownload.LinkQuality(choice))
+            viewModel.askAboutNotifications(AskedDownload.LinkQuality(choice, subtitlePipeline))
         } else {
-            startAsked(AskedDownload.LinkQuality(choice), notificationsOn = true)
+            startAsked(AskedDownload.LinkQuality(choice, subtitlePipeline), notificationsOn = true)
         }
     }
 
@@ -1133,10 +1136,29 @@ fun BrowserScreen(
 
                 // The video behind a link on a supported site: found, with the qualities it can be saved at.
                 if (uiState.showLinkSheet && linkState !is LinkState.Idle) {
+                    val subtitlePrefs = app.subtitlePipelinePreferences
+                    val aiConfigured = remember(linkState) {
+                        val settings = app.aiKeys.settings
+                        settings.service() != null &&
+                            !settings.model.isNullOrBlank() &&
+                            app.aiKeys.endpoint(settings) is AiResult.Done
+                    }
                     PlatformSheet(
                         state = linkState,
                         onDismiss = { viewModel.dismissLinkSheet() },
-                        onChoose = { choice -> requestPermissionAndDownloadLink(choice) },
+                        onChooseWithSubtitles = { choice, pipeline ->
+                            if (!choice.isAudioOnly) {
+                                subtitlePrefs.recordTargetLanguage(pipeline?.targetLanguage)
+                            }
+                            requestPermissionAndDownloadLink(choice, pipeline)
+                        },
+                        initialTargetLanguage = subtitlePrefs.lastTargetLanguage,
+                        quickLanguages = subtitlePrefs.quickLanguages(),
+                        aiConfigured = aiConfigured,
+                        onOpenAiModel = {
+                            viewModel.dismissLinkSheet()
+                            onOpenAiModel()
+                        },
                         onRetry = { viewModel.retryLink() },
                         onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
                         onOpenWebpage = { url ->

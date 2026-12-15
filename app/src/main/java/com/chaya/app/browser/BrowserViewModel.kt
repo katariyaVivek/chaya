@@ -27,6 +27,7 @@ import com.chaya.app.platform.SignIn
 import com.chaya.app.platform.WebViewSignIn
 import com.chaya.app.platform.subtitlesToSave
 import com.chaya.app.platform.toDownloadRequest
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.streaming.ManifestHelper
 import com.chaya.app.streaming.StreamTrack
 import com.chaya.app.ui.components.QualityPickerState
@@ -758,7 +759,11 @@ class BrowserViewModel @JvmOverloads constructor(
      * downloader, as one found in a page does. [onStarted] gets the quality, for a message. An answer whose
      * addresses may have expired is looked up again first, and the sheet stays open to show the new one.
      */
-    fun downloadLink(choice: PlatformChoice, onStarted: (String) -> Unit = {}) {
+    fun downloadLink(
+        choice: PlatformChoice,
+        subtitlePipeline: SubtitlePipeline? = null,
+        onStarted: (String) -> Unit = {},
+    ) {
         val found = links.freshFound() ?: run {
             // Looked up again because the addresses may have expired: the sheet shows the new answer, even when the
             // choice was made from the notification question, which had taken the sheet's place.
@@ -766,11 +771,19 @@ class BrowserViewModel @JvmOverloads constructor(
             return
         }
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+        val effectivePipeline = if (choice.isAudioOnly) null else subtitlePipeline
         if (choice.file.isDirectFile) {
-            downloadManager.startDownload(choice.toDownloadRequest(found.media, pageUrl = found.match.url, usedSignIn = found.usedSignIn))
+            downloadManager.startDownload(
+                choice.toDownloadRequest(
+                    found.media,
+                    pageUrl = found.match.url,
+                    usedSignIn = found.usedSignIn,
+                    subtitlePipeline = effectivePipeline,
+                )
+            )
         } else {
             val subtitles = if (choice.isAudioOnly) null else found.media.subtitlesToSave(choice.file.url, choice.file.headers)
-            downloadManager.startDownload(streamMediaFor(found, choice), subtitles, found.media.chapters)
+            downloadManager.startDownload(streamMediaFor(found, choice), subtitles, found.media.chapters, effectivePipeline)
         }
         onStarted(choice.label)
     }

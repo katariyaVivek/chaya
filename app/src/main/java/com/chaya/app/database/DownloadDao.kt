@@ -29,6 +29,9 @@ interface DownloadDao {
     @Query("UPDATE downloads SET state = :state, updated_at = :now WHERE id = :id")
     suspend fun updateState(id: Long, state: DownloadState, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE downloads SET subtitle_stage = :stage, subtitle_error = :error, updated_at = :now WHERE id = :id")
+    suspend fun updateSubtitlePipeline(id: Long, stage: String?, error: String?, now: Long = System.currentTimeMillis())
+
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun delete(id: Long)
 

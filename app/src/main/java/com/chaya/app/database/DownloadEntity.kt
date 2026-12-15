@@ -9,6 +9,8 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.HeaderCodec
 import com.chaya.app.download.LookupSource
 import com.chaya.app.download.TrackIdentity
+import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.subtitles.SubtitlePipelineStage
 
 @Entity(tableName = "downloads")
 data class DownloadEntity(
@@ -84,6 +86,18 @@ data class DownloadEntity(
     val soundExactSize: Long? = null,
     @ColumnInfo(name = "sound_version")
     val soundVersion: String? = null,
+    /** Whether subtitles should be made automatically after the download finishes (v9+). */
+    @ColumnInfo(name = "subtitle_make")
+    val subtitleMake: Boolean? = null,
+    /** Target language tag to translate subtitles into after download/transcription (v9+). */
+    @ColumnInfo(name = "subtitle_target_language")
+    val subtitleTargetLanguage: String? = null,
+    /** Current stage of the post-download subtitle pipeline (v9+). */
+    @ColumnInfo(name = "subtitle_stage")
+    val subtitleStage: String? = null,
+    /** User-facing failure reason for the post-download subtitle pipeline, if any (v9+). */
+    @ColumnInfo(name = "subtitle_error")
+    val subtitleError: String? = null,
 ) {
     val progressFraction: Float
         get() = if (totalBytes != null && totalBytes > 0) {
@@ -119,6 +133,16 @@ data class DownloadEntity(
                 picture = TrackIdentity(pictureFormatId, pictureExactSize, pictureVersion),
                 sound = if (audioUrl != null) TrackIdentity(soundFormatId, soundExactSize, soundVersion) else null,
             )
+        },
+        subtitlePipeline = if (subtitleMake != null || subtitleTargetLanguage != null || subtitleStage != null) {
+            SubtitlePipeline(
+                makeSubtitles = subtitleMake == true,
+                targetLanguage = subtitleTargetLanguage?.takeIf { it.isNotBlank() },
+                stage = SubtitlePipelineStage.fromDb(subtitleStage) ?: SubtitlePipelineStage.PENDING,
+                error = subtitleError,
+            )
+        } else {
+            null
         },
     )
 
@@ -194,6 +218,10 @@ data class DownloadEntity(
             soundFormatId = task.lookup?.sound?.formatId,
             soundExactSize = task.lookup?.sound?.exactSize,
             soundVersion = task.lookup?.sound?.version,
+            subtitleMake = task.subtitlePipeline?.makeSubtitles,
+            subtitleTargetLanguage = task.subtitlePipeline?.targetLanguage,
+            subtitleStage = task.subtitlePipeline?.stage?.name,
+            subtitleError = task.subtitlePipeline?.error,
             )
         }
     }

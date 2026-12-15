@@ -1,6 +1,7 @@
 package com.chaya.app.download
 
 import com.chaya.app.subtitles.Chapter
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 
 /**
@@ -33,4 +34,6 @@ data class DownloadRequest(
     val chapters: List<Chapter> = emptyList(),
     /** The link this was looked up from, so an expired address can be looked up again; null for a file saved from a page. */
     val lookup: LookupSource? = null,
+    /** Post-download subtitle plan chosen at paste time; null when none was requested. */
+    val subtitlePipeline: SubtitlePipeline? = null,
 )
