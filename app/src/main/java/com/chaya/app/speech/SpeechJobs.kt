@@ -1,6 +1,7 @@
 package com.chaya.app.speech
 
 import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.subtitles.SubtitleWord
 import com.chaya.app.subtitles.Subtitles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -93,6 +94,8 @@ class SpeechJobs(
     private val listenCloud: (CloudSpeech, FloatArray, String?) -> CloudHeard = { _, _, _ -> CloudHeard.Failed("No service is set up.") },
     /** Keeps the lines as download [Long]'s subtitles in [String] (a language tag); whether they were kept. */
     private val keep: (Long, String, List<SubtitleLine>) -> Boolean,
+    /** Keeps per-word timestamps beside download [Long]'s subtitles when transcription heard them. */
+    private val keepWords: (Long, List<SubtitleWord>) -> Boolean = { _, _ -> true },
     /** Ends whisper.cpp's listening under way. */
     private val stopListening: () -> Unit = {},
     /** Ends the upload or answer under way from a service. */
@@ -244,12 +247,19 @@ class SpeechJobs(
             if (stopped()) throw Stopped()
             val said = Transcript(language ?: "", heard)
             val lines = said.lines()
+            val words = said.segments.flatMap { it.words }.mapNotNull { w ->
+                val text = w.text.trim()
+                if (text.isEmpty() || Transcript.isMarker(text)) null else SubtitleWord(text, w.start, w.end)
+            }
             ended = when {
                 !hasSound -> Making.Failed("This video has no sound to listen to.")
                 failed && lines.isEmpty() -> Making.Failed("Chaya couldn't listen to this video. The phone may be short of memory: try the Tiny model.")
                 lines.isEmpty() -> Making.Failed("Nothing was said that Chaya could hear.")
                 !keep(id, Subtitles.fileLanguage(said.language) ?: "und", lines) -> Making.Failed("Chaya couldn't keep the subtitles.")
-                else -> Making.Idle.also { progress?.clear(id) }
+                else -> Making.Idle.also {
+                    keepWords(id, words)
+                    progress?.clear(id)
+                }
             }
         } catch (e: CloudStopped) {
             ended = Making.Failed(e.message ?: "The service couldn't make the subtitles.")
