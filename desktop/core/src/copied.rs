@@ -52,17 +52,22 @@ impl Settings {
     }
 }
 
-/// The first link to a video or post in what was copied (`links::match_media`): a link alone, or one in a sentence,
-/// in brackets or quotes. `None` when there is none.
+/// The first link to a video or post in what was copied: prefers a link on the five known sites (`links::match_media`),
+/// and otherwise accepts any other `http`/`https` link (`links::match_any_media`) so Vimeo, SoundCloud, Twitch, Reddit,
+/// Bilibili, and other yt-dlp sites work too. `None` when there is none.
 pub fn link_in(copied: &str) -> Option<String> {
     let end = copied.char_indices().nth(LONGEST).map_or(copied.len(), |(i, _)| i);
-    copied[..end]
+    let words: Vec<&str> = copied[..end]
         .split_whitespace()
         .map(|word| {
             word.trim_start_matches(|c: char| "<\"'([{«“‘".contains(c))
                 .trim_end_matches(|c: char| ">\"')]}»”’,;:.!?".contains(c))
         })
+        .collect();
+    words
+        .iter()
         .find_map(|word| links::match_media(word).map(|link| link.url))
+        .or_else(|| words.iter().find_map(|word| links::match_any_media(word).map(|link| link.url)))
 }
 
 /// The choice the key saves of `media` (a label `download::plan::plan` takes), at `wanted`: a post with pictures in
@@ -138,6 +143,15 @@ mod tests {
         assert_eq!(link_in(""), None);
         let far = format!("{} https://youtu.be/abc", "word ".repeat(LONGEST));
         assert_eq!(link_in(&far), None, "a link past the first ten thousand characters is not looked for");
+        assert_eq!(link_in("https://vimeo.com/123456789").as_deref(), Some("https://vimeo.com/123456789"));
+        assert_eq!(
+            link_in("Listen: https://soundcloud.com/artist/track-name!").as_deref(),
+            Some("https://soundcloud.com/artist/track-name")
+        );
+        assert_eq!(
+            link_in("https://www.twitch.tv/videos/987654321").as_deref(),
+            Some("https://www.twitch.tv/videos/987654321")
+        );
     }
 
     #[test]

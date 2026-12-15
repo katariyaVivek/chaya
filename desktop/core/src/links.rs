@@ -18,6 +18,8 @@ pub enum Platform {
     /// X, formerly Twitter.
     X,
     Pinterest,
+    /// Any other http(s) site supported by yt-dlp; its normalized hostname lives on `MediaLink::host`.
+    Other,
 }
 
 impl Platform {
@@ -28,6 +30,7 @@ impl Platform {
             Platform::TikTok => "TikTok",
             Platform::X => "X",
             Platform::Pinterest => "Pinterest",
+            Platform::Other => "Other",
         }
     }
 }
@@ -38,9 +41,22 @@ pub struct MediaLink {
     pub platform: Platform,
     pub id: String,
     pub url: String,
+    /// Normalized lowercase hostname (without leading `www.`) for `Platform::Other`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl MediaLink {
+    /// The site name shown in the UI: a known platform's brand name, or the normalized hostname for `Platform::Other`.
+    pub fn site_name(&self) -> &str {
+        if self.platform == Platform::Other {
+            if let Some(host) = self.host.as_deref().filter(|h| !h.is_empty()) {
+                return host;
+            }
+        }
+        self.platform.display_name()
+    }
+
     /// What a lookup is finding. An Instagram post or a tweet may hold only pictures, so for those
     /// it is the post, and a Pinterest pin is a pin; a reel, a YouTube video or a TikTok is a video.
     pub fn looking_for(&self) -> &'static str {
@@ -113,7 +129,7 @@ pub fn match_media(input: &str) -> Option<MediaLink> {
     let parsed = parse_http(url)?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     let parts = segments(&parsed);
-    let found = |platform, id: &str| Some(MediaLink { platform, id: id.to_string(), url: url.to_string() });
+    let found = |platform, id: &str| Some(MediaLink { platform, id: id.to_string(), url: url.to_string(), host: None });
 
     if YOUTUBE_HOSTS.contains(&host.as_str()) || host.ends_with(".youtube.com") || host == "youtu.be" {
         if host == "youtu.be" {
@@ -171,6 +187,45 @@ pub fn match_media(input: &str) -> Option<MediaLink> {
         return None;
     }
     None
+}
+
+/// Whether `host` (already lowercase) belongs to one of the five fast-matched sites.
+pub(crate) fn is_known_site_host(host: &str) -> bool {
+    YOUTUBE_HOSTS.contains(&host)
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || TIKTOK_HOSTS.contains(&host)
+        || INSTAGRAM_HOSTS.contains(&host)
+        || X_HOSTS.contains(&host)
+        || host == "mobile.x.com"
+        || is_pinterest_host(host)
+}
+
+/// Normalizes a hostname for display: lowercase, without a leading `www.`.
+pub fn normalize_host(host: &str) -> String {
+    let lower = host.to_ascii_lowercase();
+    lower.strip_prefix("www.").unwrap_or(&lower).to_string()
+}
+
+/// Recognises a link to one video or post on the five known sites, or any other valid `http`/`https` URL as
+/// `Platform::Other` carrying its normalized hostname. Non-media pages on the five known sites (such as channels,
+/// profiles, or home pages) still return `None`.
+pub fn match_any_media(input: &str) -> Option<MediaLink> {
+    if let Some(link) = match_media(input) {
+        return Some(link);
+    }
+    let url = input.trim();
+    let parsed = parse_http(url)?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if is_known_site_host(&host) {
+        return None;
+    }
+    Some(MediaLink {
+        platform: Platform::Other,
+        id: url.to_string(),
+        url: url.to_string(),
+        host: Some(normalize_host(&host)),
+    })
 }
 
 /// pinterest.com, its country sites (pinterest.co.uk, de.pinterest.com, pinterest.com.au...), and pin.it short
@@ -492,5 +547,29 @@ mod tests {
         assert_eq!(json["kind"], "account");
         assert_eq!(json["username"], "someone");
         assert_eq!(json["platform"], "x");
+    }
+
+    #[test]
+    fn match_any_media_recognises_other_yt_dlp_sites_with_normalized_host() {
+        for (url, expected_host) in [
+            ("https://vimeo.com/123456789", "vimeo.com"),
+            ("https://www.twitch.tv/videos/123456789", "twitch.tv"),
+            ("https://www.reddit.com/r/videos/comments/abc/title/", "reddit.com"),
+            ("https://soundcloud.com/artist/track", "soundcloud.com"),
+            ("https://www.bilibili.com/video/BV1xx411c7mD", "bilibili.com"),
+        ] {
+            let link = match_any_media(url).unwrap_or_else(|| panic!("{url} did not match"));
+            assert_eq!(link.platform, Platform::Other);
+            assert_eq!(link.host.as_deref(), Some(expected_host));
+            assert_eq!(link.site_name(), expected_host);
+            assert_eq!(link.url, url);
+            // Passive five-site matcher stays None for non-five-site URLs.
+            assert_eq!(match_media(url), None);
+        }
+        // Known-site non-media pages still return None.
+        assert_eq!(match_any_media("https://www.youtube.com/@creator"), None);
+        assert_eq!(match_any_media("https://x.com/home"), None);
+        assert_eq!(match_any_media("not-a-url"), None);
+        assert_eq!(match_any_media("ftp://vimeo.com/123"), None);
     }
 }

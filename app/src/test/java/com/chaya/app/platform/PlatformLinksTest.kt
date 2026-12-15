@@ -385,4 +385,33 @@ class PlatformLinksTest {
         assertTrue(links.state.value is LinkState.FoundPost)
         assertEquals("the post came back from memory, not a new lookup", 2, finder.urls.size)
     }
+
+    @Test
+    fun `other sites are ignored by default for passive browsing and looked up when allowOther is true`() = runTest {
+        val vimeo = "https://vimeo.com/123456789"
+        var shouldFail = true
+        val finder = FakeFinder { _, _ ->
+            if (shouldFail) throw PlatformException(PlatformException.Kind.NETWORK)
+            media(complete("1080", 1920, 1080), title = "Coastal Fog Timelapse")
+        }
+        val links = PlatformLinks(backgroundScope, finder)
+
+        assertFalse("passive lookup ignores non-five-site links", links.look(vimeo))
+        assertEquals(LinkState.Idle, links.state.value)
+        assertTrue(finder.urls.isEmpty())
+
+        assertTrue("explicit lookup accepts non-five-site links", links.look(vimeo, allowOther = true))
+        runCurrent()
+        val failed = links.state.value as LinkState.Failed
+        assertEquals(Platform.OTHER, failed.match.platform)
+        assertEquals("vimeo.com", failed.match.siteName)
+
+        shouldFail = false
+        links.retry()
+        runCurrent()
+        val found = links.state.value as LinkState.Found
+        assertEquals(Platform.OTHER, found.match.platform)
+        assertEquals("vimeo.com", found.match.siteName)
+        assertEquals("Coastal Fog Timelapse", found.media.title)
+    }
 }

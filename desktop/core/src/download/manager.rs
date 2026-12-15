@@ -132,7 +132,7 @@ impl Task {
             if self.account.is_some() || self.source.session || self.is_own() {
                 return None;
             }
-            crate::links::match_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
+            crate::links::match_any_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
         })
     }
 
@@ -2379,6 +2379,34 @@ mod tests {
             assert_eq!((&source.format_id, source.exact_size, &source.version), (&None, None, &None));
             assert!(!source.restarted_after_lookup);
         }
+    }
+
+    #[test]
+    fn a_task_from_another_site_can_still_be_refreshed_from_its_page_link() {
+        let task = Task {
+            id: 1,
+            title: "Clip".into(),
+            page_url: "https://vimeo.com/123456789".into(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path: "C:/Downloads/Clip.mp4".into(),
+            source: Source { url: "https://cdn.example/clip.mp4".into(), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: State::Paused,
+            done: 0,
+            total: None,
+            added: 1,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        };
+
+        assert_eq!(task.lookup_from(), Some(LookupFrom::Link { sign_in: false }));
     }
 
     #[test]

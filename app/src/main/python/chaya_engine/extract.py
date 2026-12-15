@@ -67,6 +67,8 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         with YoutubeDL(options) as ydl:
             if instagram:
                 ydl.add_info_extractor(instagram)
+            if not referer and not _is_pinterest(url) and not _has_dedicated_extractor(ydl, url):
+                return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
             info = ydl.sanitize_info(ydl.extract_info(url, download=False))
     except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
         # yt-dlp fails on a post of photos ("There is no video in this post"), though it read the post: the
@@ -95,6 +97,15 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         return json.dumps({'media': _shape(info, fragments, subtitles)})
     except Exception as error:  # noqa: BLE001
         return json.dumps(_error(error))
+
+
+def _has_dedicated_extractor(ydl, url):
+    """Whether a site-specific (non-Generic) yt-dlp extractor claims [url], avoiding slow generic HTML scraping."""
+    ies = getattr(ydl, '_ies', None)
+    if ies is None:
+        return True
+    extractors = ies.values() if isinstance(ies, dict) else ies
+    return any(ie.ie_key() != 'Generic' and ie.suitable(url) for ie in extractors)
 
 
 def _error(error):

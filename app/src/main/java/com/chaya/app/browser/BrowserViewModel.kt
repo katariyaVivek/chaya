@@ -17,6 +17,7 @@ import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlatformException
 import com.chaya.app.platform.PlatformFormat
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformLinks
@@ -32,8 +33,11 @@ import com.chaya.app.ui.components.QualityPickerState
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -49,6 +53,12 @@ private const val THOROUGH_SCAN_OFFER_DELAY_MILLIS = 1_500L
 data class ThoroughScanRequest(
     val pageUrl: String,
     val navigationGeneration: Long,
+)
+
+/** One-shot request to open a pasted URL as a normal webpage after universal lookup returned unsupported. */
+data class FallbackNavigation(
+    val url: String,
+    val inNewTab: Boolean,
 )
 
 /** Holds browser state that must reset at each top-level WebView navigation. */
@@ -119,6 +129,38 @@ class BrowserViewModel @JvmOverloads constructor(
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
+    private val _fallbackNavigation = MutableSharedFlow<FallbackNavigation>(extraBufferCapacity = 1)
+    val fallbackNavigation: SharedFlow<FallbackNavigation> = _fallbackNavigation.asSharedFlow()
+
+    @Volatile
+    private var pendingFallback: FallbackNavigation? = null
+
+    init {
+        viewModelScope.launch {
+            this@BrowserViewModel.links.state.collect { state ->
+                handleFallback(state)
+            }
+        }
+    }
+
+    private fun handleFallback(state: LinkState) {
+        val target = pendingFallback ?: return
+        when (state) {
+            is LinkState.Failed -> if (state.match.url == target.url) {
+                pendingFallback = null
+                if (state.problem.kind == PlatformException.Kind.UNSUPPORTED) {
+                    this@BrowserViewModel.links.clear()
+                    _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
+                    _fallbackNavigation.tryEmit(target)
+                }
+            }
+            is LinkState.Answer -> if (state.match.url == target.url) {
+                pendingFallback = null
+            }
+            else -> Unit
+        }
+    }
+
     /** Every download, for the Downloads tab badge and the start screen's recent list. */
     val downloads: StateFlow<List<DownloadTask>>
         get() = downloadManager.downloads
@@ -155,6 +197,7 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /** Resets page-local state and returns the generation that bridge callbacks must carry for this document. */
     fun onPageStarted(url: String): Long {
+        pendingFallback = null
         cancelMediaVerifications()
         val navigationGeneration = pageGeneration.incrementAndGet()
         _uiState.update { state -> state.startedPage(url, navigationGeneration) }
@@ -172,6 +215,7 @@ class BrowserViewModel @JvmOverloads constructor(
      * the page now shown. [canGoBack] and [canGoForward] come from the tab's own history.
      */
     fun switchTab(incoming: BrowserUiState?, canGoBack: Boolean, canGoForward: Boolean): BrowserUiState {
+        pendingFallback = null
         cancelMediaVerifications()
         val outgoing = _uiState.value.withSheetsClosed()
         val shown = (incoming ?: BrowserUiState(navigationGeneration = pageGeneration.incrementAndGet()))
@@ -243,6 +287,7 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /** Clears page-local detection state when the browser returns to its home overlay. */
     fun goHome() {
+        pendingFallback = null
         cancelMediaVerifications()
         links.clear()
         val navigationGeneration = pageGeneration.incrementAndGet()
@@ -636,17 +681,42 @@ class BrowserViewModel @JvmOverloads constructor(
 
     /**
      * Opens a pasted or shared link: looks up its video and shows the sheet. [text] may be a whole sentence,
-     * as the YouTube app shares one. Returns false when it holds no link to one video on a supported site.
+     * as the YouTube app shares one. When [allowOther] is true, any valid `http`/`https` URL outside the five
+     * fast-matched sites is also looked up through yt-dlp; when [fallbackToBrowser] is true, an `UNSUPPORTED`
+     * answer dismisses the sheet and emits [fallbackNavigation] to load the URL as a normal webpage.
      */
-    fun openLink(text: String): Boolean {
+    fun openLink(
+        text: String,
+        allowOther: Boolean = false,
+        fallbackToBrowser: Boolean = false,
+        fallbackInNewTab: Boolean = false,
+    ): Boolean {
         val url = LINK_IN_TEXT.find(text)?.value?.trimEnd('.', ',', ')', ']', '>', '"', '\'') ?: text.trim()
+        pendingFallback = null
         if (links.look(url)) {
             _uiState.update { it.copy(sheet = BrowserSheet.Link) }
             return true
         }
-        val profile = ProfileMatcher.match(url) ?: return false
-        _uiState.update { it.copy(profile = profile, sheet = BrowserSheet.Profile) }
-        return true
+        val profile = ProfileMatcher.match(url)
+        if (profile != null) {
+            _uiState.update { it.copy(profile = profile, sheet = BrowserSheet.Profile) }
+            return true
+        }
+        if (allowOther) {
+            val fallback = if (fallbackToBrowser) FallbackNavigation(url, inNewTab = fallbackInNewTab) else null
+            pendingFallback = fallback
+            if (links.look(url, allowOther = true)) {
+                val state = links.state.value
+                if (fallback != null && state is LinkState.Failed && state.match.url == fallback.url) {
+                    handleFallback(state)
+                } else if (state !is LinkState.Idle) {
+                    _uiState.update { it.copy(sheet = BrowserSheet.Link) }
+                }
+                return true
+            }
+            pendingFallback = null
+        }
+        return false
     }
 
     // ------------------------------------------------------------------ //
@@ -681,6 +751,7 @@ class BrowserViewModel @JvmOverloads constructor(
     }
 
     fun dismissLinkSheet() {
+        pendingFallback = null
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
     }
 

@@ -364,4 +364,52 @@ def test_the_keeping_extractor_takes_the_place_of_yt_dlps_own():
         assert ydl.get_info_extractor('Instagram') is keeping
     assert keeping.suitable('https://www.instagram.com/p/DPhoto1/')
 
+
+@pytest.mark.parametrize('url', [
+    'https://vimeo.com/123456789',
+    'https://www.twitch.tv/videos/123456789',
+    'https://www.reddit.com/r/videos/comments/abc123/some_title/',
+    'https://soundcloud.com/artist/track-name',
+    'https://www.bilibili.com/video/BV1xx411c7mD',
+])
+def test_supported_yt_dlp_sites_pass_the_dedicated_extractor_guard(url):
+    from yt_dlp import YoutubeDL
+
+    with YoutubeDL({'quiet': True}) as ydl:
+        assert engine._has_dedicated_extractor(ydl, url) is True
+
+
+def test_non_media_webpage_fails_fast_as_unsupported_without_network(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    def fail_extract(*args, **kwargs):
+        pytest.fail('extract_info should not run for a URL with no dedicated extractor')
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract)
+
+    answer = json.loads(engine.extract('https://example.com/article', '/cache'))
+
+    assert answer['error']['kind'] == 'unsupported'
+
+
+def test_referer_stream_lookup_bypasses_the_dedicated_extractor_guard(monkeypatch):
+    class _GenericOnlyYoutubeDL(_FakeYoutubeDL):
+        class _Generic:
+            @staticmethod
+            def ie_key():
+                return 'Generic'
+
+            @staticmethod
+            def suitable(url):
+                return True
+
+        _ies = {'Generic': _Generic()}
+
+    _GenericOnlyYoutubeDL.result = {'id': 's', 'title': 'Stream', 'formats': [{'format_id': '0', 'url': 'https://cdn.example/master.m3u8'}]}
+    monkeypatch.setattr(engine, 'YoutubeDL', _GenericOnlyYoutubeDL)
+
+    answer = json.loads(engine.extract('https://cdn.example/master.m3u8', '/cache', referer='https://example.com/watch'))
+
+    assert answer['media']['title'] == 'Stream'
+
 # endregion

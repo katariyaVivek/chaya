@@ -47,6 +47,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -81,6 +82,7 @@ fun PlatformSheet(
     onChoose: (PlatformChoice) -> Unit,
     onRetry: () -> Unit,
     onRetryWithSignIn: () -> Unit,
+    onOpenWebpage: (String) -> Unit = {},
     onSavePost: (List<Int>) -> Unit = {},
 ) {
     if (state is LinkState.Idle) return
@@ -94,9 +96,9 @@ fun PlatformSheet(
         when (state) {
             LinkState.Idle -> Unit
             is LinkState.Looking -> Looking(state)
-            is LinkState.Found -> Found(state, onChoose)
+            is LinkState.Found -> Found(state, onChoose, onOpenWebpage)
             is LinkState.FoundPost -> Post(state, onSavePost)
-            is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn)
+            is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn, onOpenWebpage)
         }
     }
 }
@@ -115,7 +117,7 @@ private fun Looking(state: LinkState.Looking) {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "From ${state.match.platform.displayName}. This takes a few seconds.",
+            text = "From ${state.match.siteName}. This takes a few seconds.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -127,7 +129,7 @@ private fun Looking(state: LinkState.Looking) {
  * most 1080p, [firstPick]); and one Save for the pick, in ink.
  */
 @Composable
-private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit) {
+private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit, onOpenWebpage: (String) -> Unit) {
     val choices = state.choices
     if (choices.isEmpty()) return
     var picked by remember(state.media.title, choices.size) { mutableIntStateOf(firstPick(choices).coerceAtLeast(0)) }
@@ -161,6 +163,17 @@ private fun Found(state: LinkState.Found, onChoose: (PlatformChoice) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        TextButton(
+            onClick = { onOpenWebpage(state.match.url) },
+            shape = CircleShape,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        ) {
+            Text(
+                text = "Open webpage",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -198,7 +211,7 @@ private fun FoundHeader(state: LinkState.Found) {
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "FOUND ON ${state.match.platform.displayName.uppercase()}",
+                text = "FOUND ON ${state.match.siteName.uppercase()}",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -285,7 +298,7 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = listOfNotNull(state.media.author, countOf(postItems), state.match.platform.displayName)
+                    text = listOfNotNull(state.media.author, countOf(postItems), state.match.siteName)
                         .joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -395,7 +408,12 @@ private fun saveAllLabel(items: List<PostItem>): String =
     if (items.size == 1) "Save ${kindOf(items.single())}" else "Save all ${items.size}"
 
 @Composable
-private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSignIn: () -> Unit) {
+private fun Failed(
+    state: LinkState.Failed,
+    onRetry: () -> Unit,
+    onRetryWithSignIn: () -> Unit,
+    onOpenWebpage: (String) -> Unit,
+) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
@@ -406,6 +424,12 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
             )
             Spacer(Modifier.width(14.dp))
             Column {
+                Text(
+                    text = state.match.siteName.uppercase(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Couldn't get this video",
                     style = MaterialTheme.typography.titleMedium,
@@ -437,6 +461,13 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
                     Text("Use my sign-in", style = MaterialTheme.typography.labelLarge)
                 }
             }
+            FilledTonalButton(
+                onClick = { onOpenWebpage(state.match.url) },
+                shape = CircleShape,
+                modifier = Modifier.height(48.dp).pressScale(0.98f),
+            ) {
+                Text("Open webpage", style = MaterialTheme.typography.labelLarge)
+            }
         }
         if (state.signInMayHelp) {
             Spacer(Modifier.height(12.dp))
@@ -462,5 +493,5 @@ private fun subtitleOf(state: LinkState.Found): String =
     listOfNotNull(
         state.media.author,
         state.media.durationSeconds?.let { MediaNamer.formatDuration(it) },
-        state.match.platform.displayName,
+        state.match.siteName,
     ).joinToString(" · ")
