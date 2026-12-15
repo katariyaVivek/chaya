@@ -38,6 +38,7 @@ import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown } from './shell.js';
 import { firstPick, offerFound } from './found.js';
+import { DEFAULT_APPEARANCE, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -51,9 +52,9 @@ const SETTINGS_KEY = 'chaya.appearance';
 
 function loadAppearance() {
   try {
-    return { theme: 'system', motion: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    return parseAppearance(localStorage.getItem(SETTINGS_KEY));
   } catch {
-    return { theme: 'system', motion: 'system' };
+    return { ...DEFAULT_APPEARANCE };
   }
 }
 
@@ -65,7 +66,25 @@ function saveAppearance(appearance) {
   }
 }
 
-function applyAppearance({ theme, motion }) {
+function syncShortcutHints(shortcuts) {
+  const muted = Boolean(document.getElementById('player-video')?.muted);
+  const labels = playerShortcutLabels(shortcuts, muted);
+  for (const [id, text] of [
+    ['player-mute', labels.mute],
+    ['player-cc', labels.cc],
+    ['player-full', labels.full],
+    ['cut-start', labels.cutStart],
+    ['cut-end', labels.cutEnd],
+  ]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.setAttribute('aria-label', text.label);
+    el.title = text.title;
+  }
+}
+
+function applyAppearance({ theme, motion, shortcuts }) {
+  const shortcutsMode = normalizeShortcuts(shortcuts);
   setTheme(theme);
   setMotion(motion);
   // The window's frame and its menu are Windows' own; tell them which theme to draw. null follows Windows.
@@ -75,6 +94,8 @@ function applyAppearance({ theme, motion }) {
     .catch(() => {});
   document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
   document.querySelectorAll('[data-motion-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.motionChoice === motion)));
+  document.querySelectorAll('[data-shortcuts-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shortcutsChoice === shortcutsMode)));
+  syncShortcutHints(shortcutsMode);
 }
 
 const appearance = loadAppearance();
@@ -144,7 +165,7 @@ if (appWindow) {
   captionMax.addEventListener('click', () => clearTimeout(resting));
 }
 
-for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion']]) {
+for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'], ['shortcutsChoice', 'shortcuts']]) {
   document.querySelectorAll(`[data-${key}-choice]`).forEach((button) =>
     button.addEventListener('click', () => {
       appearance[key] = button.dataset[attr];
@@ -1889,9 +1910,9 @@ function togglePlay() {
 function showMuted() {
   const muted = playerVideo.muted;
   playerMute.querySelector('use').setAttribute('href', muted ? '#i-muted' : '#i-sound');
-  const label = muted ? 'Sound on (M)' : 'Mute (M)';
+  const { label, title } = playerShortcutLabels(appearance.shortcuts, muted).mute;
   playerMute.setAttribute('aria-label', label);
-  playerMute.title = label;
+  playerMute.title = title;
 }
 
 /** The fraction of the video at the pointer's place on the seek bar. */
@@ -2472,14 +2493,16 @@ document.addEventListener(
       goChapter(e.key === 'ArrowRight' ? 1 : -1);
     } else if (e.ctrlKey || e.altKey || e.metaKey) {
       // Not the player's.
-    } else if (key === 'f') {
-      fullWindow();
-    } else if (key === 'm') {
-      playerMute.click();
-    } else if (key === 'c' && playing?.tracks.length) {
-      setCaptions(!captionsOn);
-    } else if ((key === 'i' || key === 'o') && cutClip()) {
-      edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+    } else if (allowSingleKeyShortcut(e, appearance.shortcuts)) {
+      if (key === 'f') {
+        fullWindow();
+      } else if (key === 'm') {
+        playerMute.click();
+      } else if (key === 'c' && playing?.tracks.length) {
+        setCaptions(!captionsOn);
+      } else if ((key === 'i' || key === 'o') && cutClip()) {
+        edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+      }
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
       togglePlay();
