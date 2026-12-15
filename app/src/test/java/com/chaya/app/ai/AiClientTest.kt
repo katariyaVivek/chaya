@@ -168,4 +168,40 @@ class AiClientTest {
             assertTrue("$error: $message", message.endsWith('.') && message.length > 20)
         }
     }
+
+    @Test
+    fun `redirects are not followed and never forward API keys`() = runTest {
+        val target = MockWebServer()
+        try {
+            val location = target.url("/stolen").toString()
+            for (code in listOf(307, 302)) {
+                target.enqueue(MockResponse().setBody("""{"data": []}"""))
+                server.enqueue(MockResponse().setResponseCode(code).setHeader("Location", location))
+                assertEquals(
+                    "anthropic models $code",
+                    AiResult.Failed(AiError.Status(code)),
+                    client.models(at("anthropic", "chaya-canary-anthropic-key")),
+                )
+
+                target.enqueue(MockResponse().setBody("""{"content": []}"""))
+                server.enqueue(MockResponse().setResponseCode(code).setHeader("Location", location))
+                assertEquals(
+                    "anthropic ask $code",
+                    AiResult.Failed(AiError.Status(code)),
+                    client.ask(at("anthropic", "chaya-canary-anthropic-key"), question),
+                )
+
+                target.enqueue(openAiAnswer("ok"))
+                server.enqueue(MockResponse().setResponseCode(code).setHeader("Location", location))
+                assertEquals(
+                    "openai ask $code",
+                    AiResult.Failed(AiError.Status(code)),
+                    client.ask(at("openai", "chaya-canary-openai-key"), question),
+                )
+            }
+            assertEquals("redirect target must receive zero requests", 0, target.requestCount)
+        } finally {
+            target.shutdown()
+        }
+    }
 }

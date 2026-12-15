@@ -11,7 +11,7 @@ use std::thread;
 #[derive(Clone)]
 pub struct Answer {
     pub status: u16,
-    pub headers: Vec<(&'static str, &'static str)>,
+    pub headers: Vec<(String, String)>,
     pub body: String,
 }
 
@@ -22,6 +22,10 @@ impl Answer {
 
     pub fn status(status: u16, body: impl Into<String>) -> Answer {
         Answer { status, headers: Vec::new(), body: body.into() }
+    }
+
+    pub fn redirect(status: u16, location: impl Into<String>) -> Answer {
+        Answer { status, headers: vec![("Location".into(), location.into())], body: String::new() }
     }
 }
 

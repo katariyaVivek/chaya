@@ -9,10 +9,13 @@
 //! uBlock Origin keeps most of its rules in sub-lists its lists name (`!#include filters-2024.txt`); those are
 //! fetched from the same folder with the list and saved inside it, where the line naming them was.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use futures_util::future::try_join_all;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use super::{Builder, FilterEngine, SiteOf};
 
@@ -20,6 +23,8 @@ pub const UPDATE_EVERY_SECS: u64 = 7 * 24 * 60 * 60;
 pub const RETRY_AFTER_SECS: u64 = 6 * 60 * 60;
 /// Fewer rules than this means a cut-off or wrong file, not a real copy of a list.
 pub const MIN_RULES: usize = 1_000;
+/// Most filter list and sub-list requests kept in flight at once during an update.
+pub(crate) const MAX_CONCURRENCY: usize = 6;
 /// A list bigger than this is not one (EasyList is about 2 MB).
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// More sub-lists than this in one list means something other than uBlock Origin's lists.
@@ -152,13 +157,16 @@ impl Lists {
         }
         // Every list is fetched before any is replaced: a list from this week beside one from last week could
         // disagree about their exceptions.
-        let mut lists = Vec::new();
-        for source in &self.sources {
-            match fetch_with_includes(client, source).await {
-                Some(body) => lists.push((source, body)),
-                None => return false,
-            }
-        }
+        let semaphore = Semaphore::new(MAX_CONCURRENCY);
+        let sem = &semaphore;
+        let Ok(lists) = try_join_all(self.sources.iter().map(|source| async move {
+            let body = fetch_with_includes(client, source, sem).await.ok_or(())?;
+            Ok::<_, ()>((source, body))
+        }))
+        .await
+        else {
+            return false;
+        };
         let saved = lists.iter().all(|(source, body)| put(&self.dir, &source.file_name, body).is_ok());
         if saved {
             fetched.updated = now;
@@ -169,8 +177,8 @@ impl Lists {
 }
 
 /// `source` with the sub-lists it includes put in place of the lines naming them, or None when any of it fails.
-async fn fetch_with_includes(client: &reqwest::Client, source: &Source) -> Option<Vec<u8>> {
-    let body = fetch(client, &source.url, source.min_rules).await?;
+async fn fetch_with_includes(client: &reqwest::Client, source: &Source, semaphore: &Semaphore) -> Option<Vec<u8>> {
+    let body = fetch(client, &source.url, source.min_rules, semaphore).await?;
     let text = String::from_utf8_lossy(&body);
     let mut names: Vec<&str> = text.lines().filter_map(include_of).collect();
     if names.is_empty() {
@@ -182,12 +190,22 @@ async fn fetch_with_includes(client: &reqwest::Client, source: &Source) -> Optio
         return None;
     }
     let base = reqwest::Url::parse(&source.url).ok()?;
-    let mut parts = std::collections::HashMap::new();
-    for name in names {
-        // A name with no folder in it resolves beside the list, on its own server, as uBlock Origin resolves it.
-        let url = base.join(name).ok().filter(|u| u.host_str() == base.host_str())?;
-        parts.insert(name, fetch(client, url.as_str(), 1).await?);
-    }
+    let resolved: Vec<(&str, reqwest::Url)> = names
+        .into_iter()
+        .map(|name| {
+            // A name with no folder in it resolves beside the list, on its own server, as uBlock Origin resolves it.
+            let url = base.join(name).ok().filter(|u| u.host_str() == base.host_str())?;
+            Some((name, url))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let parts: HashMap<&str, Vec<u8>> = try_join_all(resolved.into_iter().map(|(name, url)| async move {
+        let part = fetch(client, url.as_str(), 1, semaphore).await.ok_or(())?;
+        Ok::<_, ()>((name, part))
+    }))
+    .await
+    .ok()?
+    .into_iter()
+    .collect();
     let mut joined = Vec::with_capacity(body.len());
     for line in text.lines() {
         match include_of(line).and_then(|name| parts.get(name)) {
@@ -221,7 +239,8 @@ pub(crate) fn include_of(line: &str) -> Option<&str> {
 }
 
 /// A list from `url`, or None when the server fails or sends something else.
-async fn fetch(client: &reqwest::Client, url: &str, min_rules: usize) -> Option<Vec<u8>> {
+async fn fetch(client: &reqwest::Client, url: &str, min_rules: usize, semaphore: &Semaphore) -> Option<Vec<u8>> {
+    let _permit = semaphore.acquire().await.ok()?;
     let mut response = client.get(url).header(reqwest::header::CACHE_CONTROL, "no-cache").send().await.ok()?;
     if !response.status().is_success() {
         return None;

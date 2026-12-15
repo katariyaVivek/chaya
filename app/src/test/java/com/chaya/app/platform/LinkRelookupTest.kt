@@ -222,4 +222,34 @@ class LinkRelookupTest {
         assertEquals("https://vod.vimeo.com/fresh-1080p.mp4", found!!.picture.url)
         assertNull(finder.cookieFiles.single())
     }
+
+    @Test
+    fun `relookup with default predicate resolves 4K VP9 WebM and AV1 MP4 tracks`() = runBlocking {
+        val vp9 = PlatformFormatFixtures.format(
+            id = "313", ext = "webm", url = "https://rr2.googlevideo.com/videoplayback?id=313&lmt=1700000010",
+            width = 3840, height = 2160, vcodec = "vp09.00.51.08", acodec = "none",
+            formatId = "313", exactSize = 90_000,
+        )
+        val opus = PlatformFormatFixtures.format(
+            id = "251", ext = "webm", url = "https://rr2.googlevideo.com/videoplayback?id=251&lmt=1700000011",
+            vcodec = "none", acodec = "opus", formatId = "251", exactSize = 5_000,
+        )
+        val av1 = PlatformFormatFixtures.format(
+            id = "401", ext = "mp4", url = "https://rr2.googlevideo.com/videoplayback?id=401&lmt=1700000012",
+            width = 3840, height = 2160, vcodec = "av01.0.12M.08", acodec = "none",
+            formatId = null, exactSize = null,
+        )
+
+        val webmFinder = Finder { media(vp9, opus) }
+        val webmSource = LookupSource(page, choice = "2160p", picture = vp9.identity(), sound = opus.identity())
+        val freshWebm = LinkRelookup(webmFinder).find(webmSource, wantSound = true)!!
+        assertEquals(vp9.url, freshWebm.picture.url)
+        assertEquals(opus.url, freshWebm.sound?.url)
+
+        val av1Finder = Finder { media(av1, sound.copy(formatId = null, exactSize = null)) }
+        val av1Source = LookupSource(page, choice = "2160p", picture = TrackIdentity(), sound = TrackIdentity())
+        val freshAv1 = LinkRelookup(av1Finder).find(av1Source, wantSound = true)!!
+        assertEquals(av1.url, freshAv1.picture.url)
+        assertEquals(sound.url, freshAv1.sound?.url)
+    }
 }

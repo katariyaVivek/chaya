@@ -109,7 +109,9 @@ These are deliberate scope decisions, not open bugs.
   Tiny or Base model (a phone's memory and battery), which mishear more than Windows' larger ones, and a long video
   is listened to five minutes at a time, so a word said across the cut can be lost. A stream kept only in the cache
   is saved as an MP4 first. The phone keeps one language of subtitles per video; translations sit beside them.
-- **Joining HEVC or AV1 pictures.** Only H.264 is joined for now, so those qualities are not offered.
+- **Joining split tracks beyond MP4 and WebM.** On the phone, Chaya joins H.264, HEVC, and AV1 pictures with AAC sound
+  into MP4 (via Media3's `Mp4Muxer`), and VP8/VP9 pictures with Opus or Vorbis sound into WebM (via Android's
+  `MediaMuxer`). Picture-only HLS or DASH manifests are not joined on the phone yet.
 - **More than 50 tabs, or more than four in memory.** Up to 50 tabs can be open. Only the four shown
   most recently keep their page in memory; the others keep their address and history and load
   again when shown, as Chrome's do. Tabs come back after Android closes the app, but a page's own

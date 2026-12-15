@@ -1,11 +1,12 @@
 package com.chaya.app.platform
 
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import java.util.Locale
 
 /** One thing a person can pick: a quality of the video, or just its audio. */
 data class PlatformChoice(
     val label: String,
-    /** Facts under the label, e.g. "MP4 · ≈ 48.0 MB". */
+    /** Facts under the label, e.g. "MP4 · ≈ 48.0 MB" or "WebM · ≈ 95.0 MB". */
     val detail: String,
     /** Picture quality in pixels (the shorter side); null for audio only. */
     val quality: Int?,
@@ -16,6 +17,17 @@ data class PlatformChoice(
     val isAudioOnly: Boolean,
 ) {
     val needsMerge: Boolean get() = audioToMerge != null
+
+    /**
+     * Container extension of the saved file: a ready-made file keeps its own, while joined tracks
+     * become MP4 for H.264/HEVC/AV1 or WebM for VP8/VP9.
+     */
+    val savedAs: String?
+        get() = when {
+            !needsMerge -> file.ext
+            FormatSelector.pictureCopiesIntoMp4(file) -> "mp4"
+            else -> "webm"
+        }
 
     /** Total download size, when the sites said how big the pieces are. */
     val sizeBytes: Long?
@@ -36,7 +48,7 @@ object FormatSelector {
 
     /** For picture-only tracks that will be joined to sound: MP4 container, then H.264, then SDR, then bitrate. */
     private val byMergeCompatibility = compareByDescending<PlatformFormat> { it.ext == "mp4" }
-        .thenByDescending { it.videoCodec?.startsWith("avc") == true }
+        .thenByDescending { it.videoCodec?.lowercase(Locale.ROOT)?.startsWith("avc") == true }
         .thenByDescending { it.isStandardRange }
         .thenByDescending { it.bitrateKbps ?: 0.0 }
 
@@ -49,14 +61,43 @@ object FormatSelector {
         .thenByDescending { it.ext == "m4a" }
         .thenByDescending { it.audioBitrateKbps ?: it.bitrateKbps ?: 0.0 }
 
+    /**
+     * Whether a picture track can be copied into an MP4 without re-encoding. VP8 and VP9 (and anything in a
+     * WebM container) cannot: they are joined into WebM instead.
+     */
+    internal fun pictureCopiesIntoMp4(format: PlatformFormat): Boolean {
+        val vp = format.videoCodec?.lowercase(Locale.ROOT)?.startsWith("vp") == true
+        return !format.ext.equals("webm", ignoreCase = true) && !vp
+    }
+
+    /** A VP8 or VP9 picture, which a WebM container holds as it is. */
+    internal fun pictureFitsWebm(format: PlatformFormat): Boolean {
+        val codec = format.videoCodec?.lowercase(Locale.ROOT)
+        return if (codec != null) {
+            codec.startsWith("vp8") || codec.startsWith("vp9") || codec.startsWith("vp09")
+        } else {
+            format.ext.equals("webm", ignoreCase = true)
+        }
+    }
+
+    /** Sound a WebM container holds as it is: Opus or Vorbis. */
+    internal fun soundFitsWebm(format: PlatformFormat): Boolean {
+        val codec = format.audioCodec?.lowercase(Locale.ROOT)
+        return if (codec != null) {
+            codec.startsWith("opus") || codec.startsWith("vorbis")
+        } else {
+            format.ext.equals("webm", ignoreCase = true)
+        }
+    }
+
     /** All-or-nothing form of [choices]: either every picture-only track can be joined to sound, or none can. */
     fun choices(media: PlatformMedia, canMerge: Boolean): List<PlatformChoice> =
         choices(media) { canMerge }
 
     /**
      * [canJoin] says whether the app can put a picture-only track together with a separate sound file into
-     * one MP4. Qualities that exist only as separate tracks it cannot join (much of YouTube's HD) are left
-     * out rather than offered and then failing.
+     * one MP4 or WebM. Qualities that exist only as separate tracks it cannot join are left out rather than
+     * offered and then failing.
      */
     fun choices(media: PlatformMedia, canJoin: (PlatformFormat) -> Boolean): List<PlatformChoice> {
         // Saving a live broadcast needs a different approach than saving a finished video.
@@ -66,13 +107,15 @@ object FormatSelector {
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
         val mergeAudio = audioOnly.filter { it.ext == "m4a" || it.ext == "mp4" }
             .sortedWith(byAudioPreference).firstOrNull()
+        val webmSound = audioOnly.filter { soundFitsWebm(it) }
+            .sortedWith(byAudioPreference).firstOrNull()
 
         val choices = media.formats
             .filter { it.hasVideo && !it.isAudioOnly }
             .mapNotNull { format -> format.quality?.let { quality -> quality to format } }
             .groupBy({ (quality, _) -> quality }, { (_, format) -> format })
             .toSortedMap(reverseOrder())
-            .mapNotNull { (quality, candidates) -> choiceFor(quality, candidates, mergeAudio, canJoin) }
+            .mapNotNull { (quality, candidates) -> choiceFor(quality, candidates, mergeAudio, webmSound, canJoin) }
             .toMutableList()
 
         if (choices.isEmpty()) {
@@ -90,25 +133,31 @@ object FormatSelector {
     }
 
     /**
-     * One choice per quality. A ready-made file wins; then, when merging is possible, a separate picture
-     * and sound (a real file in the end); a streaming manifest is the last resort.
+     * One choice per quality. A ready-made file wins; then, when joining is possible, a joinable MP4 picture
+     * paired with M4A/MP4 sound; then a streaming manifest with sound; then a joinable WebM picture (VP8/VP9)
+     * paired with Opus or Vorbis WebM sound.
      */
     private fun choiceFor(
         quality: Int,
         candidates: List<PlatformFormat>,
         mergeAudio: PlatformFormat?,
+        webmSound: PlatformFormat?,
         canJoin: (PlatformFormat) -> Boolean,
     ): PlatformChoice? {
         val completeFile = candidates.filter { it.isCompleteFile }.sortedWith(byPreference).firstOrNull()
-        val pictureOnly = candidates
-            .filter { it.isDirectFile && it.audioCodec == "none" && it.ext == "mp4" && canJoin(it) }
+        val mp4Picture = candidates
+            .filter { it.isDirectFile && it.audioCodec == "none" && it.ext == "mp4" && pictureCopiesIntoMp4(it) && canJoin(it) }
             .sortedWith(byMergeCompatibility).firstOrNull()
         val completeStream = candidates.filter { !it.isDirectFile && it.hasAudio }.sortedWith(byPreference).firstOrNull()
+        val webmPicture = candidates
+            .filter { it.isDirectFile && it.audioCodec == "none" && !pictureCopiesIntoMp4(it) && pictureFitsWebm(it) && canJoin(it) }
+            .sortedWith(byPreference).firstOrNull()
 
         return when {
             completeFile != null -> videoChoice(quality, completeFile, null)
-            pictureOnly != null && mergeAudio != null -> videoChoice(quality, pictureOnly, mergeAudio)
+            mp4Picture != null && mergeAudio != null -> videoChoice(quality, mp4Picture, mergeAudio)
             completeStream != null -> videoChoice(quality, completeStream, null)
+            webmPicture != null && webmSound != null -> videoChoice(quality, webmPicture, webmSound)
             else -> null
         }
     }
@@ -150,11 +199,15 @@ object FormatSelector {
         return choice.copy(detail = detailOf(choice))
     }
 
-    private fun detailOf(choice: PlatformChoice): String =
-        listOfNotNull(
-            choice.file.ext?.uppercase(),
+    private fun detailOf(choice: PlatformChoice): String {
+        val container = choice.savedAs?.let { ext ->
+            if (ext.equals("webm", ignoreCase = true)) "WebM" else ext.uppercase(Locale.ROOT)
+        }
+        return listOfNotNull(
+            container,
             choice.sizeBytes?.takeIf { it > 0 }?.let { "≈ ${formatFileSize(it)}" },
         ).joinToString(" · ")
+    }
 }
 
 /** The tallest picture picked first: past this, a size is rarely worth its file (as Chaya for Windows picks). */

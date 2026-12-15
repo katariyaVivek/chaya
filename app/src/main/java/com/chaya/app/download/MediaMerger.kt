@@ -5,35 +5,60 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.Mp4OrientationData
+import androidx.media3.muxer.Mp4Muxer
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.Locale
 
-/** Joins a file that has only a picture and a file that has only sound into one MP4. */
+/** Container format produced when joining a separate picture track and sound track. */
+enum class JoinContainer {
+    MP4,
+    WEBM,
+    ;
+
+    companion object {
+        /** Picks the container from a target file's name (such as `video.webm` or `video.mp4`). */
+        fun forFile(file: File): JoinContainer =
+            if (file.extension.equals("webm", ignoreCase = true)) WEBM else MP4
+    }
+}
+
+/** Joins a file that has only a picture and a file that has only sound into one container file. */
 interface MediaMerger {
     /**
-     * Writes [picture] and [sound] into [output] as one MP4 without re-encoding.
+     * Writes [picture] and [sound] into [output] as one [container] file without re-encoding.
      * @throws CombineException when they cannot be joined; nothing is left at [output] in that case.
      */
-    fun merge(picture: File, sound: File, output: File)
+    fun merge(
+        picture: File,
+        sound: File,
+        output: File,
+        container: JoinContainer = JoinContainer.MP4,
+    )
 }
 
 /** The picture and the sound could not be joined into one file. */
 class CombineException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * Joins tracks with Android's [MediaMuxer]. It copies the already-compressed samples from one file to the
- * other, so it takes seconds and loses no quality. The picture and the sound are interleaved by timestamp so
- * the result plays and seeks smoothly instead of holding all the picture first.
+ * Joins tracks without re-encoding: MP4 outputs (H.264, HEVC, AV1 with AAC) use Media3's [Mp4Muxer] so
+ * every Android version from API 26 onward behaves uniformly and throws catchable exceptions instead of
+ * aborting natively; WebM outputs (VP8, VP9 with Opus or Vorbis) use Android's [MediaMuxer].
+ *
+ * The picture and the sound are interleaved by timestamp so the result plays and seeks smoothly instead of
+ * holding all the picture first.
  */
 class Mp4Merger : MediaMerger {
 
-    override fun merge(picture: File, sound: File, output: File) {
+    override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
         val pictureSource = MediaExtractor()
         val soundSource = MediaExtractor()
-        var muxer: MediaMuxer? = null
-        var started = false
-        var finished = false
         try {
             pictureSource.setDataSource(picture.absolutePath)
             soundSource.setDataSource(sound.absolutePath)
@@ -47,22 +72,10 @@ class Mp4Merger : MediaMerger {
             val soundFormat = soundSource.getTrackFormat(soundTrack)
 
             output.delete()
-            val writer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer = writer
-            rotationOf(picture)?.let { writer.setOrientationHint(it) }
-            val pictureOut = writer.addTrack(pictureFormat)
-            val soundOut = writer.addTrack(soundFormat)
-            writer.start()
-            started = true
-
-            copyInterleaved(
-                first = pictureSource, firstOut = pictureOut,
-                second = soundSource, secondOut = soundOut,
-                muxer = writer,
-                bufferSize = bufferSizeFor(pictureFormat, soundFormat),
-            )
-            writer.stop()
-            finished = true
+            when (container) {
+                JoinContainer.MP4 -> mergeMp4(picture, pictureSource, pictureFormat, soundSource, soundFormat, output)
+                JoinContainer.WEBM -> mergeWebm(pictureSource, pictureFormat, soundSource, soundFormat, output)
+            }
         } catch (e: CombineException) {
             output.delete()
             throw e
@@ -70,10 +83,81 @@ class Mp4Merger : MediaMerger {
             output.delete()
             throw CombineException("Couldn't combine ${picture.name} and ${sound.name}", e)
         } finally {
-            if (started && !finished) runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
             runCatching { pictureSource.release() }
             runCatching { soundSource.release() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun mergeMp4(
+        picture: File,
+        pictureSource: MediaExtractor,
+        pictureFormat: MediaFormat,
+        soundSource: MediaExtractor,
+        soundFormat: MediaFormat,
+        output: File,
+    ) {
+        val stream = FileOutputStream(output)
+        var muxer: Mp4Muxer? = null
+        var closed = false
+        try {
+            val writer = Mp4Muxer.Builder(stream).build()
+            muxer = writer
+            rotationOf(picture)?.let { writer.addMetadataEntry(Mp4OrientationData(it)) }
+            val pictureOut = writer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(pictureFormat))
+            val soundOut = writer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(soundFormat))
+
+            copyInterleaved(
+                first = pictureSource,
+                second = soundSource,
+                bufferSize = bufferSizeFor(pictureFormat, soundFormat),
+            ) { isFirst, buffer, info ->
+                writer.writeSampleData(if (isFirst) pictureOut else soundOut, buffer, info)
+            }
+            writer.close()
+            closed = true
+        } finally {
+            if (!closed) {
+                if (muxer != null) {
+                    runCatching { muxer.close() }
+                } else {
+                    runCatching { stream.close() }
+                }
+            }
+        }
+    }
+
+    private fun mergeWebm(
+        pictureSource: MediaExtractor,
+        pictureFormat: MediaFormat,
+        soundSource: MediaExtractor,
+        soundFormat: MediaFormat,
+        output: File,
+    ) {
+        var muxer: MediaMuxer? = null
+        var started = false
+        var finished = false
+        try {
+            // Android's MediaMuxer supports setOrientationHint only for MP4, so omit it for WebM.
+            val writer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
+            muxer = writer
+            val pictureOut = writer.addTrack(pictureFormat)
+            val soundOut = writer.addTrack(soundFormat)
+            writer.start()
+            started = true
+
+            copyInterleaved(
+                first = pictureSource,
+                second = soundSource,
+                bufferSize = bufferSizeFor(pictureFormat, soundFormat),
+            ) { isFirst, buffer, info ->
+                writer.writeSampleData(if (isFirst) pictureOut else soundOut, buffer, info)
+            }
+            writer.stop()
+            finished = true
+        } finally {
+            if (started && !finished) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
         }
     }
 
@@ -83,13 +167,11 @@ class Mp4Merger : MediaMerger {
         }
 
     /** Writes whichever source has the earlier next sample, so the two stay in step. */
-    private fun copyInterleaved(
+    private inline fun copyInterleaved(
         first: MediaExtractor,
-        firstOut: Int,
         second: MediaExtractor,
-        secondOut: Int,
-        muxer: MediaMuxer,
         bufferSize: Int,
+        write: (isFirst: Boolean, buffer: ByteBuffer, info: MediaCodec.BufferInfo) -> Unit,
     ) {
         val buffer = ByteBuffer.allocateDirect(bufferSize)
         val info = MediaCodec.BufferInfo()
@@ -104,9 +186,11 @@ class Mp4Merger : MediaMerger {
                 if (useFirst) firstTime = -1 else secondTime = -1
                 continue
             }
+            buffer.position(0)
+            buffer.limit(size)
             val keyFrame = (source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
             info.set(0, size, source.sampleTime, if (keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-            muxer.writeSampleData(if (useFirst) firstOut else secondOut, buffer, info)
+            write(useFirst, buffer, info)
             source.advance()
             if (useFirst) firstTime = source.sampleTime else secondTime = source.sampleTime
         }
@@ -139,13 +223,26 @@ class Mp4Merger : MediaMerger {
         private const val MIN_SAMPLE_BUFFER_BYTES = 2 * 1024 * 1024
         private const val MAX_SAMPLE_BUFFER_BYTES = 16 * 1024 * 1024
 
-        /**
-         * Whether the muxer can put a picture with this codec into an MP4 on every phone chaya runs on. Only H.264
-         * for now: it covers YouTube up to 1080p. HEVC and AV1 depend on the Android version and are not verified.
-         */
-        fun canJoinPicture(videoCodec: String?): Boolean {
-            val codec = videoCodec?.lowercase() ?: return false
-            return codec.startsWith("avc1") || codec.startsWith("avc3")
+        /** Picture codecs that Media3's [Mp4Muxer] can join into an MP4 on every phone Chaya runs on. */
+        fun canJoinMp4Picture(videoCodec: String?): Boolean {
+            val codec = videoCodec?.lowercase(Locale.ROOT) ?: return false
+            return codec.startsWith("avc1") ||
+                codec.startsWith("avc3") ||
+                codec.startsWith("hvc1") ||
+                codec.startsWith("hev1") ||
+                codec.startsWith("av01")
         }
+
+        /** Picture codecs that Android's [MediaMuxer] can join into a WebM on every phone Chaya runs on. */
+        fun canJoinWebmPicture(videoCodec: String?): Boolean {
+            val codec = videoCodec?.lowercase(Locale.ROOT) ?: return false
+            return codec.startsWith("vp8") ||
+                codec.startsWith("vp9") ||
+                codec.startsWith("vp09")
+        }
+
+        /** Whether the merger can join a picture track with [videoCodec] into MP4 or WebM. */
+        fun canJoinPicture(videoCodec: String?): Boolean =
+            canJoinMp4Picture(videoCodec) || canJoinWebmPicture(videoCodec)
     }
 }

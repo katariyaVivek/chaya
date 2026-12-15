@@ -51,90 +51,105 @@ struct Rules {
     untokenized: Vec<NetworkFilter>,
 }
 
-/// What matched a request: a bare host rule, or a rule with options.
-enum Hit<'a> {
-    Host,
-    Filter(&'a NetworkFilter),
-}
-
-impl Hit<'_> {
-    fn important(&self) -> bool {
-        matches!(self, Hit::Filter(f) if f.important)
-    }
-
-    fn redirect(&self) -> Option<&str> {
-        match self {
-            Hit::Filter(f) => f.redirect.as_deref(),
-            Hit::Host => None,
-        }
-    }
-}
-
 impl Rules {
-    /// The rule matching a request: an `$important` one if any, else one with a stand-in (`$redirect`, so a player
-    /// waiting for the blocked file carries on), else the first found; None when none matches.
-    fn find(&self, request: &Request<'_>, page: &PageContext) -> Option<Hit<'_>> {
-        let mut found: Option<Hit<'_>> = None;
-        let mut redirecting: Option<&NetworkFilter> = None;
-        // Each list in turn; a rule found first is kept unless a later one is important or brings a stand-in.
-        macro_rules! try_rule {
-            ($f:expr) => {{
-                let f: &NetworkFilter = $f;
-                if f.important {
-                    return Some(Hit::Filter(f));
-                }
-                if redirecting.is_none() && f.redirect.is_some() {
-                    redirecting = Some(f);
-                }
-                if found.is_none() {
-                    found = Some(Hit::Filter(f));
-                }
-            }};
-        }
+    fn is_empty(&self) -> bool {
+        self.hosts.is_empty()
+            && self.by_host.is_empty()
+            && self.by_token.is_empty()
+            && self.by_page.is_empty()
+            && self.untokenized.is_empty()
+    }
 
-        // A bare `||host^` rule applies to the host and everything under it.
-        let mut suffix = request.host;
-        loop {
-            if found.is_none() && self.hosts.contains(suffix) {
-                found = Some(Hit::Host);
-            }
-            for f in self.by_host.get(suffix).into_iter().flatten() {
-                if f.applies(request, page) && f.matches_target(request) {
-                    try_rule!(f);
+    /// Returns the first matching filter in this tier, exiting on the first hit.
+    /// Used for `important` and `redirects` tiers (which never store bare `hosts`).
+    fn find_first(&self, request: &Request<'_>, page: &PageContext) -> Option<&NetworkFilter> {
+        if self.is_empty() {
+            return None;
+        }
+        if !self.by_host.is_empty() {
+            let mut suffix = request.host;
+            loop {
+                for f in self.by_host.get(suffix).into_iter().flatten() {
+                    if f.applies(request, page) && f.matches_target(request) {
+                        return Some(f);
+                    }
+                }
+                match suffix.find('.') {
+                    Some(dot) => suffix = &suffix[dot + 1..],
+                    None => break,
                 }
             }
-            match suffix.find('.') {
-                Some(dot) => suffix = &suffix[dot + 1..],
-                None => break,
+        }
+        self.find_non_host(request, page)
+    }
+
+    /// Returns `true` on the first matching rule in this tier (including bare-host rules).
+    fn any_match(&self, request: &Request<'_>, page: &PageContext) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if !self.hosts.is_empty() || !self.by_host.is_empty() {
+            // A bare `||host^` rule applies to the host and everything under it.
+            let mut suffix = request.host;
+            loop {
+                if self.hosts.contains(suffix) {
+                    return true;
+                }
+                for f in self.by_host.get(suffix).into_iter().flatten() {
+                    if f.applies(request, page) && f.matches_target(request) {
+                        return true;
+                    }
+                }
+                match suffix.find('.') {
+                    Some(dot) => suffix = &suffix[dot + 1..],
+                    None => break,
+                }
             }
         }
-        for word in words(request.lower) {
-            for f in self.by_token.get(word).into_iter().flatten() {
-                if f.matches(request, page) {
-                    try_rule!(f);
+        self.find_non_host(request, page).is_some()
+    }
+
+    fn find_non_host(&self, request: &Request<'_>, page: &PageContext) -> Option<&NetworkFilter> {
+        if !self.by_token.is_empty() {
+            let mut seen_stack = [""; 32];
+            let mut seen_len = 0usize;
+            let mut seen_overflow: Option<HashSet<&str>> = None;
+            for word in words(request.lower) {
+                if word.len() < 2 {
+                    continue;
+                }
+                if seen_stack[..seen_len].contains(&word) {
+                    continue;
+                }
+                if seen_len < seen_stack.len() {
+                    seen_stack[seen_len] = word;
+                    seen_len += 1;
+                } else if !seen_overflow.get_or_insert_with(HashSet::new).insert(word) {
+                    continue;
+                }
+                for f in self.by_token.get(word).into_iter().flatten() {
+                    if f.matches(request, page) {
+                        return Some(f);
+                    }
                 }
             }
         }
         for f in &self.untokenized {
             if f.matches(request, page) {
-                try_rule!(f);
+                return Some(f);
             }
         }
         if !self.by_page.is_empty() {
-            let any_ending = format!("{}.*", page.site.split('.').next().unwrap_or(""));
-            let pages = suffixes_of(&page.host).chain(std::iter::once(any_ending));
+            let pages = suffixes_of(&page.host).chain(std::iter::once(page.site_wildcard.as_str()));
             for name in pages {
-                for f in self.by_page.get(&name).into_iter().flatten() {
+                for f in self.by_page.get(name).into_iter().flatten() {
                     if f.matches(request, page) {
-                        try_rule!(f);
+                        return Some(f);
                     }
                 }
             }
         }
-        match redirecting {
-            Some(f) => Some(Hit::Filter(f)),
-            None => found,
-        }
+        None
     }
 
     fn add(&mut self, filter: NetworkFilter) {
@@ -182,6 +197,8 @@ impl Rules {
 
 pub struct FilterEngine {
     site_of: SiteOf,
+    important: Rules,
+    redirects: Rules,
     blocking: Rules,
     exceptions: Rules,
     /// Whole pages the lists keep people from (`$document`).
@@ -219,10 +236,12 @@ impl FilterEngine {
                 flags |= flag;
             }
         }
+        let site_wildcard = format!("{}.*", site.split('.').next().unwrap_or(""));
         PageContext {
             url: url.to_string(),
             host,
             site,
+            site_wildcard,
             allow_all: flags & PAGE_DOCUMENT != 0,
             no_hiding: flags & (PAGE_DOCUMENT | PAGE_ELEMHIDE) != 0,
             no_generic_hiding: flags & PAGE_GENERICHIDE != 0,
@@ -248,11 +267,26 @@ impl FilterEngine {
             return None;
         }
         let request = Request::new(url, &lower, &host, kind, self.site_of);
-        let hit = self.blocking.find(&request, page)?;
-        if !hit.important() && self.exceptions.find(&request, page).is_some() {
+        if !self.important.is_empty() {
+            if let Some(hit) = self.important.find_first(&request, page) {
+                return Some(Block { redirect: hit.redirect.clone() });
+            }
+        }
+        if !self.redirects.is_empty() {
+            if let Some(hit) = self.redirects.find_first(&request, page) {
+                if self.exceptions.any_match(&request, page) {
+                    return None;
+                }
+                return Some(Block { redirect: hit.redirect.clone() });
+            }
+        }
+        if !self.blocking.any_match(&request, page) {
             return None;
         }
-        Some(Block { redirect: hit.redirect().map(str::to_string) })
+        if self.exceptions.any_match(&request, page) {
+            return None;
+        }
+        Some(Block { redirect: None })
     }
 
     /// Whether a new window opening `url` from `page` is an ad pop-up.
@@ -293,7 +327,7 @@ impl FilterEngine {
             return false;
         }
         let request = Request::new(url, &lower, &host, kind::UNKNOWN, self.site_of);
-        self.documents.find(&request, page).is_some() && !self.page(url).allow_all
+        self.documents.any_match(&request, page) && !self.page(url).allow_all
     }
 
     /// Whether the page should be stopped from going to `url`, or a window from opening it: an ad pop-up by the
@@ -611,6 +645,8 @@ pub(crate) fn condition_holds(expression: &str) -> bool {
 /// Collects rules line by line, then builds the engine.
 pub struct Builder {
     site_of: SiteOf,
+    important: Rules,
+    redirects: Rules,
     blocking: Rules,
     exceptions: Rules,
     documents: Rules,
@@ -634,6 +670,8 @@ impl Builder {
     pub fn new(site_of: SiteOf) -> Builder {
         Builder {
             site_of,
+            important: Rules::default(),
+            redirects: Rules::default(),
             blocking: Rules::default(),
             exceptions: Rules::default(),
             documents: Rules::default(),
@@ -718,6 +756,8 @@ impl Builder {
         }
         FilterEngine {
             site_of: self.site_of,
+            important: self.important,
+            redirects: self.redirects,
             blocking: self.blocking,
             exceptions: self.exceptions,
             documents: self.documents,
@@ -909,7 +949,15 @@ impl Builder {
         }
         // A rule only for pop-ups or pages (`$popup`, `$doc`) leaves the page's own requests alone.
         if all || !any_kind || !(popup || document) {
-            let rules = if exception { &mut self.exceptions } else { &mut self.blocking };
+            let rules = if exception {
+                &mut self.exceptions
+            } else if filter.important {
+                &mut self.important
+            } else if filter.redirect.is_some() {
+                &mut self.redirects
+            } else {
+                &mut self.blocking
+            };
             rules.add(filter);
         }
         true
