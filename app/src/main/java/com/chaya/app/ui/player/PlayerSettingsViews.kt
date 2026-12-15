@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,14 +25,11 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +54,6 @@ import com.chaya.app.ui.theme.NightOutlineVariant
  * The player's settings, as YouTube's that suit a saved video: the playback speed, Loop video, the sleep timer and
  * Lock screen. Captions keep their own button beside the picture.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerSettingsSheet(
     speed: Float,
@@ -71,41 +66,35 @@ internal fun PlayerSettingsSheet(
     onLock: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
-        Column(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SettingHeading(Icons.Default.Speed, "Playback speed", speedLabel(speed))
-            ChoiceRow(
-                choices = PLAYBACK_SPEEDS.map { it to speedLabel(it) },
-                chosen = speed,
-                onChoose = onSpeed,
+    PlayerSheet(onDismiss = onDismiss, horizontalPadding = 12.dp, bottomPadding = 16.dp, spacing = 4.dp) {
+        SettingHeading(Icons.Default.Speed, "Playback speed", speedLabel(speed))
+        ChoiceRow(
+            choices = PLAYBACK_SPEEDS.map { it to speedLabel(it) },
+            chosen = speed,
+            onChoose = onSpeed,
+        )
+        SettingRow(Icons.Default.Repeat, "Loop video") {
+            Switch(
+                checked = loop,
+                onCheckedChange = onLoop,
+                colors = SwitchDefaults.colors(checkedTrackColor = NightInk, checkedThumbColor = NightGround),
+                modifier = Modifier.semantics { contentDescription = "Loop video" },
             )
-            SettingRow(Icons.Default.Repeat, "Loop video") {
-                Switch(
-                    checked = loop,
-                    onCheckedChange = onLoop,
-                    colors = SwitchDefaults.colors(checkedTrackColor = NightInk, checkedThumbColor = NightGround),
-                    modifier = Modifier.semantics { contentDescription = "Loop video" },
-                )
-            }
-            SettingHeading(Icons.Default.Bedtime, "Sleep timer", sleep.label(nowMs))
-            ChoiceRow(
-                choices = listOf<Pair<SleepTimer, String>>(SleepTimer.Off to "Off") +
-                    SleepTimer.MINUTES.map { m -> SleepTimer.after(m, nowMs) to "$m min" } +
-                    (SleepTimer.EndOfVideo to "End of video"),
-                chosen = sleep,
-                // A timer running is the chip of its own length
-                isChosen = { choice, chosen ->
-                    choice == chosen || (choice is SleepTimer.At && chosen is SleepTimer.At && choice.minutes == chosen.minutes)
-                },
-                onChoose = onSleep,
-            )
-            SettingRow(Icons.Default.Lock, "Lock screen", onClick = onLock) {
-                Text("Touches do nothing until unlocked", color = NightMuted, style = TextStyle(fontSize = 13.sp))
-            }
+        }
+        SettingHeading(Icons.Default.Bedtime, "Sleep timer", sleep.label(nowMs))
+        ChoiceRow(
+            choices = listOf<Pair<SleepTimer, String>>(SleepTimer.Off to "Off") +
+                SleepTimer.MINUTES.map { m -> SleepTimer.after(m, nowMs) to "$m min" } +
+                (SleepTimer.EndOfVideo to "End of video"),
+            chosen = sleep,
+            // A timer running is the chip of its own length
+            isChosen = { choice, chosen ->
+                choice == chosen || (choice is SleepTimer.At && chosen is SleepTimer.At && choice.minutes == chosen.minutes)
+            },
+            onChoose = onSleep,
+        )
+        SettingRow(Icons.Default.Lock, "Lock screen", onClick = onLock) {
+            Text("Touches do nothing until unlocked", color = NightMuted, style = TextStyle(fontSize = 13.sp))
         }
     }
 }
