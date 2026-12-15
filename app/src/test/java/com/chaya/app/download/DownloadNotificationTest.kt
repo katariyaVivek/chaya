@@ -50,6 +50,19 @@ class DownloadNotificationTest {
     }
 
     @Test
+    fun `waiting for network notification shows Waiting for connection with pause and cancel actions`() {
+        val waitingTask = task("Tokyo Rain Walk 4K").copy(
+            state = DownloadState.WAITING_FOR_NETWORK,
+            downloadedBytes = 18_400_000L,
+        )
+        val built = DownloadNotification.buildProgressNotification(context, waitingTask)
+
+        assertEquals("Tokyo Rain Walk 4K", built.extras.getCharSequence(NotificationCompat.EXTRA_TITLE).toString())
+        assertEquals("Waiting for connection", built.extras.getCharSequence(NotificationCompat.EXTRA_TEXT).toString())
+        assertEquals(listOf("Pause", "Cancel"), built.actions.map { it.title.toString() })
+    }
+
+    @Test
     fun `formatSpeed and formatTimeLeft match Windows formatting rules`() {
         assertEquals("0 B/s", DownloadNotification.formatSpeed(0))
         assertEquals("512 B/s", DownloadNotification.formatSpeed(512))
