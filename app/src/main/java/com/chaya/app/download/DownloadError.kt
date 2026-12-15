@@ -73,8 +73,8 @@ sealed class DownloadError(
 
     /** Disk filled mid-download. */
     object StorageFull : DownloadError(
-        userMessage = "Not enough storage space",
-        retryable = false,
+        userMessage = "Not enough storage space. Free up space and try again.",
+        retryable = true,
         messageResId = R.string.errors_android_storage_full,
     )
 

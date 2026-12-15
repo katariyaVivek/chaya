@@ -103,8 +103,6 @@ class EngineSets(
     private val _status by lazy { MutableStateFlow(synchronized(this) { statusOf() }) }
     val status: StateFlow<EngineStatus> get() = _status.asStateFlow()
 
-    val bundledId: String get() = idOf(bundled)
-
     @Synchronized
     fun updatesOn(): Boolean = state.updatesOn
 

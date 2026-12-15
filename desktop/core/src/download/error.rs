@@ -105,8 +105,10 @@ impl DownloadError {
             DownloadError::Http(429) => "The site is asking for fewer downloads. Try again in a while.".into(),
             DownloadError::Http(500..=599) => "The site had a problem. Try again in a while.".into(),
             DownloadError::Http(code) => format!("The download failed (HTTP {code})."),
-            DownloadError::StorageFull => "There isn't enough space on the disk.".into(),
-            DownloadError::CantWrite => "Chaya couldn't write the file to its folder.".into(),
+            DownloadError::StorageFull => "There isn't enough space on the disk. Free up space and try again.".into(),
+            DownloadError::CantWrite => {
+                "Chaya couldn't write the file to its folder. Check folder access and try again.".into()
+            }
             DownloadError::Incomplete => "The download ended before the whole file arrived.".into(),
             DownloadError::CouldNotJoin => "Chaya couldn't join the picture and sound into one file.".into(),
             DownloadError::CouldNotConvert => "Chaya couldn't save the stream as a file.".into(),
@@ -133,9 +135,7 @@ impl DownloadError {
     pub fn retryable(self) -> bool {
         !matches!(
             self,
-            DownloadError::StorageFull
-                | DownloadError::CantWrite
-                | DownloadError::Http(404)
+            DownloadError::Http(404)
                 | DownloadError::Protected
                 | DownloadError::SignInNeeded(_)
                 | DownloadError::PrivateAccount
@@ -180,7 +180,16 @@ mod tests {
         assert!(!DownloadError::Http(404).retryable());
         assert!(DownloadError::Http(503).retryable() && !DownloadError::Http(503).address_expired());
         assert_eq!(DownloadError::Http(418).message(), "The download failed (HTTP 418).");
-        assert!(!DownloadError::StorageFull.retryable());
+        assert!(DownloadError::StorageFull.retryable());
+        assert!(DownloadError::CantWrite.retryable());
+        assert_eq!(
+            DownloadError::StorageFull.message(),
+            "There isn't enough space on the disk. Free up space and try again."
+        );
+        assert_eq!(
+            DownloadError::CantWrite.message(),
+            "Chaya couldn't write the file to its folder. Check folder access and try again."
+        );
         assert!(DownloadError::Network.retryable());
         assert!(!DownloadError::Protected.retryable(), "a protected stream stays protected");
         assert!(!DownloadError::SignInNeeded(Platform::Instagram).retryable(), "the same listing finds the same");

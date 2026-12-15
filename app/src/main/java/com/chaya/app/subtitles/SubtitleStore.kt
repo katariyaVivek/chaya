@@ -38,17 +38,7 @@ class SubtitleStore(
             // The language was made safe for a file's name by Subtitles.fileLanguage; checked again all the same
             val language = Subtitles.fileLanguage(source.language)?.takeIf { it == source.language }
                 ?: return@withContext false
-            runCatching {
-                dir.mkdirs()
-                val file = File(dir, "$id.$language.srt")
-                val partial = File(dir, "${file.name}.part")
-                partial.writeText(Subtitles.toSrt(lines))
-                if (!partial.renameTo(file)) {
-                    partial.delete()
-                    return@withContext false
-                }
-                true
-            }.getOrDefault(false)
+            writeTextAtomically(File(dir, "$id.$language.srt"), Subtitles.toSrt(lines))
         } ?: false
     }
 
@@ -80,13 +70,7 @@ class SubtitleStore(
     /** Keeps [chapters] for download [id], or nothing when it has none; whether they were kept. Never throws. */
     fun saveChapters(id: Long, chapters: List<Chapter>): Boolean {
         if (chapters.size < 2) return false
-        return runCatching {
-            dir.mkdirs()
-            val file = chaptersFile(id)
-            val partial = File(dir, "${file.name}.part")
-            partial.writeText(Chapters.toText(chapters))
-            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
-        }.getOrDefault(false)
+        return writeTextAtomically(chaptersFile(id), Chapters.toText(chapters))
     }
 
     /** The chapters kept for download [id]; none when it has none. Reads a file, so not on the main thread. */
@@ -150,12 +134,7 @@ class SubtitleStore(
      */
     fun write(id: Long, name: String, text: String): Boolean {
         if (!name.startsWith("$id.") || !name.endsWith(".srt") || '/' in name) return false
-        return runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "$name.part")
-            partial.writeText(text)
-            partial.renameTo(File(dir, name)).also { written -> if (!written) partial.delete() }
-        }.getOrDefault(false)
+        return writeTextAtomically(File(dir, name), text)
     }
 
     /** Whether download [id] has subtitles kept. */
@@ -211,3 +190,14 @@ class SubtitleStore(
         }
     }
 }
+
+/**
+ * Writes [text] (UTF-8) to `[target].part` beside [target], then renames it into place so a crash never leaves half a
+ * file. Creates [target]'s parent directory if needed, deletes the `.part` file if renaming fails, and never throws.
+ */
+internal fun writeTextAtomically(target: File, text: String): Boolean = runCatching {
+    target.parentFile?.mkdirs()
+    val partial = File(target.parentFile, "${target.name}.part")
+    partial.writeText(text)
+    partial.renameTo(target).also { written -> if (!written) partial.delete() }
+}.getOrDefault(false)

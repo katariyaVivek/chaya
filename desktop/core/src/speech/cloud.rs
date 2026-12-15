@@ -6,12 +6,13 @@
 //!
 //! The key is never kept here: the app reads it from Windows Credential Manager and hands it in with the `Endpoint`.
 
+use std::io::SeekFrom;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::watch;
 
 use super::whisper::{run, Device, Segment, Stage, Transcript, Word};
@@ -44,6 +45,15 @@ pub const OWN_KEY: &str = "speech";
 
 /// Five minutes of sound to a request: 9.6 MB as WAV, so an upload that fails loses little.
 pub const PIECE_SECONDS: u64 = 300;
+
+/// Checkpoint file written inside `work` after each completed five-minute piece.
+pub(crate) const PROGRESS_FILE: &str = "progress.json";
+
+/// How often a request refused for too many requests is tried again, the wait when `Retry-After` is omitted, and the
+/// longest wait before retrying.
+const RATE_TRIES: usize = 4;
+const DEFAULT_RETRY_AFTER: u64 = 20;
+const LONGEST_WAIT: u64 = 90;
 
 const RATE: u64 = 16_000;
 
@@ -125,10 +135,106 @@ pub struct Ask<'a> {
     pub language: Option<&'a str>,
 }
 
+/// Identifies the transcription job so a checkpoint is only resumed for the same service, model, endpoint host/path,
+/// requested language, and extracted PCM length. Never stores credentials or API keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Fingerprint {
+    cloud: Cloud,
+    model: String,
+    host: String,
+    path: String,
+    requested_language: Option<String>,
+    total: u64,
+}
+
+impl Fingerprint {
+    fn for_ask(ask: &Ask<'_>, total: u64) -> Fingerprint {
+        Fingerprint {
+            cloud: ask.cloud,
+            model: ask.model.to_string(),
+            host: ask.endpoint.address.host_str().unwrap_or("").to_string(),
+            path: ask.endpoint.address.path().to_string(),
+            requested_language: ask.language.map(str::to_string),
+            total,
+        }
+    }
+}
+
+/// Saved partial transcription progress written to `progress.json` after each completed chunk.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Progress {
+    fingerprint: Fingerprint,
+    done: u64,
+    language: String,
+    segments: Vec<Segment>,
+}
+
+/// Loads `progress.json` from `work` when it matches `fingerprint` and points to a valid partial offset; discards
+/// stale or corrupt checkpoints so transcription falls back cleanly to chunk zero.
+async fn load_progress(work: &Path, fingerprint: &Fingerprint) -> Option<Progress> {
+    let path = work.join(PROGRESS_FILE);
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(_) => return None,
+    };
+    let valid = serde_json::from_slice::<Progress>(&bytes).ok().filter(|p| {
+        p.fingerprint == *fingerprint && p.done > 0 && p.done < fingerprint.total && p.done.is_multiple_of(2)
+    });
+    if valid.is_none() {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    valid
+}
+
+/// Atomically persists `progress` to `progress.json` via `progress.json.part` and rename.
+async fn save_progress(work: &Path, progress: &Progress) {
+    let Ok(bytes) = serde_json::to_vec(progress) else {
+        return;
+    };
+    let path = work.join(PROGRESS_FILE);
+    let part = work.join("progress.json.part");
+    if tokio::fs::write(&part, &bytes).await.is_ok() && tokio::fs::rename(&part, &path).await.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+}
+
+/// Sends one PCM chunk to the service, retrying HTTP 429 (`AiError::RateLimited`) up to `RATE_TRIES` attempts with
+/// `Retry-After` backoff (defaulting to 20 s, capped at 90 s) and immediate cancellation when `stop` becomes true.
+async fn listen_with_retry(
+    client: &reqwest::Client,
+    piece: &Ask<'_>,
+    pcm: &[u8],
+    stop: &watch::Receiver<bool>,
+) -> Result<Transcript, SpeechError> {
+    let mut stopped = stop.clone();
+    for tried in 1.. {
+        if *stopped.borrow() {
+            return Err(SpeechError::Stopped);
+        }
+        let said = tokio::select! {
+            said = listen(client, piece, pcm) => said,
+            _ = stopped.wait_for(|s| *s) => return Err(SpeechError::Stopped),
+        };
+        match said {
+            Ok(transcript) => return Ok(transcript),
+            Err(AiError::RateLimited(after)) if tried < RATE_TRIES => {
+                let wait = Duration::from_secs(after.unwrap_or(DEFAULT_RETRY_AFTER).min(LONGEST_WAIT));
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = stopped.wait_for(|s| *s) => return Err(SpeechError::Stopped),
+                }
+            }
+            Err(error) => return Err(SpeechError::Service(error.message(&named(piece)))),
+        }
+    }
+    unreachable!("the loop returns")
+}
+
 /// Turns `video`'s sound into samples with `ffmpeg` (in `work`, left for the caller to delete), sends them to the
 /// service five minutes at a time, and puts what each piece heard at its place in the video. The language heard in the
-/// first piece is asked for in the rest, when none was chosen. `stop` turning true stops it between pieces or while a
-/// piece is sent (`SpeechError::Stopped`); a service's refusal is said in its words (`SpeechError::Service`).
+/// first piece is asked for in the rest, when none was chosen. `stop` turning true stops it between pieces, while a
+/// piece is sent, or during a rate-limit wait (`SpeechError::Stopped`); a service's refusal is said in its words
+/// (`SpeechError::Service`). Completed pieces are checkpointed to `progress.json` so stopped or failed jobs resume.
 pub async fn transcribe(
     ffmpeg: &Path,
     video: &Path,
@@ -146,20 +252,54 @@ pub async fn transcribe(
         .arg(video)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le"])
         .arg(&sound);
-    if !run(command, stop, &mut |_| {}).await? {
-        return Err(SpeechError::NoSound);
+    match run(command, stop, &mut |_| {}).await {
+        Ok(true) => {}
+        Ok(false) => return Err(SpeechError::NoSound),
+        Err(error) => {
+            if matches!(error, SpeechError::Stopped | SpeechError::Service(_)) {
+                let _ = tokio::fs::remove_file(&sound).await;
+            }
+            return Err(error);
+        }
     }
     let total = tokio::fs::metadata(&sound).await.map_or(0, |m| m.len());
     if total < 2 {
         return Err(SpeechError::NoSound);
     }
+    let fingerprint = Fingerprint::for_ask(ask, total);
+    let result = transcribe_pieces(&sound, work, ask, &fingerprint, total, stop, on_stage).await;
+    if matches!(result, Err(SpeechError::Stopped | SpeechError::Service(_))) {
+        let _ = tokio::fs::remove_file(&sound).await;
+    }
+    result
+}
+
+async fn transcribe_pieces(
+    sound: &Path,
+    work: &Path,
+    ask: &Ask<'_>,
+    fingerprint: &Fingerprint,
+    total: u64,
+    stop: &watch::Receiver<bool>,
+    on_stage: &mut (dyn FnMut(Stage) + Send),
+) -> Result<Transcript, SpeechError> {
     let piece_bytes = PIECE_SECONDS * RATE * 2;
-    let mut file = tokio::fs::File::open(&sound).await.map_err(|_| SpeechError::NoSound)?;
-    let client = ask.endpoint.client_for(std::time::Duration::from_secs(PIECE_SECONDS));
-    let mut heard = Transcript { language: String::new(), segments: Vec::new() };
-    let mut language = ask.language.map(str::to_string);
-    let mut done = 0u64;
-    on_stage(Stage::Listening { percent: 0, on: Device::Service });
+    let mut file = tokio::fs::File::open(sound).await.map_err(|_| SpeechError::NoSound)?;
+    let client = ask.endpoint.client_for(Duration::from_secs(PIECE_SECONDS));
+    let (mut heard, mut language, mut done) = match load_progress(work, fingerprint).await {
+        Some(saved) => {
+            let language = ask
+                .language
+                .map(str::to_string)
+                .or_else(|| (!saved.language.is_empty()).then(|| saved.language.clone()));
+            (Transcript { language: saved.language, segments: saved.segments }, language, saved.done)
+        }
+        None => (Transcript { language: String::new(), segments: Vec::new() }, ask.language.map(str::to_string), 0u64),
+    };
+    if done > 0 {
+        file.seek(SeekFrom::Start(done)).await.map_err(|_| SpeechError::NoSound)?;
+    }
+    on_stage(Stage::Listening { percent: (done * 100 / total) as u8, on: Device::Service });
     while done < total {
         if *stop.borrow() {
             return Err(SpeechError::Stopped);
@@ -168,12 +308,7 @@ pub async fn transcribe(
         file.read_exact(&mut pcm).await.map_err(|_| SpeechError::NoSound)?;
         let at = done / 2 * 1000 / RATE;
         let piece = Ask { language: language.as_deref(), ..*ask };
-        let mut stopped = stop.clone();
-        let said = tokio::select! {
-            said = listen(&client, &piece, &pcm) => said,
-            _ = stopped.wait_for(|s| *s) => return Err(SpeechError::Stopped),
-        };
-        let said = said.map_err(|error| SpeechError::Service(error.message(&named(ask))))?;
+        let said = listen_with_retry(&client, &piece, &pcm, stop).await?;
         if language.is_none() && !said.language.is_empty() {
             language = Some(said.language.clone());
         }
@@ -182,6 +317,16 @@ pub async fn transcribe(
         }
         heard.segments.extend(said.segments.into_iter().map(|s| moved(s, at)));
         done += pcm.len() as u64;
+        save_progress(
+            work,
+            &Progress {
+                fingerprint: fingerprint.clone(),
+                done,
+                language: heard.language.clone(),
+                segments: heard.segments.clone(),
+            },
+        )
+        .await;
         on_stage(Stage::Listening { percent: (done * 100 / total) as u8, on: Device::Service });
     }
     Ok(heard)
@@ -851,5 +996,177 @@ mod tests {
                 target.sent()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rate_limited_429_retries_with_retry_after_and_non_429_does_not_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = ffmpeg(dir.path(), 32_000);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let stand_in = StandIn::answering(move |_| {
+            let n = counted.fetch_add(1, Ordering::SeqCst);
+            if n < 3 {
+                Answer { status: 429, headers: vec![("Retry-After".into(), "0".into())], body: "{}".into() }
+            } else {
+                Answer::ok(groq())
+            }
+        });
+        let endpoint = at(&stand_in, "openai", "/v1", Some("sk"));
+        let (_tx, stop) = watch::channel(false);
+        let ask = ask(Cloud::OpenAi, &endpoint, Some("en"));
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &dir.path().join("ok"), &ask, &stop, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(heard.language, "en");
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "3 rate limits then success on the 4th attempt");
+
+        // Exceeding 4 attempts fails with SpeechError::Service.
+        let always_429 = StandIn::answering(|_| Answer {
+            status: 429,
+            headers: vec![("Retry-After".into(), "0".into())],
+            body: "{}".into(),
+        });
+        let endpoint = at(&always_429, "openai", "/v1", Some("sk"));
+        let ask_429 = Ask { endpoint: &endpoint, ..ask };
+        let work_429 = dir.path().join("exhausted");
+        let err =
+            transcribe(&ffmpeg, Path::new("video.mp4"), &work_429, &ask_429, &stop, &mut |_| {}).await.unwrap_err();
+        assert!(matches!(err, SpeechError::Service(_)));
+        assert_eq!(always_429.sent().len(), RATE_TRIES);
+        assert!(!work_429.join("sound.pcm").exists(), "sound.pcm removed on service error");
+
+        // Non-429 errors (401 RefusedKey, NotJson) are never retried.
+        for answer in [Answer::status(401, "{}"), Answer::ok(r#"{"text": "no times"}"#)] {
+            let stand_in = StandIn::answering(move |_| answer.clone());
+            let endpoint = at(&stand_in, "openai", "/v1", Some("sk"));
+            let ask_err = Ask { endpoint: &endpoint, ..ask };
+            let err =
+                transcribe(&ffmpeg, Path::new("video.mp4"), &dir.path().join("no-retry"), &ask_err, &stop, &mut |_| {})
+                    .await
+                    .unwrap_err();
+            assert!(matches!(err, SpeechError::Service(_)));
+            assert_eq!(stand_in.sent().len(), 1, "non-429 error must not be retried");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_during_retry_after_sleep_cancels_immediately_and_preserves_prior_chunks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = ffmpeg(dir.path(), (PIECE_SECONDS + 1) * 32_000);
+        let (tx, stop) = watch::channel(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let stop_tx = tx.clone();
+        let stand_in = StandIn::answering(move |_| {
+            let n = counted.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Answer::ok(groq())
+            } else {
+                // Trigger stop shortly after returning a 60s Retry-After so transcribe cancels during the sleep.
+                let stop_tx = stop_tx.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(80));
+                    let _ = stop_tx.send(true);
+                });
+                Answer { status: 429, headers: vec![("Retry-After".into(), "60".into())], body: "{}".into() }
+            }
+        });
+        let endpoint = at(&stand_in, "openai", "/v1", Some("sk-secret-key"));
+        let ask = ask(Cloud::OpenAi, &endpoint, None);
+        let work = dir.path().join("work");
+        let started = Instant::now();
+        let err = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask, &stop, &mut |_| {}).await.unwrap_err();
+        assert_eq!(err, SpeechError::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(5), "must cancel immediately during Retry-After sleep");
+        assert!(!work.join("sound.pcm").exists(), "sound.pcm removed on early stop");
+        assert!(work.join(PROGRESS_FILE).is_file(), "chunk 1 checkpoint preserved");
+        let saved = std::fs::read_to_string(work.join(PROGRESS_FILE)).unwrap();
+        assert!(!saved.contains("sk-secret-key"), "API key must never be written to progress.json");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changing_service_model_language_or_corrupt_checkpoint_restarts_from_chunk_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let total = (PIECE_SECONDS + 1) * 32_000;
+        let ffmpeg = ffmpeg(dir.path(), total);
+        let stand_in = StandIn::start(vec![
+            ("/v1/audio/transcriptions", Answer::ok(groq())),
+            ("/v2/audio/transcriptions", Answer::ok(groq())),
+            ("/openai/v1/audio/transcriptions", Answer::ok(groq())),
+        ]);
+        let (_tx, stop) = watch::channel(false);
+
+        let write_chunk1 = |work: &Path, endpoint: &Endpoint, cloud: Cloud, model: &str, req_lang: Option<&str>| {
+            std::fs::create_dir_all(work).unwrap();
+            let ask = Ask { cloud, endpoint, model, language: req_lang };
+            let progress = Progress {
+                fingerprint: Fingerprint::for_ask(&ask, total),
+                done: PIECE_SECONDS * RATE * 2,
+                language: "en".into(),
+                segments: vec![Segment { start: 0, end: 1_000, text: "stale".into(), words: Vec::new() }],
+            };
+            std::fs::write(work.join(PROGRESS_FILE), serde_json::to_vec(&progress).unwrap()).unwrap();
+        };
+
+        let openai_v1 = at(&stand_in, "openai", "/v1", Some("sk"));
+        let openai_v2 = at(&stand_in, "openai", "/v2", Some("sk"));
+        let groq_v1 = at(&stand_in, "groq", "/openai/v1", Some("gsk"));
+
+        // 1. Different cloud service (OpenAI -> Groq)
+        let work = dir.path().join("diff-service");
+        write_chunk1(&work, &openai_v1, Cloud::OpenAi, Cloud::OpenAi.model(), None);
+        let before = stand_in.sent().len();
+        let ask_groq = ask(Cloud::Groq, &groq_v1, None);
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_groq, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(stand_in.sent().len() - before, 2, "service change restarts from chunk 1");
+        assert_ne!(heard.segments[0].text, "stale");
+
+        // 2. Different model
+        let work = dir.path().join("diff-model");
+        write_chunk1(&work, &openai_v1, Cloud::OpenAi, "old-model", None);
+        let before = stand_in.sent().len();
+        let ask_model = Ask { model: "new-model", ..ask(Cloud::OpenAi, &openai_v1, None) };
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_model, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(stand_in.sent().len() - before, 2, "model change restarts from chunk 1");
+        assert_ne!(heard.segments[0].text, "stale");
+
+        // 3. Different requested language
+        let work = dir.path().join("diff-lang");
+        write_chunk1(&work, &openai_v1, Cloud::OpenAi, Cloud::OpenAi.model(), None);
+        let before = stand_in.sent().len();
+        let ask_lang = ask(Cloud::OpenAi, &openai_v1, Some("es"));
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_lang, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(stand_in.sent().len() - before, 2, "requested language change restarts from chunk 1");
+        assert_ne!(heard.segments[0].text, "stale");
+
+        // 4. Different endpoint path
+        let work = dir.path().join("diff-path");
+        write_chunk1(&work, &openai_v1, Cloud::OpenAi, Cloud::OpenAi.model(), None);
+        let before = stand_in.sent().len();
+        let ask_path = ask(Cloud::OpenAi, &openai_v2, None);
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_path, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(stand_in.sent().len() - before, 2, "endpoint path change restarts from chunk 1");
+        assert_ne!(heard.segments[0].text, "stale");
+
+        // 5. Corrupt progress.json falls back cleanly to chunk 0
+        let work = dir.path().join("corrupt");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(PROGRESS_FILE), b"{not valid json").unwrap();
+        let before = stand_in.sent().len();
+        let ask_ok = ask(Cloud::OpenAi, &openai_v1, None);
+        let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_ok, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(stand_in.sent().len() - before, 2, "corrupt progress.json restarts cleanly from chunk 1");
+        assert_eq!(heard.segments.len(), 2);
     }
 }

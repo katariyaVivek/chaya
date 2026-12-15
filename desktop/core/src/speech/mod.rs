@@ -234,6 +234,11 @@ impl Speech {
         std::fs::write(self.folder.join("settings.json"), serde_json::to_vec_pretty(settings)?)
     }
 
+    /// Removes any saved work folder (`work/{id}`) for download `id`.
+    pub fn forget(&self, id: u64) {
+        let _ = std::fs::remove_dir_all(self.folder.join("work").join(id.to_string()));
+    }
+
     /// Makes subtitles for download `id`, the video at `video`, as `settings` say: fetches their model if it is not
     /// here yet, listens in their language (or detects it), on the graphics card if they allow it, and saves what was
     /// heard next to the video as "name.LANGUAGE.srt", replacing a file of that name when `may_write` allows it.
@@ -280,7 +285,12 @@ impl Speech {
                 whisper::transcribe(&tools.ffmpeg, &tools.whisper, video, &request, stop, staged).await
             }
         };
-        let _ = tokio::fs::remove_dir_all(&work).await;
+        let keep_work = service.is_some()
+            && matches!(heard, Err(SpeechError::Stopped | SpeechError::Service(_)))
+            && tokio::fs::try_exists(work.join(cloud::PROGRESS_FILE)).await.unwrap_or(false);
+        if !keep_work {
+            let _ = tokio::fs::remove_dir_all(&work).await;
+        }
         let Heard { transcript, on } = heard?;
         let lines = transcript.lines();
         if lines.is_empty() {
@@ -479,5 +489,109 @@ mod tests {
             let json = serde_json::to_value(error.info()).unwrap();
             assert_eq!(json, serde_json::json!({"code": expected_code}));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cloud_speech_resumes_from_checkpoint_and_cleans_up_on_completion_no_sound_or_forget() {
+        use crate::ai::stand_in::{Answer, StandIn};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let total = (cloud::PIECE_SECONDS + 1) * 32_000;
+        let ffmpeg = dir.path().join("ffmpeg");
+        std::fs::write(
+            &ffmpeg,
+            format!("#!/bin/sh\nfor a; do out=\"$a\"; done\nhead -c {total} /dev/zero > \"$out\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let chunk1 = serde_json::json!({
+            "language": "english",
+            "text": "First piece.",
+            "segments": [{"start": 0.0, "end": 2.0, "text": "First piece."}]
+        })
+        .to_string();
+        let chunk2 = serde_json::json!({
+            "language": "english",
+            "text": "Second piece.",
+            "segments": [{"start": 0.0, "end": 1.0, "text": "Second piece."}]
+        })
+        .to_string();
+
+        // First call succeeds on chunk 1, fails with 500 on chunk 2; next call succeeds on chunk 2.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let c1 = chunk1.clone();
+        let c2 = chunk2.clone();
+        let stand_in = StandIn::answering(move |_| match counted.fetch_add(1, Ordering::SeqCst) {
+            0 => Answer::ok(c1.clone()),
+            1 => Answer::status(500, r#"{"error": {"message": "temporary outage"}}"#),
+            _ => Answer::ok(c2.clone()),
+        });
+        let endpoint = cloud::endpoint(Cloud::Own, Some(&stand_in.url("/v1")), Some("sk-own-secret".into())).unwrap();
+        let ask = Ask { cloud: Cloud::Own, endpoint: &endpoint, model: "large-v3", language: None };
+        let speech = Speech::with_source(dir.path().join("speech"), "http://127.0.0.1:9");
+        let tools = Tools { ffmpeg: ffmpeg.clone(), whisper: Whisper { program: dir.path().join("no"), vulkan: None } };
+        let video = dir.path().join("Long.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let settings = Settings { service: Some(Cloud::Own), ..Settings::default() };
+
+        // Run 1: fails on chunk 2 -> progress.json kept, sound.pcm removed.
+        let first =
+            speech.make(7, &video, &settings, Some(&ask), &tools, &Client::new(), &stop, &|_| true, &mut |_| {}).await;
+        assert!(matches!(first, Err(SpeechError::Service(_))));
+        let work = dir.path().join("speech").join("work").join("7");
+        assert!(work.join(cloud::PROGRESS_FILE).is_file(), "checkpoint preserved after service error");
+        assert!(!work.join("sound.pcm").exists(), "sound.pcm removed after service error");
+        let saved = std::fs::read_to_string(work.join(cloud::PROGRESS_FILE)).unwrap();
+        assert!(!saved.contains("sk-own-secret"), "checkpoint must not contain API key");
+        assert_eq!(stand_in.sent().len(), 2, "chunk 1 + failed chunk 2");
+
+        // Run 2: resumes directly at chunk 2 without re-uploading chunk 1, then deletes work folder.
+        let mut steps = Vec::new();
+        let made = speech
+            .make(7, &video, &settings, Some(&ask), &tools, &Client::new(), &stop, &|_| true, &mut |s| steps.push(s))
+            .await
+            .unwrap();
+        assert_eq!(stand_in.sent().len(), 3, "only chunk 2 uploaded on resume");
+        assert!(
+            stand_in.sent()[2].body.contains("name=\"language\"\r\n\r\nen\r\n"),
+            "detected language from chunk 1 carried into resumed chunk 2"
+        );
+        let expected_resumed = (cloud::PIECE_SECONDS * 100 / (cloud::PIECE_SECONDS + 1)) as u8;
+        assert!(
+            steps.contains(&Step::Listening { percent: expected_resumed, on: Device::Service }),
+            "emits initial resumed percentage: {steps:?}"
+        );
+        assert_eq!(made.transcript.segments.len(), 2);
+        assert_eq!(made.transcript.segments[0].text, "First piece.");
+        assert_eq!(made.transcript.segments[1].text, "Second piece.");
+        assert_eq!(made.transcript.segments[1].start, cloud::PIECE_SECONDS * 1000);
+        assert!(!work.exists(), "work folder deleted on completion");
+
+        // Non-recoverable error (NoSound) deletes work folder even if a stale checkpoint existed.
+        let bad_ffmpeg = dir.path().join("bad-ffmpeg");
+        std::fs::write(&bad_ffmpeg, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&bad_ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bad_tools = Tools { ffmpeg: bad_ffmpeg, whisper: tools.whisper.clone() };
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(cloud::PROGRESS_FILE), b"{}").unwrap();
+        let err = speech
+            .make(7, &video, &settings, Some(&ask), &bad_tools, &Client::new(), &stop, &|_| true, &mut |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(err, SpeechError::NoSound);
+        assert!(!work.exists(), "work folder deleted on NoSound");
+
+        // Speech::forget(id) removes any leftover work folder.
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(cloud::PROGRESS_FILE), b"{}").unwrap();
+        speech.forget(7);
+        assert!(!work.exists(), "Speech::forget removes work folder");
     }
 }

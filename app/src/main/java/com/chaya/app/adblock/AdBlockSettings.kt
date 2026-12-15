@@ -2,6 +2,7 @@ package com.chaya.app.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,14 +17,14 @@ class AdBlockSettings(private val prefs: SharedPreferences) {
     val allowedSites: StateFlow<Set<String>> = _allowedSites.asStateFlow()
 
     fun setEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+        prefs.edit { putBoolean(KEY_ENABLED, enabled) }
         _enabled.value = enabled
     }
 
     fun setAllowed(site: String, allowed: Boolean) {
         if (site.isEmpty()) return
         val sites = if (allowed) _allowedSites.value + site else _allowedSites.value - site
-        prefs.edit().putStringSet(KEY_ALLOWED, sites).apply()
+        prefs.edit { putStringSet(KEY_ALLOWED, sites) }
         _allowedSites.value = sites
     }
 

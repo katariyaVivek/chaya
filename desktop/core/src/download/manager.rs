@@ -132,7 +132,7 @@ impl Task {
             if self.account.is_some() || self.source.session || self.is_own() {
                 return None;
             }
-            crate::links::match_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
+            crate::links::match_any_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
         })
     }
 
@@ -2569,6 +2569,34 @@ mod tests {
     }
 
     #[test]
+    fn a_task_from_another_site_can_still_be_refreshed_from_its_page_link() {
+        let task = Task {
+            id: 1,
+            title: "Clip".into(),
+            page_url: "https://vimeo.com/123456789".into(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path: "C:/Downloads/Clip.mp4".into(),
+            source: Source { url: "https://cdn.example/clip.mp4".into(), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: State::Paused,
+            done: 0,
+            total: None,
+            added: 1,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        };
+
+        assert_eq!(task.lookup_from(), Some(LookupFrom::Link { sign_in: false }));
+    }
+
+    #[test]
     fn a_task_is_stored_with_its_state_alongside() {
         let json = serde_json::to_value(Task {
             id: 1,
@@ -3114,5 +3142,64 @@ mod tests {
             "BENCHMARK: 100-file archive total downloads.json writes={archive_writes} (3 expected for Queued+Downloading+Completed)"
         );
         assert_eq!(archive_writes, 3, "archive listing and file progress must trigger zero downloads.json writes");
+    }
+
+    #[tokio::test]
+    async fn storage_and_write_failures_stay_retryable_and_resume_from_partial_file() {
+        let s = setup(AT_ONCE);
+        let content = body(80_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+
+        // 1. CantWrite: destination folder blocked by a file -> fails with CantWrite, TaskView.retryable is true,
+        //    removing the blocker and retrying runs prepare_folder and completes.
+        let blocked = s.folder.path().join("blocked");
+        std::fs::write(&blocked, b"not a folder").unwrap();
+        let mut req = new_download(&s, &server, "cant-write.mp4");
+        req.folder = blocked.clone();
+        let task = s.manager.add(req);
+        let failed = wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::CantWrite)).await;
+        let view = TaskView::from(&failed);
+        assert!(view.retryable, "CantWrite must expose Try again");
+        assert_eq!(
+            view.error.as_deref(),
+            Some("Chaya couldn't write the file to its folder. Check folder access and try again.")
+        );
+
+        std::fs::remove_file(&blocked).unwrap();
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+
+        // 2. StorageFull with an existing .part file: TaskView.retryable is true and retry resumes via Range.
+        let mut storage_task = new_download(&s, &server, "storage-full.mp4");
+        storage_task.folder = s.folder.path().join("storage");
+        let saved_len = 25_000usize;
+        let added = s.manager.add(storage_task);
+        let _ = wait_for(&s.manager, added.id, |st| *st == State::Completed).await;
+        // Re-seed as a StorageFull-failed task with a partial file on disk.
+        let part_path = added.part_path();
+        std::fs::remove_file(&added.path).unwrap();
+        std::fs::write(&part_path, &content[..saved_len]).unwrap();
+        {
+            let mut tasks = lock(&s.manager.inner.tasks);
+            let t = tasks.iter_mut().find(|t| t.id == added.id).unwrap();
+            t.state = State::Failed(DownloadError::StorageFull);
+            t.done = saved_len as u64;
+            t.total = Some(content.len() as u64);
+        }
+        let failed_full = s.manager.get(added.id).unwrap();
+        let view = TaskView::from(&failed_full);
+        assert!(view.retryable, "StorageFull must expose Try again");
+        assert_eq!(view.error.as_deref(), Some("There isn't enough space on the disk. Free up space and try again."));
+
+        let before_reqs = server.requests().len();
+        s.manager.retry(added.id);
+        let resumed = wait_for(&s.manager, added.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&resumed.path).unwrap(), content);
+        let new_reqs = &server.requests()[before_reqs..];
+        assert!(
+            new_reqs.iter().any(|r| r.contains(&format!("range: bytes={saved_len}-"))),
+            "retry after StorageFull must resume from the existing .part file; got {new_reqs:?}"
+        );
     }
 }

@@ -48,7 +48,7 @@
     <string name="errors_android_http_server">خطأ في الخادم — حاول بعد قليل</string>
     <string name="errors_android_http_other">فشل التنزيل (HTTP %1$d)</string>
     <string name="errors_android_refused_again">رفضه الموقع مجدداً — حاول بعد قليل</string>
-    <string name="errors_android_storage_full">لا توجد مساحة تخزين كافية</string>
+    <string name="errors_android_storage_full">لا توجد مساحة تخزين كافية. أفرغ بعض المساحة وحاول مرة أخرى.</string>
     <string name="errors_android_unsupported_format">هذا التنسيق غير مدعوم بعد</string>
     <string name="errors_android_could_not_combine">تعذر دمج الصورة والصوت</string>
     <string name="errors_android_listing_default">تعذر سرد العناصر المطلوب حفظها</string>

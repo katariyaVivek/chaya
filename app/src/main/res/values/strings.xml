@@ -48,7 +48,7 @@
     <string name="errors_android_http_server">Server error — try again shortly</string>
     <string name="errors_android_http_other">Download failed (HTTP %1$d)</string>
     <string name="errors_android_refused_again">The site refused it again — try again in a little while</string>
-    <string name="errors_android_storage_full">Not enough storage space</string>
+    <string name="errors_android_storage_full">Not enough storage space. Free up space and try again.</string>
     <string name="errors_android_unsupported_format">This format isn\'t supported yet</string>
     <string name="errors_android_could_not_combine">Couldn\'t combine the picture and sound</string>
     <string name="errors_android_listing_default">Couldn\'t list what to save</string>

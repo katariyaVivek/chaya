@@ -210,6 +210,20 @@ class LinkRelookupTest {
     }
 
     @Test
+    fun `a non-five-site download refreshes cleanly without cookies`() = runBlocking {
+        val vimeoUrl = "https://vimeo.com/123456789"
+        val freshPicture = picture.copy(url = "https://vod.vimeo.com/fresh-1080p.mp4", formatId = "1080")
+        val finder = Finder { media(freshPicture).copy(pageUrl = vimeoUrl, extractor = "Vimeo") }
+        val source = LookupSource(vimeoUrl, usedSignIn = false, choice = "1080p", picture = freshPicture.identity())
+
+        val found = relookup(finder).find(source, wantSound = false)
+
+        assertNotNull(found)
+        assertEquals("https://vod.vimeo.com/fresh-1080p.mp4", found!!.picture.url)
+        assertNull(finder.cookieFiles.single())
+    }
+
+    @Test
     fun `relookup with default predicate resolves 4K VP9 WebM and AV1 MP4 tracks`() = runBlocking {
         val vp9 = PlatformFormatFixtures.format(
             id = "313", ext = "webm", url = "https://rr2.googlevideo.com/videoplayback?id=313&lmt=1700000010",

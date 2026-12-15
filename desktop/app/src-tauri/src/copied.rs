@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use chaya_core::copied::{self, Settings, Wanted};
 use chaya_core::video::Videos;
@@ -66,8 +66,8 @@ impl Copied {
     }
 
     fn view(&self) -> CopiedView {
-        let settings = *self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-        let problem = self.problem.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let settings = *crate::lock(&self.settings);
+        let problem = crate::lock(&self.problem).clone();
         CopiedView { on: settings.on, quality: settings.quality, key: copied::KEY, problem }
     }
 
@@ -96,7 +96,7 @@ impl Copied {
             let _ = shortcuts.unregister(key());
             None
         };
-        *self.problem.lock().unwrap_or_else(PoisonError::into_inner) = problem;
+        *crate::lock(&self.problem) = problem;
     }
 }
 
@@ -115,7 +115,7 @@ pub fn set_copied_link(
 ) -> Result<CopiedView, String> {
     let settings = Settings { on, quality };
     settings.save(&copied.folder).map_err(|_| "The setting couldn't be kept.".to_string())?;
-    *copied.settings.lock().unwrap_or_else(PoisonError::into_inner) = settings;
+    *crate::lock(&copied.settings) = settings;
     copied.listen(&app, on);
     Ok(copied.view())
 }
@@ -131,7 +131,7 @@ async fn save_copied(app: &AppHandle) {
         return;
     };
     say(CopiedEvent::Looking { url: url.clone() });
-    let quality = app.state::<Copied>().settings.lock().unwrap_or_else(PoisonError::into_inner).quality;
+    let quality = crate::lock(&app.state::<Copied>().settings).quality;
     let lookups = app.state::<Lookups>();
     let downloads = app.state::<Downloads>();
     let saved = match lookups.media(url.clone(), false).await {
