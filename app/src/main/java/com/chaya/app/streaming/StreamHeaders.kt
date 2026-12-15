@@ -10,9 +10,12 @@ import java.util.Locale
  */
 object StreamHeaders {
 
-    fun of(userAgent: String?, cookies: String?, referer: String?): Map<String, String> = buildMap {
+    /**
+     * Every header but Cookie: the browser's cookie store answers that for each request's own address
+     * ([BrowserCookieHttpDataSource]), so a redirect or a piece on another site gets that site's cookies, as in the page.
+     */
+    fun of(userAgent: String?, referer: String?): Map<String, String> = buildMap {
         userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
-        cookies?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
         referer?.takeIf { it.isNotBlank() }?.let { page ->
             put("Referer", page)
             originOf(page)?.let { put("Origin", it) }
