@@ -338,7 +338,7 @@ mod tests {
         let stand_in = StandIn::answering(move |sent| {
             *counted.lock().unwrap() += 1;
             if *counted.lock().unwrap() == 1 {
-                return Answer { status: 429, headers: vec![("Retry-After", "0")], body: "{}".into() };
+                return Answer { status: 429, headers: vec![("Retry-After".into(), "0".into())], body: "{}".into() };
             }
             reply(asked(sent).into_iter().map(|n| (n, format!("ES {n}"))).collect())
         });
