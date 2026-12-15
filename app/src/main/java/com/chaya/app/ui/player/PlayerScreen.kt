@@ -1386,6 +1386,7 @@ internal fun ElapsedClock(
     )
 }
 
+@Composable
 internal fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
     TouchTargetCircleButton(
         onClick = onClick,
