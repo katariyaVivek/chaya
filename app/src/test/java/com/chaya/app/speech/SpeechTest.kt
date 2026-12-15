@@ -260,13 +260,98 @@ class SpeechTest {
     }
 
     @Test
-    fun `languages written without spaces keep whisper cpp's segments, and silences are left out`() {
-        val ja = transcript("ja", listOf(listOf(Word("今日はいい天気ですね", 0, 2_000, 0.9f)))).lines()
-        assertEquals(listOf("今日はいい天気ですね"), texts(ja))
-        assertEquals(0L to 2_300L, ja[0].start to ja[0].end)
+    fun `Chinese boosts clause openers and guards de, demonstratives, and yi-ge`() {
+        val zh = SpeechLines.Words.of("zh")
+        val s = said("我 很 喜 欢 这 部 电 影 但 是 时 间 太 长 了 所 以 没 看 完", 0, 200, 20)
+        val beforeDanshi = s.indexOfFirst { it.text == "但" }
+        assertTrue(SpeechLines.score(s, beforeDanshi, zh) > SpeechLines.score(s, beforeDanshi - 1, zh))
+        assertTrue(SpeechLines.score(s, beforeDanshi, zh) > SpeechLines.score(s, beforeDanshi + 1, zh))
+
+        val de = said("我 们 喜 欢 的 电 影 在 周 末 上 映 了", 0, 200, 20)
+        val afterDe = de.indexOfFirst { it.text == "的" } + 1
+        assertTrue(SpeechLines.score(de, afterDe, zh) < SpeechLines.score(de, afterDe + 2, zh))
+
+        val zhege = said("我 们 都 觉 得 这 个 问 题 真 的 非 常 重 要", 0, 200, 20)
+        val afterZhege = zhege.indexOfFirst { it.text == "个" } + 1
+        val beforeZhege = zhege.indexOfFirst { it.text == "这" }
+        assertTrue(SpeechLines.score(zhege, afterZhege, zh) < SpeechLines.score(zhege, beforeZhege, zh))
+
+        val yige = said("他 们 找 到 一 个 好 办 法 解 决 问 题", 0, 200, 20)
+        val betweenYiGe = yige.indexOfFirst { it.text == "一" } + 1
+        assertTrue(SpeechLines.score(yige, betweenYiGe, zh) < SpeechLines.score(yige, betweenYiGe - 1, zh))
+        assertTrue(SpeechLines.score(yige, betweenYiGe, zh) < SpeechLines.score(yige, betweenYiGe + 2, zh))
+
+        val long = said("今 天 天 气 真 的 非 常 好 我 们 去 公 园 散 步 但 是 下 午 可 能 会 下 雨 所 以 还 是 带 把 伞 吧", 0, 200, 20)
+        val lines = transcript("zh", listOf(long)).lines()
+        assertTrue("${texts(lines)}", lines.size >= 2)
+        for (line in lines) {
+            assertTrue(line.text, line.text.codePointCount(0, line.text.length) <= SpeechLines.MOST_CHARS_CJK)
+            assertTrue("$line", line.end - line.start <= SpeechLines.LONGEST + SpeechLines.EARLY + SpeechLines.LATE)
+            assertFalse(line.text, line.text.endsWith("的"))
+            assertFalse(line.text, line.text.endsWith("这个") || line.text.endsWith("那个"))
+        }
+        assertTrue("${texts(lines)}", lines.any { it.text.startsWith("但是") })
+    }
+
+    @Test
+    fun `Japanese avoids breaking before particles, Thai splits on pauses, and silences are left out`() {
+        val ja = SpeechLines.Words.of("ja")
+        val s = said("今日 は とても いい 天気 です でも 午後 から 雨 が 降る かも しれません", 0, 200, 20)
+        val beforeWa = s.indexOfFirst { it.text == "は" }
+        val beforeDemo = s.indexOfFirst { it.text == "でも" }
+        val beforeKara = s.indexOfFirst { it.text == "から" }
+        assertTrue(SpeechLines.score(s, beforeWa, ja) < SpeechLines.score(s, beforeWa + 1, ja))
+        assertTrue(SpeechLines.score(s, beforeKara, ja) < SpeechLines.score(s, beforeKara + 1, ja))
+        assertTrue(SpeechLines.score(s, beforeDemo, ja) > SpeechLines.score(s, beforeDemo - 1, ja))
+        val jaLines = transcript("ja", listOf(s)).lines()
+        assertTrue("${texts(jaLines)}", jaLines.size >= 2)
+        assertTrue("${texts(jaLines)}", jaLines.any { it.text.startsWith("でも") })
+        for (l in jaLines) assertFalse(l.text, l.text.startsWith("は") || l.text.startsWith("から"))
+
+        val th = said("วัน นี้ อา กาศ ดี มาก", 0, 200, 20) + said("เรา ไป เดิน เล่น ที่ สวน กัน เถอะ", 3_000, 200, 20)
+        assertEquals(listOf("วันนี้อากาศดีมาก", "เราไปเดินเล่นที่สวนกันเถอะ"), texts(transcript("th", listOf(th)).lines()))
+
+        val fallback = Transcript(
+            "zh",
+            listOf(Segment(0, 8_000, "今天天气非常好我们想去公园散步但是下午可能会下雨所以还是在家休息吧", emptyList())),
+        )
+        val fallbackLines = fallback.lines()
+        assertTrue("${texts(fallbackLines)}", fallbackLines.size >= 2)
+        assertEquals(fallback.segments[0].text, texts(fallbackLines).joinToString(""))
+
         val t = transcript("en", listOf(said("Hello there everyone.", 0, 300, 20)))
         val withSilence = t.copy(segments = t.segments + Segment(2_000, 9_000, "[BLANK_AUDIO]"))
         assertEquals(listOf("Hello there everyone."), texts(withSilence.lines()))
+    }
+
+    @Test
+    fun `unspaced whisper tokens preserve boundaries, ASCII words, punctuation, and incomplete UTF-8`() {
+        val json = """
+            {"result": {"language": "zh"}, "transcription": [{
+              "offsets": {"from": 0, "to": 3000},
+              "text": " 我用 ChatGPT 写了代码，对吧？",
+              "tokens": [
+                {"text": " 我", "offsets": {"from": 0, "to": 200}, "p": 0.9, "t_dtw": 0},
+                {"text": "用", "offsets": {"from": 200, "to": 400}, "p": 0.9, "t_dtw": 20},
+                {"text": " Chat", "offsets": {"from": 400, "to": 700}, "p": 0.85, "t_dtw": 40},
+                {"text": "GPT", "offsets": {"from": 700, "to": 900}, "p": 0.8, "t_dtw": 70},
+                {"text": " 写", "offsets": {"from": 900, "to": 1100}, "p": 0.9, "t_dtw": 90},
+                {"text": "了", "offsets": {"from": 1100, "to": 1300}, "p": 0.9, "t_dtw": 110},
+                {"text": "代码", "offsets": {"from": 1300, "to": 1600}, "p": 0.9, "t_dtw": 130},
+                {"text": "，", "offsets": {"from": 1600, "to": 1700}, "p": 0.9, "t_dtw": 160},
+                {"text": "对", "offsets": {"from": 2000, "to": 2200}, "p": 0.9, "t_dtw": 200},
+                {"text": "\uFFFD", "offsets": {"from": 2200, "to": 2300}, "p": 0.5, "t_dtw": 220},
+                {"text": "吧", "offsets": {"from": 2300, "to": 2500}, "p": 0.9, "t_dtw": 230},
+                {"text": "？", "offsets": {"from": 2500, "to": 2600}, "p": 0.9, "t_dtw": 250}
+              ]
+            }]}
+        """.trimIndent()
+        val transcript = Transcript.parse(json)!!
+        assertEquals(
+            listOf("我", "用", " ChatGPT", " 写", "了", "代码，", "对\uFFFD吧？"),
+            transcript.segments[0].words.map { it.text },
+        )
+        assertEquals(listOf("我用 ChatGPT 写了代码，对\uFFFD吧？"), texts(transcript.lines()))
     }
 
     // ── Sound, models, a job ──
