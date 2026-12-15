@@ -11,14 +11,17 @@ import kotlin.math.abs
  * at a longer pause, before a word that starts a clause or a preposition, and when it leaves the halves alike; lower
  * after a word that leads into the next ("the", "of", "to"), between an adjective and its noun, and when it leaves a
  * half too short. A piece too small to read on its own joins a neighbour. Each line shows 0.2 s before its first word
- * and stays 0.3 s after its last, and at least a second where there is room. Languages written without spaces keep
- * whisper.cpp's segments.
+ * and stays 0.3 s after its last, and at least a second where there is room. Chinese and Japanese use their own word
+ * lists with a two-token window for multi-character words split across whisper.cpp's BPE tokens.
  *
  * Windows' `speech::lines`, ported with its tests. Plain Kotlin.
  */
 object SpeechLines {
     /** A line longer than this is cut, unless it is one word. */
     const val MOST_CHARS = 44
+
+    /** A CJK line longer than this is cut, unless it is one word. */
+    const val MOST_CHARS_CJK = 20
 
     /** Milliseconds. A line said over longer than this is cut, unless it is one word. */
     const val LONGEST = 5_000L
@@ -28,9 +31,11 @@ object SpeechLines {
 
     /** A half shorter than this scores low: a line of two words flashes by. */
     private const val TOO_SHORT = 12
+    private const val TOO_SHORT_CJK = 5
 
     /** A piece this short, or said this quickly, joins a neighbour when the two fit on one line. */
     private const val TINY_CHARS = 10
+    private const val TINY_CHARS_CJK = 4
     private const val TINY_TIME = 600L
 
     /** How much earlier than its first word a line shows, and how much longer than its last it stays. */
@@ -40,11 +45,31 @@ object SpeechLines {
     /** A line stays on screen at least this long, where the next one leaves room. */
     private const val SHORTEST_SHOWN = 1_000L
 
+    /** Whether [language] is written without spaces between words. */
+    fun isUnspaced(language: String): Boolean = language in setOf("zh", "ja", "th", "lo", "my", "km", "yue", "bo")
+
+    /** Whether [cp] opens a bracket or quotation that belongs with the token after it, not the one before. */
+    fun isOpeningPunct(cp: Int): Boolean = cp in OPENING_PUNCT
+
+    private val OPENING_PUNCT = setOf('(', '[', '{', '（', '【', '《', '「', '『', '“', '‘', '‹', '«').map { it.code }.toSet()
+
+    /** Whether [cp] is a Unicode combining mark that must stay attached to its base character. */
+    fun isCombiningMark(cp: Int): Boolean = when (Character.getType(cp)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt(),
+        -> true
+        else -> false
+    }
+
     /** Alphanumeric as Rust's `char::is_alphanumeric` has it: letters (with their marks, as in Hindi) and numbers. */
     fun isAlnum(cp: Int): Boolean = Character.isAlphabetic(cp) || when (Character.getType(cp)) {
         Character.DECIMAL_DIGIT_NUMBER.toInt(), Character.LETTER_NUMBER.toInt(), Character.OTHER_NUMBER.toInt() -> true
         else -> false
     }
+
+    private fun isAsciiAlnum(cp: Int): Boolean =
+        (cp in 'a'.code..'z'.code) || (cp in 'A'.code..'Z'.code) || (cp in '0'.code..'9'.code)
 
     private fun count(s: String) = s.codePointCount(0, s.length)
 
@@ -52,41 +77,215 @@ object SpeechLines {
     fun lines(transcript: Transcript): List<SubtitleLine> {
         val spoken = transcript.segments.filter { it.text.isNotEmpty() && !Transcript.isMarker(it.text) }
         val words = Words.of(transcript.language)
-        if (words.unspaced) return shown(spoken.filter { it.end > it.start }.map { Triple(it.start, it.end, it.text) })
         // whisper.cpp's segments end where its window of sound does as often as where a sentence does, so its words
         // are taken as one stream.
-        val all = spoken.flatMap { it.words }.filter { it.text.isNotBlank() }
+        val all = if (words.unspaced) {
+            collectUnspaced(spoken, words)
+        } else {
+            spoken.flatMap { it.words }.filter { it.text.isNotBlank() }
+        }
         val pieces = mutableListOf<Pair<Int, Int>>()
         var from = 0
         for (at in 1..all.size) {
             val cut = at == all.size ||
                 words.endsSentence(all[at - 1].text) ||
-                pause(all[at - 1], all[at]) >= CLEAR_PAUSE * if (words.leadsOn(bare(all[at - 1].text))) 2 else 1
+                pause(all[at - 1], all[at]) >= CLEAR_PAUSE * if (leadsBefore(all, at, words)) 2 else 1
             if (cut) {
                 split(all, from, at, words, pieces)
                 from = at
             }
         }
-        val joined = joinTiny(all, pieces)
-        return shown(joined.map { (a, b) -> Triple(all[a].start, all[b - 1].end, text(all.subList(a, b))) })
+        val joined = joinTiny(all, pieces, words)
+        return shown(joined.map { (a, b) -> Triple(all[a].start, all[b - 1].end, text(all.subList(a, b), words.unspaced)) })
+    }
+
+    /**
+     * Collects unspaced words across segments, expanding empty-word or oversized single-word segments into character
+     * units with proportional timestamps so punctuation and character-budget splitting still apply.
+     */
+    private fun collectUnspaced(segments: List<Segment>, words: Words): List<Word> {
+        val out = mutableListOf<Word>()
+        for (segment in segments) {
+            val nonEmpty = segment.words.filter { it.text.isNotBlank() }
+            if (nonEmpty.isEmpty()) {
+                if (segment.end > segment.start && segment.text.isNotBlank()) {
+                    expandUnspaced(Word(segment.text.trim(), segment.start, segment.end, 1f), words, out)
+                }
+            } else {
+                for (word in nonEmpty) expandUnspaced(word, words, out)
+            }
+        }
+        return out
+    }
+
+    private fun expandUnspaced(word: Word, words: Words, out: MutableList<Word>) {
+        val trimmed = word.text.trim()
+        val len = count(trimmed)
+        val duration = maxOf(0L, word.end - word.start)
+        var internalSentence = false
+        var idx = 0
+        var seenCp = 0
+        while (idx < trimmed.length && seenCp < len - 1) {
+            val cp = trimmed.codePointAt(idx)
+            if (cp in INTERNAL_SENTENCE_ENDS) {
+                internalSentence = true
+                break
+            }
+            idx += Character.charCount(cp)
+            seenCp++
+        }
+        if (len <= 1 || (len <= words.maxChars && duration <= LONGEST && !internalSentence)) {
+            out += word
+            return
+        }
+        val units = splitUnspacedUnits(word.text)
+        if (units.size <= 1) {
+            out += word
+            return
+        }
+        val total = units.sumOf { maxOf(1, count(it.trim())) }
+        var seen = 0L
+        val lastIdx = units.lastIndex
+        units.forEachIndexed { i, unit ->
+            val weight = maxOf(1, count(unit.trim()))
+            val uStart = word.start + (duration * seen) / total
+            seen += weight
+            val uEnd = if (i == lastIdx) {
+                maxOf(word.end, uStart)
+            } else {
+                maxOf(word.start + (duration * seen) / total, uStart)
+            }
+            out += Word(unit, uStart, uEnd, word.p)
+        }
+    }
+
+    private val INTERNAL_SENTENCE_ENDS = setOf('。', '？', '！', '?', '!', '…').map { it.code }.toSet()
+
+    private fun splitUnspacedUnits(text: String): List<String> {
+        val units = mutableListOf<String>()
+        var pendingSpace = false
+        val pendingOpen = StringBuilder()
+        val cps = mutableListOf<Int>()
+        var offset = 0
+        while (offset < text.length) {
+            val cp = text.codePointAt(offset)
+            cps += cp
+            offset += Character.charCount(cp)
+        }
+        var i = 0
+        while (i < cps.size) {
+            val cp = cps[i]
+            if (Character.isWhitespace(cp)) {
+                pendingSpace = units.isNotEmpty()
+                i++
+                continue
+            }
+            if (isOpeningPunct(cp)) {
+                if (pendingSpace && pendingOpen.isEmpty()) {
+                    pendingOpen.append(' ')
+                    pendingSpace = false
+                }
+                pendingOpen.appendCodePoint(cp)
+                i++
+                continue
+            }
+            if (!isAlnum(cp) || isCombiningMark(cp)) {
+                if (units.isNotEmpty()) {
+                    units[units.lastIndex] = units.last() + String(Character.toChars(cp))
+                } else {
+                    pendingOpen.appendCodePoint(cp)
+                }
+                i++
+                continue
+            }
+            val unit = StringBuilder()
+            if (pendingSpace) {
+                unit.append(' ')
+                pendingSpace = false
+            }
+            if (pendingOpen.isNotEmpty()) {
+                unit.append(pendingOpen)
+                pendingOpen.setLength(0)
+            }
+            if (isAsciiAlnum(cp)) {
+                while (i < cps.size) {
+                    val ch = cps[i]
+                    if (isAsciiAlnum(ch) || ch == '\''.code || ch == '-'.code ||
+                        (ch == '.'.code && i + 1 < cps.size && cps[i + 1] in '0'.code..'9'.code)
+                    ) {
+                        unit.appendCodePoint(ch)
+                        i++
+                    } else {
+                        break
+                    }
+                }
+            } else {
+                unit.appendCodePoint(cp)
+                i++
+            }
+            units += unit.toString()
+        }
+        if (pendingOpen.isNotEmpty()) {
+            if (units.isNotEmpty()) units[units.lastIndex] = units.last() + pendingOpen.toString()
+            else units += pendingOpen.toString()
+        }
+        return units
     }
 
     /** The silence between two words, in milliseconds. */
     private fun pause(before: Word, after: Word) = maxOf(0, after.start - before.end)
 
-    private fun text(words: List<Word>) = words.joinToString(" ") { it.text.trim() }
+    private fun text(words: List<Word>, unspaced: Boolean = false): String {
+        if (!unspaced) return words.joinToString(" ") { it.text.trim() }
+        val out = StringBuilder()
+        var prevLast = -1
+        for (w in words) {
+            val part = w.text.trimEnd()
+            val trimmed = part.trimStart()
+            if (trimmed.isEmpty()) continue
+            if (out.isEmpty()) {
+                out.append(trimmed)
+            } else {
+                val hasLeadingSpace = Character.isWhitespace(part.codePointAt(0))
+                val firstCp = trimmed.codePointAt(0)
+                if (hasLeadingSpace || (prevLast >= 0 && isAsciiAlnum(prevLast) && isAsciiAlnum(firstCp))) {
+                    out.append(' ')
+                }
+                out.append(trimmed)
+            }
+            prevLast = trimmed.codePointBefore(trimmed.length)
+        }
+        return out.toString()
+    }
 
-    private fun chars(words: List<Word>) = words.sumOf { count(it.text.trim()) } + maxOf(0, words.size - 1)
+    private fun chars(words: List<Word>, unspaced: Boolean = false): Int {
+        if (!unspaced) return words.sumOf { count(it.text.trim()) } + maxOf(0, words.size - 1)
+        var total = 0
+        var prevLast = -1
+        for (w in words) {
+            val part = w.text.trimEnd()
+            val trimmed = part.trimStart()
+            if (trimmed.isEmpty()) continue
+            if (prevLast >= 0) {
+                val hasLeadingSpace = Character.isWhitespace(part.codePointAt(0))
+                val firstCp = trimmed.codePointAt(0)
+                if (hasLeadingSpace || (isAsciiAlnum(prevLast) && isAsciiAlnum(firstCp))) total++
+            }
+            total += count(trimmed)
+            prevLast = trimmed.codePointBefore(trimmed.length)
+        }
+        return total
+    }
 
-    private fun fits(words: List<Word>): Boolean {
+    private fun fits(words: List<Word>, rules: Words): Boolean {
         val time = maxOf(0, (words.lastOrNull()?.end ?: 0) - (words.firstOrNull()?.start ?: 0))
-        return words.size <= 1 || (chars(words) <= MOST_CHARS && time <= LONGEST)
+        return words.size <= 1 || (chars(words, rules.unspaced) <= rules.maxChars && time <= LONGEST)
     }
 
     /** Cuts words from..to into pieces that fit, at the best gap and then each half's, onto [pieces]. */
     private fun split(all: List<Word>, from: Int, to: Int, words: Words, pieces: MutableList<Pair<Int, Int>>) {
         val line = all.subList(from, to)
-        if (fits(line)) {
+        if (fits(line, words)) {
             pieces += from to to
             return
         }
@@ -103,6 +302,22 @@ object SpeechLines {
         split(all, best, to, words, pieces)
     }
 
+    private fun isPunctuated(text: String): Boolean {
+        val trimmed = text.trimEnd()
+        val last = if (trimmed.isEmpty()) ' '.code else trimmed.codePointBefore(trimmed.length)
+        return !isAlnum(last)
+    }
+
+    private fun leadsBefore(line: List<Word>, at: Int, words: Words): Boolean {
+        val prev = bare(line[at - 1].text)
+        if (words.leadsOn(prev)) return true
+        if (words.unspaced && at >= 2 && !isPunctuated(line[at - 2].text)) {
+            val prev2 = bare(line[at - 2].text) + prev
+            if (words.leadsOn(prev2)) return true
+        }
+        return false
+    }
+
     /** How good a place the gap before line[at] is to end a line. */
     fun score(line: List<Word>, at: Int, words: Words): Float {
         val before = line[at - 1]
@@ -113,21 +328,30 @@ object SpeechLines {
         var score = 0f
         when {
             words.endsSentence(before.text) -> score += 5f
-            last in listOf(';', ':', '—', '–').map { it.code } -> score += 3.5f
+            last in listOf(';', ':', '—', '–', '；', '：').map { it.code } -> score += 3.5f
             last in listOf(',', '،', '、', '，').map { it.code } -> score += 3f
         }
         // A point for each quarter second of silence, up to four.
         score += minOf(pause(before, after) / 250f, 4f)
         val prev = bare(before.text)
         val next = bare(after.text)
-        if (words.startsClause(next)) score += 2f else if (next in words.prepositions) score += 1f
-        if (!marked && words.leadsOn(prev)) score -= 4f
-        if (words.followsOn(next)) score -= 4f
+        val next2 = if (words.unspaced && at + 1 < line.size && !isPunctuated(after.text)) {
+            next + bare(line[at + 1].text)
+        } else {
+            null
+        }
+        if (words.startsClause(next) || (next2 != null && words.startsClause(next2))) {
+            score += 2f
+        } else if (next in words.prepositions) {
+            score += 1f
+        }
+        if (!marked && leadsBefore(line, at, words)) score -= 4f
+        if (words.followsOn(next) || (next2 != null && words.followsOn(next2))) score -= 4f
         if (!marked && words.adjectiveBeforeNoun(prev, next)) score -= 2f
-        val a = chars(line.subList(0, at))
-        val b = chars(line.subList(at, line.size))
+        val a = chars(line.subList(0, at), words.unspaced)
+        val b = chars(line.subList(at, line.size), words.unspaced)
         score += 2f * (1f - abs(a - b).toFloat() / maxOf(a + b, 1))
-        if (minOf(a, b) < TOO_SHORT) score -= 4f
+        if (minOf(a, b) < words.tooShort) score -= 4f
         return score
     }
 
@@ -142,11 +366,11 @@ object SpeechLines {
     }
 
     /** Joins each piece too small to read on its own to the neighbour it is closer to in time, when the two fit. */
-    private fun joinTiny(all: List<Word>, start: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+    private fun joinTiny(all: List<Word>, start: List<Pair<Int, Int>>, rules: Words): List<Pair<Int, Int>> {
         val pieces = start.toMutableList()
         fun tiny(p: Pair<Int, Int>): Boolean {
             val w = all.subList(p.first, p.second)
-            return chars(w) < TINY_CHARS || maxOf(0, w.last().end - w.first().start) < TINY_TIME
+            return chars(w, rules.unspaced) < rules.tinyChars || maxOf(0, w.last().end - w.first().start) < TINY_TIME
         }
         var i = 0
         while (i < pieces.size) {
@@ -155,7 +379,7 @@ object SpeechLines {
                 continue
             }
             val (from, to) = pieces[i]
-            fun joined(a: Int, b: Int) = fits(all.subList(a, b))
+            fun joined(a: Int, b: Int) = fits(all.subList(a, b), rules)
             val before = if (i > 0 && joined(pieces[i - 1].first, to)) pause(all[from - 1], all[from]) else null
             val after = if (i + 1 < pieces.size && joined(from, pieces[i + 1].second)) pause(all[to - 1], all[to]) else null
             when {
@@ -194,8 +418,11 @@ object SpeechLines {
 
     /** The words a language's lines are cut by. */
     class Words(
-        /** Written without spaces between words: no word lists. */
+        /** Written without spaces between words. */
         val unspaced: Boolean = false,
+        val maxChars: Int = MOST_CHARS,
+        val tooShort: Int = TOO_SHORT,
+        val tinyChars: Int = TINY_CHARS,
         private val clause: Set<String> = emptySet(),
         private val leading: Set<String> = emptySet(),
         val prepositions: Set<String> = emptySet(),
@@ -204,7 +431,7 @@ object SpeechLines {
         private val adjectives: Set<String> = emptySet(),
     ) {
         fun endsSentence(word: String): Boolean {
-            val w = word.trimEnd('"', '\'', '”', '’', ')', ']', '»')
+            val w = word.trimEnd('"', '\'', '”', '’', ')', ']', '»', '」', '』', '）', '】', '》')
             if (w.isEmpty()) return false
             return when (w.codePointBefore(w.length)) {
                 '?'.code, '!'.code, '…'.code, '।'.code, '॥'.code, '؟'.code, '。'.code, '？'.code, '！'.code -> true
@@ -238,7 +465,41 @@ object SpeechLines {
 
             /** The lists for [language] ("en"), or none for a language Chaya has none for. */
             fun of(language: String): Words = when (language) {
-                "zh", "ja", "th", "lo", "my", "km", "yue", "bo" -> Words(unspaced = true)
+                "zh", "yue" -> Words(
+                    unspaced = true,
+                    maxChars = MOST_CHARS_CJK,
+                    tooShort = TOO_SHORT_CJK,
+                    tinyChars = TINY_CHARS_CJK,
+                    clause = set(
+                        "但是 所以 其实 其實 比如说 比如說 比如 因为 因為 如果 虽然 雖然 不过 不過 而且 然后 然後 或者 可是 因此 只要 既然 " +
+                            "无论 無論 另外 同时 同時 那么 那麼 接着 接著 于是 於是 但係 跟住 同埋",
+                    ),
+                    leading = set(
+                        "的 这个 這個 那个 那個 这 這 那 一 每 某 很 最 更 太 非常 比较 比較 在 把 被 给 給 从 從 向 对 對 和 与 與 跟 " +
+                            "不 没 沒 没有 沒有 别 別 会 會 能 要 想 可以 应该 應該 两 兩 几 幾 嘅 呢個 嗰個 喺",
+                    ),
+                    following = set(
+                        "个 個 的 地 得 了 着 著 过 過 吗 嗎 呢 吧 啊 呀 嘛 哦 哈 们 們 时候 時候 之后 之後 之前 里面 裡面 上面 下面 " +
+                            "嘅 咗 緊 咩 啦",
+                    ),
+                )
+                "ja" -> Words(
+                    unspaced = true,
+                    maxChars = MOST_CHARS_CJK,
+                    tooShort = TOO_SHORT_CJK,
+                    tinyChars = TINY_CHARS_CJK,
+                    clause = set(
+                        "でも しかし だから なので それで そして また それから すると ところが ただし あるいは または もし ただ つまり " +
+                            "たとえば 例えば 実は じつは それに しかも なぜなら",
+                    ),
+                    leading = set("この その あの どの とても すごく かなり もう まだ 一番 第"),
+                    following = set(
+                        "は が を に で と へ の も や か ね よ わ ぞ ぜ な さ から まで より だけ しか ほど くらい ぐらい など って という " +
+                            "です ます でした ました ません ない たい ている てる ていた て たり ながら ので のに けど けれど けれども ば たら なら " +
+                            "さん くん ちゃん 様 さま たち 達",
+                    ),
+                )
+                "th", "lo", "my", "km", "bo" -> Words(unspaced = true)
                 "en" -> Words(
                     clause = set("and but because or so which when while if although though since unless until where whereas who whose yet then before after"),
                     leading = set(

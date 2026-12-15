@@ -38,6 +38,7 @@ data class Transcript(val language: String, val segments: List<Segment>) {
                 return null
             }
             val language = root.optJSONObject("result")?.optString("language").orEmpty()
+            val unspaced = SpeechLines.isUnspaced(language)
             val list = root.optJSONArray("transcription") ?: return null
             var timed = true
             val segments = (0 until list.length()).mapNotNull { i ->
@@ -57,12 +58,16 @@ data class Transcript(val language: String, val segments: List<Segment>) {
                     val start = dtw ?: from
                     val end = dtw ?: to
                     val p = if (token.isNull("p")) 0f else token.optDouble("p", 0.0).toFloat().takeIf { !it.isNaN() } ?: 0f
-                    val last = words.lastOrNull()
-                    if (last != null && !text.startsWith(' ')) {
-                        // A piece of the word before: no space in front of it.
-                        words[words.lastIndex] = last.copy(text = last.text + text, end = maxOf(last.end, end), p = minOf(last.p, p))
+                    if (unspaced) {
+                        pushUnspacedToken(words, text, start, end, p)
                     } else {
-                        words += Word(text.trimStart(), start, end, p)
+                        val last = words.lastOrNull()
+                        if (last != null && !text.startsWith(' ')) {
+                            // A piece of the word before: no space in front of it.
+                            words[words.lastIndex] = last.copy(text = last.text + text, end = maxOf(last.end, end), p = minOf(last.p, p))
+                        } else {
+                            words += Word(text.trimStart(), start, end, p)
+                        }
                     }
                 }
                 val offsets = s.optJSONObject("offsets") ?: return@mapNotNull null
@@ -71,6 +76,60 @@ data class Transcript(val language: String, val segments: List<Segment>) {
             }
             val ended = if (timed) endWords(segments) else segments
             return Transcript(language, dropRepeats(ended))
+        }
+
+        private fun isAsciiAlnum(cp: Int): Boolean =
+            (cp in 'a'.code..'z'.code) || (cp in 'A'.code..'Z'.code) || (cp in '0'.code..'9'.code)
+
+        private fun isAsciiCont(cp: Int): Boolean = isAsciiAlnum(cp) || cp == '\''.code || cp == '-'.code
+
+        private fun allCodePoints(s: String, predicate: (Int) -> Boolean): Boolean {
+            var i = 0
+            while (i < s.length) {
+                val cp = s.codePointAt(i)
+                if (!predicate(cp)) return false
+                i += Character.charCount(cp)
+            }
+            return true
+        }
+
+        private fun pushUnspacedToken(words: MutableList<Word>, text: String, start: Long, end: Long, p: Float) {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return
+            val hasLeadingSpace = Character.isWhitespace(text.codePointAt(0))
+            val isTrailingPunct = allCodePoints(trimmed) { cp ->
+                (!SpeechLines.isAlnum(cp) || SpeechLines.isCombiningMark(cp)) &&
+                    !Character.isWhitespace(cp) &&
+                    !SpeechLines.isOpeningPunct(cp)
+            }
+            val nextFirst = trimmed.codePointAt(0)
+            val prev = words.lastOrNull()
+            val merge = if (prev == null) {
+                false
+            } else {
+                val prevTrimmed = prev.text.trim()
+                val prevLast = if (prevTrimmed.isEmpty()) -1 else prevTrimmed.codePointBefore(prevTrimmed.length)
+                val incompleteUtf8 = '\uFFFD' in text || prev.text.endsWith('\uFFFD')
+                val prevIsOpening = prevTrimmed.isNotEmpty() && allCodePoints(prevTrimmed) { SpeechLines.isOpeningPunct(it) }
+                val secondIdx = Character.charCount(nextFirst)
+                val asciiPair = !hasLeadingSpace &&
+                    prevLast >= 0 && isAsciiCont(prevLast) &&
+                    (
+                        isAsciiCont(nextFirst) ||
+                            (nextFirst == '.'.code && secondIdx < trimmed.length && trimmed.codePointAt(secondIdx) in '0'.code..'9'.code)
+                        )
+                incompleteUtf8 || isTrailingPunct || prevIsOpening || asciiPair
+            }
+            if (merge && prev != null) {
+                val piece = if (isTrailingPunct) trimmed else text
+                words[words.lastIndex] = prev.copy(text = prev.text + piece, end = maxOf(prev.end, end), p = minOf(prev.p, p))
+            } else {
+                val keepSpace = hasLeadingSpace && prev != null && (
+                    (prev.text.trim().let { it.isNotEmpty() && isAsciiAlnum(it.codePointBefore(it.length)) }) ||
+                        isAsciiAlnum(nextFirst)
+                    )
+                words += Word(if (keepSpace) " $trimmed" else trimmed, start, end, p)
+            }
         }
 
         /** Leaves out a segment that says just what the one before said: whisper.cpp, stuck, says one line over and over. */
