@@ -30,6 +30,9 @@ enum class DownloadState {
     /** Running or about to: what keeps the foreground service up, and what Cancel stops. */
     val isActive: Boolean get() = this == QUEUED || this == DOWNLOADING
 
+    /** Running, waiting its turn, or waiting for the connection: what Cancel stops. */
+    val isUnderway: Boolean get() = isActive || this == WAITING_FOR_NETWORK
+
     /** Neither done nor given up on: the list's "In progress", and what the grid counts as unfinished. */
     val isUnfinished: Boolean get() = isActive || this == PAUSED || this == WAITING_FOR_NETWORK
 

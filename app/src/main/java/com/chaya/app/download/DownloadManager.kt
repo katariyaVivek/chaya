@@ -41,6 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -460,7 +461,7 @@ class DownloadManager(
 
     fun cancelDownload(id: Long) {
         val before = find(id) ?: return
-        if (!before.state.isActive && before.state != DownloadState.WAITING_FOR_NETWORK) return
+        if (!before.state.isUnderway) return
         if (stopSavingAsFile(id)) return
         // Read again once the run has ended, as a pause does, so a refresh that finished in between keeps its addresses.
         val t = synchronized(lockOf(id)) {
@@ -484,7 +485,7 @@ class DownloadManager(
 
     fun cancelAll() {
         _downloads.value
-            .filter { it.state.isActive || it.state == DownloadState.WAITING_FOR_NETWORK }
+            .filter { it.state.isUnderway }
             .forEach { cancelDownload(it.id) }
     }
 
@@ -864,8 +865,8 @@ class DownloadManager(
         // A transfer of a run the person has since paused, cancelled or restarted: what happened since owns the task.
         if (runOf(id) != run) return
         val classified = DownloadError.from(error)
-        if (networkMonitor != null && classified is DownloadError.Network) {
-            waitForNetwork(id, run)
+        if (classified is DownloadError.Network && networkMonitor != null) {
+            dropped(id, run) { failRun(id, run, error) }
             return
         }
         val task = find(id)
@@ -1198,7 +1199,7 @@ class DownloadManager(
             } catch (e: Exception) {
                 if (find(t.id)?.state == DownloadState.DOWNLOADING) {
                     if (networkMonitor != null && DownloadError.from(e) is DownloadError.Network) {
-                        waitForNetwork(t.id)
+                        dropped(t.id, runOf(t.id)) { failTask(t.id, e) }
                     } else {
                         failTask(t.id, e)
                     }
@@ -1257,7 +1258,8 @@ class DownloadManager(
             failTask(id, error)
             return
         }
-        if (networkMonitor != null && kind is DownloadError.Network) {
+        // Offline, the files wait for the connection; a network error while online is retried as before.
+        if (networkMonitor != null && kind is DownloadError.Network && !networkMonitor.isCurrentlyOnline()) {
             archiveRetries.remove(id)?.cancel()
             waitForNetwork(id)
             return
@@ -1550,9 +1552,26 @@ class DownloadManager(
     /** Routes HTTP transfer failures: network drops enter WAITING_FOR_NETWORK when a monitor is active. */
     private fun handleHttpFailure(id: Long, run: Long, error: Throwable) {
         if (networkMonitor != null && DownloadError.from(error) is DownloadError.Network) {
-            waitForNetwork(id, run)
+            dropped(id, run) { failRun(id, run, error) }
         } else {
             failRun(id, run, error)
+        }
+    }
+
+    /**
+     * A transfer of [run] ended on a network error. It waits for the connection only when the phone has lost it, or
+     * loses it within [OFFLINE_SETTLE_MILLIS] (the transfer often hears first). A timeout, refusal or reset while the
+     * phone stays online is the site's: it [fail]s as before, with Try again, rather than wait for a reconnect that
+     * never comes.
+     */
+    private fun dropped(id: Long, run: Long, fail: () -> Unit) {
+        val monitor = networkMonitor ?: return fail()
+        if (!monitor.isCurrentlyOnline()) return waitForNetwork(id, run)
+        scope.launch {
+            val offline = withTimeoutOrNull(OFFLINE_SETTLE_MILLIS) { monitor.isOnline.first { !it } } != null
+            // The person may have paused, cancelled or restarted it meanwhile: what they did stands.
+            if (runOf(id) != run || find(id)?.state != DownloadState.DOWNLOADING) return@launch
+            if (offline) waitForNetwork(id, run) else fail()
         }
     }
 
@@ -1827,7 +1846,7 @@ class DownloadManager(
             override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
                 // The cause, when there is one, lets a refused or dropped connection be explained as such.
                 if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                    waitForNetwork(taskId)
+                    dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
                 } else {
                     failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
                 }
@@ -1971,6 +1990,9 @@ class DownloadManager(
             val encoded = URLEncoder.encode(url, "UTF-8").take(40)
             return "${encoded}$ext"
         }
+
+        /** How long a network error waits for the phone to say it is offline before it counts as the site's. */
+        internal const val OFFLINE_SETTLE_MILLIS = 3_000L
 
         /** Media container extensions a URL may carry; anything else (php, m3u8, …) is ignored. */
         private val FILE_EXTENSIONS = setOf(

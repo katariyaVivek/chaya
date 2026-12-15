@@ -174,11 +174,14 @@ class DownloadManagerNetworkResumeTest {
             val attempt = AtomicInteger(0)
             val rangeHeaders = CopyOnWriteArrayList<String?>()
 
+            val monitor = FakeNetworkMonitor(initialOnline = true)
             val server = MockWebServer().also { servers += it }
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     rangeHeaders += request.getHeader("Range")
                     val n = attempt.incrementAndGet()
+                    // The phone loses its connection as the first answer stalls.
+                    if (n == 1) monitor.setOnline(false)
                     return if (n == 1) {
                         // Send first half, then stall so client hits SocketTimeoutException (like losing signal in a tunnel).
                         MockResponse()
@@ -208,7 +211,6 @@ class DownloadManagerNetworkResumeTest {
             }
             server.start()
 
-            val monitor = FakeNetworkMonitor(initialOnline = true)
             val shortTimeoutClient = OkHttpClient.Builder()
                 .readTimeout(400, TimeUnit.MILLISECONDS)
                 .connectTimeout(2, TimeUnit.SECONDS)
@@ -322,6 +324,7 @@ class DownloadManagerNetworkResumeTest {
             when (attempt.incrementAndGet()) {
                 1 -> {
                     saveFile.writeText("part1")
+                    monitor.setOnline(false)
                     Result.failure(SocketTimeoutException("signal dropped"))
                 }
                 2 -> {
@@ -383,6 +386,7 @@ class DownloadManagerNetworkResumeTest {
         val dropB = AtomicInteger(1)
         val downloader = ScriptedDownloader { _, url, saveFile, _ ->
             if (url.endsWith("/b") && dropB.getAndDecrement() > 0) {
+                monitor.setOnline(false)
                 Result.failure(SocketTimeoutException("offline"))
             } else {
                 saveFile.writeBytes(url.toByteArray())
@@ -465,6 +469,35 @@ class DownloadManagerNetworkResumeTest {
             delay(100)
             assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
         }
+
+    @Test
+    fun `a connection error while the phone stays online fails with Try again instead of waiting`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        val downloader = ScriptedDownloader { _, _, _, _ -> Result.failure(java.net.ConnectException("Connection refused")) }
+        val manager = newManager(downloader = downloader, networkMonitor = monitor)
+        manager.restore()
+
+        manager.startDownload(DetectedMedia("https://cdn.example.com/down.mp4", null, "video/mp4", source = DetectionSource.NETWORK))
+
+        val failed = awaitTask(manager) { it.state == DownloadState.FAILED }
+        assertTrue("${failed.error}", failed.error is DownloadError.Network)
+    }
+
+    @Test
+    fun `a connection error heard just before the phone says it is offline waits for the connection`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        val downloader = ScriptedDownloader { _, _, _, _ -> Result.failure(SocketTimeoutException("signal dropped")) }
+        val manager = newManager(downloader = downloader, networkMonitor = monitor)
+        manager.restore()
+
+        manager.startDownload(DetectedMedia("https://cdn.example.com/tunnel.mp4", null, "video/mp4", source = DetectionSource.NETWORK))
+        delay(300)
+        assertEquals(DownloadState.DOWNLOADING, manager.downloads.value.single().state)
+        monitor.setOnline(false)
+
+        val waiting = awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
+        assertNull(waiting.error)
+    }
 
     @Test
     fun `non-network errors still transition directly to FAILED`() = runBlocking {
