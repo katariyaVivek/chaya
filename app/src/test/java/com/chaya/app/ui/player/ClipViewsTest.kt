@@ -92,10 +92,10 @@ class ClipViewsTest {
                     file = null,
                     onPlay = {},
                     onSeek = {},
-                    onSave = {},
+                    onChange = {},
                     onDelete = {},
                     onDismiss = {},
-                    extra = {
+                    extra = { _, _ ->
                         ExportPanel(
                             hasSubtitles = true,
                             state = Exporting.Idle,
