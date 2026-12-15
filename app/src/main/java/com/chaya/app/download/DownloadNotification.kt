@@ -36,6 +36,9 @@ object DownloadNotification {
     }
 
     fun buildProgressNotification(context: Context, task: DownloadTask): Notification {
+        if (task.state == DownloadState.WAITING_FOR_NETWORK) {
+            return buildWaitingNotification(context, task)
+        }
         val cancelIntent = serviceIntent(context, ACTION_CANCEL, task.id)
         val pauseIntent = serviceIntent(context, ACTION_PAUSE, task.id)
 
@@ -49,6 +52,26 @@ object DownloadNotification {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(progressMax, task.downloadedBytes.toInt().coerceAtLeast(0), isIndeterminate)
+            .addAction(android.R.drawable.ic_media_pause, "Pause", pauseIntent)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Cancel",
+                cancelIntent
+            )
+            .build()
+    }
+
+    /** Ongoing notification shown while a download waits for validated internet connectivity. */
+    fun buildWaitingNotification(context: Context, task: DownloadTask): Notification {
+        val cancelIntent = serviceIntent(context, ACTION_CANCEL, task.id)
+        val pauseIntent = serviceIntent(context, ACTION_PAUSE, task.id)
+
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(titleOf(task))
+            .setContentText("Waiting for connection")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .addAction(android.R.drawable.ic_media_pause, "Pause", pauseIntent)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,

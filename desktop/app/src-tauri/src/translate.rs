@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaya_core::ai::{Service, Settings};
@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{watch, Notify};
 
 use crate::ai::{self as person_ai, AiPlace};
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// A translation asked for: of download `id`'s subtitles in `from`, into `to` ("es"), whose name is `into`
 /// ("Spanish", for the model).
@@ -58,10 +58,6 @@ pub struct TranslateView {
     /// The model translating ("Gemini · gemini-3.5-flash-lite").
     pub model: String,
     pub message: Option<String>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Translating {

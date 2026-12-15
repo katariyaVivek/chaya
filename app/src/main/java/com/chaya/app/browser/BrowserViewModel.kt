@@ -483,9 +483,6 @@ class BrowserViewModel @JvmOverloads constructor(
                 url = media.url,
                 mimeType = media.mimeType,
                 userAgent = WebSettings.getDefaultUserAgent(getApplication()),
-                cookies = runCatching {
-                    CookieManager.getInstance().getCookie(media.url)
-                }.getOrNull(),
                 referer = media.refererUrl,
             )
 
@@ -513,7 +510,6 @@ class BrowserViewModel @JvmOverloads constructor(
             url = media.url,
             mimeType = media.mimeType,
             userAgent = WebSettings.getDefaultUserAgent(getApplication()),
-            cookies = runCatching { CookieManager.getInstance().getCookie(media.url) }.getOrNull(),
             referer = media.refererUrl,
         )
     }

@@ -2,7 +2,7 @@
 //! index is kept in memory only, never written anywhere; before each search it looks again at the subtitle files when
 //! the list changed or a second has passed, and reads only those that changed.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chaya_core::download::manager::{Kind, State as TaskState};
@@ -34,7 +34,7 @@ pub async fn search_lines(
     let index = searching.0.clone();
     // Files are looked at, and many lines gone through: off the window's thread.
     tauri::async_runtime::spawn_blocking(move || {
-        let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = crate::lock(&index);
         index.keep_up(&videos, Instant::now());
         index.search(&query, among.as_deref(), MOST)
     })
