@@ -63,7 +63,7 @@ fn kept<T>(result: std::io::Result<T>) -> Result<T, String> {
 /// Download `id`'s clips, in order.
 #[tauri::command]
 pub fn video_clips(id: u64, videos: State<'_, Videos>) -> Vec<Clip> {
-    videos.load(id).clips
+    videos.load_metadata(id).clips
 }
 
 /// Adds `clips` to download `id`'s, in a video `duration` seconds long (when the window knows it).
