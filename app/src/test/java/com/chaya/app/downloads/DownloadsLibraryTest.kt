@@ -6,8 +6,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -23,7 +21,6 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
-import com.chaya.app.library.VIEWER_TITLE_TAG
 import com.chaya.app.library.ZipItem
 import com.chaya.app.subtitles.LineSearch
 import org.junit.After
@@ -104,11 +101,10 @@ class DownloadsLibraryTest {
         open = { events += "open ${it.id}" },
         play = { events += "play $it" },
         playAt = { id, at -> events += "play $id at $at" },
+        viewPictures = { id, post -> events += "pictures $id post=$post" },
+        openZip = { id -> events += "zip $id" },
         delete = { chosen -> events += "delete ${chosen.map { it.id }}" },
         share = { chosen -> events += "share ${chosen.map { it.id }}" },
-        openFile = { file, mime -> events += "open file ${file.name} $mime" },
-        shareFile = { file, _ -> events += "share file ${file.name}" },
-        saveFile = { file, name, _ -> events += "save file ${file.name} as $name" },
     )
 
     private fun show(
@@ -237,29 +233,21 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `a post's tile opens the viewer at its first picture, and swipes inside the post`() {
+    fun `a post's tile routes to the picture viewer in post mode`() {
         show()
 
         composeRule.onNodeWithContentDescription("Sunset, 3 files").performClick()
 
-        composeRule.onNodeWithText("1 of 3").assertExists()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("Sunset (1 of 3)")
-        composeRule.onNodeWithContentDescription("Share").performClick()
-        assertEquals(listOf("share [2]"), events)
-
-        composeRule.onNodeWithContentDescription("Close").performClick()
-        composeRule.onAllNodesWithText("1 of 3").assertCountEquals(0)
+        assertEquals(listOf("pictures 2 post=true"), events)
     }
 
     @Test
-    fun `a picture on its own opens at its place among the other pictures on their own`() {
+    fun `a picture on its own routes to the picture viewer in single mode`() {
         show()
 
         composeRule.onNodeWithContentDescription("Cat").performClick()
 
-        // Newest first: Dog, then Cat.
-        composeRule.onNodeWithText("2 of 2").assertExists()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("Cat")
+        assertEquals(listOf("pictures 5 post=false"), events)
     }
 
     @Test
@@ -272,13 +260,26 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `in the list too, a saved video plays in Chaya's player and a picture opens in another app`() {
-        show(startInGrid = false, tasks = listOf(zoo, cat))
+    fun `in the list too, videos play, pictures and ZIPs open in-app viewers, and audio opens externally`() {
+        val song = task(9, "A song", "A song.m4a", "audio/mp4", "https://www.tiktok.com/@a/video/9")
+        show(startInGrid = false, tasks = listOf(zoo, sunset[1], cat, zip, song))
 
         composeRule.onNodeWithText("Me at the zoo").performClick()
+        composeRule.onNodeWithText("Sunset (2 of 3)").performClick()
         composeRule.onNodeWithText("Cat").performClick()
+        composeRule.onNodeWithText("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("A song").performClick()
 
-        assertEquals(listOf("play 1", "open 5"), events)
+        assertEquals(
+            listOf(
+                "play 1",
+                "pictures 3 post=true",
+                "pictures 5 post=false",
+                "zip 7",
+                "open 9",
+            ),
+            events,
+        )
     }
 
     @Test
@@ -299,24 +300,12 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `an account's ZIP opens to show what it holds, one file at a time`() {
+    fun `an account's ZIP in the grid routes to the ZIP viewer`() {
         show()
 
         composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
-        composeRule.onNodeWithText("2 files").assertExists()
 
-        composeRule.onNodeWithContentDescription("b.mp4").performClick()
-        composeRule.waitUntil(5_000) { events.isNotEmpty() }
-        assertTrue(events.last(), events.last().startsWith("open file b.mp4 "))
-
-        composeRule.onNodeWithContentDescription("b.mp4").performTouchInput { longClick() }
-        composeRule.onNodeWithText("Save to phone").performClick()
-        composeRule.waitUntil(5_000) { events.size == 2 }
-        assertEquals("save file b.mp4 as b.mp4", events.last())
-
-        composeRule.onNodeWithContentDescription("a.jpg").performClick()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("a.jpg")
-        composeRule.onNodeWithContentDescription("Save to phone").assertExists()
+        assertEquals(listOf("zip 7"), events)
     }
 
     @Test

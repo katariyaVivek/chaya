@@ -67,7 +67,8 @@ import com.chaya.app.downloads.displayTitle
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryItem
-import com.chaya.app.library.playsInChaya
+import com.chaya.app.library.SavedOpenTarget
+import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCover
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.player.clockOf
@@ -83,6 +84,8 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     onPlace: (Place) -> Unit,
     onPlay: (Long) -> Unit,
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    onOpenZip: (Long) -> Unit = {},
     /** Chaya's settings, from the header's circle: Home is where they are. */
     onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = viewModel(),
@@ -98,9 +101,40 @@ fun HomeScreen(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    /** As the Library opens a saved thing: a video in Chaya's player, anything else in the app that opens it. */
-    fun open(task: DownloadTask) {
-        if (playsInChaya(task)) onPlay(task.id) else viewModel.open(task) { message(it) }
+    HomeContent(
+        shelf = shelf,
+        files = viewModel.files,
+        onPlace = onPlace,
+        onPlay = onPlay,
+        onViewPictures = onViewPictures,
+        onOpenZip = onOpenZip,
+        onOpenExternal = { task -> viewModel.open(task, ::message) },
+        onShare = { task -> viewModel.share(listOf(task), ::message) },
+        onOpenSettings = onOpenSettings,
+        snackbarHostState = snackbarHostState,
+    )
+}
+
+@Composable
+internal fun HomeContent(
+    shelf: HomeShelf,
+    files: LibraryFiles?,
+    onPlace: (Place) -> Unit,
+    onPlay: (Long) -> Unit,
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    onOpenZip: (Long) -> Unit = {},
+    onOpenExternal: (DownloadTask) -> Unit = {},
+    onShare: (DownloadTask) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+    fun openTarget(target: SavedOpenTarget) {
+        when (target) {
+            is SavedOpenTarget.Player -> onPlay(target.taskId)
+            is SavedOpenTarget.Pictures -> onViewPictures(target.taskId, target.post)
+            is SavedOpenTarget.Zip -> onOpenZip(target.taskId)
+            is SavedOpenTarget.External -> onOpenExternal(target.task)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -110,9 +144,9 @@ fun HomeScreen(
                 Hero(
                     task = hero,
                     watched = shelf.heroWatched,
-                    files = viewModel.files,
-                    onPlay = { open(hero) },
-                    onShare = { viewModel.share(listOf(hero)) { message(it) } },
+                    files = files,
+                    onPlay = { openTarget(openTargetOf(hero)) },
+                    onShare = { onShare(hero) },
                     onOpenSettings = onOpenSettings,
                 )
             } else {
@@ -121,12 +155,9 @@ fun HomeScreen(
             if (shelf.recent.isNotEmpty()) {
                 Recent(
                     items = shelf.recent,
-                    files = viewModel.files,
+                    files = files,
                     onSeeAll = { onPlace(Place.LIBRARY) },
-                    onItem = { item ->
-                        // A post's files are seen together in the Library's viewer; anything else opens
-                        if (item is LibraryItem.Single) open(item.task) else onPlace(Place.LIBRARY)
-                    },
+                    onItem = { item -> openTarget(openTargetOf(item)) },
                 )
             }
             // Room for Chaya's bar over the foot of the page
@@ -154,7 +185,7 @@ fun HomeScreen(
 private fun Hero(
     task: DownloadTask,
     watched: Watched?,
-    files: LibraryFiles,
+    files: LibraryFiles?,
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -308,7 +339,7 @@ private fun TopRow(onOpenSettings: () -> Unit) {
 
 /** "Recently saved": the Library's newest, in a row, with "See all" for the rest. */
 @Composable
-private fun Recent(items: List<LibraryItem>, files: LibraryFiles, onSeeAll: () -> Unit, onItem: (LibraryItem) -> Unit) {
+private fun Recent(items: List<LibraryItem>, files: LibraryFiles?, onSeeAll: () -> Unit, onItem: (LibraryItem) -> Unit) {
     Column(modifier = Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
