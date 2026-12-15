@@ -1,5 +1,5 @@
-// Single-key player shortcuts preference and gating (`main.js`). Keeps character-key shortcuts (`f`, `m`, `c`, `i`, `o`)
-// optional (WCAG 2.2 SC 2.1.4 / G217) while leaving modified shortcuts (`Ctrl+B`, `Ctrl+E`, `Ctrl+Arrow*`) and
+// Single-key player shortcuts preference and gating (`main.js`). Keeps character-key shortcuts (`f`, `m`, `c`, `i`, `o`,
+// `<`, `>`) optional (WCAG 2.2 SC 2.1.4 / G217) while leaving modified shortcuts (`Ctrl+B`, `Ctrl+E`, `Ctrl+Arrow*`) and
 // non-character keys (`Escape`, `Enter`, `Space`, arrow keys) active.
 
 export const DEFAULT_APPEARANCE = Object.freeze({
@@ -8,7 +8,22 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   shortcuts: 'on',
 });
 
-const SINGLE_KEY_SHORTCUTS = new Set(['f', 'm', 'c', 'i', 'o']);
+export const SPEEDS = Object.freeze([0.5, 0.75, 1, 1.25, 1.5, 2]);
+
+const SINGLE_KEY_SHORTCUTS = new Set(['f', 'm', 'c', 'i', 'o', '<', '>']);
+
+/** Steps `current` playback speed through `SPEEDS` by `delta` (-1 or +1), clamping at `0.5×` and `2×`. */
+export function nextSpeed(current, delta) {
+  const rate = Number(current);
+  let index = SPEEDS.indexOf(rate);
+  if (index === -1) {
+    index = Number.isFinite(rate)
+      ? SPEEDS.reduce((best, s, i) => (Math.abs(s - rate) < Math.abs(SPEEDS[best] - rate) ? i : best), 0)
+      : SPEEDS.indexOf(1);
+  }
+  const next = Math.max(0, Math.min(SPEEDS.length - 1, index + Math.sign(delta)));
+  return SPEEDS[next];
+}
 
 /** Normalizes the single-key shortcuts preference to `'on'` or `'off'`, defaulting to `'on'`. */
 export function normalizeShortcuts(value) {
@@ -34,7 +49,7 @@ export function parseAppearance(raw) {
 }
 
 /**
- * Returns true when `event` is an unmodified single-character player shortcut (`f`, `m`, `c`, `i`, `o`) and
+ * Returns true when `event` is an unmodified single-character player shortcut (`f`, `m`, `c`, `i`, `o`, `<`, `>`) and
  * single-key shortcuts are enabled.
  */
 export function allowSingleKeyShortcut(event, shortcuts) {
@@ -55,6 +70,7 @@ export function playerShortcutLabels(shortcuts, muted = false) {
     // Its name starts with the CC it shows (#184), so speaking what is on the button reaches it.
     cc: { label: `CC: ${cc}`, title: cc },
     full: { label: full, title: full },
+    speed: { title: on ? 'Speed (< / >)' : 'Speed' },
     cutStart: {
       label: on ? 'Clip start (I)' : 'Clip start',
       title: on ? 'Clip start: drag, or press I at the playhead' : 'Clip start: drag',

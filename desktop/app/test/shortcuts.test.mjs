@@ -49,13 +49,15 @@ test('stored shortcuts off and on preferences are preserved', () => {
 });
 
 test('single-key player shortcuts are allowed when on and suppressed when off', () => {
-  for (const key of ['f', 'F', 'm', 'M', 'c', 'C', 'i', 'I', 'o', 'O']) {
+  for (const key of ['f', 'F', 'm', 'M', 'c', 'C', 'i', 'I', 'o', 'O', '<', '>']) {
     assert.equal(allowSingleKeyShortcut({ key }, 'on'), true, `${key} should work when shortcuts are on`);
     assert.equal(allowSingleKeyShortcut({ key }, 'off'), false, `${key} should be suppressed when shortcuts are off`);
   }
-  // Shift+I / Shift+O set exact clip edges when single-key shortcuts are on, and are suppressed when off.
+  // Shift+I / Shift+O set exact clip edges and Shift+< / Shift+> step speed when single-key shortcuts are on.
   assert.equal(allowSingleKeyShortcut({ key: 'I', shiftKey: true }, 'on'), true);
   assert.equal(allowSingleKeyShortcut({ key: 'O', shiftKey: true }, 'off'), false);
+  assert.equal(allowSingleKeyShortcut({ key: '<', shiftKey: true }, 'on'), true);
+  assert.equal(allowSingleKeyShortcut({ key: '>', shiftKey: true }, 'off'), false);
 });
 
 test('modified shortcuts and non-character keys are not treated as single-key shortcuts', () => {
@@ -84,6 +86,7 @@ test('player control labels include key hints when shortcuts are on and omit the
   assert.deepEqual(onUnmuted.mute, { label: 'Mute (M)', title: 'Mute (M)' });
   assert.deepEqual(onUnmuted.cc, { label: 'CC: Subtitles on the picture (C)', title: 'Subtitles on the picture (C)' });
   assert.deepEqual(onUnmuted.full, { label: 'Full window (F)', title: 'Full window (F)' });
+  assert.deepEqual(onUnmuted.speed, { title: 'Speed (< / >)' });
   assert.deepEqual(onUnmuted.cutStart, {
     label: 'Clip start (I)',
     title: 'Clip start: drag, or press I at the playhead',
@@ -100,6 +103,7 @@ test('player control labels include key hints when shortcuts are on and omit the
   assert.deepEqual(offUnmuted.mute, { label: 'Mute', title: 'Mute' });
   assert.deepEqual(offUnmuted.cc, { label: 'CC: Subtitles on the picture', title: 'Subtitles on the picture' });
   assert.deepEqual(offUnmuted.full, { label: 'Full window', title: 'Full window' });
+  assert.deepEqual(offUnmuted.speed, { title: 'Speed' });
   assert.deepEqual(offUnmuted.cutStart, { label: 'Clip start', title: 'Clip start: drag' });
   assert.deepEqual(offUnmuted.cutEnd, { label: 'Clip end', title: 'Clip end: drag' });
 
