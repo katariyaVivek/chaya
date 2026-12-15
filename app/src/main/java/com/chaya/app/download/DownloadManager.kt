@@ -1,14 +1,10 @@
 package com.chaya.app.download
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebSettings
@@ -1770,41 +1766,11 @@ class DownloadManager(
      * Copy a completed file into public storage (MediaStore) so users can see
      * it in their Files/Gallery apps. Returns the content URI, or null.
      */
-    private suspend fun exportToPublicStorage(task: DownloadTask): String? =
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext null
-            val src = task.filePath?.let(::File)?.takeIf { it.exists() }
-                ?: return@withContext null
-            val mime = task.mimeType ?: "application/octet-stream"
-
-            val (collection, relPath) = when {
-                mime.startsWith("video/") -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES
-                mime.startsWith("audio/") -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MUSIC
-                mime.startsWith("image/") -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES
-                else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
-            }
-
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(collection, values) ?: return@withContext null
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    src.inputStream().use { it.copyTo(out) }
-                } ?: throw IOException("Could not open output stream")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                uri.toString()
-            } catch (e: Exception) {
-                runCatching { resolver.delete(uri, null, null) }
-                null
-            }
-        }
+    private suspend fun exportToPublicStorage(task: DownloadTask): String? {
+        val src = task.filePath?.let(::File)?.takeIf { it.exists() } ?: return null
+        val mime = task.mimeType ?: "application/octet-stream"
+        return exportToMediaStore(context, src, task.fileName, mime)?.toString()
+    }
 
     companion object {
         /** Refuse (re)starts below this much free space; transfers need headroom. */
