@@ -38,7 +38,7 @@ import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
-import { DEFAULT_APPEARANCE, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
+import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -81,6 +81,8 @@ function syncShortcutHints(shortcuts) {
     el.setAttribute('aria-label', text.label);
     el.title = text.title;
   }
+  const speedButton = document.getElementById('player-speed-button');
+  if (speedButton) speedButton.title = labels.speed.title;
 }
 
 function applyAppearance({ theme, motion, shortcuts }) {
@@ -1505,6 +1507,7 @@ const playerLines = document.getElementById('player-lines');
 const playerLinesHead = document.getElementById('player-lines-head');
 const playerSubtitles = document.getElementById('player-subtitles');
 const playerSpeed = document.getElementById('player-speed');
+const playerSpeedBox = playerSpeed.closest('.player__speed');
 const playerSpeedButton = document.getElementById('player-speed-button');
 const playerSpeedPanel = document.getElementById('player-speed-panel');
 const playerResumed = document.getElementById('player-resumed');
@@ -1512,6 +1515,9 @@ const playerProblem = document.getElementById('player-problem');
 const playerPlay = document.getElementById('player-play');
 const playerMute = document.getElementById('player-mute');
 const playerCc = document.getElementById('player-cc');
+const playerClipButton = document.getElementById('player-clip-button');
+const playerControlsRow = document.querySelector('#player-controls .controls__row');
+const clipTransportExtras = document.getElementById('clip-transport-extras');
 const playerTime = document.getElementById('player-time');
 const playerSeek = document.getElementById('player-seek');
 const playerHover = document.getElementById('player-hover');
@@ -1519,7 +1525,6 @@ const playerTabs = document.getElementById('player-tabs');
 const playerNone = document.getElementById('player-none');
 const playerMakeBox = document.getElementById('player-make-box');
 const playerMaking = document.getElementById('player-making');
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TABS = {
   transcript: ['tab-transcript', 'panel-transcript'],
   highlights: ['tab-highlights', 'panel-highlights'],
@@ -1713,6 +1718,7 @@ function closePlayer() {
   dropFrames();
   player.classList.remove('player--full', 'player--idle');
   openSpeeds(false);
+  syncClipControls();
   player.hidden = true;
   playerVideo.pause();
   playerVideo.removeAttribute('src');
@@ -1991,6 +1997,14 @@ function showSpeeds() {
   refill(playerSpeed, buttons);
   playerSpeedButton.textContent = `${rate}×`;
   playerSpeedButton.setAttribute('aria-label', `Speed, ${rate}×`);
+}
+
+function stepSpeed(delta) {
+  const current = playerVideo.playbackRate || Number(remembered('chaya.player.speed', '1')) || 1;
+  const next = nextSpeed(current, delta);
+  playerVideo.playbackRate = next;
+  remember('chaya.player.speed', String(next));
+  showSpeeds();
 }
 
 /** Fills a group of choices again, the focus staying on the chosen one if it was in the group. */
@@ -2359,6 +2373,8 @@ playerVideo.addEventListener('dblclick', (e) => {
 
 function fullWindow(on = !player.classList.contains('player--full')) {
   player.classList.toggle('player--full', on);
+  openSpeeds(false);
+  syncClipControls();
   if (on && panels.open === 'settings') showSettings(false);
   modals.sync();
   showControls();
@@ -2499,6 +2515,9 @@ document.addEventListener(
         setCaptions(!captionsOn);
       } else if ((key === 'i' || key === 'o') && cutClip()) {
         edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+      } else if (e.key === '<' || e.key === '>') {
+        e.preventDefault();
+        stepSpeed(e.key === '>' ? 1 : -1);
       }
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
@@ -4462,12 +4481,28 @@ const cutClipEl = document.getElementById('cut-clip');
 const clipCardName = document.getElementById('clip-card-name');
 const clipPlay = document.getElementById('clip-play');
 
+/** Lends mute, speed and CC to `#clip-transport` while editing outside full window, and returns them otherwise. */
+function syncClipControls(clip = playing ? dragging?.clip ?? cutClip() : null) {
+  const lend = Boolean(clip) && !player.classList.contains('player--full');
+  const isLent = playerSpeedBox.parentElement === clipTransportExtras;
+  if (lend === isLent) return;
+  openSpeeds(false);
+  if (lend) {
+    clipTransportExtras.append(playerMute, playerSpeedBox, playerCc);
+  } else {
+    playerControlsRow.insertBefore(playerMute, playerTime);
+    playerControlsRow.insertBefore(playerSpeedBox, playerClipButton);
+    playerControlsRow.insertBefore(playerCc, playerClipButton);
+  }
+}
+
 function showEditing() {
   const clip = playing ? dragging?.clip ?? cutClip() : null;
   player.classList.toggle('player--editing', !!clip);
   for (const id of ['clip-transport', 'clip-card', 'player-clip-title']) document.getElementById(id).hidden = !clip;
   document.getElementById('player-export-top').textContent = clip ? 'Export clip' : 'Export';
   showBack();
+  syncClipControls(clip);
   // The name field is the timeline's own, lent to the card while a clip is edited
   if (!clip) {
     if (cutClipEl.parentElement !== cutBar) cutBar.prepend(cutClipEl);
