@@ -71,12 +71,12 @@ class DownloadErrorTest {
     }
 
     @Test
-    fun `full disk classifies as non-retryable storage error`() {
+    fun `full disk classifies as retryable storage error`() {
         val error = DownloadError.from(IOException("write failed: ENOSPC (No space left on device)"))
 
         assertEquals(DownloadError.StorageFull, error)
-        assertEquals("Not enough storage space", error.userMessage)
-        assertFalse(error.retryable)
+        assertEquals("Not enough storage space. Free up space and try again.", error.userMessage)
+        assertTrue(error.retryable)
     }
 
     @Test
