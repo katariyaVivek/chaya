@@ -235,6 +235,29 @@
   var headingDirty = true;
   var headingPostLoadChecked = false;
   var headingPostLoadTimer = null;
+  // A page goes on drawing its name for a while after it loads or changes route: a bigger name can appear deeper
+  // in the page than the rules above see. While it settles, the page changing looks again, at most every 3 seconds;
+  // once settled (a chat or a ticker still changing it), only a change to the name already found does.
+  var HEADING_SETTLE_MS = 10000;
+  var HEADING_RELOOK_MS = 3000;
+  var headingSettleUntil = Date.now() + HEADING_SETTLE_MS;
+  var headingLookedAt = 0;
+  var headingRelookTimer = null;
+
+  function scheduleHeadingRelook() {
+    if (headingRelookTimer || Date.now() > headingSettleUntil) return;
+    headingRelookTimer = setTimeout(function () {
+      headingRelookTimer = null;
+      headingDirty = true;
+      schedulePageMeta();
+    }, Math.max(0, headingLookedAt + HEADING_RELOOK_MS - Date.now()));
+  }
+
+  // The name found was rewritten where it stands ("Loading…", then the show's name).
+  function headingTextChanged() {
+    var el = headingCache.el;
+    return !!el && el.isConnected !== false && clip(el.textContent || '', 200) !== headingCache.value;
+  }
 
   function cancelHeadingPostLoadCheck() {
     if (headingPostLoadTimer) {
@@ -248,6 +271,7 @@
     if (resetPostLoad) {
       headingPostLoadChecked = false;
       cancelHeadingPostLoadCheck();
+      headingSettleUntil = Date.now() + HEADING_SETTLE_MS;
     }
   }
 
@@ -260,6 +284,7 @@
     }
     if (headingDirty) {
       headingDirty = false;
+      headingLookedAt = Date.now();
       var found = mainHeading();
       headingCache = { url: href, value: found.value, el: found.el };
       if (headingCache.value) {
@@ -611,6 +636,7 @@
 
   function handleMutations(records) {
     var metaChanged = false;
+    var drew = false;
     if (location.href !== lastSeenHref) {
       lastSeenHref = location.href;
       jsonLdDirty = true;
@@ -634,6 +660,7 @@
       }
 
       if (rec.type === 'childList') {
+        drew = true;
         if (target && target.nodeType === 1) {
           var targetTag = target.tagName;
           if (targetTag === 'TITLE' || targetTag === 'HEAD') {
@@ -674,10 +701,11 @@
       }
     }
 
-    if (headingCache.el && headingCache.el.isConnected === false) {
+    if ((headingCache.el && headingCache.el.isConnected === false) || headingTextChanged()) {
       headingDirty = true;
       metaChanged = true;
     }
+    if (drew && !headingDirty) scheduleHeadingRelook();
     if (metaChanged) schedulePageMeta();
   }
 

@@ -433,7 +433,8 @@ test('Android detector caches JSON-LD, skips unrelated chat mutations, and avoid
   assert.equal(dom.pageMetas[dom.pageMetas.length - 1].ldName, 'Episode One');
   assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'Episode One Heading');
 
-  // Reset counters after initial settle
+  // Once the page has settled (its name has had time to draw), a chat changing it looks at no layout
+  dom.advanceTime(10000);
   const metasBefore = dom.pageMetas.length;
   dom.stats.qsaStarCalls = 0;
   dom.stats.getBcrCalls = 0;
@@ -491,6 +492,57 @@ test('Android detector detects late-drawn styled-div heading (900ms after load) 
   dom.emitMutation(document.documentElement, { type: 'childList', target: appRoot, addedNodes: [], removedNodes: [] });
   dom.advanceTime(1000);
   assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'Episode Two');
+});
+
+test('Android detector sees a page name rewritten where it stands, even after the page has settled', () => {
+  const dom = createFakeDom();
+  const { FakeElement, document } = dom;
+  const appRoot = new FakeElement('div', { id: 'app' });
+  const header = new FakeElement('div', { class: 'header' });
+  appRoot.appendChild(header);
+  document.body.appendChild(appRoot);
+  const titleDiv = new FakeElement('div');
+  titleDiv._style.fontSize = '30px';
+  titleDiv.textContent = 'Loading…';
+  header.appendChild(titleDiv);
+
+  dom.loadDetector();
+  dom.advanceTime(1000);
+  assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'Loading…');
+
+  dom.advanceTime(20000);
+  titleDiv.textContent = 'The Incomer';
+  dom.emitMutation(document.documentElement, { type: 'childList', target: titleDiv, addedNodes: [], removedNodes: [] });
+  dom.advanceTime(1000);
+  assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'The Incomer');
+});
+
+test('Android detector finds a bigger page name drawn deep in the page while it settles', () => {
+  const dom = createFakeDom();
+  const { FakeElement, document } = dom;
+  const appRoot = new FakeElement('div', { id: 'app' });
+  const logo = new FakeElement('div', { class: 'logo' });
+  logo._style.fontSize = '20px';
+  logo.textContent = 'StreamSite';
+  appRoot.appendChild(logo);
+  const content = new FakeElement('main');
+  const section = new FakeElement('section');
+  content.appendChild(section);
+  appRoot.appendChild(content);
+  document.body.appendChild(appRoot);
+
+  dom.loadDetector();
+  dom.advanceTime(1000);
+  assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'StreamSite');
+
+  dom.advanceTime(1000);
+  const show = new FakeElement('div');
+  show._style.fontSize = '32px';
+  show.textContent = 'The Mentalist';
+  section.appendChild(show);
+  dom.emitMutation(document.documentElement, { type: 'childList', target: section, addedNodes: [show], removedNodes: [] });
+  dom.advanceTime(4000);
+  assert.equal(dom.pageMetas[dom.pageMetas.length - 1].heading, 'The Mentalist');
 });
 
 function createFrameAgentEnv(fakeFetch) {
