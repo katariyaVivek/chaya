@@ -64,17 +64,47 @@ export function summary({ hits, total }) {
 export function lineSearch({ invoke, box, among, open, clock, languageName, changed }) {
   const list = box.querySelector('ul');
   const head = box.querySelector('.lines__summary');
+  let errorEl = box.querySelector('.lines__error');
   let timer = 0;
   let asked = 0;
   let shown = 0;
+  let failed = false;
   let query = '';
 
   function show(results) {
+    failed = false;
     const found = groups(results.hits);
     shown = results.hits.length;
     box.hidden = shown === 0;
     head.textContent = shown ? summary(results) : '';
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.replaceChildren();
+    }
     list.replaceChildren(...found.map(videoOf));
+    changed();
+  }
+
+  function showError(error) {
+    failed = true;
+    shown = 0;
+    box.hidden = false;
+    head.textContent = '';
+    list.replaceChildren();
+    if (!errorEl) {
+      errorEl = document.createElement('p');
+      errorEl.className = 'lines__error';
+      errorEl.setAttribute('role', 'status');
+      box.insertBefore(errorEl, list);
+    }
+    errorEl.hidden = false;
+    const text = typeof error === 'string' && error.trim() ? error : "Couldn't search your subtitles right now.";
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'downloads__all lines__retry';
+    retry.textContent = 'Try again';
+    retry.addEventListener('click', () => now());
+    errorEl.replaceChildren(`${text} `, retry);
     changed();
   }
 
@@ -130,7 +160,14 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
       show({ hits: [], total: 0 });
       return;
     }
-    const results = await invoke('search_lines', { query, among: among() }).catch(() => null);
+    let results;
+    try {
+      results = await invoke('search_lines', { query, among: among() });
+    } catch (error) {
+      // A newer search was asked for while this one ran: its answer is the one to show.
+      if (mine === asked) showError(error);
+      return;
+    }
     // A newer search was asked for while this one ran: its answer is the one to show.
     if (mine === asked && results) show(results);
   }
@@ -146,6 +183,10 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
     /** How many lines are on show. */
     get shown() {
       return shown;
+    },
+    /** Whether the last search failed. */
+    get failed() {
+      return failed;
     },
   };
 }
