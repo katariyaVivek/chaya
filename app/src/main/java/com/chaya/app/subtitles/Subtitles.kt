@@ -211,14 +211,50 @@ object Subtitles {
      * overlap, the one that started later shows; when it ends, an earlier one still running shows again.
      */
     fun timeline(lines: List<SubtitleLine>): List<SubtitleSpan> {
-        val edges = lines.flatMap { listOf(it.start, it.end) }.distinct().sorted()
-        val spans = mutableListOf<SubtitleSpan>()
-        for (k in 0 until edges.size - 1) {
+        val n = lines.size
+        if (n == 0) return emptyList()
+        val edges = LongArray(n * 2)
+        val starts = IntArray(n)
+        var edgeCount = 0
+        var validCount = 0
+        var prevStart = Long.MIN_VALUE
+        var startsSorted = true
+        for (i in 0 until n) {
+            val line = lines[i]
+            if (line.start < line.end) {
+                edges[edgeCount++] = line.start
+                edges[edgeCount++] = line.end
+                starts[validCount++] = i
+                if (line.start < prevStart) startsSorted = false
+                prevStart = line.start
+            }
+        }
+        if (validCount == 0) return emptyList()
+
+        edges.sort(0, edgeCount)
+        var uniqueEdges = 1
+        for (i in 1 until edgeCount) {
+            if (edges[i] != edges[uniqueEdges - 1]) {
+                edges[uniqueEdges++] = edges[i]
+            }
+        }
+        if (!startsSorted) sortByStart(starts, validCount, lines)
+
+        val heap = IntArray(validCount)
+        var heapSize = 0
+        var nextStart = 0
+        val spans = ArrayList<SubtitleSpan>()
+        for (k in 0 until uniqueEdges - 1) {
             val start = edges[k]
             val end = edges[k + 1]
-            // `lines` are in the order they start, so the last one running is the latest started.
-            val line = lines.indexOfLast { it.start <= start && it.end >= end }
-            if (line < 0) continue
+            while (nextStart < validCount && lines[starts[nextStart]].start <= start) {
+                heapSize = maxHeapPush(heap, heapSize, starts[nextStart++])
+            }
+            while (heapSize > 0 && lines[heap[0]].end <= start) {
+                heapSize = maxHeapPop(heap, heapSize)
+            }
+            if (heapSize == 0) continue
+            val line = heap[0]
             val last = spans.lastOrNull()
             if (last != null && last.line == line && last.end == start) {
                 spans[spans.lastIndex] = last.copy(end = end)
@@ -227,6 +263,71 @@ object Subtitles {
             }
         }
         return spans
+    }
+
+    /** In-place O(N log N) heapsort of [indices] (first [size] entries) by ascending `lines[idx].start`. */
+    private fun sortByStart(indices: IntArray, size: Int, lines: List<SubtitleLine>) {
+        fun siftDown(rootStart: Int, limit: Int) {
+            var root = rootStart
+            val rootIdx = indices[root]
+            val rootTime = lines[rootIdx].start
+            while (true) {
+                var child = (root shl 1) + 1
+                if (child >= limit) break
+                val right = child + 1
+                if (right < limit && lines[indices[right]].start > lines[indices[child]].start) {
+                    child = right
+                }
+                if (lines[indices[child]].start <= rootTime) break
+                indices[root] = indices[child]
+                root = child
+            }
+            indices[root] = rootIdx
+        }
+        for (i in (size ushr 1) - 1 downTo 0) {
+            siftDown(i, size)
+        }
+        for (end in size - 1 downTo 1) {
+            val max = indices[0]
+            indices[0] = indices[end]
+            indices[end] = max
+            siftDown(0, end)
+        }
+    }
+
+    /** Pushes [value] into a primitive max-heap backed by [heap] with [size] elements; returns the new size. */
+    private fun maxHeapPush(heap: IntArray, size: Int, value: Int): Int {
+        var i = size
+        while (i > 0) {
+            val parent = (i - 1) ushr 1
+            val parentVal = heap[parent]
+            if (parentVal >= value) break
+            heap[i] = parentVal
+            i = parent
+        }
+        heap[i] = value
+        return size + 1
+    }
+
+    /** Removes the maximum element from [heap] with [size] elements; returns the new size. */
+    private fun maxHeapPop(heap: IntArray, size: Int): Int {
+        val newSize = size - 1
+        if (newSize == 0) return 0
+        val moved = heap[newSize]
+        var i = 0
+        while (true) {
+            var child = (i shl 1) + 1
+            if (child >= newSize) break
+            val right = child + 1
+            if (right < newSize && heap[right] > heap[child]) {
+                child = right
+            }
+            if (heap[child] <= moved) break
+            heap[i] = heap[child]
+            i = child
+        }
+        heap[i] = moved
+        return newSize
     }
 
     /** The line shown at [at] milliseconds, by its index, from [timeline]'s spans; null between lines. */
