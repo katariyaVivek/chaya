@@ -36,6 +36,7 @@
     <string name="platform_use_sign_in">Use my sign-in</string>
     <string name="platform_sign_in_note">This uses the account you\'re signed in to here. Some sites limit accounts that download a lot, so it is only done when you ask.</string>
     <string name="downloads_state_waiting">Waiting to start</string>
+    <string name="downloads_state_waiting_for_network">Waiting for connection · %1$s</string>
     <string name="downloads_state_paused">Paused · %1$s</string>
     <string name="downloads_state_failed_with_reason">Failed · %1$s</string>
     <string name="downloads_state_failed">Failed</string>

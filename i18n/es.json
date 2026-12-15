@@ -212,6 +212,7 @@
     "platform.use_sign_in": "Usar mi sesión",
     "platform.sign_in_note": "Esto usa la cuenta con la que iniciaste sesión aquí. Algunos sitios limitan las cuentas que descargan mucho, así que solo se usa cuando lo pides.",
     "downloads.state_waiting": "Esperando para comenzar",
+    "downloads.state_waiting_for_network": "Esperando conexión · {size}",
     "downloads.state_paused": "En pausa · {size}",
     "downloads.state_failed_with_reason": "Error · {reason}",
     "downloads.state_failed": "Error",

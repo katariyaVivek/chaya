@@ -74,4 +74,35 @@ class SubtitleEditsTest {
         assertFalse(store.write(12, "12.en/../../x.srt", "x"))
         assertEquals(listOf("12.en.srt"), dir.list()!!.toList())
     }
+
+    @Test
+    fun `retime shifts and stretches saved words in sync with lines and undo restores both`() {
+        val (_, store, edits) = setUp()
+        val words = listOf(
+            SubtitleWord("Helo", 1_000, 1_400),
+            SubtitleWord("there.", 1_500, 2_000),
+            SubtitleWord("Goodbye.", 5_000, 6_000),
+        )
+        assertTrue(store.saveWords(12, words))
+        val originalRawWords = store.rawWords(12)
+
+        val shifted = edits.retime(12, Retime.shift(500))
+        assertEquals(listOf(1_500L, 5_500L), shifted?.map { it.start })
+        assertEquals(listOf(1_500L to 1_900L, 2_000L to 2_500L, 5_500L to 6_500L), store.loadWords(12).map { it.start to it.end })
+
+        // Stretch by 1.1x from 0
+        val stretched = edits.retime(12, Retime(1.1, 0.0))
+        assertEquals(listOf(1_650L, 6_050L), stretched?.map { it.start })
+        assertEquals(listOf(1_650L to 2_090L, 2_200L to 2_750L, 6_050L to 7_150L), store.loadWords(12).map { it.start to it.end })
+
+        // Undo stretch restores shifted words
+        assertNotNull(edits.undo(12))
+        assertEquals(listOf(1_500L to 1_900L, 2_000L to 2_500L, 5_500L to 6_500L), store.loadWords(12).map { it.start to it.end })
+
+        // Undo shift restores exact original words bytes
+        assertNotNull(edits.undo(12))
+        assertEquals(originalRawWords, store.rawWords(12))
+    }
+
+    private fun assertNotNull(value: Any?) = assertTrue("expected non-null", value != null)
 }

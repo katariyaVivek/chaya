@@ -212,6 +212,7 @@
     "platform.use_sign_in": "استخدام تسجيل دخولي",
     "platform.sign_in_note": "يستخدم هذا الحساب الذي سجلت الدخول به هنا. تقيد بعض المواقع الحسابات التي تنزّل كثيراً، لذا يُستخدم فقط عند طلبك.",
     "downloads.state_waiting": "بانتظار البدء",
+    "downloads.state_waiting_for_network": "بانتظار الاتصال · {size}",
     "downloads.state_paused": "متوقف مؤقتاً · {size}",
     "downloads.state_failed_with_reason": "فشل · {reason}",
     "downloads.state_failed": "فشل",

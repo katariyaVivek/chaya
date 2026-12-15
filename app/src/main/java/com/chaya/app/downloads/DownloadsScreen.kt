@@ -727,7 +727,7 @@ private fun SwipeableDownloadCard(
     onShare: () -> Unit = {}
 ) {
     val currentDelete by rememberUpdatedState(onDelete)
-    val inFlight = task.state.isActive
+    val inFlight = task.state.isActive || task.state == DownloadState.WAITING_FOR_NETWORK
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -939,13 +939,14 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     val dotColor = when (state) {
         DownloadState.COMPLETED -> extended.success
         DownloadState.FAILED -> MaterialTheme.colorScheme.error
-        DownloadState.PAUSED -> MaterialTheme.colorScheme.tertiary
+        DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     val context = LocalContext.current
     val label = when (state) {
         DownloadState.QUEUED -> stringResource(R.string.downloads_state_waiting)
+        DownloadState.WAITING_FOR_NETWORK -> stringResource(R.string.downloads_state_waiting_for_network, formatFileSize(task.downloadedBytes))
         DownloadState.PAUSED -> stringResource(R.string.downloads_state_paused, formatFileSize(task.downloadedBytes))
         DownloadState.COMPLETED -> completedLine(task)
         DownloadState.FAILED -> task.error?.localizedMessage(context)?.takeIf { it.isNotBlank() }?.let {
@@ -995,7 +996,8 @@ internal fun ActionsRow(
 
     // Cancel is the only way out of a queued download, so it is the primary action there.
     val menuItems: List<Pair<String, () -> Unit>> = when {
-        task.state == DownloadState.DOWNLOADING -> listOf("Cancel" to onCancel)
+        task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+            listOf("Cancel" to onCancel)
         task.state == DownloadState.QUEUED -> emptyList()
         // A stream that lives only in the cache plays here; saving it makes a file other apps can open.
         task.canSaveAsFile -> listOf("Save as MP4" to onSaveAsFile, "Delete" to onDelete)
@@ -1005,7 +1007,8 @@ internal fun ActionsRow(
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         when (task.state) {
-            DownloadState.DOWNLOADING -> PrimaryAction(Icons.Default.Pause, "Pause", onPause)
+            DownloadState.DOWNLOADING, DownloadState.WAITING_FOR_NETWORK ->
+                PrimaryAction(Icons.Default.Pause, "Pause", onPause)
             DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
             DownloadState.PAUSED, DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
