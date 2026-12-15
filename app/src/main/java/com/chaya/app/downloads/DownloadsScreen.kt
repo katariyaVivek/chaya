@@ -1005,8 +1005,8 @@ internal fun ActionsRow(
             DownloadState.PAUSED, DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
             DownloadState.FAILED -> {
-                // Retry only when it could help (pointless for 404s and full disks; a denied link is worth
-                // trying again when it was looked up from a link, since a fresh lookup gives a new address).
+                // Retry only when it could help (pointless for 404s; a denied link is worth trying again
+                // when it was looked up from a link, since a fresh lookup gives a new address).
                 if (task.canTryAgain) {
                     PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
                 }

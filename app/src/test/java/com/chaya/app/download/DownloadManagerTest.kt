@@ -195,7 +195,66 @@ class DownloadManagerTest {
 
         val task = awaitManagerTaskState(fullManager, 1, DownloadState.FAILED)
         assertEquals(DownloadError.StorageFull, task.error)
+        assertTrue("StorageFull must offer Try again", task.canTryAgain)
         assertEquals("resume must not re-invoke the downloader", startsBefore, downloader.starts.size)
+    }
+
+    @Test
+    fun `resumeDownload retries a StorageFull failure from partial bytes once space is free`() = runBlocking {
+        manager.restore()
+        manager.startDownload(media())
+        val started = awaitTaskState(1, DownloadState.DOWNLOADING)
+        awaitStart(1)
+        File(started.filePath!!).writeText("partial")
+        manager.pauseDownload(1)
+        awaitTaskState(1, DownloadState.PAUSED)
+
+        // First retry while disk is still full: fails cleanly with StorageFull, keeping the partial file.
+        val fullManager = DownloadManager(context, dao, downloader, freeBytes = { 0L })
+            .also { extraManagers += it }
+        fullManager.restore()
+        fullManager.resumeDownload(1)
+
+        val failed = awaitManagerTaskState(fullManager, 1, DownloadState.FAILED)
+        assertEquals(DownloadError.StorageFull, failed.error)
+        assertTrue("StorageFull must stay retryable", failed.canTryAgain)
+        assertEquals("partial", File(started.filePath).readText())
+
+        // User frees space and taps Try again: resumes from the partial file offset.
+        val recoveredManager = DownloadManager(context, dao, downloader, freeBytes = { Long.MAX_VALUE })
+            .also { extraManagers += it }
+        recoveredManager.restore()
+        val startsBefore = downloader.starts.size
+        recoveredManager.resumeDownload(1)
+
+        awaitManagerTaskState(recoveredManager, 1, DownloadState.DOWNLOADING)
+        assertTrue("resumed start never recorded", awaitUntil { downloader.starts.size == startsBefore + 1 })
+        assertEquals(7L, downloader.starts.last().fromBytes)
+    }
+
+    @Test
+    fun `resumeDownload fails fast with StorageFull for streams when disk is full`() = runBlocking {
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 1,
+                    url = "https://cdn.example/show/master.m3u8",
+                    pageUrl = "https://cdn.example/show",
+                    fileName = "Show.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.PAUSED,
+                ),
+            ),
+        )
+        val fullManager = DownloadManager(context, dao, downloader, freeBytes = { 0L })
+            .also { extraManagers += it }
+        fullManager.restore()
+
+        fullManager.resumeDownload(1)
+
+        val failed = awaitManagerTaskState(fullManager, 1, DownloadState.FAILED)
+        assertEquals(DownloadError.StorageFull, failed.error)
+        assertTrue("StorageFull on stream must offer Try again", failed.canTryAgain)
     }
 
     /** Polls another manager instance's flow until [id] reaches [state]. */
@@ -652,7 +711,7 @@ class DownloadManagerTest {
         val joinEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
         val finishJoin = kotlinx.coroutines.CompletableDeferred<Unit>()
         val blockingMerger = object : MediaMerger {
-            override fun merge(picture: File, sound: File, output: File) {
+            override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
                 joinEntered.complete(Unit)
                 runBlocking { finishJoin.await() }
                 output.writeBytes(byteArrayOf(1, 2, 3))
