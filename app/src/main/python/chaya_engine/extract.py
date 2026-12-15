@@ -67,7 +67,7 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         with YoutubeDL(options) as ydl:
             if instagram:
                 ydl.add_info_extractor(instagram)
-            if not referer and not _is_pinterest(url) and not _has_dedicated_extractor(ydl, url):
+            if not referer and not _is_pinterest(url) and not _is_direct_media(url) and not _has_dedicated_extractor(ydl, url):
                 return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
             info = ydl.sanitize_info(ydl.extract_info(url, download=False))
     except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
@@ -106,6 +106,19 @@ def _has_dedicated_extractor(ydl, url):
         return True
     extractors = ies.values() if isinstance(ies, dict) else ies
     return any(ie.ie_key() != 'Generic' and ie.suitable(url) for ie in extractors)
+
+
+_DIRECT_MEDIA_EXTENSIONS = (
+    '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.flv', '.ts', '.m4s',
+    '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.flac',
+    '.m3u8', '.mpd', '.ism',
+)
+
+
+def _is_direct_media(url):
+    """Whether [url]'s path ends with a direct media or stream manifest extension handled by yt-dlp's GenericIE."""
+    path = (urlparse(url).path or '').lower()
+    return path.endswith(_DIRECT_MEDIA_EXTENSIONS)
 
 
 def _error(error):

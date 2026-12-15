@@ -405,11 +405,50 @@ def test_referer_stream_lookup_bypasses_the_dedicated_extractor_guard(monkeypatc
 
         _ies = {'Generic': _Generic()}
 
-    _GenericOnlyYoutubeDL.result = {'id': 's', 'title': 'Stream', 'formats': [{'format_id': '0', 'url': 'https://cdn.example/master.m3u8'}]}
+    _GenericOnlyYoutubeDL.result = {'id': 's', 'title': 'Stream', 'formats': [{'format_id': '0', 'url': 'https://cdn.example/live/manifest?id=1'}]}
     monkeypatch.setattr(engine, 'YoutubeDL', _GenericOnlyYoutubeDL)
 
-    answer = json.loads(engine.extract('https://cdn.example/master.m3u8', '/cache', referer='https://example.com/watch'))
+    answer = json.loads(engine.extract('https://cdn.example/live/manifest?id=1', '/cache', referer='https://example.com/watch'))
 
     assert answer['media']['title'] == 'Stream'
+
+
+def test_direct_video_link_is_found_over_local_socket(tmp_path):
+    import http.server
+    import threading
+
+    class _VideoHandler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Content-Length', '2048')
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.send_header('Content-Length', '2048')
+            self.end_headers()
+            self.wfile.write(b'\x00' * 2048)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), _VideoHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f'http://127.0.0.1:{port}/clips/zoo.mp4'
+        answer = json.loads(engine.extract(url, str(tmp_path)))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert 'media' in answer, answer
+    formats = answer['media']['formats']
+    assert len(formats) == 1
+    assert formats[0]['url'] == url
+    assert formats[0]['ext'] == 'mp4'
 
 # endregion
