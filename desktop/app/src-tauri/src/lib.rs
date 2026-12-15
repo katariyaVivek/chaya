@@ -455,15 +455,27 @@ fn resume_download(id: u64, downloads: State<'_, Downloads>) {
 
 /// What Chaya kept about a download (`video`) goes with it: its number may be given to another download.
 #[tauri::command]
-fn cancel_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn cancel_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.cancel(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 #[tauri::command]
-fn remove_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn remove_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.remove(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 /// Tries a failed download again. The sites' addresses expire, so the link is looked up again first for a

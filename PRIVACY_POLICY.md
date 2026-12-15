@@ -191,7 +191,9 @@ Chaya for Windows keeps the same promises, with these differences:
   service, with its key if you saved one (kept in Windows Credential Manager). A plain `http://` address is accepted
   only on your PC or your own network. *Test* there sends your own service one second of silence. Nothing else about
   the video is sent; what the service does with it is up to its own privacy policy. The settings say where the sound
-  goes before you make subtitles.
+  goes before you make subtitles. If making them stops or the service refuses partway, what the pieces already sent
+  were heard to say is kept in Chaya's own folder (never your key), so trying again sends only the rest; it is deleted
+  once the subtitles are made, or with the download.
 - **Your own AI model.** In Settings › AI model you may choose an AI service you have an account with (OpenAI,
   Anthropic, Gemini, DeepSeek, OpenRouter, Mistral, Groq, xAI, or another service at an address you give) and paste
   your key, or choose a program on your own PC (Ollama or LM Studio). Your key is kept by Windows Credential Manager,

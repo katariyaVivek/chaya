@@ -80,6 +80,11 @@ impl Speaking {
         Speaking { speech: Speech::in_folder(folder), tools, client, jobs: Mutex::default(), wake: Notify::new() }
     }
 
+    /// Removes any saved speech work folder for download `id`.
+    pub fn forget(&self, id: u64) {
+        self.speech.forget(id);
+    }
+
     /// Asks for download `id`'s subtitles to be made, after any already asked for.
     fn ask(&self, app: &AppHandle, id: u64) {
         {
