@@ -47,7 +47,7 @@ class PlayerTouchTargetTest {
         composeRule.setContent {
             ChayaTheme {
                 SlimControls(
-                    atMs = 10_000,
+                    atMsProvider = { 10_000L },
                     lengthMs = 60_000,
                     marks = emptyList(),
                     spans = emptyList(),
@@ -90,7 +90,7 @@ class PlayerTouchTargetTest {
             ChayaTheme {
                 FullScreenTopBar(
                     title = "Sample Video",
-                    chapterTitle = "Intro",
+                    chapterTitle = { "Intro" },
                     canShare = true,
                     onClose = {},
                     onChapters = { opened = true },

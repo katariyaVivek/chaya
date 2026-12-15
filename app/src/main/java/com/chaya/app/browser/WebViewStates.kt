@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Parcel
 import android.webkit.WebView
+import androidx.core.graphics.createBitmap
 import java.io.OutputStream
 
 /** A WebView's back and forward history as bytes for [TabStore], and back. */
@@ -56,7 +57,7 @@ internal object TabPictures {
         val height = webView.height / SCALE
         if (width <= 0 || height <= 0) return null
         return runCatching {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+            createBitmap(width, height).also { bitmap ->
                 val canvas = Canvas(bitmap)
                 canvas.scale(1f / SCALE, 1f / SCALE)
                 canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())

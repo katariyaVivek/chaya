@@ -45,8 +45,8 @@ sealed class DownloadError(
 
     /** Disk filled mid-download. */
     object StorageFull : DownloadError(
-        "Not enough storage space",
-        retryable = false,
+        "Not enough storage space. Free up space and try again.",
+        retryable = true,
     )
 
     /** Media the pipeline cannot handle yet. */

@@ -134,12 +134,14 @@ import com.chaya.app.library.PictureViewer
 import com.chaya.app.library.SourceSite
 import com.chaya.app.library.ViewerPage
 import com.chaya.app.library.ZipItem
+import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
 import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
 import com.chaya.app.library.playsInChaya
 import com.chaya.app.library.unfinishedCount
 import java.io.File
+import java.io.FileNotFoundException
 
 @Composable
 fun DownloadsScreen(
@@ -490,9 +492,23 @@ internal fun DownloadsContent(
         val zipTask = zipTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
         if (zipTaskId != null && zipTask == null) zipTaskId = null
         if (zipTask != null) {
-            val zipItems by produceState<List<ZipItem>?>(initialValue = null, zipTask.id) {
-                value = files?.zipItems(zipTask) ?: emptyList()
+            var zipRetry by remember(zipTask.id) { mutableIntStateOf(0) }
+            val zipState by produceState<ZipLoadState>(initialValue = ZipLoadState.Loading, zipTask.id, zipRetry) {
+                value = ZipLoadState.Loading
+                val result = files?.zipItems(zipTask) ?: Result.success(emptyList())
+                value = result.fold(
+                    onSuccess = { ZipLoadState.Ready(it) },
+                    onFailure = { error ->
+                        ZipLoadState.Failed(
+                            when (error) {
+                                is FileNotFoundException -> "This ZIP file isn't on this phone anymore."
+                                else -> "Couldn't read this ZIP. Check that the file is still on your phone and try again."
+                            }
+                        )
+                    },
+                )
             }
+            val zipItems = (zipState as? ZipLoadState.Ready)?.items.orEmpty()
             suspend fun fileOf(item: ZipItem) = files?.zipFile(zipTask, item)
             fun withFile(item: ZipItem, use: (File) -> Unit) {
                 scope.launch {
@@ -502,11 +518,12 @@ internal fun DownloadsContent(
             }
             ZipView(
                 title = displayTitle(zipTask),
-                items = zipItems,
+                state = zipState,
                 fileFor = ::fileOf,
                 onClose = { zipTaskId = null },
+                onRetry = { zipRetry++ },
                 onView = { item ->
-                    val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
+                    val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
                     if (item.kind == FileKind.PICTURE) {
                         zipViewing = Viewing(
                             pictures.map { picture ->
@@ -523,7 +540,7 @@ internal fun DownloadsContent(
                 onSave = { item -> withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) } },
             )
             zipViewing?.let { shown ->
-                val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
+                val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
                 PictureViewer(
                     pages = shown.pages,
                     start = shown.start,
@@ -539,7 +556,7 @@ internal fun DownloadsContent(
             }
         }
 
-        if (onPlace != null && !choosing) {
+        if (onPlace != null && !choosing && zipTask == null) {
             ChayaBar(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
@@ -723,7 +740,7 @@ private fun SwipeableDownloadCard(
     onShare: () -> Unit = {}
 ) {
     val currentDelete by rememberUpdatedState(onDelete)
-    val inFlight = task.state.isActive
+    val inFlight = task.state.isActive || task.state == DownloadState.WAITING_FOR_NETWORK
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -935,12 +952,13 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     val dotColor = when (state) {
         DownloadState.COMPLETED -> extended.success
         DownloadState.FAILED -> MaterialTheme.colorScheme.error
-        DownloadState.PAUSED -> MaterialTheme.colorScheme.tertiary
+        DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     val label = when (state) {
         DownloadState.QUEUED -> "Waiting to start"
+        DownloadState.WAITING_FOR_NETWORK -> "Waiting for connection · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.PAUSED -> "Paused · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.COMPLETED -> completedLine(task)
         DownloadState.FAILED -> task.error?.userMessage?.takeIf { it.isNotBlank() }?.let { "Failed · $it" }
@@ -989,7 +1007,8 @@ internal fun ActionsRow(
 
     // Cancel is the only way out of a queued download, so it is the primary action there.
     val menuItems: List<Pair<String, () -> Unit>> = when {
-        task.state == DownloadState.DOWNLOADING -> listOf("Cancel" to onCancel)
+        task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+            listOf("Cancel" to onCancel)
         task.state == DownloadState.QUEUED -> emptyList()
         // A stream that lives only in the cache plays here; saving it makes a file other apps can open.
         task.canSaveAsFile -> listOf("Save as MP4" to onSaveAsFile, "Delete" to onDelete)
@@ -999,13 +1018,14 @@ internal fun ActionsRow(
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         when (task.state) {
-            DownloadState.DOWNLOADING -> PrimaryAction(Icons.Default.Pause, "Pause", onPause)
+            DownloadState.DOWNLOADING, DownloadState.WAITING_FOR_NETWORK ->
+                PrimaryAction(Icons.Default.Pause, "Pause", onPause)
             DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
             DownloadState.PAUSED, DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
             DownloadState.FAILED -> {
-                // Retry only when it could help (pointless for 404s and full disks; a denied link is worth
-                // trying again when it was looked up from a link, since a fresh lookup gives a new address).
+                // Retry only when it could help (pointless for 404s; a denied link is worth trying again
+                // when it was looked up from a link, since a fresh lookup gives a new address).
                 if (task.canTryAgain) {
                     PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
                 }

@@ -4,14 +4,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use chaya_core::download::manager::State as TaskState;
 use chaya_core::fix::{self, Ask, Retime};
 use chaya_core::subtitles::{self, Track};
 use tauri::State;
 
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// The most changes of one video that can be undone.
 const UNDOS: usize = 20;
@@ -22,10 +22,6 @@ type Before = Vec<(PathBuf, Vec<u8>)>;
 /// Each video's changes that can be undone, the latest last.
 #[derive(Default)]
 pub struct Fixes(Mutex<HashMap<u64, Vec<Before>>>);
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// The saved video `id`'s file.
 fn video_of(id: u64, downloads: &Downloads) -> Result<PathBuf, String> {

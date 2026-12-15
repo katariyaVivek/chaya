@@ -8,7 +8,8 @@ Store account, no third-party SDKs.
 - **Your browsing session (WebView cookies, User-Agent, Referer).** Used for one purpose: downloading
   media you are already viewing, including content behind your own login. Cookies are sent with the
   download request for that file and are not stored anywhere except Android's own WebView cookie
-  jar.
+  jar. A stream's requests, redirects included, each carry only the cookies the browser holds for
+  that request's own address, as the page itself would send them.
 - **Your sign-in on YouTube, Instagram, TikTok or X, only if you choose it.** When a video needs a
   sign-in and the browser is signed in, Chaya offers *Use my sign-in*. If you tap it, that site's
   cookies are written to a temporary file in the app's private storage for yt-dlp (or gallery-dl,
@@ -190,7 +191,9 @@ Chaya for Windows keeps the same promises, with these differences:
   service, with its key if you saved one (kept in Windows Credential Manager). A plain `http://` address is accepted
   only on your PC or your own network. *Test* there sends your own service one second of silence. Nothing else about
   the video is sent; what the service does with it is up to its own privacy policy. The settings say where the sound
-  goes before you make subtitles.
+  goes before you make subtitles. If making them stops or the service refuses partway, what the pieces already sent
+  were heard to say is kept in Chaya's own folder (never your key), so trying again sends only the rest; it is deleted
+  once the subtitles are made, or with the download.
 - **Your own AI model.** In Settings › AI model you may choose an AI service you have an account with (OpenAI,
   Anthropic, Gemini, DeepSeek, OpenRouter, Mistral, Groq, xAI, or another service at an address you give) and paste
   your key, or choose a program on your own PC (Ollama or LM Studio). Your key is kept by Windows Credential Manager,

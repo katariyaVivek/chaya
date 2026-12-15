@@ -84,7 +84,7 @@ class ClipViewsTest {
             ClipTimeline(
                 window = Clips.window(edited, durationMs),
                 clip = edited,
-                atMs = 12_000L,
+                atMsProvider = { 12_000L },
                 peaks = null,
                 frames = emptyList(),
                 onEdge = { start, ms -> edited = Clips.moveEdge(edited, start, ms, edges, durationMs) },

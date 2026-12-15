@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
@@ -21,11 +22,15 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.home.Place
+import com.chaya.app.library.CachedLibraryFiles
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.VIEWER_TITLE_TAG
 import com.chaya.app.library.ZipItem
 import com.chaya.app.subtitles.LineSearch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,7 +40,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * The Downloads screen as a library: list and grid, kind, site and title, a post's pictures in the viewer,
@@ -93,9 +102,11 @@ class DownloadsLibraryTest {
         ZipItem("b.mp4", "b.mp4", 20, FileKind.VIDEO),
     )
 
-    private val files = object : LibraryFiles {
+    private fun libraryFiles(
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
+    ) = object : LibraryFiles {
         override suspend fun frameFor(task: DownloadTask): File? = null
-        override suspend fun zipItems(task: DownloadTask) = zipEntries
+        override suspend fun zipItems(task: DownloadTask) = loadZip(task)
         override suspend fun zipFile(task: DownloadTask, item: ZipItem) = File(dir, item.name).apply { writeText(item.name) }
         override fun forget(task: DownloadTask) = Unit
     }
@@ -116,7 +127,10 @@ class DownloadsLibraryTest {
         tasks: List<DownloadTask> = all,
         searchLines: (suspend (String, List<DownloadTask>, Set<Long>) -> LineSearch.Results)? = null,
         menu: DownloadsMenu = DownloadsMenu(),
+        onPlace: ((Place) -> Unit)? = null,
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
     ) {
+        val fakeFiles = libraryFiles(loadZip)
         composeRule.setContent {
             var grid by remember { mutableStateOf(startInGrid) }
             DownloadsContent(
@@ -126,9 +140,10 @@ class DownloadsLibraryTest {
                     grid = it
                     events += "grid $it"
                 },
-                files = files,
+                files = fakeFiles,
                 actions = actions,
                 menu = menu,
+                onPlace = onPlace,
                 searchLines = searchLines,
             )
         }
@@ -317,6 +332,103 @@ class DownloadsLibraryTest {
         composeRule.onNodeWithContentDescription("a.jpg").performClick()
         composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("a.jpg")
         composeRule.onNodeWithContentDescription("Save to phone").assertExists()
+    }
+
+    @Test
+    fun `a ZIP shows loading feedback while being read and closes on Back`() {
+        val pending = CompletableDeferred<Result<List<ZipItem>>>()
+        show(loadZip = { pending.await() })
+
+        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("Reading the ZIP").assertExists()
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onAllNodesWithText("Reading the ZIP").assertCountEquals(0)
+        composeRule.onNodeWithText("Library").assertExists()
+    }
+
+    @Test
+    fun `an empty ZIP shows a clear empty state`() {
+        show(loadZip = { Result.success(emptyList()) })
+
+        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("0 files").assertExists()
+        composeRule.onNodeWithText("No files in this ZIP").assertExists()
+        composeRule.onNodeWithText("Nothing in this ZIP can be shown.").assertExists()
+    }
+
+    @Test
+    fun `a ZIP read failure offers Try again and recovers when the retry succeeds`() {
+        var attempts = 0
+        show(loadZip = {
+            attempts++
+            if (attempts == 1) Result.failure(IOException("corrupt archive"))
+            else Result.success(zipEntries)
+        })
+
+        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("Couldn't open this ZIP").assertExists()
+        composeRule.onNodeWithText("Try again").performClick()
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("2 files").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("a.jpg").assertExists()
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun `a missing ZIP explains the file is gone and Back closes the error state`() {
+        show(loadZip = { Result.failure(FileNotFoundException("missing")) })
+
+        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("Couldn't open this ZIP").assertExists()
+        composeRule.onNodeWithText("This ZIP file isn't on this phone anymore.").assertExists()
+        composeRule.onNodeWithText("Try again").assertExists()
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onAllNodesWithText("Couldn't open this ZIP").assertCountEquals(0)
+        composeRule.onNodeWithText("Library").assertExists()
+    }
+
+    @Test
+    fun `ChayaBar is hidden while viewing a ZIP and returns when closed`() {
+        show(onPlace = { events += "place $it" })
+
+        composeRule.onNodeWithContentDescription("Paste a link").assertExists()
+
+        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("2 files").assertExists()
+        composeRule.onAllNodesWithContentDescription("Paste a link").assertCountEquals(0)
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithContentDescription("Paste a link").assertExists()
+    }
+
+    @Test
+    fun `CachedLibraryFiles zipItems fails when the archive is missing or corrupt and succeeds when valid`() = runBlocking {
+        val realFiles = CachedLibraryFiles(ApplicationProvider.getApplicationContext())
+
+        // Missing file on disk
+        val missingResult = realFiles.zipItems(zip)
+        assertTrue(missingResult.isFailure)
+        assertTrue(missingResult.exceptionOrNull() is FileNotFoundException)
+
+        // Corrupt file on disk
+        val zipFile = File(zip.filePath!!)
+        zipFile.writeText("not a valid zip archive")
+        val corruptResult = realFiles.zipItems(zip)
+        assertTrue(corruptResult.isFailure)
+
+        // Valid archive on disk
+        ZipOutputStream(zipFile.outputStream()).use { out ->
+            out.putNextEntry(ZipEntry("photo.jpg"))
+            out.write(byteArrayOf(1, 2, 3))
+            out.closeEntry()
+        }
+        val okResult = realFiles.zipItems(zip)
+        assertTrue(okResult.isSuccess)
+        assertEquals(listOf("photo.jpg"), okResult.getOrThrow().map { it.name })
     }
 
     @Test

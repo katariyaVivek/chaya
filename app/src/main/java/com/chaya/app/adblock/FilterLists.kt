@@ -2,6 +2,7 @@ package com.chaya.app.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.chaya.app.adblock.engine.DomainResolver
 import com.chaya.app.adblock.engine.FilterEngine
 import kotlinx.coroutines.CancellationException
@@ -104,7 +105,7 @@ class FilterLists(
      */
     suspend fun updateIfDue(): Boolean = withContext(Dispatchers.IO) {
         if (!isUpdateDue()) return@withContext false
-        prefs.edit().putLong(KEY_TRIED, clock()).apply()
+        prefs.edit { putLong(KEY_TRIED, clock()) }
         dir.mkdirs()
         // Every list is fetched before any is replaced: a list from this week beside one from last week could
         // disagree about their exceptions.
@@ -129,7 +130,12 @@ class FilterLists(
         }
         val saved = fetched.all { (source, temp) -> temp.renameTo(File(dir, source.fileName)) }
         fetched.forEach { it.second.delete() }
-        if (saved) prefs.edit().putLong(KEY_UPDATED, clock()).putInt(KEY_FORMAT, FORMAT).apply()
+        if (saved) {
+            prefs.edit {
+                putLong(KEY_UPDATED, clock())
+                putInt(KEY_FORMAT, FORMAT)
+            }
+        }
         saved
     }
 
