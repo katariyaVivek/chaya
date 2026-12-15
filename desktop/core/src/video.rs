@@ -106,10 +106,13 @@ impl DiskMeta {
     }
 
     fn into_video_data(self, transcript: Option<Transcript>, translations: Vec<Translation>) -> VideoData {
+        // An inline transcript is the newest (see `inline_first`), and its language with it.
         let transcript_language = self
-            .transcript_language
-            .or_else(|| transcript.as_ref().map(|t| t.language.clone()))
-            .or_else(|| self.transcript.as_ref().map(|t| t.language.clone()));
+            .transcript
+            .as_ref()
+            .map(|t| t.language.clone())
+            .or(self.transcript_language)
+            .or_else(|| transcript.as_ref().map(|t| t.language.clone()));
         VideoData {
             stopped_at: self.stopped_at,
             duration: self.duration,
@@ -146,6 +149,12 @@ impl DiskMeta {
             other: data.other.clone(),
         }
     }
+}
+
+/// This Chaya never writes a transcript or translations into `videos/{id}.json`, so any there were written by an
+/// earlier Chaya, after any sidecar this one wrote (someone went back to it for a while): they win over the sidecar.
+fn inline_first<T>(inline: Option<T>, sidecar: impl FnOnce() -> Option<T>) -> Option<T> {
+    inline.or_else(sidecar)
 }
 
 /// Compact playback index entry: `(stopped_at, duration, stopped_when)`.
@@ -304,24 +313,19 @@ impl Videos {
         write_atomic(&self.translations_path(id), &serde_json::to_vec(translations)?)
     }
 
-    /// Migrates inline `transcript` and `translations` from a legacy monolithic `videos/{id}.json` into sidecar files
-    /// before rewriting `videos/{id}.json`. Caller must hold `locks.meta`.
+    /// Moves inline `transcript` and `translations` from a `videos/{id}.json` an earlier Chaya wrote into their
+    /// sidecars, over any there (`inline_first`), before `videos/{id}.json` is written without them. Caller must hold
+    /// `locks.meta`.
     fn migrate_legacy_inline(&self, id: u64, locks: &VideoLocks, meta: &mut DiskMeta) -> std::io::Result<()> {
         if let Some(transcript) = meta.transcript.take() {
-            if meta.transcript_language.is_none() {
-                meta.transcript_language = Some(transcript.language.clone());
-            }
+            meta.transcript_language = Some(transcript.language.clone());
             let _t = locks.transcript.lock().unwrap_or_else(PoisonError::into_inner);
-            if !self.transcript_path(id).exists() {
-                self.write_transcript_sidecar(id, &transcript)?;
-            }
+            self.write_transcript_sidecar(id, &transcript)?;
         }
         if !meta.translations.is_empty() {
             let translations = std::mem::take(&mut meta.translations);
             let _tr = locks.translations.lock().unwrap_or_else(PoisonError::into_inner);
-            if !self.translations_path(id).exists() {
-                self.write_translations_sidecar(id, &translations)?;
-            }
+            self.write_translations_sidecar(id, &translations)?;
         }
         Ok(())
     }
@@ -368,26 +372,22 @@ impl Videos {
 
     /// What whisper.cpp heard in download `id`, from `videos/{id}.transcript.json` (or legacy `videos/{id}.json`).
     pub fn load_transcript(&self, id: u64) -> Option<Transcript> {
-        if let Some(transcript) = self.read_transcript_sidecar(id) {
-            return Some(transcript);
-        }
-        self.read_disk_meta(id).transcript
+        inline_first(self.read_disk_meta(id).transcript, || self.read_transcript_sidecar(id))
     }
 
     /// Translations of download `id`, from `videos/{id}.translations.json` (or legacy `videos/{id}.json`).
     pub fn load_translations(&self, id: u64) -> Vec<Translation> {
-        if let Some(translations) = self.read_translations_sidecar(id) {
-            return translations;
-        }
-        self.read_disk_meta(id).translations
+        let inline = Some(self.read_disk_meta(id).translations).filter(|t| !t.is_empty());
+        inline_first(inline, || self.read_translations_sidecar(id)).unwrap_or_default()
     }
 
     /// What is kept about download `id` (metadata plus transcript and translations sidecars); nothing yet, or a file
     /// that can't be read, is an empty one.
     pub fn load(&self, id: u64) -> VideoData {
         let meta = self.read_disk_meta(id);
-        let transcript = self.read_transcript_sidecar(id).or_else(|| meta.transcript.clone());
-        let translations = self.read_translations_sidecar(id).unwrap_or_else(|| meta.translations.clone());
+        let transcript = inline_first(meta.transcript.clone(), || self.read_transcript_sidecar(id));
+        let inline = Some(meta.translations.clone()).filter(|t| !t.is_empty());
+        let translations = inline_first(inline, || self.read_translations_sidecar(id)).unwrap_or_default();
         meta.into_video_data(transcript, translations)
     }
 
@@ -403,13 +403,14 @@ impl Videos {
         let had_legacy_transcript = disk_meta.transcript.is_some();
         let had_legacy_translations = !disk_meta.translations.is_empty();
         let old_playback = disk_meta.playback_entry();
-        let old_transcript = self.read_transcript_sidecar(id).or_else(|| disk_meta.transcript.clone());
-        let old_translations = self.read_translations_sidecar(id).unwrap_or_else(|| disk_meta.translations.clone());
+        let old_transcript = inline_first(disk_meta.transcript.clone(), || self.read_transcript_sidecar(id));
+        let inline = Some(disk_meta.translations.clone()).filter(|t| !t.is_empty());
+        let old_translations = inline_first(inline, || self.read_translations_sidecar(id)).unwrap_or_default();
 
         let mut data = disk_meta.into_video_data(old_transcript.clone(), old_translations.clone());
         change(&mut data);
 
-        if data.transcript != old_transcript || (had_legacy_transcript && !self.transcript_path(id).exists()) {
+        if data.transcript != old_transcript || had_legacy_transcript {
             match &data.transcript {
                 Some(transcript) => {
                     data.transcript_language = Some(transcript.language.clone());
@@ -420,7 +421,7 @@ impl Videos {
                 }
             }
         }
-        if data.translations != old_translations || (had_legacy_translations && !self.translations_path(id).exists()) {
+        if data.translations != old_translations || had_legacy_translations {
             if data.translations.is_empty() {
                 let _ = std::fs::remove_file(self.translations_path(id));
             } else {
@@ -919,6 +920,57 @@ mod tests {
         assert_eq!(kept["stopped_at"], 30.0);
         std::fs::write(dir.path().join("6.json"), "not json").unwrap();
         assert_eq!(videos.load(6), VideoData::default());
+    }
+
+    #[test]
+    fn a_transcript_an_earlier_chaya_wrote_after_this_one_wins_over_the_sidecar() {
+        use crate::speech::whisper::{Segment, Word};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("videos");
+        let heard = |language: &str, text: &str| Transcript {
+            language: language.into(),
+            segments: vec![Segment {
+                start: 0,
+                end: 400,
+                text: text.into(),
+                words: vec![Word { text: text.into(), start: 0, end: 400, p: 0.9 }],
+            }],
+        };
+        let translation = |to: &str| Translation {
+            from: Some("en".into()),
+            to: to.into(),
+            model: "Gemini · flash-lite".into(),
+            made: 10,
+            lines: vec![Some(to.into())],
+            in_file: false,
+        };
+        let videos = Videos::in_folder(folder.clone());
+        videos.heard(7, heard("en", "Hello"), "tiny", Device::Processor).unwrap();
+        videos.translated(7, &translation("es")).unwrap();
+
+        // The person went back to an earlier Chaya, which made Hindi subtitles and a French translation, written
+        // inline and keeping this Chaya's fields it did not know as they were.
+        let mut raw: Value = serde_json::from_slice(&std::fs::read(folder.join("7.json")).unwrap()).unwrap();
+        raw["transcript"] = serde_json::to_value(heard("hi", "Namaste")).unwrap();
+        raw["translations"] = serde_json::to_value(vec![translation("fr")]).unwrap();
+        std::fs::write(folder.join("7.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+
+        let videos = Videos::in_folder(folder.clone());
+        assert_eq!(videos.load_transcript(7), Some(heard("hi", "Namaste")));
+        assert_eq!(videos.load_translations(7), vec![translation("fr")]);
+        assert_eq!(videos.load_metadata(7).transcript_language.as_deref(), Some("hi"));
+        let loaded = videos.load(7);
+        assert_eq!(loaded.transcript, Some(heard("hi", "Namaste")));
+        assert_eq!(loaded.translations, vec![translation("fr")]);
+
+        // Moving them to the sidecars keeps them.
+        videos.stopped_on(7, 85.0, Some(600.0), 5_000).unwrap();
+        let videos = Videos::in_folder(folder.clone());
+        assert_eq!(videos.load_transcript(7), Some(heard("hi", "Namaste")));
+        assert_eq!(videos.load_translations(7), vec![translation("fr")]);
+        assert_eq!(videos.load_metadata(7).transcript_language.as_deref(), Some("hi"));
+        let raw: Value = serde_json::from_slice(&std::fs::read(folder.join("7.json")).unwrap()).unwrap();
+        assert!(raw.get("transcript").is_none() && raw.get("translations").is_none());
     }
 
     #[test]
