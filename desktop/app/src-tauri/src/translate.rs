@@ -119,8 +119,8 @@ impl Translating {
         let named = if service.id == "custom" { "The service" } else { service.name };
         let label = label(service, &model);
         let videos = app.state::<Videos>();
-        let same = |t: &&Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
-        let kept = videos.load(wanted.id).translations.iter().find(same).cloned();
+        let same = |t: &Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
+        let kept = videos.load_translations(wanted.id).into_iter().find(same);
         let made = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut translation = kept.filter(|t| t.lines.len() == texts.len()).unwrap_or(Translation {
             from: wanted.from.clone(),
@@ -208,16 +208,12 @@ pub struct VersionView {
 /// Every translation of download `id`'s subtitles, a version for each language and model.
 #[tauri::command]
 pub fn video_translations(id: u64, videos: State<'_, Videos>) -> Vec<VersionView> {
-    let data = videos.load(id);
-    data.translations
-        .iter()
-        .map(|t| VersionView {
-            to: t.to.clone(),
-            from: t.from.clone(),
-            model: t.model.clone(),
-            made: t.made,
-            whole: t.is_whole(),
-            in_file: t.in_file,
+    videos
+        .load_translations(id)
+        .into_iter()
+        .map(|t| {
+            let whole = t.is_whole();
+            VersionView { to: t.to, from: t.from, model: t.model, made: t.made, whole, in_file: t.in_file }
         })
         .collect()
 }
@@ -236,9 +232,8 @@ pub fn use_translation(
         .get(id)
         .filter(|t| t.state == TaskState::Completed)
         .ok_or("This video isn't saved any more.")?;
-    let data = videos.load(id);
-    let translation = data
-        .translations
+    let translations = videos.load_translations(id);
+    let translation = translations
         .iter()
         .find(|t| t.to == to && t.model == model && t.is_whole())
         .ok_or("That version isn't whole. Translate again with that model.")?;

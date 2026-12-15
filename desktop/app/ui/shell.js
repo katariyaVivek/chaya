@@ -156,3 +156,17 @@ export function samePlace(a, b) {
 export function stripShown({ tabs, browsing, library = false, covered = false }) {
   return tabs > 0 && placeOf({ browsing, library }) === 'browse' && !covered;
 }
+
+/**
+ * The tab strip's control that has the keys, as the tab it is in and whether it is the tab's close button, to give
+ * them back once the strip is drawn again; null when none has them. Null too when the window's own page does not
+ * have the keys: the page beside it is another webview, and a tab's name changing as it loads must not take the keys
+ * from what the person is typing there.
+ * @param {{ activeElement: Element | null, hasFocus(): boolean }} doc
+ * @param {Element} strip
+ */
+export function stripFocus(doc, strip) {
+  const at = doc.activeElement;
+  if (!at || !doc.hasFocus() || !strip.contains(at)) return null;
+  return { id: at.closest('.tab')?.dataset.id, close: at.classList.contains('tab__close') };
+}

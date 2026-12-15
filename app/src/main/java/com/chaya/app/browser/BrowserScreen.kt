@@ -1409,7 +1409,7 @@ internal fun createChayaWebView(
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
             loadsImagesAutomatically = true
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false

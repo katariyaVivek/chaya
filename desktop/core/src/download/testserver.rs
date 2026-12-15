@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,6 +20,8 @@ pub struct Behaviour {
     pub cut_first_after: Option<usize>,
     /// Pause between 16 KiB pieces of the body.
     pub chunk_delay: Duration,
+    /// Pause before answering each request.
+    pub response_delay: Duration,
     /// Answer a range with an end ("bytes=a-b") with the whole file, as a server that serves no pieces does.
     pub refuse_pieces: bool,
     /// Answer a range with an end ("bytes=a-b") with this status.
@@ -36,6 +39,7 @@ enum Files {
 pub struct TestServer {
     port: u16,
     requests: Arc<Mutex<Vec<String>>>,
+    max_in_flight: Arc<AtomicUsize>,
 }
 
 impl TestServer {
@@ -56,16 +60,23 @@ impl TestServer {
         let seen = requests.clone();
         let files = Arc::new(files);
         let cut = Arc::new(Mutex::new(HashSet::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = max_in_flight.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let (files, behaviour, seen, cut) = (files.clone(), behaviour.clone(), seen.clone(), cut.clone());
+                let (in_flight, max_seen) = (in_flight.clone(), max_seen.clone());
                 thread::spawn(move || {
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(current, Ordering::SeqCst);
                     let _ = serve(stream, &files, &behaviour, &cut, &seen);
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
-        TestServer { port, requests }
+        TestServer { port, requests, max_in_flight }
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -75,6 +86,11 @@ impl TestServer {
     /// Each request's head, lowercased.
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// The highest number of requests the server handled at the same time.
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
     }
 }
 
@@ -96,6 +112,9 @@ fn serve(
     }
     let head = head.to_lowercase();
     seen.lock().unwrap().push(head.clone());
+    if !behaviour.response_delay.is_zero() {
+        thread::sleep(behaviour.response_delay);
+    }
 
     // "get /path http/1.1"
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();

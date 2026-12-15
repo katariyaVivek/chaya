@@ -109,7 +109,7 @@ impl NetworkFilter {
             let host_end = host_end_of(url, host_start);
             let mut start = host_start;
             while start < host_end {
-                if self.match_from(url, 0, start) {
+                if self.match_from(url, start) {
                     return true;
                 }
                 match url[start..host_end].iter().position(|&c| c == b'.') {
@@ -120,54 +120,72 @@ impl NetworkFilter {
             return false;
         }
         if self.start_anchored {
-            return self.match_from(url, 0, 0);
+            return self.match_from(url, 0);
         }
         let pattern = self.pattern.as_bytes();
         let Some(&first) = pattern.first() else { return true };
         // Unanchored: try every place the pattern's first plain character appears.
         if first == b'*' || first == b'^' {
-            return (0..=url.len()).any(|start| self.match_from(url, 0, start));
+            return (0..=url.len()).any(|start| self.match_from(url, start));
         }
-        (0..url.len()).any(|start| url[start] == first && self.match_from(url, 0, start))
+        (0..url.len()).any(|start| url[start] == first && self.match_from(url, start))
     }
 
-    fn match_from(&self, url: &[u8], pattern_index: usize, url_index: usize) -> bool {
+    fn match_from(&self, url: &[u8], url_index: usize) -> bool {
         let pattern = self.pattern.as_bytes();
-        let (mut i, mut j) = (pattern_index, url_index);
-        while i < pattern.len() {
-            match pattern[i] {
-                b'*' => {
-                    let mut next = i;
-                    while next < pattern.len() && pattern[next] == b'*' {
-                        next += 1;
-                    }
-                    if next == pattern.len() {
-                        return true;
-                    }
-                    return (j..=url.len()).any(|from| self.match_from(url, next, from));
-                }
-                b'^' => {
-                    if j == url.len() {
-                        // A separator may also be the end of the address.
-                        i += 1;
+        let mut i = 0;
+        let mut j = url_index;
+        let mut star_i: Option<usize> = None;
+        let mut star_j = 0;
+
+        loop {
+            if i < pattern.len() {
+                match pattern[i] {
+                    b'*' => {
+                        while i < pattern.len() && pattern[i] == b'*' {
+                            i += 1;
+                        }
+                        if i == pattern.len() {
+                            return true;
+                        }
+                        star_i = Some(i);
+                        star_j = j;
                         continue;
                     }
-                    if !is_separator(url[j]) {
-                        return false;
+                    b'^' => {
+                        if j == url.len() {
+                            // A separator may also be the end of the address.
+                            i += 1;
+                            continue;
+                        }
+                        if is_separator(url[j]) {
+                            i += 1;
+                            j += 1;
+                            continue;
+                        }
                     }
-                    i += 1;
-                    j += 1;
+                    c => {
+                        if j < url.len() && url[j] == c {
+                            i += 1;
+                            j += 1;
+                            continue;
+                        }
+                    }
                 }
-                c => {
-                    if j >= url.len() || url[j] != c {
-                        return false;
-                    }
-                    i += 1;
-                    j += 1;
+            } else if !self.end_anchored || j == url.len() {
+                return true;
+            }
+
+            if let Some(si) = star_i {
+                if star_j < url.len() {
+                    star_j += 1;
+                    j = star_j;
+                    i = si;
+                    continue;
                 }
             }
+            return false;
         }
-        !self.end_anchored || j == url.len()
     }
 }
 

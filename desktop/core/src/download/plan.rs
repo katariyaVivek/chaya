@@ -82,7 +82,7 @@ pub fn plan(
     // A video's subtitles from the site, in its own language, saved beside it; the sound alone has nothing to show
     // them over.
     if kind == Kind::Video {
-        download.subtitles = subtitles::to_save(media, &found.file.headers);
+        download.subtitles = subtitles::to_save(media, &found.file.url, &found.file.headers);
     }
     Some(vec![download])
 }
@@ -122,7 +122,9 @@ pub fn fresh(media: &Media, task: &Task, can_join: impl Fn(&Format) -> bool, str
     Some(Fresh {
         source: source_of(&found.file),
         sound: found.audio_to_merge.as_ref().map(source_of),
-        subtitles: (task.kind == Kind::Video).then(|| subtitles::to_save(&media, &found.file.headers)).flatten(),
+        subtitles: (task.kind == Kind::Video)
+            .then(|| subtitles::to_save(&media, &found.file.url, &found.file.headers))
+            .flatten(),
     })
 }
 
@@ -248,6 +250,66 @@ mod tests {
         let sound = plan(&media, "Audio only", "u", Path::new("D"), NEVER, false).unwrap();
         assert_eq!(sound[0].subtitles, None, "the sound alone has no subtitles");
         assert_eq!(plan(&zoo(), "240p", "u", Path::new("D"), |_| true, true).unwrap()[0].subtitles, None);
+    }
+
+    #[test]
+    fn plan_and_fresh_strip_credentials_from_cross_origin_subtitles_only() {
+        let mut media = Media {
+            title: "Clip".into(),
+            language: Some("en".into()),
+            formats: vec![Format {
+                id: "22".into(),
+                format_id: Some("22".into()),
+                url: "https://video.example/22.mp4".into(),
+                ext: Some("mp4".into()),
+                width: Some(1280),
+                height: Some(720),
+                video_codec: Some("avc1".into()),
+                audio_codec: Some("mp4a".into()),
+                headers: [
+                    ("Cookie".into(), "sid=secret".into()),
+                    ("Authorization".into(), "Bearer tok".into()),
+                    ("Proxy-Authorization".into(), "Basic proxy".into()),
+                    ("User-Agent".into(), "Mozilla/5.0".into()),
+                ]
+                .into(),
+                ..Format::default()
+            }],
+            subtitles: vec![SubtitleTrack {
+                language: "en".into(),
+                url: "https://subs.example/en.vtt".into(),
+                automatic: false,
+            }],
+            ..Media::default()
+        };
+
+        let planned = plan(&media, "720p", "https://video.example/watch", Path::new("D"), NEVER, false).unwrap();
+        let subs = planned[0].subtitles.as_ref().unwrap();
+        assert_eq!(subs.headers.get("User-Agent").map(String::as_str), Some("Mozilla/5.0"));
+        assert!(!subs.headers.contains_key("Cookie"));
+        assert!(!subs.headers.contains_key("Authorization"));
+        assert!(!subs.headers.contains_key("Proxy-Authorization"));
+
+        let mut task: Task = serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+        task.choice = planned[0].choice.clone();
+        task.source = planned[0].source.clone();
+        task.sound = None;
+        let refreshed = fresh(&media, &task, NEVER, false).unwrap();
+        let refreshed_subs = refreshed.subtitles.as_ref().unwrap();
+        assert_eq!(refreshed_subs.headers.get("User-Agent").map(String::as_str), Some("Mozilla/5.0"));
+        assert!(!refreshed_subs.headers.contains_key("Cookie"));
+        assert!(!refreshed_subs.headers.contains_key("Authorization"));
+        assert!(!refreshed_subs.headers.contains_key("Proxy-Authorization"));
+
+        // Same-origin subtitles keep credential headers.
+        media.subtitles[0].url = "https://video.example/en.vtt".into();
+        let same = plan(&media, "720p", "https://video.example/watch", Path::new("D"), NEVER, false).unwrap();
+        assert_eq!(same[0].subtitles.as_ref().unwrap().headers.get("Cookie").map(String::as_str), Some("sid=secret"));
+        let same_fresh = fresh(&media, &task, NEVER, false).unwrap();
+        assert_eq!(
+            same_fresh.subtitles.as_ref().unwrap().headers.get("Cookie").map(String::as_str),
+            Some("sid=secret")
+        );
     }
 
     #[test]
