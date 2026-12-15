@@ -44,8 +44,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -243,6 +246,7 @@ fun ClipEditor(
 )
 
 private const val FRAMES = 6
+private const val TRIM_STEP_MS = 2_000L
 
 /** The timeline itself (see [ClipEditor]). */
 @Composable
@@ -264,7 +268,32 @@ fun ClipTimeline(
             .fillMaxWidth()
             .height(96.dp)
             .clip(RoundedCornerShape(12.dp))
-            .semantics { contentDescription = "Clip timeline" }
+            .semantics {
+                contentDescription = "Clip timeline"
+                stateDescription = clipFacts(clip.start, clip.end)
+                customActions = listOf(
+                    CustomAccessibilityAction("Move start earlier") {
+                        onEdge(true, maxOf(0L, current.start - TRIM_STEP_MS))
+                        true
+                    },
+                    CustomAccessibilityAction("Move start later") {
+                        onEdge(true, current.start + TRIM_STEP_MS)
+                        true
+                    },
+                    CustomAccessibilityAction("Move end earlier") {
+                        onEdge(false, current.end - TRIM_STEP_MS)
+                        true
+                    },
+                    CustomAccessibilityAction("Move end later") {
+                        onEdge(false, current.end + TRIM_STEP_MS)
+                        true
+                    },
+                    CustomAccessibilityAction("Seek to clip start") {
+                        onSeek(current.start)
+                        true
+                    },
+                )
+            }
             .pointerInput(window) {
                 detectTapGestures { offset -> onSeek(window.first + (offset.x / size.width * span).toLong()) }
             }
