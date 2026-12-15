@@ -48,7 +48,7 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 | `--surface-blur` | 20px | 24px | The glass's backdrop blur |
 | `--border` | ink 6% | white 8% | The hairline edge of glass |
 | `--text` | `#1A1917` | `#F2F1EE` | Titles and body |
-| `--muted` | `#6B6862` | `#8A8883` | Secondary lines, placeholders, idle icons |
+| `--muted` | `#615E58` | `#9A9893` | Secondary lines, placeholders, idle icons |
 | `--wash`, `--wash-strong` | ink 4%, 7% | white 5%, 9% | Hover; pressed, selected, tracks and empty thumbnails |
 | `--scroll-thumb`, `--scroll-thumb-hover` | ink 20%, 36% | white 18%, 32% | A scrollbar's thumb, and under the pointer |
 | `--shadow` | `0 1px 2px` 4% + `0 8px 24px` 6% | `0 8px 32px` 50% | Glass elevation |

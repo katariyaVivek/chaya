@@ -33,9 +33,16 @@ internal class NetworkFilter(
     val redirect: String? = null,
     val regex: Regex? = null,
 ) {
-    fun matches(url: String, lowerUrl: String, type: Int, page: PageContext, requestSite: () -> String): Boolean {
+    fun matches(
+        url: String,
+        lowerUrl: String,
+        host: String,
+        type: Int,
+        page: PageContext,
+        requestSite: () -> String,
+    ): Boolean {
         if (!matchesKind(type, page, requestSite)) return false
-        if (!matchesTarget(lowerUrl, requestSite)) return false
+        if (!matchesTarget(host, requestSite)) return false
         return matchesAddress(if (matchCase) url else lowerUrl)
     }
 
@@ -51,10 +58,9 @@ internal class NetworkFilter(
         return true
     }
 
-    /** Whether `$denyallow` and `$to` let the rule apply to a request to the host of [lowerUrl]. */
-    fun matchesTarget(lowerUrl: String, requestSite: () -> String): Boolean {
+    /** Whether `$denyallow` and `$to` let the rule apply to a request to [host]. */
+    fun matchesTarget(host: String, requestSite: () -> String): Boolean {
         if (denyAllow == null && to == null) return true
-        val host = FilterEngine.hostOf(lowerUrl)
         if (denyAllow != null && denyAllow.any { host == it || host.endsWith(".$it") }) return false
         if (to != null && !to.allows(host, requestSite())) return false
         return true
@@ -93,37 +99,55 @@ internal class NetworkFilter(
         return false
     }
 
-    private fun matchAt(url: String, start: Int): Boolean = matchFrom(url, 0, start)
+    private fun matchAt(url: String, start: Int): Boolean = matchFrom(url, start)
 
-    private fun matchFrom(url: String, patternIndex: Int, urlIndex: Int): Boolean {
-        var i = patternIndex
+    private fun matchFrom(url: String, urlIndex: Int): Boolean {
+        var i = 0
         var j = urlIndex
-        while (i < pattern.length) {
-            when (val c = pattern[i]) {
-                '*' -> {
-                    var next = i
-                    while (next < pattern.length && pattern[next] == '*') next++
-                    if (next == pattern.length) return true
-                    for (from in j..url.length) if (matchFrom(url, next, from)) return true
-                    return false
-                }
-                '^' -> {
-                    if (j == url.length) {
-                        i++ // a separator may also be the end of the address
+        var starI = -1
+        var starJ = 0
+
+        while (true) {
+            if (i < pattern.length) {
+                when (val c = pattern[i]) {
+                    '*' -> {
+                        while (i < pattern.length && pattern[i] == '*') i++
+                        if (i == pattern.length) return true
+                        starI = i
+                        starJ = j
                         continue
                     }
-                    if (!isSeparator(url[j])) return false
-                    i++
-                    j++
+                    '^' -> {
+                        if (j == url.length) {
+                            i++ // a separator may also be the end of the address
+                            continue
+                        }
+                        if (isSeparator(url[j])) {
+                            i++
+                            j++
+                            continue
+                        }
+                    }
+                    else -> {
+                        if (j < url.length && url[j] == c) {
+                            i++
+                            j++
+                            continue
+                        }
+                    }
                 }
-                else -> {
-                    if (j >= url.length || url[j] != c) return false
-                    i++
-                    j++
-                }
+            } else if (!endAnchored || j == url.length) {
+                return true
             }
+
+            if (starI >= 0 && starJ < url.length) {
+                starJ++
+                j = starJ
+                i = starI
+                continue
+            }
+            return false
         }
-        return !endAnchored || j == url.length
     }
 
     companion object {
@@ -192,7 +216,10 @@ class PageContext internal constructor(
     val noHiding: Boolean,
     /** A `$generichide` exception: only rules written for this site hide anything. */
     val noGenericHiding: Boolean,
-)
+) {
+    /** Precomputed `name.*` wildcard key for `byPage` lookups. */
+    internal val siteWildcard: String = site.substringBefore('.') + ".*"
+}
 
 /** The name a host is registered under (www.example.co.uk → example.co.uk); first and third party compare these. */
 fun interface DomainResolver {
