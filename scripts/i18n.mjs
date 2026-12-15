@@ -147,8 +147,11 @@ export function validateCatalogs(catalogs) {
         errors.push(`${locale}.json: plural "${key}" must be an object.`);
         continue;
       }
-      if (typeof forms.other !== 'string' || forms.other.length === 0) {
-        errors.push(`${locale}.json: plural "${key}" must define a non-empty "other" form.`);
+      const requiredCategories = new Intl.PluralRules(locale).resolvedOptions().pluralCategories;
+      for (const req of requiredCategories) {
+        if (typeof forms[req] !== 'string' || forms[req].length === 0) {
+          errors.push(`${locale}.json: plural "${key}" must define a non-empty "${req}" form.`);
+        }
       }
       for (const [cat, value] of Object.entries(forms)) {
         if (!CLDR_CATEGORIES.includes(cat)) {

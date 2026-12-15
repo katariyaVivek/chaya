@@ -31,8 +31,13 @@ class DirectionsTest {
         assertTrue(Directions.AI_MODEL, Directions.AI_MODEL == "Home › Settings › AI model")
         val home = File("src/main/java/com/chaya/app/home/HomeScreen.kt").readText()
         val settings = File("src/main/java/com/chaya/app/settings/SettingsScreen.kt").readText()
+        val stringsXml = File("src/main/res/values/strings.xml").readText()
         assertTrue("Home has a Settings button", Regex("""HeaderButton\([^)]*"Settings"""").containsMatchIn(home))
-        assertTrue("Settings has an AI model row", Regex("""SettingRow\([^)]*"AI model"""").containsMatchIn(settings))
+        val hasLiteralRow = Regex("""SettingRow\([^)]*"AI model"""").containsMatchIn(settings)
+        val hasResourceRow =
+            Regex("""SettingRow\([\s\S]*?stringResource\(R\.string\.settings_ai_model\)""").containsMatchIn(settings) &&
+                stringsXml.contains("""<string name="settings_ai_model">AI model</string>""")
+        assertTrue("Settings has an AI model row", hasLiteralRow || hasResourceRow)
     }
 
     @Test

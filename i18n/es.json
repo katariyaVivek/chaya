@@ -278,54 +278,67 @@
   "plurals": {
     "picture_count": {
       "one": "{count} imagen",
+      "many": "{count} imágenes",
       "other": "{count} imágenes"
     },
     "video_count": {
       "one": "{count} video",
+      "many": "{count} videos",
       "other": "{count} videos"
     },
     "item_count": {
       "one": "{count} elemento",
+      "many": "{count} elementos",
       "other": "{count} elementos"
     },
     "download_count": {
       "one": "{count} descarga",
+      "many": "{count} descargas",
       "other": "{count} descargas"
     },
     "file_count": {
       "one": "{count} archivo",
+      "many": "{count} archivos",
       "other": "{count} archivos"
     },
     "line_count": {
       "one": "{count} línea",
+      "many": "{count} líneas",
       "other": "{count} líneas"
     },
     "model_count": {
       "one": "{count} modelo",
+      "many": "{count} modelos",
       "other": "{count} modelos"
     },
     "highlight_count": {
       "one": "{count} destacado",
+      "many": "{count} destacados",
       "other": "{count} destacados"
     },
     "clip_count": {
       "one": "{count} clip",
+      "many": "{count} clips",
       "other": "{count} clips"
     },
     "export_srt": {
       "one": "Exportar {count} archivo de subtítulos",
+      "many": "Exportar {count} archivos de subtítulos",
       "other": "Exportar {count} archivos de subtítulos"
     },
     "export_gif": {
       "one": "Exportar GIF",
+      "many": "Exportar {count} GIFs",
       "other": "Exportar {count} GIFs"
     },
     "export_project": {
       "one": "Exportar proyecto",
+      "many": "Exportar proyecto de {count} clips",
       "other": "Exportar proyecto de {count} clips"
     },
     "export_clip": {
       "one": "Exportar clip",
+      "many": "Exportar {count} clips",
       "other": "Exportar {count} clips"
     }
   }
