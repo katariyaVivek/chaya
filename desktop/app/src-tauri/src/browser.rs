@@ -1049,7 +1049,7 @@ pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     // An ad the blocker stops is never offered, even where its address was seen.
-    report.items.retain(|seen| !blocker.blocks(&seen.url, kind::MEDIA));
+    blocker.retain_unblocked(&mut report.items, kind::MEDIA, |seen| &seen.url);
     let page_url = page.url().map(|u| u.to_string()).unwrap_or_default();
     let list = found::found(&report, &page_url);
     let joins = app.state::<Downloads>().joins;
