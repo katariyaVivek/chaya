@@ -17,7 +17,7 @@ mod update;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chaya_core::chapters::Chapter;
@@ -38,6 +38,11 @@ use chaya_core::{serve, video};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_opener::OpenerExt;
+
+/// Locks `mutex`, recovering the inner value if a thread panicked while holding it.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the address bar holds: a video or post, an account, another page, or words.
 #[tauri::command]
@@ -114,16 +119,16 @@ impl Lookups {
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let _turn = lock(&turn);
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
             if matches!(answer, Answer::Reuse) {
-                if let Some(media) = answers.lock().unwrap_or_else(PoisonError::into_inner).get(&url, Instant::now()) {
+                if let Some(media) = lock(&answers).get(&url, Instant::now()) {
                     return Ok(media);
                 }
             }
             let media = look(&engine)?;
             if !matches!(answer, Answer::Refresh) {
-                answers.lock().unwrap_or_else(PoisonError::into_inner).put(&url, media.clone(), Instant::now());
+                lock(&answers).put(&url, media.clone(), Instant::now());
             }
             Ok(media)
         })
@@ -739,4 +744,30 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_acquires_unpoisoned_mutex() {
+        let mutex = Mutex::new(1);
+        *lock(&mutex) = 2;
+        assert_eq!(*lock(&mutex), 2);
+    }
+
+    #[test]
+    fn lock_recovers_poisoned_mutex() {
+        let mutex = Arc::new(Mutex::new(1));
+        let poisoned = mutex.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = poisoned.lock().unwrap();
+            *guard = 42;
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock(&mutex), 42);
+    }
 }
