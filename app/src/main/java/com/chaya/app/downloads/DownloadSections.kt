@@ -98,7 +98,7 @@ fun libraryDays(
  * "0 saved" alone, above a download at 38%, read as nothing happening. The size only when some is known.
  */
 fun librarySummary(tasks: List<DownloadTask>): String {
-    val saving = tasks.count { it.state.isActive }
+    val saving = tasks.count { it.state.isActive || it.state == DownloadState.WAITING_FOR_NETWORK }
     val saved = tasks.filter { it.state == DownloadState.COMPLETED }
     val bytes = saved.sumOf { task -> (task.totalBytes?.takeIf { it > 0 } ?: task.downloadedBytes).coerceAtLeast(0) }
     return listOfNotNull(

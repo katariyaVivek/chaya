@@ -48,4 +48,17 @@ class DownloadNotificationTest {
         assertEquals(MainActivity::class.java.name, opened.component?.className)
         assertEquals(42L, opened.getLongExtra(OpenedDownloads.EXTRA_DOWNLOAD_ID, -1))
     }
+
+    @Test
+    fun `waiting for network notification shows Waiting for connection with pause and cancel actions`() {
+        val waitingTask = task("Tokyo Rain Walk 4K").copy(
+            state = DownloadState.WAITING_FOR_NETWORK,
+            downloadedBytes = 18_400_000L,
+        )
+        val built = DownloadNotification.buildProgressNotification(context, waitingTask)
+
+        assertEquals("Tokyo Rain Walk 4K", built.extras.getCharSequence(NotificationCompat.EXTRA_TITLE).toString())
+        assertEquals("Waiting for connection", built.extras.getCharSequence(NotificationCompat.EXTRA_TEXT).toString())
+        assertEquals(listOf("Pause", "Cancel"), built.actions.map { it.title.toString() })
+    }
 }

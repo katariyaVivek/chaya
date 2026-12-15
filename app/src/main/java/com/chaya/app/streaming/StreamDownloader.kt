@@ -54,6 +54,10 @@ class StreamDownloader(
         /** [cause] is what Media3 reported, when it reported one; it decides how the failure is explained. */
         fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?)
         fun onStreamPaused(taskId: Long)
+        /** Media3 paused this stream because the network requirement is not met. */
+        fun onStreamWaitingForNetwork(taskId: Long) {}
+        /** Media3's network requirement is met again and this stream is resuming. */
+        fun onStreamResumedFromNetwork(taskId: Long) {}
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -97,13 +101,31 @@ class StreamDownloader(
         Runnable::run
     ).apply {
         maxParallelDownloads = 3
-        requirements = Requirements(0)
+        requirements = Requirements(Requirements.NETWORK)
         // Used directly instead of through a DownloadService, Media3's manager starts out paused, so every
         // download would sit in the queue at 0% for ever. Pausing is per download (stop reasons, below),
         // so nothing pauses the manager as a whole.
         resumeDownloads()
 
         addListener(object : DownloadManager.Listener {
+            override fun onRequirementsStateChanged(
+                downloadManager: DownloadManager,
+                requirements: Requirements,
+                notMetRequirements: Int
+            ) {
+                val networkUnmet = (notMetRequirements and Requirements.NETWORK) != 0
+                for (download in downloadManager.currentDownloads) {
+                    if (download.stopReason != Download.STOP_REASON_NONE) continue
+                    if (download.state != Download.STATE_QUEUED && download.state != Download.STATE_DOWNLOADING) continue
+                    val taskId = taskIdFor(download.request.id) ?: continue
+                    if (networkUnmet) {
+                        listener.onStreamWaitingForNetwork(taskId)
+                    } else {
+                        listener.onStreamResumedFromNetwork(taskId)
+                    }
+                }
+            }
+
             override fun onDownloadChanged(
                 downloadManager: DownloadManager,
                 download: Download,
@@ -121,7 +143,18 @@ class StreamDownloader(
                     Download.STATE_STOPPED -> {
                         taskId?.let { listener.onStreamPaused(it) }
                     }
-                    Download.STATE_DOWNLOADING, Download.STATE_QUEUED -> {
+                    Download.STATE_QUEUED -> {
+                        taskId?.let {
+                            val networkUnmet = (downloadManager.notMetRequirements and Requirements.NETWORK) != 0
+                            if (networkUnmet && download.stopReason == Download.STOP_REASON_NONE) {
+                                listener.onStreamWaitingForNetwork(it)
+                            } else {
+                                val total = download.contentLength.takeIf { len -> len > 0 }
+                                listener.onStreamProgress(it, download.bytesDownloaded, total)
+                            }
+                        }
+                    }
+                    Download.STATE_DOWNLOADING -> {
                         taskId?.let {
                             val total = download.contentLength.takeIf { len -> len > 0 }
                             listener.onStreamProgress(it, download.bytesDownloaded, total)

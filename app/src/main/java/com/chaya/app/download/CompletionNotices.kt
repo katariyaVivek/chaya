@@ -18,7 +18,7 @@ class CompletionNotices(private val appStartedAt: Long) {
         val finished = ArrayList<DownloadTask>()
         for (task in tasks) {
             when (task.state) {
-                DownloadState.DOWNLOADING, DownloadState.QUEUED -> {
+                DownloadState.DOWNLOADING, DownloadState.QUEUED, DownloadState.WAITING_FOR_NETWORK -> {
                     running += task.id
                     // Running again (or a new download that reuses a removed one's number): announce it when done.
                     announced -= task.id

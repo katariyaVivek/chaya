@@ -21,6 +21,7 @@ package com.chaya.app.download
 enum class DownloadState {
     QUEUED,
     DOWNLOADING,
+    WAITING_FOR_NETWORK,
     PAUSED,
     COMPLETED,
     FAILED,
@@ -30,8 +31,8 @@ enum class DownloadState {
     val isActive: Boolean get() = this == QUEUED || this == DOWNLOADING
 
     /** Neither done nor given up on: the list's "In progress", and what the grid counts as unfinished. */
-    val isUnfinished: Boolean get() = isActive || this == PAUSED
+    val isUnfinished: Boolean get() = isActive || this == PAUSED || this == WAITING_FOR_NETWORK
 
     /** Stopped part way, so Resume or Retry carries on from what was saved. */
-    val canResume: Boolean get() = this == PAUSED || this == FAILED || this == CANCELLED
+    val canResume: Boolean get() = this == PAUSED || this == FAILED || this == CANCELLED || this == WAITING_FOR_NETWORK
 }
