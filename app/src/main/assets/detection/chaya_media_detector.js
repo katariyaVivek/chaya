@@ -86,9 +86,9 @@
 
   // remembers each media element once and re-reports hints when its playback state changes
   function watchPlayer(el) {
+    if (watchedPlayers.indexOf(el) < 0) watchedPlayers.push(el);
     if (el.__chayaWatched) return;
     el.__chayaWatched = true;
-    watchedPlayers.push(el);
     ['loadedmetadata', 'durationchange', 'play', 'playing', 'pause', 'emptied'].forEach(function (type) {
       el.addEventListener(type, schedulePageMeta);
     });
@@ -163,13 +163,37 @@
       findVideoObject(node.mainEntity, depth + 1);
   }
 
+  var jsonLdDirty = true;
+  var jsonLdUrl = '';
+  var jsonLdResult = null;
+  var jsonLdEntries = typeof WeakMap === 'function' ? new WeakMap() : null;
+
   function jsonLdVideo() {
+    var href = location.href;
+    if (!jsonLdDirty && jsonLdUrl === href) return jsonLdResult;
+    jsonLdDirty = false;
+    jsonLdUrl = href;
+    jsonLdResult = null;
     var scripts = document.querySelectorAll('script[type="application/ld+json"]');
     for (var i = 0; i < scripts.length && i < 10; i++) {
-      try {
-        var found = findVideoObject(JSON.parse(scripts[i].textContent || 'null'), 0);
-        if (found) return found;
-      } catch (e) {}
+      var script = scripts[i];
+      var text = script.textContent || '';
+      var len = text.length;
+      var cached = jsonLdEntries ? jsonLdEntries.get(script) : null;
+      var found;
+      if (cached && cached.len === len) {
+        found = cached.video;
+      } else {
+        found = null;
+        try {
+          found = findVideoObject(JSON.parse(text || 'null'), 0);
+        } catch (e) {}
+        if (jsonLdEntries) jsonLdEntries.set(script, { len: len, video: found });
+      }
+      if (found) {
+        jsonLdResult = found;
+        return found;
+      }
     }
     return null;
   }
@@ -181,11 +205,11 @@
     var shown = [];
     var h1s = document.querySelectorAll('h1');
     for (var i = 0; i < h1s.length; i++) if (isShown(h1s[i])) shown.push(h1s[i]);
-    if (shown.length === 1) return clip(shown[0].textContent || '', 200);
-    if (!document.body || !document.createTreeWalker) return '';
+    if (shown.length === 1) return { value: clip(shown[0].textContent || '', 200), el: shown[0] };
+    if (!document.body || !document.createTreeWalker) return { value: '', el: null };
 
     var top = (window.innerHeight || 800) * 0.4;
-    var best = '', bestSize = 0, looked = 0, node;
+    var best = '', bestEl = null, bestSize = 0, looked = 0, node;
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while ((node = walker.nextNode()) && looked < 1500) {
       looked++;
@@ -199,28 +223,58 @@
       var style = window.getComputedStyle(el);
       if (style.visibility === 'hidden' || style.display === 'none') continue;
       var size = parseFloat(style.fontSize) || 0;
-      if (size > bestSize) { best = text; bestSize = size; }
+      if (size > bestSize) { best = text; bestEl = el; bestSize = size; }
     }
     // Ordinary body text is not a name.
-    return bestSize >= 18 ? best : '';
+    return bestSize >= 18 ? { value: best, el: bestEl } : { value: '', el: null };
   }
 
-  // The search measures text on the page, so a page that changes all the time (a playing video's clock) has it
-  // run at most every few seconds, not with every report.
-  // A kept result books one fresh look for when it runs out: a page that draws its name late and then goes quiet
-  // would otherwise keep the look taken before the name was there.
-  var headingCache = { at: 0, url: '', value: '' };
-  var headingRecheck = null;
-  function cachedMainHeading() {
-    var now = Date.now();
-    var age = now - headingCache.at;
-    if (headingCache.url === location.href && age < 3000) {
-      if (!headingRecheck) {
-        headingRecheck = setTimeout(function () { headingRecheck = null; schedulePageMeta(); }, 3000 - age + 50);
-      }
-      return headingCache.value;
+  // Recomputes the main heading only on navigation, heading/top-level mutations, or one bounded post-load check
+  // when no heading was found yet.
+  var headingCache = { url: '', value: '', el: null };
+  var headingDirty = true;
+  var headingPostLoadChecked = false;
+  var headingPostLoadTimer = null;
+
+  function cancelHeadingPostLoadCheck() {
+    if (headingPostLoadTimer) {
+      clearTimeout(headingPostLoadTimer);
+      headingPostLoadTimer = null;
     }
-    headingCache = { at: now, url: location.href, value: mainHeading() };
+  }
+
+  function invalidateHeading(resetPostLoad) {
+    headingDirty = true;
+    if (resetPostLoad) {
+      headingPostLoadChecked = false;
+      cancelHeadingPostLoadCheck();
+    }
+  }
+
+  function cachedMainHeading() {
+    var href = location.href;
+    if (headingCache.url !== href) {
+      invalidateHeading(true);
+    } else if (headingCache.el && headingCache.el.isConnected === false) {
+      headingDirty = true;
+    }
+    if (headingDirty) {
+      headingDirty = false;
+      var found = mainHeading();
+      headingCache = { url: href, value: found.value, el: found.el };
+      if (headingCache.value) {
+        cancelHeadingPostLoadCheck();
+      } else if (!headingPostLoadChecked) {
+        headingPostLoadChecked = true;
+        headingPostLoadTimer = setTimeout(function () {
+          headingPostLoadTimer = null;
+          if (!headingCache.value) {
+            headingDirty = true;
+            schedulePageMeta();
+          }
+        }, 1500);
+      }
+    }
     return headingCache.value;
   }
 
@@ -258,10 +312,14 @@
     if (ldUrl && videoUrls.indexOf(ldUrl) < 0) videoUrls.push(ldUrl);
 
     var players = [];
+    var connectedPlayers = [];
     for (var i = 0; i < watchedPlayers.length; i++) {
-      if (watchedPlayers[i].isConnected === false) continue;
-      try { players.push(playerMeta(watchedPlayers[i])); } catch (e) {}
+      var player = watchedPlayers[i];
+      if (player.isConnected === false) continue;
+      connectedPlayers.push(player);
+      try { players.push(playerMeta(player)); } catch (e) {}
     }
+    watchedPlayers = connectedPlayers;
     players.sort(function (a, b) { return (b.w * b.h) - (a.w * a.h); });
 
     return {
@@ -304,31 +362,126 @@
     pageMetaTimer = setTimeout(postPageMeta, 750);
   }
 
-  function scanRoot(root) {
-    if (!root) return;
+  var observedShadowRoots = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var observedDocuments = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var watchedIframes = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var pendingRoots = typeof Set === 'function' ? new Set() : [];
+  var lastSeenHref = location.href;
 
-    // video/audio elements with a resolved source
-    var mediaEls = root.querySelectorAll('video, audio');
-    for (var i = 0; i < mediaEls.length; i++) {
-      var el = mediaEls[i];
-      watchPlayer(el);
-      var src = el.currentSrc || el.src;
-      if (src) {
-        sendMedia(src, el.tagName, '');
-      } else {
-        // no src — check <source> children
-        var sources = el.querySelectorAll('source');
-        for (var j = 0; j < sources.length; j++) {
-          if (sources[j].getAttribute('src')) {
-            sendMedia(sources[j].getAttribute('src'), 'source', sources[j].getAttribute('type'));
-          }
+  function hasTracked(set, key, flag) {
+    return set ? set.has(key) : !!key[flag];
+  }
+
+  function markTracked(set, key, flag) {
+    if (set) set.add(key);
+    else key[flag] = true;
+  }
+
+  function queueRoot(node) {
+    if (!node) return;
+    if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return;
+    if (typeof Set === 'function') {
+      pendingRoots.add(node);
+    } else if (pendingRoots.indexOf(node) < 0) {
+      pendingRoots.push(node);
+    }
+    scheduleScan();
+  }
+
+  function drainPendingRoots() {
+    var list;
+    if (typeof Set === 'function') {
+      list = Array.from(pendingRoots);
+      pendingRoots.clear();
+    } else {
+      list = pendingRoots;
+      pendingRoots = [];
+    }
+    return list;
+  }
+
+  function inspectMediaElement(el) {
+    watchPlayer(el);
+    var src = el.currentSrc || el.src;
+    if (src) {
+      sendMedia(src, el.tagName, '');
+    } else {
+      var sources = el.querySelectorAll('source');
+      for (var j = 0; j < sources.length; j++) {
+        if (sources[j].getAttribute('src')) {
+          sendMedia(sources[j].getAttribute('src'), 'source', sources[j].getAttribute('type'));
         }
       }
-      // descend into shadow roots
-      if (el.shadowRoot) scanRoot(el.shadowRoot);
+    }
+    if (el.shadowRoot) {
+      observeShadowRoot(el.shadowRoot);
+      scanSubtree(el.shadowRoot);
+    }
+  }
+
+  function inspectSourceElement(s) {
+    var parent = s.parentElement;
+    if (parent && (parent.tagName === 'VIDEO' || parent.tagName === 'AUDIO')) {
+      inspectMediaElement(parent);
+    } else if (s.getAttribute('src')) {
+      sendMedia(s.getAttribute('src'), 'source', s.getAttribute('type'));
+    }
+    if (s.shadowRoot) {
+      observeShadowRoot(s.shadowRoot);
+      scanSubtree(s.shadowRoot);
+    }
+  }
+
+  function watchIframe(frame) {
+    if (!frame) return;
+    if (!hasTracked(watchedIframes, frame, '__chayaIframeWatched')) {
+      markTracked(watchedIframes, frame, '__chayaIframeWatched');
+      try {
+        frame.addEventListener('load', function () {
+          try {
+            var doc = frame.contentDocument;
+            if (doc) {
+              initialWalk(doc);
+              observeDocument(doc);
+            }
+          } catch (e) {}
+        });
+      } catch (e) {}
+    }
+    try {
+      var doc = frame.contentDocument;
+      if (doc) {
+        initialWalk(doc);
+        observeDocument(doc);
+      }
+    } catch (e) { /* cross-origin */ }
+  }
+
+  function scanSubtree(root) {
+    if (!root) return;
+    if (root.nodeType === 1) {
+      if (root.isConnected === false) return;
+      var tag = root.tagName;
+      if (tag === 'VIDEO' || tag === 'AUDIO') {
+        inspectMediaElement(root);
+      } else if (tag === 'SOURCE') {
+        inspectSourceElement(root);
+      } else if (tag === 'IFRAME') {
+        watchIframe(root);
+      }
+      if (root.shadowRoot) {
+        observeShadowRoot(root.shadowRoot);
+        scanSubtree(root.shadowRoot);
+      }
     }
 
-    // standalone <source> elements
+    if (!root.querySelectorAll) return;
+
+    var mediaEls = root.querySelectorAll('video, audio');
+    for (var i = 0; i < mediaEls.length; i++) {
+      inspectMediaElement(mediaEls[i]);
+    }
+
     var allSources = root.querySelectorAll('source[src]');
     for (var k = 0; k < allSources.length; k++) {
       var s = allSources[k];
@@ -336,50 +489,215 @@
       if (!parent || (parent.tagName !== 'VIDEO' && parent.tagName !== 'AUDIO')) {
         sendMedia(s.getAttribute('src'), 'source', s.getAttribute('type'));
       }
-      if (s.shadowRoot) scanRoot(s.shadowRoot);
+      if (s.shadowRoot) {
+        observeShadowRoot(s.shadowRoot);
+        scanSubtree(s.shadowRoot);
+      }
+    }
+
+    var frames = root.querySelectorAll('iframe');
+    for (var f = 0; f < frames.length; f++) {
+      watchIframe(frames[f]);
     }
   }
 
-  function deepScan() {
-    scanRoot(document);
-
-    // Shadow DOM hosts anywhere in the tree
-    var all = document.querySelectorAll('*');
-    for (var i = 0; i < all.length; i++) {
-      if (all[i].shadowRoot) scanRoot(all[i].shadowRoot);
-    }
-
-    // Same-origin iframes only (cross-origin throws and is skipped)
-    var frames = document.querySelectorAll('iframe');
-    for (var f = 0; f < frames.length; f++) {
+  function observeShadowRoot(root) {
+    if (!root || hasTracked(observedShadowRoots, root, '__chayaShadowObserved')) return;
+    markTracked(observedShadowRoots, root, '__chayaShadowObserved');
+    if (window.MutationObserver) {
       try {
-        var doc = frames[f].contentDocument;
-        if (doc) scanRoot(doc);
-      } catch (e) { /* cross-origin */ }
+        new MutationObserver(handleMutations).observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['src']
+        });
+      } catch (e) {}
     }
+  }
 
-    schedulePageMeta();
+  if (window.Element && Element.prototype && typeof Element.prototype.attachShadow === 'function') {
+    var originalAttachShadow = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      var root = originalAttachShadow.apply(this, arguments);
+      if (root && (root.mode === 'open' || (init && init.mode === 'open'))) {
+        observeShadowRoot(root);
+        queueRoot(root);
+      }
+      return root;
+    };
+  }
+
+  function initialWalk(root) {
+    if (!root) return;
+    scanSubtree(root);
+    if (root.querySelectorAll) {
+      var all = root.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        var sr = all[i].shadowRoot;
+        if (sr && !hasTracked(observedShadowRoots, sr, '__chayaShadowObserved')) {
+          observeShadowRoot(sr);
+          initialWalk(sr);
+        }
+      }
+    }
+    if (root === document) {
+      jsonLdDirty = true;
+      schedulePageMeta();
+    }
+  }
+
+  function flushPendingScan() {
+    var roots = drainPendingRoots();
+    for (var i = 0; i < roots.length; i++) {
+      try { scanSubtree(roots[i]); } catch (e) {}
+    }
   }
 
   function scheduleScan() {
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = null;
-      try { deepScan(); } catch (e) {}
+      flushPendingScan();
     }, 200);
   }
 
-  // waits for the document root before registering exactly one dynamic-media observer
-  var isWatchingMutations = false;
+  function isJsonLdScript(node) {
+    return !!(node && node.nodeType === 1 && node.tagName === 'SCRIPT' &&
+      String(node.getAttribute('type') || '').toLowerCase() === 'application/ld+json');
+  }
+
+  function isTopLevelContainer(node) {
+    if (!node || node.nodeType !== 1 || !document.body) return false;
+    return node === document.body || node.parentElement === document.body;
+  }
+
+  function hasElementChildren(node) {
+    return !!(node && ((typeof node.childElementCount === 'number' && node.childElementCount > 0) ||
+      (node.children && node.children.length > 0)));
+  }
+
+  function checkNodeForPageMeta(node) {
+    if (!node || node.nodeType !== 1) return false;
+    var tag = node.tagName;
+    var relevant = false;
+    if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE' || tag === 'IFRAME' ||
+        tag === 'TITLE' || tag === 'META' || tag === 'HEAD') {
+      relevant = true;
+    }
+    if (tag === 'H1') {
+      headingDirty = true;
+      relevant = true;
+    }
+    if (isJsonLdScript(node)) {
+      jsonLdDirty = true;
+      relevant = true;
+    }
+    if (hasElementChildren(node) && node.querySelector) {
+      if (node.querySelector('h1')) {
+        headingDirty = true;
+        relevant = true;
+      }
+      if (node.querySelector('script[type="application/ld+json"]')) {
+        jsonLdDirty = true;
+        relevant = true;
+      }
+      if (!relevant && node.querySelector('video, audio, source, iframe, meta, title')) {
+        relevant = true;
+      }
+    }
+    return relevant;
+  }
+
+  function handleMutations(records) {
+    var metaChanged = false;
+    if (location.href !== lastSeenHref) {
+      lastSeenHref = location.href;
+      jsonLdDirty = true;
+      invalidateHeading(true);
+      metaChanged = true;
+    }
+
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec) continue;
+      var target = rec.target;
+      if (rec.type === 'attributes') {
+        if (target && target.nodeType === 1) {
+          queueRoot(target);
+          var attrTag = target.tagName;
+          if (attrTag === 'VIDEO' || attrTag === 'AUDIO' || attrTag === 'SOURCE' || attrTag === 'IFRAME') {
+            metaChanged = true;
+          }
+        }
+        continue;
+      }
+
+      if (rec.type === 'childList') {
+        if (target && target.nodeType === 1) {
+          var targetTag = target.tagName;
+          if (targetTag === 'TITLE' || targetTag === 'HEAD') {
+            metaChanged = true;
+          } else if (targetTag === 'H1') {
+            headingDirty = true;
+            metaChanged = true;
+          } else if (isJsonLdScript(target)) {
+            jsonLdDirty = true;
+            metaChanged = true;
+          }
+          if (!headingCache.value && rec.addedNodes && rec.addedNodes.length > 0 && isTopLevelContainer(target)) {
+            headingDirty = true;
+            metaChanged = true;
+          }
+        }
+
+        var added = rec.addedNodes;
+        if (added) {
+          for (var a = 0; a < added.length; a++) {
+            var an = added[a];
+            if (an && an.nodeType === 1) {
+              queueRoot(an);
+              if (checkNodeForPageMeta(an)) metaChanged = true;
+            }
+          }
+        }
+
+        var removed = rec.removedNodes;
+        if (removed) {
+          for (var r = 0; r < removed.length; r++) {
+            var rn = removed[r];
+            if (rn && rn.nodeType === 1) {
+              if (checkNodeForPageMeta(rn)) metaChanged = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (headingCache.el && headingCache.el.isConnected === false) {
+      headingDirty = true;
+      metaChanged = true;
+    }
+    if (metaChanged) schedulePageMeta();
+  }
+
+  // waits for a document root before registering exactly one dynamic-media observer
+  function observeDocument(doc) {
+    if (!doc || !doc.documentElement || !window.MutationObserver) return;
+    if (hasTracked(observedDocuments, doc, '__chayaDocObserved')) return;
+    markTracked(observedDocuments, doc, '__chayaDocObserved');
+    try {
+      new MutationObserver(handleMutations).observe(doc.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src']
+      });
+    } catch (e) {}
+  }
+
   function observeMutations() {
-    if (isWatchingMutations || !document.documentElement || !window.MutationObserver) return;
-    isWatchingMutations = true;
-    new MutationObserver(scheduleScan).observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['src']
-    });
+    observeDocument(document);
   }
 
   // A player embedded from another server reports through chaya_frame_agent.js. Only this document holds the
@@ -410,11 +728,11 @@
   askFrames();
   window.addEventListener('load', askFrames);
 
-  deepScan();
+  initialWalk(document);
   observeMutations();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
-      try { deepScan(); } catch (e) {}
+      try { initialWalk(document); } catch (e) {}
       observeMutations();
     }, { once: true });
   }
