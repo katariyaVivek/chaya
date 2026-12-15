@@ -52,13 +52,6 @@ abstract class HistoryDao {
     )
     abstract suspend fun matching(query: String, limit: Int): List<HistoryEntity>
 
-    /** Live view of pages whose address or title holds [query], most recent first. */
-    @Query(
-        "SELECT * FROM history WHERE url LIKE '%' || :query || '%' OR title LIKE '%' || :query || '%' " +
-            "ORDER BY visitedAt DESC LIMIT :limit",
-    )
-    abstract fun matchingFlow(query: String, limit: Int): Flow<List<HistoryEntity>>
-
     @Insert
     protected abstract suspend fun insert(row: HistoryEntity)
 

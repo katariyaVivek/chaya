@@ -172,7 +172,7 @@ internal fun HistoryContent(
             rows
         } else {
             val needle = query.trim()
-            rows.filter { it.url.contains(needle, true) || it.title.contains(needle, true) }
+            rows.filter { it.holds(needle) }
         }
     }
     val days = remember(shown, now, zone) { historyByDay(shown, now, zone) }
@@ -428,6 +428,9 @@ internal fun historyByDay(rows: List<HistoryEntity>, now: Long, zone: ZoneId): L
             label to pages
         }
 }
+
+/** Whether the page's address or title holds [query], whatever its case. */
+internal fun HistoryEntity.holds(query: String): Boolean = url.contains(query, true) || title.contains(query, true)
 
 private fun isSortedDescendingByVisitedAt(rows: List<HistoryEntity>): Boolean {
     for (i in 1 until rows.size) {

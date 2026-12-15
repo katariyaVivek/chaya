@@ -203,6 +203,25 @@ class BrowsingRecordTest {
     }
 
     @Test
+    fun `history search ignores case in any script and reads percent and underscore as themselves`() = runBlocking {
+        record.visited("https://example.de/team", "Über uns")
+        now += hour
+        record.visited("https://clips.example/my_clip", "Clip")
+        now += hour
+        record.visited("https://clips.example/my-clip", "Other clip")
+        now += hour
+        record.visited("https://shop.example/a", "50% off")
+        now += hour
+        record.visited("https://shop.example/b", "500 off")
+
+        suspend fun search(query: String) = record.matchingHistory(query, 10).first().map { it.url }
+
+        assertEquals(listOf("https://example.de/team"), search("ÜBER"))
+        assertEquals(listOf("https://clips.example/my_clip"), search("my_clip"))
+        assertEquals(listOf("https://shop.example/a"), search("50%"))
+    }
+
+    @Test
     fun `concurrent suggestions queries bookmarks and history in parallel while preserving order, dedup, and rank`() = runBlocking {
         val bookmarkStarted = CompletableDeferred<Unit>()
         val historyStarted = CompletableDeferred<Unit>()
@@ -242,7 +261,6 @@ class BrowsingRecordTest {
                     HistoryEntity("https://news.example/often", "Often News", now - 2 * day, visits = 6),
                 )
             }
-            override fun matchingFlow(query: String, limit: Int): Flow<List<HistoryEntity>> = emptyFlow()
             override suspend fun insert(row: HistoryEntity) = Unit
             override suspend fun bump(url: String, title: String, at: Long): Int = 0
             override suspend fun retitle(url: String, title: String) = Unit

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 
 /** A match under the address bar while typing: a bookmark, or a page from history. */
 data class Suggestion(val url: String, val title: String, val bookmarked: Boolean)
@@ -48,7 +49,14 @@ class BrowsingRecord(
     val bookmarkRows: Flow<List<BookmarkEntity>> get() = bookmarks.all()
 
     fun recentHistory(limit: Int): Flow<List<HistoryEntity>> = history.recent(limit)
-    fun matchingHistory(query: String, limit: Int): Flow<List<HistoryEntity>> = history.matchingFlow(query, limit)
+
+    /**
+     * Pages whose address or title holds [query], newest first, at most [limit]. Matched here rather than with SQL's
+     * LIKE, which ignores case only for unaccented Latin letters and reads `%` and `_` as wildcards.
+     */
+    fun matchingHistory(query: String, limit: Int): Flow<List<HistoryEntity>> =
+        history.all().map { rows -> rows.asSequence().filter { it.holds(query) }.take(limit).toList() }
+
     fun recentBookmarks(limit: Int): Flow<List<BookmarkEntity>> = bookmarks.recent(limit)
 
     fun isBookmarked(url: String): Flow<Boolean> = bookmarks.isBookmarked(url)
