@@ -4,7 +4,7 @@
 //! Chaya draws subtitles itself rather than with `<track>`, so a later step can stack two languages and style each;
 //! the window gets the lines and a timeline of which one shows when (`timeline`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -193,14 +193,35 @@ pub struct Span {
 /// overlap, the one that started later shows; when it ends, an earlier one still running shows again. The window
 /// finds the line at a time in this by halving.
 pub fn timeline(lines: &[Line]) -> Vec<Span> {
-    let mut edges: Vec<u64> = lines.iter().flat_map(|l| [l.start, l.end]).collect();
+    let mut edges: Vec<u64> = Vec::with_capacity(lines.len().saturating_mul(2));
+    let mut starts: Vec<(u64, usize)> = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        if l.start < l.end {
+            edges.push(l.start);
+            edges.push(l.end);
+            starts.push((l.start, i));
+        }
+    }
+    if edges.len() < 2 {
+        return Vec::new();
+    }
     edges.sort_unstable();
     edges.dedup();
+    starts.sort_unstable_by_key(|&(start, _)| start);
+
+    let mut active: BinaryHeap<usize> = BinaryHeap::new();
+    let mut next_start = 0usize;
     let mut spans: Vec<Span> = Vec::new();
     for pair in edges.windows(2) {
         let (start, end) = (pair[0], pair[1]);
-        // `lines` are in the order they start, so the last one running is the latest started.
-        let Some(line) = lines.iter().rposition(|l| l.start <= start && l.end >= end) else { continue };
+        while next_start < starts.len() && starts[next_start].0 <= start {
+            active.push(starts[next_start].1);
+            next_start += 1;
+        }
+        while active.peek().is_some_and(|&i| lines[i].end <= start) {
+            active.pop();
+        }
+        let Some(&line) = active.peek() else { continue };
         match spans.last_mut() {
             Some(last) if last.line == line && last.end == start => last.end = end,
             _ => spans.push(Span { start, end, line }),
@@ -516,6 +537,232 @@ mod tests {
         assert_eq!(line_at(&spans, 2500), Some(0));
         // Two lines starting together: the one listed later, as the file has them.
         assert_eq!(line_at(&timeline(&[line(0, 3000), line(0, 1000)]), 500), Some(1));
+    }
+
+    #[test]
+    fn timeline_handles_edge_cases_and_unsorted_inputs() {
+        // Empty input
+        assert_eq!(timeline(&[]), []);
+
+        // Touching intervals produce contiguous non-overlapping spans
+        let touching = [line(0, 1000), line(1000, 2000), line(2000, 3500)];
+        assert_eq!(
+            timeline(&touching),
+            [
+                Span { start: 0, end: 1000, line: 0 },
+                Span { start: 1000, end: 2000, line: 1 },
+                Span { start: 2000, end: 3500, line: 2 },
+            ]
+        );
+
+        // Identical spans: the last index in `lines` wins
+        let identical = [line(500, 1500), line(500, 1500), line(500, 1500)];
+        assert_eq!(timeline(&identical), [Span { start: 500, end: 1500, line: 2 }]);
+
+        // Zero-length and reversed intervals never appear and never split a winning line's span
+        let degenerate_only = [line(1000, 1000), line(2000, 1000)];
+        assert_eq!(timeline(&degenerate_only), []);
+
+        let mixed_degenerate = [line(0, 5000), line(2000, 2000), line(4000, 1000), line(3000, 3000)];
+        assert_eq!(timeline(&mixed_degenerate), [Span { start: 0, end: 5000, line: 0 }]);
+
+        // Unsorted inputs still follow largest-index-wins semantics identically to the reference scan
+        let unsorted = [line(2000, 5000), line(0, 4000), line(1000, 3000)];
+        assert_eq!(timeline(&unsorted), reference_timeline(&unsorted));
+        assert_eq!(
+            timeline(&unsorted),
+            [
+                Span { start: 0, end: 1000, line: 1 },
+                Span { start: 1000, end: 3000, line: 2 },
+                Span { start: 3000, end: 4000, line: 1 },
+                Span { start: 4000, end: 5000, line: 0 },
+            ]
+        );
+    }
+
+    /// Original O(N^2) backward scan kept as a test-only oracle for equivalence and benchmarking.
+    fn reference_timeline(lines: &[Line]) -> Vec<Span> {
+        let mut edges: Vec<u64> = lines.iter().flat_map(|l| [l.start, l.end]).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut spans: Vec<Span> = Vec::new();
+        for pair in edges.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let Some(line) = lines.iter().rposition(|l| l.start <= start && l.end >= end) else { continue };
+            match spans.last_mut() {
+                Some(last) if last.line == line && last.end == start => last.end = end,
+                _ => spans.push(Span { start, end, line }),
+            }
+        }
+        spans
+    }
+
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn range(&mut self, bound: u64) -> u64 {
+            self.next_u64() % bound
+        }
+    }
+
+    #[test]
+    fn timeline_matches_reference_scan_across_seeded_random_cases() {
+        let mut rng = SplitMix64(0x5eed_c0de_1234_5678);
+        for case in 0..600 {
+            let count = (rng.range(45) as usize) + usize::from(case % 10 != 0);
+            let mut lines = Vec::with_capacity(count);
+            let mode = case % 6;
+            for i in 0..count {
+                let (start, end) = match mode {
+                    // Dense overlaps in a small timestamp window
+                    0 => {
+                        let a = rng.range(12) * 100;
+                        let b = a + (rng.range(8) + 1) * 100;
+                        (a, b)
+                    }
+                    // Nested intervals with occasional short overlays
+                    1 => {
+                        let a = (i as u64) * 50;
+                        let b = a + (rng.range(10) + 1) * 200;
+                        (a, b)
+                    }
+                    // Heavy identical timestamps and touching boundaries
+                    2 => {
+                        let a = rng.range(5) * 500;
+                        let b = a + (rng.range(3) + 1) * 500;
+                        (a, b)
+                    }
+                    // Mix of valid, zero-length, and reversed intervals
+                    3 => {
+                        let a = rng.range(20) * 100;
+                        let b = rng.range(20) * 100;
+                        (a, b)
+                    }
+                    // Unsorted random intervals including degenerate ones
+                    4 => {
+                        let a = rng.range(30) * 100;
+                        let kind = rng.range(5);
+                        let b = match kind {
+                            0 => a,
+                            1 => a.saturating_sub((rng.range(5) + 1) * 100),
+                            _ => a + (rng.range(10) + 1) * 100,
+                        };
+                        (a, b)
+                    }
+                    // Mostly sorted with occasional out-of-order entries
+                    _ => {
+                        let base = (i as u64) * 100;
+                        let start = if rng.range(4) == 0 { rng.range(base.max(1)) } else { base };
+                        let end = start + rng.range(6) * 100;
+                        (start, end)
+                    }
+                };
+                lines.push(line(start, end));
+            }
+            if mode == 0 || mode == 1 || mode == 2 {
+                lines.sort_by_key(|l| l.start);
+            }
+            assert_eq!(
+                timeline(&lines),
+                reference_timeline(&lines),
+                "mismatch on seeded case {case} (mode {mode}, count {count})"
+            );
+        }
+    }
+
+    fn realistic_track(count: usize) -> Vec<Line> {
+        let mut lines = Vec::with_capacity(count);
+        let mut cursor = 0u64;
+        for i in 0..count {
+            let start = if i > 0 && i % 20 < 3 { cursor.saturating_sub(500) } else { cursor };
+            let end = start + 2000;
+            lines.push(line(start, end));
+            cursor = end;
+        }
+        lines
+    }
+
+    fn nested_track(count: usize) -> Vec<Line> {
+        (0..count).map(|i| line((i as u64) * 10, ((2 * count - i) as u64) * 10)).collect()
+    }
+
+    fn median_duration(runs: usize, mut f: impl FnMut()) -> std::time::Duration {
+        let mut samples = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            let started = std::time::Instant::now();
+            f();
+            samples.push(started.elapsed());
+        }
+        samples.sort_unstable();
+        samples[runs / 2]
+    }
+
+    #[test]
+    fn timeline_scales_subquadratically_on_long_tracks() {
+        let small = nested_track(1_000);
+        let large = nested_track(5_000);
+        let t_small = median_duration(5, || {
+            let spans = std::hint::black_box(timeline(&small));
+            assert_eq!(spans.len(), 1_999);
+        });
+        let t_large = median_duration(5, || {
+            let spans = std::hint::black_box(timeline(&large));
+            assert_eq!(spans.len(), 9_999);
+        });
+        // Generous upper bound that holds even in unoptimized debug builds on slow CI runners.
+        assert!(
+            t_large < std::time::Duration::from_millis(500),
+            "5,000-line nested timeline took {t_large:?} (expected < 500ms)"
+        );
+        // O(N log N) ratio for 5x input is ~6.2x; O(N^2) is ~25x.
+        let floor_ns = 100_000.0_f64;
+        let ratio = t_large.as_nanos() as f64 / (t_small.as_nanos() as f64).max(floor_ns);
+        assert!(
+            ratio < 15.0,
+            "scaling ratio 5000/1000 was {ratio:.2}x (t1000={t_small:?}, t5000={t_large:?}); expected sub-quadratic"
+        );
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with cargo test -p chaya-core --release subtitles::tests -- --ignored --nocapture"]
+    fn benchmark_timeline_before_and_after() {
+        for (label, generator) in
+            [("15% overlap", realistic_track as fn(usize) -> Vec<Line>), ("nested overlaps", nested_track)]
+        {
+            for &count in &[1_000usize, 3_000, 5_000] {
+                let lines = generator(count);
+                let expected = reference_timeline(&lines);
+                let actual = timeline(&lines);
+                assert_eq!(actual, expected);
+
+                let before = median_duration(3, || {
+                    std::hint::black_box(reference_timeline(&lines));
+                });
+                let after = median_duration(7, || {
+                    std::hint::black_box(timeline(&lines));
+                });
+                let speedup = before.as_secs_f64() / after.as_secs_f64().max(1e-9);
+                println!(
+                    "[rust] {label:15} n={count:5} | before={:8.3} ms | after={:7.3} ms | speedup={speedup:6.1}x",
+                    before.as_secs_f64() * 1000.0,
+                    after.as_secs_f64() * 1000.0
+                );
+                if count == 5_000 && !cfg!(debug_assertions) {
+                    assert!(
+                        after < std::time::Duration::from_millis(5),
+                        "release Rust 5,000-line ({label}) took {after:?}, expected < 5ms"
+                    );
+                }
+            }
+        }
     }
 
     fn track(language: &str, automatic: bool) -> SubtitleTrack {
