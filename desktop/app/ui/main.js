@@ -1573,21 +1573,18 @@ async function openPlayer(id, from = null) {
   playerVideo.focus();
 
   markChapters();
-  const [tracks, start, made, highlights, clips, chapters] = await Promise.all([
+  const [tracks, state] = await Promise.all([
     tauri.core.invoke('video_subtitles', { id }).catch(() => []),
-    tauri.core.invoke('playback_start', { id }).catch(() => 0),
-    tauri.core.invoke('made_subtitles', { id }).catch(() => null),
-    tauri.core.invoke('video_highlights', { id }).catch(() => null),
-    tauri.core.invoke('video_clips', { id }).catch(() => []),
-    tauri.core.invoke('video_chapters', { id }).catch(() => []),
+    tauri.core.invoke('video_player_state', { id }).catch(() => null),
   ]);
   if (playing?.id !== id) return;
-  playing.chapters = chapters;
+  const start = state?.start ?? 0;
+  playing.chapters = state?.chapters ?? [];
   markChapters();
   playing.tracks = tracks;
-  playing.made = made;
-  playing.highlights = highlights;
-  playing.clips = clips;
+  playing.made = state?.made ?? null;
+  playing.highlights = state?.highlights ?? null;
+  playing.clips = state?.clips ?? [];
   const wanted = from ? from.language : remembered('chaya.player.subtitles', '');
   showSubtitles(tracks.find((t) => t.language === wanted) ?? tracks[0] ?? null);
   whenReady(() => {
