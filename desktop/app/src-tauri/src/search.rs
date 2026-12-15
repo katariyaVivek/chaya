@@ -23,7 +23,7 @@ pub async fn search_lines(
     among: Option<Vec<u64>>,
     downloads: State<'_, Downloads>,
     searching: State<'_, Searching>,
-) -> Result<Results, ()> {
+) -> Result<Results, String> {
     let videos: Vec<Video> = downloads
         .manager
         .list()
@@ -39,5 +39,5 @@ pub async fn search_lines(
         index.search(&query, among.as_deref(), MOST)
     })
     .await
-    .map_err(|_| ())
+    .map_err(|_| "Couldn't search your subtitles right now.".into())
 }
