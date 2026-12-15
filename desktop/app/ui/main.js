@@ -32,6 +32,7 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
+import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
@@ -163,10 +164,28 @@ const panels = onePanel((name, open) => {
 
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
+const mainLandmark = document.querySelector('main.main');
+const modals = modalStack({
+  background: [document.getElementById('side'), mainLandmark],
+  header: document.querySelector('header.top'),
+  fallback: () => {
+    for (const el of [address, document.getElementById('downloads-find'), document.getElementById('downloads-add')]) {
+      if (el && el.isConnected && el.offsetParent !== null && !el.disabled) return el;
+    }
+    return focusableIn(mainLandmark)[0] ?? document.getElementById('place-home');
+  },
+  suspended: () => panels.open === 'settings',
+});
+document.addEventListener('keydown', (e) => modals.handleKeydown(e), true);
+
+let settingsOpener = null;
 function showSettings(open) {
   panels.set('settings', open);
 }
 function drawSettings(open) {
+  if (open) {
+    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   drawPanel(settingsPanel, open);
   drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
@@ -174,6 +193,13 @@ function drawSettings(open) {
   if (open) {
     loadAi();
     loadSpeech();
+  } else if (settingsOpener) {
+    const back = settingsOpener;
+    settingsOpener = null;
+    if (settingsPanel.contains(document.activeElement) || document.activeElement === document.body || modals.size > 0) {
+      if (back.isConnected && back.offsetParent !== null && !back.closest?.('[inert]')) back.focus();
+      else modals.focusTop();
+    }
   }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
@@ -1374,18 +1400,27 @@ const viewerNext = document.getElementById('viewer-next');
 let viewing = { ids: [], at: 0 };
 
 function openViewer(ids, at = 0) {
+  const opener = document.activeElement;
   viewing = { ids, at };
   viewer.hidden = false;
   // Over a page, the page would be drawn over the viewer: it hides while the viewer is open.
   showPageView();
   showViewerPage();
-  document.getElementById('viewer-close').focus();
+  if (viewer.hidden) return;
+  modals.push({
+    id: 'viewer',
+    container: viewer,
+    initialFocus: () => document.getElementById('viewer-close'),
+    opener,
+  });
 }
 
-function closeViewer() {
+function closeViewer({ restore = true } = {}) {
+  if (viewer.hidden) return null;
   viewer.hidden = true;
   viewerFrame.replaceChildren();
   showPageView();
+  return modals.pop('viewer', { restore });
 }
 
 function showViewerPage() {
@@ -1419,7 +1454,7 @@ function stepViewer(by) {
 
 viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
-document.getElementById('viewer-close').addEventListener('click', closeViewer);
+document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
   tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] });
 });
@@ -1527,7 +1562,7 @@ function languageName(code) {
 async function openPlayer(id, from = null) {
   const task = tasks.get(id);
   if (!task) return;
-  if (!viewer.hidden) closeViewer();
+  const inheritedOpener = !viewer.hidden ? closeViewer({ restore: false }) : undefined;
   playing = { id, tracks: [], shown: null, line: null, savedAt: 0, clips: [], anchor: null, pick: null, cut: null, until: null, view: null, peaks: null, synced: null, chapters: [] };
   document.getElementById('player-title').textContent = task.title || task.fileName;
   // Back to the place it was opened over (the player is a layer, not a place)
@@ -1570,7 +1605,13 @@ async function openPlayer(id, from = null) {
   playerVideo.muted = remembered('chaya.player.muted', 'no') === 'yes';
   showControls();
   showPosition();
-  playerVideo.focus();
+  modals.push({
+    id: 'player',
+    container: player,
+    initialFocus: () => playerVideo,
+    coversHeader: () => player.classList.contains('player--full'),
+    opener: inheritedOpener,
+  });
 
   markChapters();
   const [tracks, start, made, highlights, clips, chapters] = await Promise.all([
@@ -1645,7 +1686,7 @@ function showFacts() {
 
 function closePlayer() {
   if (!playing) return;
-  closeExport();
+  closeExport({ restore: false });
   // Home's hero follows: the video just closed is the one to carry on with now
   keepPosition(true)?.then(showHome);
   playing = null;
@@ -1661,6 +1702,7 @@ function closePlayer() {
   playerLines.replaceChildren();
   showPageView();
   showExports();
+  modals.pop('player');
 }
 
 /** Tells the app where playback is, at most every few seconds unless `now`. */
@@ -2299,6 +2341,8 @@ playerVideo.addEventListener('dblclick', (e) => {
 
 function fullWindow(on = !player.classList.contains('player--full')) {
   player.classList.toggle('player--full', on);
+  if (on && panels.open === 'settings') showSettings(false);
+  modals.sync();
   showControls();
   showExports();
 }
@@ -2378,6 +2422,15 @@ document.addEventListener(
   'keydown',
   (e) => {
     if (player.hidden) return;
+    // While Settings is open over the player, let Settings handle navigation and let Escape close Settings first.
+    if (panels.open === 'settings') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        showSettings(false);
+      }
+      return;
+    }
     e.stopPropagation();
     // The Export dialog, while it is open, has the keys to itself.
     if (!exportBox.hidden) {
@@ -3932,9 +3985,12 @@ function translate(to = translateTo.value) {
 
 document.getElementById('player-translate').addEventListener('click', () => translate());
 translateTo.addEventListener('change', showTranslate);
-document.getElementById('player-translate-setup').addEventListener('click', () => {
+document.getElementById('player-translate-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 document.getElementById('player-translating-action').addEventListener('click', () => {
   const job = playing && translateJobs.get(playing.id);
@@ -4078,9 +4134,12 @@ findButton.addEventListener('click', async () => {
     if (playing?.id === id) showHighlights();
   }
 });
-document.getElementById('player-find-setup').addEventListener('click', () => {
+document.getElementById('player-find-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 
 document.getElementById('player-highlights-all').addEventListener('click', () => {
@@ -4945,8 +5004,8 @@ function openExport() {
   } catch {
     kept = {};
   }
+  const opener = document.activeElement;
   exporting = {
-    back: document.activeElement,
     choice: firstChoice({
       clips: playing.clips,
       cut: playing.cut,
@@ -4966,15 +5025,20 @@ function openExport() {
   exportGo.disabled = false;
   exportBox.hidden = false;
   showExport();
-  exportGo.focus();
+  modals.push({
+    id: 'export',
+    root: exportBox,
+    container: exportSheet,
+    initialFocus: () => exportGo,
+    opener,
+  });
 }
 
-function closeExport() {
+function closeExport({ restore = true } = {}) {
   if (exportBox.hidden) return;
   exportBox.hidden = true;
-  const back = exporting?.back;
   exporting = null;
-  if (back instanceof HTMLElement && back.isConnected && !player.hidden) back.focus();
+  modals.pop('export', { restore });
 }
 
 /** Makes a change to what is chosen, and shows it. */
@@ -5213,22 +5277,11 @@ async function startExport() {
   }
 }
 
-/** The dialog's keys: Esc closes it, and Tab goes round inside it. */
+/** The dialog's keys: Esc closes it; Tab wrapping is handled by the shared modal focus manager. */
 function exportKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault();
     closeExport();
-  } else if (e.key === 'Tab') {
-    const stops = [...exportSheet.querySelectorAll('button')].filter((el) => !el.disabled && el.offsetParent !== null);
-    if (!stops.length) return;
-    const at = stops.indexOf(document.activeElement);
-    if (e.shiftKey && at <= 0) {
-      e.preventDefault();
-      stops.at(-1).focus();
-    } else if (!e.shiftKey && (at === -1 || at === stops.length - 1)) {
-      e.preventDefault();
-      stops[0].focus();
-    }
   } else if (e.ctrlKey && e.key.toLowerCase() === 'e') {
     e.preventDefault();
   }
@@ -5240,8 +5293,8 @@ playerExport.addEventListener('click', openExport);
 document.getElementById('player-export-top').addEventListener('click', openExport);
 document.getElementById('player-clip-button').addEventListener('click', () => showTab('clips', true));
 exportGo.addEventListener('click', startExport);
-document.getElementById('export-close').addEventListener('click', closeExport);
-document.getElementById('export-cancel').addEventListener('click', closeExport);
+document.getElementById('export-close').addEventListener('click', () => closeExport());
+document.getElementById('export-cancel').addEventListener('click', () => closeExport());
 // A click beside the sheet closes it, as Esc does.
 exportBox.addEventListener('click', (e) => {
   if (e.target === exportBox) closeExport();
