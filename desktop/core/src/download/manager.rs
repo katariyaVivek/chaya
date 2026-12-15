@@ -3158,10 +3158,7 @@ mod tests {
         let failed_full = s.manager.get(added.id).unwrap();
         let view = TaskView::from(&failed_full);
         assert!(view.retryable, "StorageFull must expose Try again");
-        assert_eq!(
-            view.error.as_deref(),
-            Some("There isn't enough space on the disk. Free up space and try again.")
-        );
+        assert_eq!(view.error.as_deref(), Some("There isn't enough space on the disk. Free up space and try again."));
 
         let before_reqs = server.requests().len();
         s.manager.retry(added.id);
