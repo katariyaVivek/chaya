@@ -955,6 +955,11 @@ fun PlayerScreen(
 
     editing?.let { clip ->
         val lines = subtitles?.lines.orEmpty()
+        fun resetExport() {
+            exportJob?.cancel()
+            exportJob = null
+            exporting = Exporting.Idle
+        }
         ClipEditor(
             clip = clip,
             durationMs = lengthMs,
@@ -968,41 +973,47 @@ fun PlayerScreen(
                 playingClip = played
             },
             onSeek = { player.seekTo(it) },
-            onSave = { changed ->
+            onChange = { changed ->
                 keepClips(Clips.change(clips, changed, duration))
-                editing = null
             },
+            onEdit = { resetExport() },
             onDelete = {
+                resetExport()
                 keepClips(Clips.remove(clips, clip.id))
                 editing = null
             },
             onDismiss = {
-                exportJob?.cancel()
-                exporting = Exporting.Idle
+                resetExport()
                 editing = null
             },
-            extra = { cut ->
+            extra = { cut, flush ->
                 val said = subtitles
                 ExportPanel(
                     hasSubtitles = said != null,
                     state = exporting,
+                    onOptionsChanged = { resetExport() },
                     onExport = { kind, size ->
+                        flush()
+                        val target = clips.firstOrNull { it.id == cut.id } ?: cut
                         val file = source.uri.takeIf { source.cached == null }
                         if (file == null && kind != ExportKind.SRT) {
+                            exportJob?.cancel()
+                            exportJob = null
                             exporting = Exporting.Failed("This video is kept as a stream. Save it as an MP4 from the Library first.")
                             return@ExportPanel
                         }
                         val lines = said?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, translated) }.orEmpty()
-                        val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), cut.name, kind.extension)
+                        val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), target.name, kind.extension)
+                        exportJob?.cancel()
                         exportJob = scope.launch {
                             exporting = Exporting.Running(0f)
                             exporting = try {
                                 if (kind == ExportKind.SRT) {
-                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(lines, cut.start, cut.end, out) }
+                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(lines, target.start, target.end, out) }
                                 } else {
                                     ClipExporter.export(
                                         context,
-                                        ClipExporter.Job(file!!, cut.start, cut.end, if (kind == ExportKind.WITH_SUBTITLES) lines else emptyList(), size, out),
+                                        ClipExporter.Job(file!!, target.start, target.end, if (kind == ExportKind.WITH_SUBTITLES) lines else emptyList(), size, out),
                                     ) { exporting = Exporting.Running(it) }
                                 }
                                 Exporting.Done(out, kind.mimeType)
@@ -1019,7 +1030,7 @@ fun PlayerScreen(
                             }
                         }
                     },
-                    onStop = { exportJob?.cancel() },
+                    onStop = { resetExport() },
                     onShare = { file, mime ->
                         runCatching {
                             val share = com.chaya.app.library.LibraryIntents.shareIntent(listOf(com.chaya.app.library.LibraryIntents.uriForFile(app, file)), listOf(mime))

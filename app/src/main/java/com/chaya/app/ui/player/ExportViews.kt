@@ -54,7 +54,8 @@ fun sizeLabel(mb: Int?) = if (mb == null) "As it is" else "$mb MB"
 
 /**
  * Under a clip's timeline: what to save it as (a video with its subtitles drawn on, a clean video, or its subtitles as
- * SRT), a size to fit for sending, *Save clip*; then how far, with *Stop*; then *Share* and *Save to phone*.
+ * SRT), a size to fit for sending, *Save clip* in ink; then how far, with *Stop*; then *Share* in ink beside *Save to
+ * phone* once made. Changing format or size notifies [onOptionsChanged] so any finished or running export clears.
  */
 @Composable
 fun ExportPanel(
@@ -64,32 +65,47 @@ fun ExportPanel(
     onStop: () -> Unit,
     onShare: (File, String) -> Unit,
     onSave: (File, String) -> Unit,
+    onOptionsChanged: () -> Unit = {},
 ) {
     val kinds = ExportKind.entries.filter { hasSubtitles || it == ExportKind.VIDEO }
     var kind by rememberSaveable { mutableStateOf(kinds.first()) }
     var size by rememberSaveable { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("SAVE AS")
-        Chips(kinds, kind, { it.label }) { kind = it }
-        if (kind != ExportKind.SRT) Chips(ClipExport.SIZES, size, ::sizeLabel) { size = it }
+        Chips(kinds, kind, { it.label }) { chosen ->
+            if (chosen != kind) {
+                kind = chosen
+                onOptionsChanged()
+            }
+        }
+        if (kind != ExportKind.SRT) {
+            Chips(ClipExport.SIZES, size, ::sizeLabel) { chosen ->
+                if (chosen != size) {
+                    size = chosen
+                    onOptionsChanged()
+                }
+            }
+        }
         when (state) {
             is Exporting.Running -> {
                 Text("Making the clip · ${(state.progress * 100).toInt()}%", color = NightInk, style = TextStyle(fontSize = 15.sp))
                 LinearProgressIndicator(progress = { state.progress }, color = StageAmber, trackColor = NightContainer, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
             }
-            else -> {
-                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
+            is Exporting.Done -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }) }, shape = CircleShape, color = NightInk) {
-                        Text("Save clip", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
+                    Surface(onClick = { onShare(state.file, state.mimeType) }, shape = CircleShape, color = NightInk) {
+                        Text("Share", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
                     }
-                    if (state is Exporting.Done) {
-                        TextButton(onClick = { onShare(state.file, state.mimeType) }) { Text("Share", color = NightInk) }
-                        TextButton(onClick = { onSave(state.file, state.mimeType) }) { Text("Save to phone", color = NightInk) }
-                    }
+                    TextButton(onClick = { onSave(state.file, state.mimeType) }) { Text("Save to phone", color = NightInk) }
                 }
-                if (state is Exporting.Done) Text(state.file.name, color = NightMuted, style = TextStyle(fontSize = 13.sp))
+                Text(state.file.name, color = NightMuted, style = TextStyle(fontSize = 13.sp))
+            }
+            Exporting.Idle, is Exporting.Failed -> {
+                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
+                Surface(onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }) }, shape = CircleShape, color = NightInk) {
+                    Text("Save clip", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
+                }
             }
         }
     }
