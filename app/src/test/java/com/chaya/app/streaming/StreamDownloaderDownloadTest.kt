@@ -26,6 +26,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * A stream download from start to finish through the real Media3 pipeline: a tiny HLS stream (a playlist of
@@ -60,6 +62,9 @@ class StreamDownloaderDownloadTest {
     private var streamDownloader: StreamDownloader? = null
     private val requested = CopyOnWriteArrayList<String>()
 
+    /** The browser's cookie store, by origin: what the page would send to each address. */
+    private val browserCookies = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val taskId = 7L
     private val contentId = "chaya_task_$taskId"
 
@@ -90,7 +95,9 @@ class StreamDownloaderDownloadTest {
         server.start()
     }
 
-    private fun newDownloader(): StreamDownloader = StreamDownloader(context, listener).also { streamDownloader = it }
+    private fun newDownloader(): StreamDownloader =
+        StreamDownloader(context, listener, cookiesFor = { url -> StreamHeaders.originOf(url)?.let(browserCookies::get) })
+            .also { streamDownloader = it }
 
     private fun awaitUntil(timeoutMillis: Long = 30_000, predicate: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMillis
@@ -126,7 +133,7 @@ class StreamDownloaderDownloadTest {
         val sd = newDownloader()
 
         sd.startStreamDownload(
-            taskId, server.url("/master.m3u8").toString(), "application/x-mpegURL", userAgent = "chaya-test", cookies = null,
+            taskId, server.url("/master.m3u8").toString(), "application/x-mpegURL", userAgent = "chaya-test",
         )
 
         assertTrue("the download never completed; failures: ${listener.failed}", awaitUntil { taskId in listener.completed })
@@ -149,7 +156,7 @@ class StreamDownloaderDownloadTest {
 
         // Detection types every .m3u8 address this way; Media3 took that for a plain file and saved the playlist.
         sd.startStreamDownload(
-            taskId, server.url("/master.m3u8").toString(), "application/vnd.apple.mpegurl", userAgent = null, cookies = null,
+            taskId, server.url("/master.m3u8").toString(), "application/vnd.apple.mpegurl", userAgent = null,
         )
 
         assertTrue("the download never completed; failures: ${listener.failed}", awaitUntil { taskId in listener.completed })
@@ -173,7 +180,7 @@ class StreamDownloaderDownloadTest {
 
         sd.startStreamDownload(
             taskId, server.url("/master.m3u8").toString(), "application/x-mpegURL",
-            userAgent = "chaya-test/1", cookies = null, referer = "https://example.com/watch",
+            userAgent = "chaya-test/1", referer = "https://example.com/watch",
         )
 
         assertTrue(awaitUntil { taskId in listener.completed })
@@ -187,7 +194,7 @@ class StreamDownloaderDownloadTest {
         val sd = newDownloader()
 
         // Opening a data source on the cache used to throw a NullPointerException every time.
-        val source = sd.playbackDataSourceFactory(userAgent = null, cookies = null, referer = null).createDataSource()
+        val source = sd.playbackDataSourceFactory(userAgent = null, referer = null).createDataSource()
 
         assertNotNull(source)
     }
@@ -200,7 +207,7 @@ class StreamDownloaderDownloadTest {
         sd.downloadManager.minRetryCount = 0
 
         sd.startStreamDownload(
-            taskId, server.url("/master.m3u8").toString(), "application/x-mpegURL", userAgent = null, cookies = null,
+            taskId, server.url("/master.m3u8").toString(), "application/x-mpegURL", userAgent = null,
         )
 
         assertTrue("never reported a failure", awaitUntil { listener.failed.isNotEmpty() })
@@ -208,6 +215,203 @@ class StreamDownloaderDownloadTest {
         assertEquals(taskId, failedId)
         assertNotNull("the cause was dropped", cause)
         assertTrue("cause: $cause", cause.toString().contains("403"))
+    }
+
+    @Test
+    fun everyRequestCarriesTheCookiesTheBrowserHasForItsOwnAddress() {
+        val crossOriginServer = MockWebServer()
+        val sameOriginHeaders = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+        val crossOriginHeaders = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+        try {
+            crossOriginServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    crossOriginHeaders += Triple(path, request.getHeader("Cookie"), request.getHeader("User-Agent"))
+                    return when (path) {
+                        "/key.bin" -> MockResponse()
+                            .setHeader("Content-Type", "application/octet-stream")
+                            .setBody(Buffer().write(ByteArray(16) { 0x11 }))
+                        "/seg1.ts" -> MockResponse()
+                            .setHeader("Content-Type", "video/mp2t")
+                            .setBody(Buffer().write(ByteArray(SEGMENT_BYTES) { 0x47 }))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            crossOriginServer.start()
+
+            val crossKeyUrl = crossOriginServer.url("/key.bin").toString()
+            val crossSegUrl = crossOriginServer.url("/seg1.ts").toString()
+
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    sameOriginHeaders += Triple(path, request.getHeader("Cookie"), request.getHeader("User-Agent"))
+                    return when (path) {
+                        "/master.m3u8" -> playlist(
+                            "#EXTM3U\n#EXT-X-VERSION:3\n" +
+                                "#EXT-X-STREAM-INF:BANDWIDTH=150000,RESOLUTION=320x184\nlow/index.m3u8\n",
+                        )
+                        "/low/index.m3u8" -> playlist(
+                            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+                                "#EXT-X-KEY:METHOD=AES-128,URI=\"$crossKeyUrl\"\n" +
+                                "#EXTINF:2.0,\nseg0.ts\n" +
+                                "#EXTINF:2.0,\n$crossSegUrl\n" +
+                                "#EXT-X-ENDLIST\n",
+                        )
+                        "/low/seg0.ts" -> MockResponse()
+                            .setHeader("Content-Type", "video/mp2t")
+                            .setBody(Buffer().write(ByteArray(SEGMENT_BYTES) { 0x47 }))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+
+            browserCookies[StreamHeaders.originOf(server.url("/").toString())!!] = "session=secret-a"
+            browserCookies[StreamHeaders.originOf(crossKeyUrl)!!] = "cdn=b"
+            val sd = newDownloader()
+            sd.startStreamDownload(
+                taskId,
+                server.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "chaya-test/1",
+                referer = "https://example.com/watch",
+            )
+
+            assertTrue("download failed: ${listener.failed}", awaitUntil { taskId in listener.completed })
+            assertEquals(
+                setOf("/master.m3u8", "/low/index.m3u8", "/low/seg0.ts"),
+                sameOriginHeaders.map { it.first }.toSet(),
+            )
+            assertTrue("same-origin headers: $sameOriginHeaders", sameOriginHeaders.all {
+                it.second == "session=secret-a" && it.third == "chaya-test/1"
+            })
+            assertEquals(setOf("/key.bin", "/seg1.ts"), crossOriginHeaders.map { it.first }.toSet())
+            // The other server gets its own cookies, never the first one's.
+            for ((path, cookie, ua) in crossOriginHeaders) {
+                assertEquals("cookie sent to $path", "cdn=b", cookie)
+                assertEquals("chaya-test/1", ua)
+            }
+        } finally {
+            runCatching { crossOriginServer.shutdown() }
+        }
+    }
+
+    @Test
+    fun aRedirectCarriesTheCookiesOfWhereItLeads() {
+        val redirectTarget = MockWebServer()
+        val originCookies = CopyOnWriteArrayList<Pair<String, String?>>()
+        val targetCookies = CopyOnWriteArrayList<Pair<String, String?>>()
+        try {
+            redirectTarget.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    targetCookies += path to request.getHeader("Cookie")
+                    return when (path) {
+                        "/seg0.ts" -> MockResponse()
+                            .setHeader("Content-Type", "video/mp2t")
+                            .setBody(Buffer().write(ByteArray(SEGMENT_BYTES) { 0x47 }))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            redirectTarget.start()
+            val targetSegUrl = redirectTarget.url("/seg0.ts").toString()
+
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    originCookies += path to request.getHeader("Cookie")
+                    return when (path) {
+                        "/low/seg0.ts" -> MockResponse()
+                            .setResponseCode(302)
+                            .addHeader("Location", targetSegUrl)
+                        else -> hlsStream(path)
+                    }
+                }
+            }
+            server.start()
+
+            browserCookies[StreamHeaders.originOf(server.url("/").toString())!!] = "session=secret-redirect"
+            browserCookies[StreamHeaders.originOf(targetSegUrl)!!] = "t=1"
+            val sd = newDownloader()
+            sd.startStreamDownload(
+                taskId,
+                server.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "chaya-test/1",
+            )
+
+            assertTrue("download failed: ${listener.failed}", awaitUntil { taskId in listener.completed })
+            assertTrue("origin requests: $originCookies", originCookies.all { it.second == "session=secret-redirect" })
+            assertEquals(listOf("/seg0.ts" to "t=1"), targetCookies.toList())
+        } finally {
+            runCatching { redirectTarget.shutdown() }
+        }
+    }
+
+    @Test
+    fun twoDownloadsAtOnceEachSendTheirOwnSitesCookies() {
+        val secondServer = MockWebServer()
+        val serverACookies = CopyOnWriteArrayList<Pair<String, String?>>()
+        val serverBCookies = CopyOnWriteArrayList<Pair<String, String?>>()
+        val bothStarted = CountDownLatch(2)
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    serverACookies += path to request.getHeader("Cookie")
+                    if (path == "/master.m3u8") {
+                        bothStarted.countDown()
+                        bothStarted.await(5, TimeUnit.SECONDS)
+                    }
+                    return hlsStream(path)
+                }
+            }
+            secondServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    serverBCookies += path to request.getHeader("Cookie")
+                    if (path == "/master.m3u8") {
+                        bothStarted.countDown()
+                        bothStarted.await(5, TimeUnit.SECONDS)
+                    }
+                    return hlsStream(path)
+                }
+            }
+            server.start()
+            secondServer.start()
+
+            browserCookies[StreamHeaders.originOf(server.url("/").toString())!!] = "sid=origin-a"
+            browserCookies[StreamHeaders.originOf(secondServer.url("/").toString())!!] = "sid=origin-b"
+            val sd = newDownloader()
+            val taskA = 11L
+            val taskB = 12L
+            sd.startStreamDownload(
+                taskA,
+                server.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "chaya-test",
+            )
+            sd.startStreamDownload(
+                taskB,
+                secondServer.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "chaya-test",
+            )
+
+            assertTrue(
+                "downloads never completed: completed=${listener.completed}, failed=${listener.failed}",
+                awaitUntil { taskA in listener.completed && taskB in listener.completed },
+            )
+            assertTrue("server A requests: $serverACookies", serverACookies.isNotEmpty())
+            assertTrue("server A cookies leaked: $serverACookies", serverACookies.all { it.second == "sid=origin-a" })
+            assertTrue("server B requests: $serverBCookies", serverBCookies.isNotEmpty())
+            assertTrue("server B cookies leaked: $serverBCookies", serverBCookies.all { it.second == "sid=origin-b" })
+        } finally {
+            runCatching { secondServer.shutdown() }
+        }
     }
 
     private companion object {

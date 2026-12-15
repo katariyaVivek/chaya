@@ -216,7 +216,7 @@ class DownloadManager(
             val (ua, ck) = sessionHeaders(media.url)
             if (isStream(media.url, media.mimeType)) {
                 ensureServiceRunning()
-                startStream(id, media, ua, ck, null)
+                startStream(id, media, ua, null)
             } else if (!checkStorageForNewDownload(id, media)) {
                 return@launch
             } else {
@@ -235,8 +235,7 @@ class DownloadManager(
             val id = nextId()
             keepSubtitles(id, subtitles)
             keepChapters(id, chapters)
-            val (ua, ck) = sessionHeaders(media.url)
-            startStream(id, media, ua, ck, null)
+            startStream(id, media, userAgent(), null)
         }
     }
 
@@ -262,8 +261,7 @@ class DownloadManager(
         ensureServiceRunning()
         scope.launch {
             val id = nextId()
-            val (ua, ck) = sessionHeaders(media.url)
-            startStream(id, media, ua, ck, streamKeys)
+            startStream(id, media, userAgent(), streamKeys)
         }
     }
 
@@ -392,7 +390,7 @@ class DownloadManager(
                 runArchive(id)
             } else if (isStream(t.url, t.mimeType)) {
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
-                obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, ck, t.pageUrl)
+                obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, t.pageUrl)
             } else if (t.hasOwnRequest) {
                 // Tried again after a failure: the address may have expired, so look the link up first.
                 resumeEngineTask(t, lookUpFirst = t0.state == DownloadState.FAILED)
@@ -549,9 +547,8 @@ class DownloadManager(
         val t = find(taskId) ?: return null
         if (!isStream(t.url, t.mimeType)) return null
         val sd = obtainStreamDownloader()
-        val (ua, ck) = sessionHeaders(t.url)
         return StreamPlayback(
-            factory = sd.playbackDataSourceFactory(ua, ck, t.pageUrl),
+            factory = sd.playbackDataSourceFactory(userAgent(), t.pageUrl, url = t.url),
             uri = Uri.parse(t.url),
             mimeType = t.mimeType
         )
@@ -626,7 +623,6 @@ class DownloadManager(
         id: Long,
         media: DetectedMedia,
         ua: String?,
-        ck: String?,
         streamKeys: List<StreamKey>?
     ) {
         val task = DownloadTask(
@@ -649,7 +645,6 @@ class DownloadManager(
             url = task.url,
             mimeType = task.mimeType,
             userAgent = ua,
-            cookies = ck,
             referer = task.pageUrl,
             streamKeys = streamKeys
         )
@@ -1683,10 +1678,12 @@ class DownloadManager(
 
     /** Fresh UA + WebView session cookies for the given URL. */
     private fun sessionHeaders(url: String): Pair<String?, String?> {
-        val ua = WebSettings.getDefaultUserAgent(context)
         val ck = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-        return ua to ck
+        return userAgent() to ck
     }
+
+    /** A stream needs no cookies here: its data source asks the browser's store at every request (StreamDownloader). */
+    private fun userAgent(): String? = WebSettings.getDefaultUserAgent(context)
 
     /** Bytes already on disk for a partial HTTP download; for a picture-plus-sound task, across both files. */
     private fun partialBytes(t: DownloadTask): Long {

@@ -105,6 +105,7 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.Whisper.transcribe(file, model.dtw, samples, language, listener)
             },
             keep = { id, language, lines -> subtitles.write(id, "$id.$language.srt", com.chaya.app.subtitles.Subtitles.toSrt(lines)) },
+            keepWords = { id, words -> subtitles.saveWords(id, words) },
             stopListening = com.chaya.app.speech.Whisper::stop,
             stopCloud = { cloudListener.cancel() },
             listenParakeet = { folder, samples, heard, stopped ->
