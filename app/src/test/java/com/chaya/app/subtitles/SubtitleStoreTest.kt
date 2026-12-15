@@ -14,6 +14,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 /** A site's subtitles fetched for a download, kept as SRT by download, read back, and deleted with it. */
 class SubtitleStoreTest {
@@ -202,5 +203,46 @@ class SubtitleStoreTest {
         server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "file:///etc/passwd"))
         assertFalse(store.save(34, SubtitleSource("en", server.url("/bad-scheme").toString())))
         assertNull(store.load(34))
+    }
+
+    @Test
+    fun `writeTextAtomically creates missing parent directories and writes UTF-8 text`() {
+        val target = File(folder.root, "nested/sub/12.en.srt")
+        val content = "1\n00:00:01,000 --> 00:00:02,000\nCafé — 日本語\n"
+
+        assertTrue(writeTextAtomically(target, content))
+        assertTrue(target.isFile)
+        assertEquals(content, target.readText(Charsets.UTF_8))
+        assertFalse(File(target.parentFile, "${target.name}.part").exists())
+    }
+
+    @Test
+    fun `writeTextAtomically replaces an existing target without leaving a part file`() {
+        val target = File(folder.newFolder("replace"), "12.clips.json")
+        assertTrue(writeTextAtomically(target, """{"clips":[1]}"""))
+        assertTrue(writeTextAtomically(target, """{"clips":[2]}"""))
+
+        assertEquals("""{"clips":[2]}""", target.readText(Charsets.UTF_8))
+        assertFalse(File(target.parentFile, "${target.name}.part").exists())
+    }
+
+    @Test
+    fun `writeTextAtomically deletes the part file and returns false when rename fails`() {
+        val dir = folder.newFolder("rename-fail")
+        val targetAsDirectory = File(dir, "12.chapters").apply { mkdir() }
+        val part = File(dir, "${targetAsDirectory.name}.part")
+
+        assertFalse(writeTextAtomically(targetAsDirectory, "00:00 Intro"))
+        assertTrue(targetAsDirectory.isDirectory)
+        assertFalse("part file must be deleted when renameTo fails", part.exists())
+    }
+
+    @Test
+    fun `writeTextAtomically returns false on IO errors`() {
+        val fileAsParent = folder.newFile("not-a-directory")
+        val target = File(fileAsParent, "12.partial.json")
+
+        assertFalse(writeTextAtomically(target, "{}"))
+        assertFalse(target.exists())
     }
 }
