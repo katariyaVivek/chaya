@@ -99,7 +99,7 @@ class ClipViewsTest {
                         ExportPanel(
                             hasSubtitles = true,
                             state = Exporting.Idle,
-                            onExport = { kind, size -> exported += kind to size },
+                            onExport = { kind, size, _ -> exported += kind to size },
                             onStop = {},
                             onShare = { _, _ -> },
                             onSave = { _, _ -> },
