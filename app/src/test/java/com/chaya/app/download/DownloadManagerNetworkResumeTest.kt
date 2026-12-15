@@ -254,6 +254,7 @@ class DownloadManagerNetworkResumeTest {
         val monitor = FakeNetworkMonitor(initialOnline = true)
         val downloader = ScriptedDownloader { _, _, saveFile, _ ->
             saveFile.writeText("partial")
+            monitor.setOnline(false)
             Result.failure(SocketTimeoutException("network lost"))
         }
         val manager = newManager(downloader = downloader, networkMonitor = monitor)
@@ -269,7 +270,6 @@ class DownloadManagerNetworkResumeTest {
         )
 
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
-        monitor.setOnline(false)
         delay(30)
 
         // User explicitly pauses while waiting.
@@ -289,6 +289,7 @@ class DownloadManagerNetworkResumeTest {
     fun `cancel on WAITING_FOR_NETWORK moves task to CANCELLED and prevents auto-resume`() = runBlocking {
         val monitor = FakeNetworkMonitor(initialOnline = true)
         val downloader = ScriptedDownloader { _, _, _, _ ->
+            monitor.setOnline(false)
             Result.failure(SocketTimeoutException("offline"))
         }
         val manager = newManager(downloader = downloader, networkMonitor = monitor)
@@ -304,7 +305,6 @@ class DownloadManagerNetworkResumeTest {
         )
 
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
-        monitor.setOnline(false)
         delay(30)
 
         manager.cancelDownload(1L)
@@ -517,9 +517,19 @@ class DownloadManagerNetworkResumeTest {
         manager.startDownload(DetectedMedia("https://cdn.example.com/nospace", null, "video/mp4", source = DetectionSource.NETWORK))
         manager.startDownload(DetectedMedia("https://cdn.example.com/refused", null, "video/mp4", source = DetectionSource.NETWORK))
 
-        val t404 = awaitTask(manager, id = 1L) { it.state == DownloadState.FAILED }
-        val tSpace = awaitTask(manager, id = 2L) { it.state == DownloadState.FAILED }
-        val tRefused = awaitTask(manager, id = 3L) { it.state == DownloadState.FAILED }
+        suspend fun awaitFailedBySuffix(suffix: String): DownloadTask {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                val task = manager.downloads.value.firstOrNull { it.url.endsWith(suffix) }
+                if (task != null && task.state == DownloadState.FAILED) return task
+                delay(15)
+            }
+            throw AssertionError("Timed out waiting for $suffix to fail; tasks=${manager.downloads.value}")
+        }
+
+        val t404 = awaitFailedBySuffix("/404")
+        val tSpace = awaitFailedBySuffix("/nospace")
+        val tRefused = awaitFailedBySuffix("/refused")
 
         assertEquals(DownloadError.HttpStatus(404), t404.error)
         assertEquals(DownloadError.StorageFull, tSpace.error)
