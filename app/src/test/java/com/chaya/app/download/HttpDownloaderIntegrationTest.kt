@@ -429,9 +429,9 @@ class HttpDownloaderIntegrationTest {
         assertEquals("total must come from Content-Range, not body length", listOf(payload.size.toLong()), totals)
     }
 
-    /** Pins the empirical contract that OkHttp 4.12.0 forwards session headers across a cross-host redirect, so no custom interceptor is needed. */
+    /** Cross-host redirects must strip Cookie while preserving non-sensitive download headers and Range. */
     @Test
-    fun `resumed download across cross-host redirect forwards session headers and Range`() {
+    fun `resumed download across cross-host redirect strips Cookie while preserving Range and User-Agent`() {
         val payload = fixtureBytes(8192)
         val partial = 3000L
         val file = saveFile("out.bin")
@@ -477,14 +477,273 @@ class HttpDownloaderIntegrationTest {
                 payload.toList(),
                 file.readBytes().toList(),
             )
-            server.takeRequest() // initial request to the redirecting origin
+            val initialRequest = server.takeRequest()
+            assertEquals("session=abc", initialRequest.getHeader("Cookie"))
             val finalRequest = finalServer.takeRequest()
-            assertEquals("session=abc", finalRequest.getHeader("Cookie"))
-            assertEquals("https://videosite.example/watch", finalRequest.getHeader("Referer"))
+            assertNull("Cookie must be stripped on cross-origin redirect", finalRequest.getHeader("Cookie"))
             assertEquals("chaya-test/1.0", finalRequest.getHeader("User-Agent"))
             assertEquals("bytes=$partial-", finalRequest.getHeader("Range"))
+            assertEquals("identity", finalRequest.getHeader("Accept-Encoding"))
         } finally {
             finalServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `same-origin HTTPS redirect preserves Cookie and completes download`() {
+        val payload = fixtureBytes(4096)
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val tlsDownloader = HttpDownloader(client = LocalHttpsTestHelper.clientBuilder().build())
+        try {
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "/same-origin-target")
+            )
+            httpsServer.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+            val file = saveFile("same-origin.bin")
+            val latch = CountDownLatch(1)
+            val holder = arrayOfNulls<Result<File>>(1)
+            tlsDownloader.start(
+                taskId = 10L,
+                url = httpsServer.url("/start").toString(),
+                saveFile = file,
+                userAgent = "chaya-test/1.0",
+                cookies = "session=secret",
+                referer = null,
+                onProgress = { _, _ -> },
+                onComplete = {
+                    holder[0] = it
+                    latch.countDown()
+                },
+            )
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue("expected success, got ${holder[0]}", holder[0]!!.isSuccess)
+            assertEquals(payload.toList(), file.readBytes().toList())
+
+            httpsServer.takeRequest()
+            val targetRequest = httpsServer.takeRequest()
+            assertEquals("session=secret", targetRequest.getHeader("Cookie"))
+            assertEquals("chaya-test/1.0", targetRequest.getHeader("User-Agent"))
+        } finally {
+            tlsDownloader.cancelAll()
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `HTTPS-to-HTTP downgrade redirect strips Cookie and completes download`() {
+        val payload = fixtureBytes(4096)
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val tlsDownloader = HttpDownloader(client = LocalHttpsTestHelper.clientBuilder().build())
+        try {
+            val cleartextUrl = server.url("/downgraded-media").toString()
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", cleartextUrl)
+            )
+            server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+            val file = saveFile("downgrade.bin")
+            val latch = CountDownLatch(1)
+            val holder = arrayOfNulls<Result<File>>(1)
+            tlsDownloader.start(
+                taskId = 11L,
+                url = httpsServer.url("/secure-start").toString(),
+                saveFile = file,
+                userAgent = "chaya-test/1.0",
+                cookies = "session=secret",
+                referer = null,
+                onProgress = { _, _ -> },
+                onComplete = {
+                    holder[0] = it
+                    latch.countDown()
+                },
+            )
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue("expected success, got ${holder[0]}", holder[0]!!.isSuccess)
+            assertEquals(payload.toList(), file.readBytes().toList())
+
+            assertEquals("session=secret", httpsServer.takeRequest().getHeader("Cookie"))
+            val cleartextRequest = server.takeRequest()
+            assertNull("Cookie must never travel over HTTP downgrade", cleartextRequest.getHeader("Cookie"))
+            assertEquals("chaya-test/1.0", cleartextRequest.getHeader("User-Agent"))
+        } finally {
+            tlsDownloader.cancelAll()
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `redirect loop exceeding hop limit fails cleanly`() {
+        for (i in 1..12) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "/loop-$i")
+            )
+        }
+
+        val result = awaitCompletion(CountDownLatch(1))
+
+        assertTrue("redirect loop must fail, got $result", result.isFailure)
+        assertTrue(
+            "expected redirect limit message, got ${result.exceptionOrNull()?.message}",
+            result.exceptionOrNull()?.message.orEmpty().contains("Too many redirects"),
+        )
+    }
+
+    @Test
+    fun `non-HTTP redirect scheme fails cleanly`() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "file:///etc/passwd")
+        )
+
+        val result = awaitCompletion(CountDownLatch(1))
+
+        assertTrue("non-HTTP redirect must fail, got $result", result.isFailure)
+    }
+
+    @Test
+    fun `holdsSameBytes preserves Cookie on same-origin HTTPS redirect and strips on cross-host and downgrade`() {
+        val payload = fixtureBytes(4096)
+        val file = saveFile("partial.bin").apply { writeBytes(payload.copyOf(2000)) }
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val otherServer = MockWebServer().apply { start() }
+        val tlsDownloader = HttpDownloader(
+            client = LocalHttpsTestHelper.clientBuilder().build(),
+            chunkBytesFor = { null },
+        )
+        try {
+            // 1. Same-origin HTTPS redirect -> Cookie preserved
+            httpsServer.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/same"))
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1999/${payload.size}")
+                    .setBody(Buffer().write(payload, 0, 2000))
+            )
+            assertTrue(
+                tlsDownloader.holdsSameBytes(httpsServer.url("/check").toString(), file, "ua", "session=secret", null)
+            )
+            httpsServer.takeRequest()
+            assertEquals("session=secret", httpsServer.takeRequest().getHeader("Cookie"))
+
+            // 2. Cross-host redirect (localhost -> 127.0.0.1) -> Cookie stripped
+            val crossHostUrl = otherServer.url("/other").toString().replace("localhost", "127.0.0.1")
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", crossHostUrl))
+            otherServer.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1999/${payload.size}")
+                    .setBody(Buffer().write(payload, 0, 2000))
+            )
+            assertTrue(
+                tlsDownloader.holdsSameBytes(server.url("/check").toString(), file, "ua", "session=secret", null)
+            )
+            server.takeRequest()
+            assertNull(otherServer.takeRequest().getHeader("Cookie"))
+
+            // 3. HTTPS-to-HTTP downgrade -> Cookie stripped
+            httpsServer.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/plain").toString()))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-1999/${payload.size}")
+                    .setBody(Buffer().write(payload, 0, 2000))
+            )
+            assertTrue(
+                tlsDownloader.holdsSameBytes(httpsServer.url("/downgrade").toString(), file, "ua", "session=secret", null)
+            )
+            httpsServer.takeRequest()
+            assertNull(server.takeRequest().getHeader("Cookie"))
+        } finally {
+            tlsDownloader.cancelAll()
+            httpsServer.shutdown()
+            otherServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `sequential and parallel piece downloads strip Cookie on cross-origin redirect for every piece`() {
+        val payload = fixtureBytes(10_000)
+        val cdnServer = MockWebServer().apply { start() }
+        val cdnCookies = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        cdnServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                cdnCookies += request.getHeader("Cookie")
+                val range = request.getHeader("Range") ?: return MockResponse().setBody(Buffer().write(payload))
+                val match = Regex("""bytes=(\d+)-(\d*)""").find(range)!!
+                val from = match.groupValues[1].toInt()
+                val to = match.groupValues[2].toIntOrNull()?.coerceAtMost(payload.size - 1) ?: (payload.size - 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $from-$to/${payload.size}")
+                    .setBody(Buffer().write(payload, from, to - from + 1))
+            }
+        }
+        val cdnUrl = cdnServer.url("/cdn-media").toString().replace("localhost", "127.0.0.1")
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(302).setHeader("Location", cdnUrl)
+        }
+
+        try {
+            // Sequential chunks (piecesAtOnce = 1)
+            val seqFile = saveFile("seq.bin")
+            val seqLatch = CountDownLatch(1)
+            val seqResult = arrayOfNulls<Result<File>>(1)
+            HttpDownloader(chunkBytesFor = { 4096L }, piecesAtOnce = 1).start(
+                taskId = 20L,
+                url = server.url("/video").toString(),
+                saveFile = seqFile,
+                userAgent = "chaya-test/1.0",
+                cookies = "session=secret",
+                referer = null,
+                onProgress = { _, _ -> },
+                onComplete = { seqResult[0] = it; seqLatch.countDown() },
+            )
+            assertTrue(seqLatch.await(10, TimeUnit.SECONDS))
+            assertTrue("sequential pieces failed: ${seqResult[0]}", seqResult[0]!!.isSuccess)
+            assertEquals(payload.toList(), seqFile.readBytes().toList())
+            assertEquals(3, cdnCookies.size)
+            assertTrue("every sequential piece must strip Cookie", cdnCookies.all { it == null })
+
+            // Parallel pieces (piecesAtOnce = 3)
+            cdnCookies.clear()
+            val parFile = saveFile("par.bin")
+            val parLatch = CountDownLatch(1)
+            val parResult = arrayOfNulls<Result<File>>(1)
+            HttpDownloader(chunkBytesFor = { 4096L }, piecesAtOnce = 3).start(
+                taskId = 21L,
+                url = server.url("/video").toString(),
+                saveFile = parFile,
+                userAgent = "chaya-test/1.0",
+                cookies = "session=secret",
+                referer = null,
+                onProgress = { _, _ -> },
+                onComplete = { parResult[0] = it; parLatch.countDown() },
+            )
+            assertTrue(parLatch.await(10, TimeUnit.SECONDS))
+            assertTrue("parallel pieces failed: ${parResult[0]}", parResult[0]!!.isSuccess)
+            assertEquals(payload.toList(), parFile.readBytes().toList())
+            assertEquals(3, cdnCookies.size)
+            assertTrue("every parallel piece must strip Cookie", cdnCookies.all { it == null })
+        } finally {
+            cdnServer.shutdown()
         }
     }
 

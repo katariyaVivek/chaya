@@ -644,7 +644,7 @@ impl Manager {
                     Ok(path) => {
                         // Before the file is called saved, so the player finds its subtitles from the start.
                         if let Some(from) = &task.subtitles {
-                            self.save_subtitles(from, &path).await;
+                            self.save_subtitles(from, &task.source.url, &path).await;
                         }
                         if let Some(t) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == task.id) {
                             // The file's own size: for a join or a stream, not what was fetched to make it.
@@ -821,9 +821,9 @@ impl Manager {
 
     /// Fetches the site's subtitles `from` and keeps them as SRT next to the file at `video`. A video is whole without
     /// them: subtitles that can't be fetched or read are left out, and the download is saved all the same.
-    async fn save_subtitles(&self, from: &FromSite, video: &Path) {
+    async fn save_subtitles(&self, from: &FromSite, source_url: &str, video: &Path) {
         let mut request = self.inner.client.get(&from.url).timeout(SUBTITLES_WITHIN);
-        for (name, value) in &from.headers {
+        for (name, value) in subtitles::headers_for(&from.url, source_url, &from.headers) {
             request = request.header(name, value);
         }
         let Ok(answer) = request.send().await.and_then(reqwest::Response::error_for_status) else { return };
@@ -1327,6 +1327,109 @@ mod tests {
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
         assert_eq!(std::fs::read(&done.path).unwrap(), body(50_000));
         assert!(!done.path.with_file_name("Other.en.srt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cross_host_subtitle_fetch_omits_credential_headers() {
+        use crate::download::plan;
+        use crate::media::{Format, Media, SubtitleTrack};
+
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHello there.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(vec![("/video.mp4".into(), body(20_000))], Behaviour::default());
+        let sub_server = TestServer::with_files(vec![("/subs.vtt".into(), vtt.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let downloads_dir = s.folder.path().join("Downloads");
+
+        // Video on localhost:<video_port> with credential headers; subtitles on 127.0.0.1:<sub_port>.
+        let video_url = video_server.url("/video.mp4").replace("127.0.0.1", "localhost");
+        let sub_url = sub_server.url("/subs.vtt");
+        let media = Media {
+            title: "CrossOrigin".into(),
+            language: Some("en".into()),
+            formats: vec![Format {
+                id: "22".into(),
+                url: video_url.clone(),
+                ext: Some("mp4".into()),
+                width: Some(1280),
+                height: Some(720),
+                video_codec: Some("avc1".into()),
+                audio_codec: Some("mp4a".into()),
+                headers: [
+                    ("Cookie".into(), "chaya_canary=1".into()),
+                    ("Authorization".into(), "Bearer secret".into()),
+                    ("Proxy-Authorization".into(), "Basic secret".into()),
+                    ("User-Agent".into(), "Mozilla/5.0".into()),
+                ]
+                .into(),
+                ..Format::default()
+            }],
+            subtitles: vec![SubtitleTrack { language: "en".into(), url: sub_url.clone(), automatic: false }],
+            ..Media::default()
+        };
+
+        let planned =
+            plan::plan(&media, "720p", "http://localhost/watch?v=1", &downloads_dir, |_| false, true).unwrap();
+        let task = s.manager.add(planned.into_iter().next().unwrap());
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert!(done.path.with_file_name("CrossOrigin (720p).en.srt").exists());
+        assert!(video_server.requests().iter().any(|r| r.contains("cookie: chaya_canary=1")));
+        let sub_received = sub_server.requests();
+        assert!(!sub_received.is_empty());
+        assert!(sub_received.iter().any(|r| r.contains("user-agent: mozilla/5.0")));
+        assert!(!sub_received.iter().any(|r| r.contains("cookie:")));
+        assert!(!sub_received.iter().any(|r| r.contains("authorization:")));
+        assert!(!sub_received.iter().any(|r| r.contains("proxy-authorization:")));
+
+        // Defense-in-depth: even if FromSite already contains credential headers (e.g. from an older downloads.json),
+        // Manager::save_subtitles strips them when fetching from a different origin.
+        let legacy = NewDownload {
+            kind: Kind::Video,
+            source: Source { url: video_url, headers: Default::default(), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_url,
+                headers: [
+                    ("Cookie".into(), "legacy_canary=1".into()),
+                    ("Authorization".into(), "Bearer legacy".into()),
+                    ("Proxy-Authorization".into(), "Basic legacy".into()),
+                    ("User-Agent".into(), "LegacyAgent/1.0".into()),
+                ]
+                .into(),
+            }),
+            ..new_download(&s, &video_server, "Legacy.mp4")
+        };
+        let task = s.manager.add(legacy);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert!(done.path.with_file_name("Legacy.en.srt").exists());
+        let sub_received = sub_server.requests();
+        assert!(sub_received.iter().any(|r| r.contains("user-agent: legacyagent/1.0")));
+        assert!(!sub_received.iter().any(|r| r.contains("cookie:")));
+        assert!(!sub_received.iter().any(|r| r.contains("authorization:")));
+        assert!(!sub_received.iter().any(|r| r.contains("proxy-authorization:")));
+
+        // Same-origin subtitle fetch preserves credential headers.
+        let same_server = TestServer::with_files(
+            vec![("/video.mp4".into(), body(20_000)), ("/subs.vtt".into(), vtt)],
+            Behaviour::default(),
+        );
+        let same = NewDownload {
+            kind: Kind::Video,
+            source: Source { url: same_server.url("/video.mp4"), headers: Default::default(), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: same_server.url("/subs.vtt"),
+                headers: [("Cookie".into(), "same_origin=1".into()), ("Authorization".into(), "Bearer same".into())]
+                    .into(),
+            }),
+            ..new_download(&s, &same_server, "SameOrigin.mp4")
+        };
+        let task = s.manager.add(same);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert!(done.path.with_file_name("SameOrigin.en.srt").exists());
+        let same_sub_req = same_server.requests().into_iter().find(|r| r.contains("/subs.vtt")).unwrap();
+        assert!(same_sub_req.contains("cookie: same_origin=1"));
+        assert!(same_sub_req.contains("authorization: bearer same"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

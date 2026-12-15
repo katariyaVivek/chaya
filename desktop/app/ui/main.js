@@ -32,11 +32,13 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
+import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown } from './shell.js';
+import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
+import { DEFAULT_APPEARANCE, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -50,9 +52,9 @@ const SETTINGS_KEY = 'chaya.appearance';
 
 function loadAppearance() {
   try {
-    return { theme: 'system', motion: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    return parseAppearance(localStorage.getItem(SETTINGS_KEY));
   } catch {
-    return { theme: 'system', motion: 'system' };
+    return { ...DEFAULT_APPEARANCE };
   }
 }
 
@@ -64,7 +66,25 @@ function saveAppearance(appearance) {
   }
 }
 
-function applyAppearance({ theme, motion }) {
+function syncShortcutHints(shortcuts) {
+  const muted = Boolean(document.getElementById('player-video')?.muted);
+  const labels = playerShortcutLabels(shortcuts, muted);
+  for (const [id, text] of [
+    ['player-mute', labels.mute],
+    ['player-cc', labels.cc],
+    ['player-full', labels.full],
+    ['cut-start', labels.cutStart],
+    ['cut-end', labels.cutEnd],
+  ]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.setAttribute('aria-label', text.label);
+    el.title = text.title;
+  }
+}
+
+function applyAppearance({ theme, motion, shortcuts }) {
+  const shortcutsMode = normalizeShortcuts(shortcuts);
   setTheme(theme);
   setMotion(motion);
   // The window's frame and its menu are Windows' own; tell them which theme to draw. null follows Windows.
@@ -74,6 +94,8 @@ function applyAppearance({ theme, motion }) {
     .catch(() => {});
   document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
   document.querySelectorAll('[data-motion-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.motionChoice === motion)));
+  document.querySelectorAll('[data-shortcuts-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shortcutsChoice === shortcutsMode)));
+  syncShortcutHints(shortcutsMode);
 }
 
 const appearance = loadAppearance();
@@ -143,7 +165,7 @@ if (appWindow) {
   captionMax.addEventListener('click', () => clearTimeout(resting));
 }
 
-for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion']]) {
+for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'], ['shortcutsChoice', 'shortcuts']]) {
   document.querySelectorAll(`[data-${key}-choice]`).forEach((button) =>
     button.addEventListener('click', () => {
       appearance[key] = button.dataset[attr];
@@ -163,10 +185,28 @@ const panels = onePanel((name, open) => {
 
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
+const mainLandmark = document.querySelector('main.main');
+const modals = modalStack({
+  background: [document.getElementById('side'), mainLandmark],
+  header: document.querySelector('header.top'),
+  fallback: () => {
+    for (const el of [address, document.getElementById('downloads-find'), document.getElementById('downloads-add')]) {
+      if (el && el.isConnected && el.offsetParent !== null && !el.disabled) return el;
+    }
+    return focusableIn(mainLandmark)[0] ?? document.getElementById('place-home');
+  },
+  suspended: () => panels.open === 'settings',
+});
+document.addEventListener('keydown', (e) => modals.handleKeydown(e), true);
+
+let settingsOpener = null;
 function showSettings(open) {
   panels.set('settings', open);
 }
 function drawSettings(open) {
+  if (open) {
+    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   drawPanel(settingsPanel, open);
   drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
@@ -174,6 +214,13 @@ function drawSettings(open) {
   if (open) {
     loadAi();
     loadSpeech();
+  } else if (settingsOpener) {
+    const back = settingsOpener;
+    settingsOpener = null;
+    if (settingsPanel.contains(document.activeElement) || document.activeElement === document.body || modals.size > 0) {
+      if (back.isConnected && back.offsetParent !== null && !back.closest?.('[inert]')) back.focus();
+      else modals.focusTop();
+    }
   }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
@@ -1374,18 +1421,27 @@ const viewerNext = document.getElementById('viewer-next');
 let viewing = { ids: [], at: 0 };
 
 function openViewer(ids, at = 0) {
+  const opener = document.activeElement;
   viewing = { ids, at };
   viewer.hidden = false;
   // Over a page, the page would be drawn over the viewer: it hides while the viewer is open.
   showPageView();
   showViewerPage();
-  document.getElementById('viewer-close').focus();
+  if (viewer.hidden) return;
+  modals.push({
+    id: 'viewer',
+    container: viewer,
+    initialFocus: () => document.getElementById('viewer-close'),
+    opener,
+  });
 }
 
-function closeViewer() {
+function closeViewer({ restore = true } = {}) {
+  if (viewer.hidden) return null;
   viewer.hidden = true;
   viewerFrame.replaceChildren();
   showPageView();
+  return modals.pop('viewer', { restore });
 }
 
 function showViewerPage() {
@@ -1419,7 +1475,7 @@ function stepViewer(by) {
 
 viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
-document.getElementById('viewer-close').addEventListener('click', closeViewer);
+document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
   tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] });
 });
@@ -1527,7 +1583,7 @@ function languageName(code) {
 async function openPlayer(id, from = null) {
   const task = tasks.get(id);
   if (!task) return;
-  if (!viewer.hidden) closeViewer();
+  const inheritedOpener = !viewer.hidden ? closeViewer({ restore: false }) : undefined;
   playing = { id, tracks: [], shown: null, line: null, savedAt: 0, clips: [], anchor: null, pick: null, cut: null, until: null, view: null, peaks: null, synced: null, chapters: [] };
   document.getElementById('player-title').textContent = task.title || task.fileName;
   // Back to the place it was opened over (the player is a layer, not a place)
@@ -1570,7 +1626,13 @@ async function openPlayer(id, from = null) {
   playerVideo.muted = remembered('chaya.player.muted', 'no') === 'yes';
   showControls();
   showPosition();
-  playerVideo.focus();
+  modals.push({
+    id: 'player',
+    container: player,
+    initialFocus: () => playerVideo,
+    coversHeader: () => player.classList.contains('player--full'),
+    opener: inheritedOpener,
+  });
 
   markChapters();
   const [tracks, start, made, highlights, clips, chapters] = await Promise.all([
@@ -1645,7 +1707,7 @@ function showFacts() {
 
 function closePlayer() {
   if (!playing) return;
-  closeExport();
+  closeExport({ restore: false });
   // Home's hero follows: the video just closed is the one to carry on with now
   keepPosition(true)?.then(showHome);
   playing = null;
@@ -1661,6 +1723,7 @@ function closePlayer() {
   playerLines.replaceChildren();
   showPageView();
   showExports();
+  modals.pop('player');
 }
 
 /** Tells the app where playback is, at most every few seconds unless `now`. */
@@ -1847,9 +1910,9 @@ function togglePlay() {
 function showMuted() {
   const muted = playerVideo.muted;
   playerMute.querySelector('use').setAttribute('href', muted ? '#i-muted' : '#i-sound');
-  const label = muted ? 'Sound on (M)' : 'Mute (M)';
+  const { label, title } = playerShortcutLabels(appearance.shortcuts, muted).mute;
   playerMute.setAttribute('aria-label', label);
-  playerMute.title = label;
+  playerMute.title = title;
 }
 
 /** The fraction of the video at the pointer's place on the seek bar. */
@@ -2299,6 +2362,8 @@ playerVideo.addEventListener('dblclick', (e) => {
 
 function fullWindow(on = !player.classList.contains('player--full')) {
   player.classList.toggle('player--full', on);
+  if (on && panels.open === 'settings') showSettings(false);
+  modals.sync();
   showControls();
   showExports();
 }
@@ -2378,6 +2443,15 @@ document.addEventListener(
   'keydown',
   (e) => {
     if (player.hidden) return;
+    // While Settings is open over the player, let Settings handle navigation and let Escape close Settings first.
+    if (panels.open === 'settings') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        showSettings(false);
+      }
+      return;
+    }
     e.stopPropagation();
     // The Export dialog, while it is open, has the keys to itself.
     if (!exportBox.hidden) {
@@ -2419,14 +2493,16 @@ document.addEventListener(
       goChapter(e.key === 'ArrowRight' ? 1 : -1);
     } else if (e.ctrlKey || e.altKey || e.metaKey) {
       // Not the player's.
-    } else if (key === 'f') {
-      fullWindow();
-    } else if (key === 'm') {
-      playerMute.click();
-    } else if (key === 'c' && playing?.tracks.length) {
-      setCaptions(!captionsOn);
-    } else if ((key === 'i' || key === 'o') && cutClip()) {
-      edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+    } else if (allowSingleKeyShortcut(e, appearance.shortcuts)) {
+      if (key === 'f') {
+        fullWindow();
+      } else if (key === 'm') {
+        playerMute.click();
+      } else if (key === 'c' && playing?.tracks.length) {
+        setCaptions(!captionsOn);
+      } else if ((key === 'i' || key === 'o') && cutClip()) {
+        edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+      }
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
       togglePlay();
@@ -2934,25 +3010,40 @@ function showTabs(view) {
  *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
 function drawTabs() {
   const view = tabsNow;
+  const focused = stripFocus(document, tabList);
   placeBrowse.hidden = view.tabs.length === 0;
   showStrip();
   const tabs = view.tabs.map((tab) => {
     const el = tabTemplate.content.firstElementChild.cloneNode(true);
+    const isActive = tab.id === view.active;
+    const name = tabName(tab);
     el.dataset.id = tab.id;
-    el.setAttribute('aria-selected', String(tab.id === view.active));
+    el.classList.toggle('tab--active', isActive);
     el.classList.toggle('tab--loading', tab.loading);
     const title = el.querySelector('.tab__title');
-    title.textContent = tabName(tab);
-    title.title = tab.url ? `${tabName(tab)}\n${tab.url}` : tabName(tab);
+    title.textContent = name;
+    title.title = tab.url ? `${name}\n${tab.url}` : name;
+    if (isActive) title.setAttribute('aria-current', 'page');
+    else title.removeAttribute('aria-current');
     title.addEventListener('click', () => switchTab(tab.id));
     // A middle click closes a tab, as in any browser.
     el.addEventListener('auxclick', (e) => {
       if (e.button === 1) closeTab(tab.id);
     });
-    el.querySelector('.tab__close').addEventListener('click', () => closeTab(tab.id));
+    const close = el.querySelector('.tab__close');
+    close.setAttribute('aria-label', `Close ${name}`);
+    close.addEventListener('click', () => closeTab(tab.id));
     return el;
   });
   tabList.replaceChildren(...tabs);
+  if (focused && !tabstrip.hidden) {
+    const same = focused.id ? tabs.find((el) => el.dataset.id === focused.id) : null;
+    const target =
+      (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
+      tabList.querySelector('.tab--active .tab__title') ||
+      document.getElementById('tab-new');
+    target?.focus();
+  }
 }
 
 /** The strip shows over a page only (shell.js, stripShown): not on Home, in the Library or over the player. */
@@ -3932,9 +4023,12 @@ function translate(to = translateTo.value) {
 
 document.getElementById('player-translate').addEventListener('click', () => translate());
 translateTo.addEventListener('change', showTranslate);
-document.getElementById('player-translate-setup').addEventListener('click', () => {
+document.getElementById('player-translate-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 document.getElementById('player-translating-action').addEventListener('click', () => {
   const job = playing && translateJobs.get(playing.id);
@@ -4078,9 +4172,12 @@ findButton.addEventListener('click', async () => {
     if (playing?.id === id) showHighlights();
   }
 });
-document.getElementById('player-find-setup').addEventListener('click', () => {
+document.getElementById('player-find-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 
 document.getElementById('player-highlights-all').addEventListener('click', () => {
@@ -4945,8 +5042,8 @@ function openExport() {
   } catch {
     kept = {};
   }
+  const opener = document.activeElement;
   exporting = {
-    back: document.activeElement,
     choice: firstChoice({
       clips: playing.clips,
       cut: playing.cut,
@@ -4966,15 +5063,20 @@ function openExport() {
   exportGo.disabled = false;
   exportBox.hidden = false;
   showExport();
-  exportGo.focus();
+  modals.push({
+    id: 'export',
+    root: exportBox,
+    container: exportSheet,
+    initialFocus: () => exportGo,
+    opener,
+  });
 }
 
-function closeExport() {
+function closeExport({ restore = true } = {}) {
   if (exportBox.hidden) return;
   exportBox.hidden = true;
-  const back = exporting?.back;
   exporting = null;
-  if (back instanceof HTMLElement && back.isConnected && !player.hidden) back.focus();
+  modals.pop('export', { restore });
 }
 
 /** Makes a change to what is chosen, and shows it. */
@@ -5213,22 +5315,11 @@ async function startExport() {
   }
 }
 
-/** The dialog's keys: Esc closes it, and Tab goes round inside it. */
+/** The dialog's keys: Esc closes it; Tab wrapping is handled by the shared modal focus manager. */
 function exportKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault();
     closeExport();
-  } else if (e.key === 'Tab') {
-    const stops = [...exportSheet.querySelectorAll('button')].filter((el) => !el.disabled && el.offsetParent !== null);
-    if (!stops.length) return;
-    const at = stops.indexOf(document.activeElement);
-    if (e.shiftKey && at <= 0) {
-      e.preventDefault();
-      stops.at(-1).focus();
-    } else if (!e.shiftKey && (at === -1 || at === stops.length - 1)) {
-      e.preventDefault();
-      stops[0].focus();
-    }
   } else if (e.ctrlKey && e.key.toLowerCase() === 'e') {
     e.preventDefault();
   }
@@ -5240,8 +5331,8 @@ playerExport.addEventListener('click', openExport);
 document.getElementById('player-export-top').addEventListener('click', openExport);
 document.getElementById('player-clip-button').addEventListener('click', () => showTab('clips', true));
 exportGo.addEventListener('click', startExport);
-document.getElementById('export-close').addEventListener('click', closeExport);
-document.getElementById('export-cancel').addEventListener('click', closeExport);
+document.getElementById('export-close').addEventListener('click', () => closeExport());
+document.getElementById('export-cancel').addEventListener('click', () => closeExport());
 // A click beside the sheet closes it, as Esc does.
 exportBox.addEventListener('click', (e) => {
   if (e.target === exportBox) closeExport();
