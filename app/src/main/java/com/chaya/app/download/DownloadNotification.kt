@@ -9,6 +9,7 @@ import android.content.Intent
 import com.chaya.app.MainActivity
 import com.chaya.app.OpenedDownloads
 import androidx.core.app.NotificationCompat
+import kotlin.math.roundToLong
 
 object DownloadNotification {
     const val CHANNEL_ID = "chaya_downloads"
@@ -44,7 +45,7 @@ object DownloadNotification {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(titleOf(task))
-            .setContentText(formatBytes(task.downloadedBytes, task.totalBytes))
+            .setContentText(progressText(task))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(progressMax, task.downloadedBytes.toInt().coerceAtLeast(0), isIndeterminate)
@@ -105,6 +106,12 @@ object DownloadNotification {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+    internal fun progressText(task: DownloadTask): String {
+        val bytes = formatBytes(task.downloadedBytes, task.totalBytes)
+        val rate = formatTransferRate(task.bytesPerSecond, task.downloadedBytes, task.totalBytes)
+        return if (rate.isNotEmpty()) "$bytes · $rate" else bytes
+    }
+
     private fun formatBytes(downloaded: Long, total: Long?): String {
         val dl = formatFileSize(downloaded)
         return if (total != null && total > 0) "$dl / ${formatFileSize(total)}" else dl
@@ -115,5 +122,26 @@ object DownloadNotification {
         bytes >= 1_048_576 -> "%.1f MB".format(bytes / 1_048_576.0)
         bytes >= 1024 -> "%.1f KB".format(bytes / 1024.0)
         else -> "$bytes B"
+    }
+
+    fun formatSpeed(bytesPerSecond: Long): String = "${formatFileSize(bytesPerSecond.coerceAtLeast(0L))}/s"
+
+    fun formatTimeLeft(seconds: Double): String {
+        val s = maxOf(1L, seconds.roundToLong())
+        return when {
+            s < 60L -> "$s s"
+            s < 3600L -> "${s / 60L} min ${s % 60L} s"
+            else -> "${s / 3600L} h ${(s % 3600L) / 60L} min"
+        }
+    }
+
+    fun formatTransferRate(bytesPerSecond: Long, downloadedBytes: Long, totalBytes: Long?): String {
+        if (bytesPerSecond <= 0L) return ""
+        val speed = formatSpeed(bytesPerSecond)
+        if (totalBytes != null && totalBytes > 0L && totalBytes > downloadedBytes) {
+            val remainingSeconds = (totalBytes - downloadedBytes).toDouble() / bytesPerSecond
+            return "$speed · ${formatTimeLeft(remainingSeconds)} left"
+        }
+        return speed
     }
 }

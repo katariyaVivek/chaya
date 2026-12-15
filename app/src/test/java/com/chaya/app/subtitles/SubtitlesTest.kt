@@ -152,6 +152,206 @@ class SubtitlesTest {
         assertEquals(1, Subtitles.lineAt(Subtitles.timeline(listOf(line(0, 3000), line(0, 1000))), 500))
     }
 
+    @Test
+    fun `timeline handles edge cases and unsorted inputs`() {
+        // Empty input
+        assertEquals(emptyList<SubtitleSpan>(), Subtitles.timeline(emptyList()))
+
+        // Touching intervals produce contiguous non-overlapping spans
+        val touching = listOf(line(0, 1000), line(1000, 2000), line(2000, 3500))
+        assertEquals(
+            listOf(
+                SubtitleSpan(0, 1000, 0),
+                SubtitleSpan(1000, 2000, 1),
+                SubtitleSpan(2000, 3500, 2),
+            ),
+            Subtitles.timeline(touching),
+        )
+
+        // Identical spans: the last index in lines wins
+        val identical = listOf(line(500, 1500), line(500, 1500), line(500, 1500))
+        assertEquals(listOf(SubtitleSpan(500, 1500, 2)), Subtitles.timeline(identical))
+
+        // Zero-length and reversed intervals never appear and never split a winning line's span
+        val degenerateOnly = listOf(line(1000, 1000), line(2000, 1000))
+        assertEquals(emptyList<SubtitleSpan>(), Subtitles.timeline(degenerateOnly))
+
+        val mixedDegenerate = listOf(line(0, 5000), line(2000, 2000), line(4000, 1000), line(3000, 3000))
+        assertEquals(listOf(SubtitleSpan(0, 5000, 0)), Subtitles.timeline(mixedDegenerate))
+
+        // Unsorted inputs still follow largest-index-wins semantics identically to the reference scan
+        val unsorted = listOf(line(2000, 5000), line(0, 4000), line(1000, 3000))
+        assertEquals(referenceTimeline(unsorted), Subtitles.timeline(unsorted))
+        assertEquals(
+            listOf(
+                SubtitleSpan(0, 1000, 1),
+                SubtitleSpan(1000, 3000, 2),
+                SubtitleSpan(3000, 4000, 1),
+                SubtitleSpan(4000, 5000, 0),
+            ),
+            Subtitles.timeline(unsorted),
+        )
+    }
+
+    /** Original O(N^2) backward scan kept as a test-only oracle for equivalence and benchmarking. */
+    private fun referenceTimeline(lines: List<SubtitleLine>): List<SubtitleSpan> {
+        val edges = lines.flatMap { listOf(it.start, it.end) }.distinct().sorted()
+        val spans = mutableListOf<SubtitleSpan>()
+        for (k in 0 until edges.size - 1) {
+            val start = edges[k]
+            val end = edges[k + 1]
+            val line = lines.indexOfLast { it.start <= start && it.end >= end }
+            if (line < 0) continue
+            val last = spans.lastOrNull()
+            if (last != null && last.line == line && last.end == start) {
+                spans[spans.lastIndex] = last.copy(end = end)
+            } else {
+                spans.add(SubtitleSpan(start, end, line))
+            }
+        }
+        return spans
+    }
+
+    private class SplitMix64(private var state: Long) {
+        fun nextLong(): Long {
+            state += -7046029254386353131L // 0x9e3779b97f4a7c15
+            var z = state
+            z = (z xor (z ushr 30)) * -4658895280553007687L // 0xbf58476d1ce4e5b9
+            z = (z xor (z ushr 27)) * -7723592293110705685L // 0x94d049bb133111eb
+            return z xor (z ushr 31)
+        }
+
+        fun nextInt(bound: Int): Int = ((nextLong() ushr 1) % bound).toInt()
+        fun nextLong(bound: Long): Long = (nextLong() ushr 1) % bound
+    }
+
+    @Test
+    fun `timeline matches reference scan across seeded random cases`() {
+        val rng = SplitMix64(0x5EED_C0DE_1234_5678L)
+        for (case in 0 until 600) {
+            val count = rng.nextInt(45) + if (case % 10 != 0) 1 else 0
+            val mode = case % 6
+            val lines = MutableList(count) { i ->
+                val (start, end) = when (mode) {
+                    // Dense overlaps in a small timestamp window
+                    0 -> {
+                        val a = rng.nextLong(12) * 100L
+                        a to (a + (rng.nextLong(8) + 1L) * 100L)
+                    }
+                    // Nested intervals with occasional short overlays
+                    1 -> {
+                        val a = i * 50L
+                        a to (a + (rng.nextLong(10) + 1L) * 200L)
+                    }
+                    // Heavy identical timestamps and touching boundaries
+                    2 -> {
+                        val a = rng.nextLong(5) * 500L
+                        a to (a + (rng.nextLong(3) + 1L) * 500L)
+                    }
+                    // Mix of valid, zero-length, and reversed intervals
+                    3 -> {
+                        val a = rng.nextLong(20) * 100L
+                        val b = rng.nextLong(20) * 100L
+                        a to b
+                    }
+                    // Unsorted random intervals including degenerate ones
+                    4 -> {
+                        val a = rng.nextLong(30) * 100L
+                        val b = when (rng.nextInt(5)) {
+                            0 -> a
+                            1 -> (a - (rng.nextLong(5) + 1L) * 100L).coerceAtLeast(0L)
+                            else -> a + (rng.nextLong(10) + 1L) * 100L
+                        }
+                        a to b
+                    }
+                    // Mostly sorted with occasional out-of-order entries
+                    else -> {
+                        val base = i * 100L
+                        val start = if (rng.nextInt(4) == 0) rng.nextLong(base.coerceAtLeast(1L)) else base
+                        start to (start + rng.nextLong(6) * 100L)
+                    }
+                }
+                line(start, end)
+            }
+            if (mode == 0 || mode == 1 || mode == 2) {
+                lines.sortBy { it.start }
+            }
+            assertEquals(
+                "mismatch on seeded case $case (mode $mode, count $count)",
+                referenceTimeline(lines),
+                Subtitles.timeline(lines),
+            )
+        }
+    }
+
+    private fun realisticTrack(count: Int): List<SubtitleLine> {
+        val lines = ArrayList<SubtitleLine>(count)
+        var cursor = 0L
+        for (i in 0 until count) {
+            val start = if (i > 0 && i % 20 < 3) (cursor - 500L).coerceAtLeast(0L) else cursor
+            val end = start + 2000L
+            lines.add(line(start, end))
+            cursor = end
+        }
+        return lines
+    }
+
+    private fun nestedTrack(count: Int): List<SubtitleLine> =
+        List(count) { i -> line(i * 10L, (2 * count - i) * 10L) }
+
+    private fun medianNanos(runs: Int, block: () -> Int): Long {
+        val samples = LongArray(runs)
+        var checksum = 0
+        for (r in 0 until runs) {
+            val started = System.nanoTime()
+            checksum = checksum xor block()
+            samples[r] = System.nanoTime() - started
+        }
+        assertTrue(checksum != Int.MIN_VALUE)
+        samples.sort()
+        return samples[runs / 2]
+    }
+
+    @Test
+    fun `timeline scales subquadratically and beats reference scan on long tracks`() {
+        // Warm up JIT before timing
+        val warmup = nestedTrack(600)
+        repeat(8) {
+            Subtitles.timeline(warmup)
+            referenceTimeline(warmup)
+        }
+
+        val workloads = listOf("15% overlap" to ::realisticTrack, "nested overlaps" to ::nestedTrack)
+        for ((label, generator) in workloads) {
+            for (count in intArrayOf(1_000, 3_000, 5_000)) {
+                val lines = generator(count)
+                val beforeNs = medianNanos(3) { referenceTimeline(lines).size }
+                val afterNs = medianNanos(7) { Subtitles.timeline(lines).size }
+                val speedup = beforeNs.toDouble() / afterNs.toDouble().coerceAtLeast(1.0)
+                println(
+                    "[kotlin] ${label.padEnd(15)} n=${count.toString().padStart(5)} | " +
+                        "before=${"%.3f".format(beforeNs / 1e6)} ms | " +
+                        "after=${"%.3f".format(afterNs / 1e6)} ms | speedup=${"%.1f".format(speedup)}x",
+                )
+            }
+        }
+
+        val small = nestedTrack(1_000)
+        val large = nestedTrack(5_000)
+        val tSmallNs = medianNanos(7) { Subtitles.timeline(small).size }
+        val tLargeNs = medianNanos(7) { Subtitles.timeline(large).size }
+        assertTrue(
+            "5,000-line nested timeline took ${tLargeNs / 1e6} ms (expected < 150 ms)",
+            tLargeNs < 150_000_000L,
+        )
+        // O(N log N) ratio for 5x input is ~6.2x; O(N^2) is ~25x.
+        val ratio = tLargeNs.toDouble() / tSmallNs.toDouble().coerceAtLeast(100_000.0)
+        assertTrue(
+            "scaling ratio 5000/1000 was ${"%.2f".format(ratio)}x (t1000=${tSmallNs / 1e6}ms, t5000=${tLargeNs / 1e6}ms)",
+            ratio < 15.0,
+        )
+    }
+
     private fun track(language: String, automatic: Boolean) =
         SubtitleTrack(language, "https://subs.example/$language", automatic)
 

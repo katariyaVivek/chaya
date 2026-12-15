@@ -81,4 +81,56 @@ class BundledListsTest {
         listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.instagram.com/someone/", "https://x.com/home")
             .forEach { assertFalse(it, engine.page(it).allowAll) }
     }
+
+    @Test
+    fun `bundled lists parity across 1000 mixed requests`() {
+        val templates = listOf(
+            Triple("https://www.theguardian.com/story", "https://securepubads.g.doubleclick.net/tag/js/gpt.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://www.googletagmanager.com/gtm.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://www.google-analytics.com/g/collect", RequestType.XHR),
+            Triple("https://www.theguardian.com/story", "https://c.amazon-adsystem.com/aax2/apstag.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://cdn.taboola.com/libtrc/x/loader.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://pixel.quantserve.com/pixel/p-123.gif", RequestType.IMAGE),
+            Triple("https://www.theguardian.com/story", "https://sb.scorecardresearch.com/beacon.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://connect.facebook.net/en_US/fbevents.js", RequestType.SCRIPT),
+            Triple("https://www.theguardian.com/story", "https://bat.bing.com/bat.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://cdn.example.org/ads/banner/300x250.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://assets.example.org/prebid/adserver.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://static.example.org/js/popunder.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://img.example.org/advert/leaderboard.png", RequestType.IMAGE),
+            Triple("https://news.example/article", "https://static.chartbeat.com/js/chartbeat.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://static.chartbeat.com/js/chartbeat_mab.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://d21y75miwcfqoq.cloudfront.net/436f3341", RequestType.IMAGE),
+            Triple("https://news.example/article", "https://pcoptimizedsettings.com/wp-content/plugins/koko-analytics/a.js", RequestType.SCRIPT),
+            Triple("https://phileweb.com/news/1", "https://clarity.ms/tag/abc123", RequestType.SCRIPT),
+            Triple("https://abema.tv/video/1", "https://bam.nr-data.net/1/abc", RequestType.XHR),
+            Triple("https://abema.tv/video/1", "https://js-agent.newrelic.com/nr-1.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://code.jquery.com/jquery-3.7.1.min.js", RequestType.SCRIPT),
+            Triple("https://news.example/article", "https://fonts.googleapis.com/css2?family=Inter", RequestType.STYLESHEET),
+            Triple("https://www.youtube.com/watch?v=1", "https://www.youtube.com/s/player/abc/base.js", RequestType.SCRIPT),
+            Triple("https://www.youtube.com/watch?v=1", "https://i.ytimg.com/vi/abc/hqdefault.jpg", RequestType.IMAGE),
+        )
+        val pages = templates.map { engine.page(it.first) }
+        var plainBlocks = 0
+        var redirects = 0
+        var allowed = 0
+        for (i in 0 until 40) {
+            for (idx in templates.indices) {
+                val (_, baseUrl, kind) = templates[idx]
+                val sep = if ('?' in baseUrl) '&' else '?'
+                val url = "$baseUrl${sep}id=$i&src=cdn&ref=cdn&tag=js&ext=js"
+                val result = engine.block(url, kind, pages[idx])
+                when {
+                    result == null -> allowed++
+                    result.redirect == null -> plainBlocks++
+                    else -> redirects++
+                }
+            }
+        }
+        org.junit.Assert.assertEquals(1000, plainBlocks + redirects + allowed)
+        org.junit.Assert.assertEquals(520, plainBlocks)
+        org.junit.Assert.assertEquals(160, redirects)
+        org.junit.Assert.assertEquals(320, allowed)
+    }
 }

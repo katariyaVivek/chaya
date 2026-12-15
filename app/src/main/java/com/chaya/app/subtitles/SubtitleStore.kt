@@ -1,5 +1,7 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.download.SafeRedirectInterceptor
+import com.chaya.app.download.withSafeRedirects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -25,8 +27,9 @@ class SavedSubtitles(val language: String, val lines: List<SubtitleLine>) {
  */
 class SubtitleStore(
     private val dir: File,
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient = defaultClient(),
 ) {
+    private val client: OkHttpClient = client.withSafeRedirects()
     /** Fetches [source] for download [id] and keeps it; whether anything was kept. Never throws. */
     suspend fun save(id: Long, source: SubtitleSource): Boolean = withContext(Dispatchers.IO) {
         runCatching { fetch(source) }.getOrNull()?.let { text ->
@@ -145,6 +148,9 @@ class SubtitleStore(
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(SafeRedirectInterceptor())
             .build()
 
         /**

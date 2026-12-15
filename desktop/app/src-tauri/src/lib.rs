@@ -378,16 +378,40 @@ fn video_subtitles(id: u64, downloads: State<'_, Downloads>) -> Vec<Track> {
     downloads.manager.get(id).map(|task| subtitles::tracks_for(&task.path)).unwrap_or_default()
 }
 
+/// Everything the player needs from `videos/{id}.json` when a video opens, from one compact metadata read.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerState {
+    start: f64,
+    made: Option<speech::MadeView>,
+    highlights: Option<chaya_core::video::Highlights>,
+    clips: Vec<chaya_core::clips::Clip>,
+    chapters: Vec<Chapter>,
+}
+
+/// Resume position, made-subtitles summary, highlights, clips, and chapters for saved video `id` in one metadata read.
+#[tauri::command]
+fn video_player_state(id: u64, videos: State<'_, Videos>) -> PlayerState {
+    let data = videos.load_metadata(id);
+    PlayerState {
+        start: data.resume_at(),
+        made: speech::made_from_meta(&data),
+        highlights: data.highlights,
+        clips: data.clips,
+        chapters: data.chapters,
+    }
+}
+
 /// Where playback of saved video `id` starts: where it stopped last time, or the start (`video::VideoData`).
 #[tauri::command]
 fn playback_start(id: u64, videos: State<'_, Videos>) -> f64 {
-    videos.load(id).resume_at()
+    videos.load_metadata(id).resume_at()
 }
 
 /// The chapters of saved video `id`, as the site named them when it was saved: none for most.
 #[tauri::command]
 fn video_chapters(id: u64, videos: State<'_, Videos>) -> Vec<Chapter> {
-    videos.load(id).chapters
+    videos.load_metadata(id).chapters
 }
 
 /// Keeps `jpeg` (base64) as saved video `id`'s poster: a frame the window took from it, for the list and the grid.
@@ -667,6 +691,7 @@ pub fn run() {
             own::choose_own_videos,
             search::search_lines,
             video_subtitles,
+            video_player_state,
             playback_start,
             video_chapters,
             playback_stopped,

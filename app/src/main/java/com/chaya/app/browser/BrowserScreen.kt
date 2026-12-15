@@ -274,7 +274,7 @@ fun BrowserScreen(
     val tabStore = remember { app.tabStore }
     val pageBookmarked by remember(uiState.address) { app.browsing.isBookmarked(uiState.address) }.collectAsState(initial = false)
     val bookmarkTiles by remember {
-        app.browsing.bookmarkRows.map { rows -> rows.take(START_SCREEN_BOOKMARKS).map { QuickSite.of(it.url, it.title) } }
+        app.browsing.recentBookmarks(START_SCREEN_BOOKMARKS).map { rows -> rows.map { QuickSite.of(it.url, it.title) } }
     }.collectAsState(initial = emptyList())
     var suggestions by remember { mutableStateOf(emptyList<Suggestion>()) }
     LaunchedEffect(urlInput) {
@@ -1431,7 +1431,7 @@ internal fun createChayaWebView(
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
             loadsImagesAutomatically = true
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false

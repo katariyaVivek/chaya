@@ -8,15 +8,17 @@
 //! half too short. A piece too small to read on its own joins a neighbour. Each line shows 0.2 s before its first
 //! word and stays 0.3 s after its last, and at least a second where there is room.
 //!
-//! The word lists are English's first, then those of other languages Chaya's people use. Languages written without
-//! spaces between words (Chinese, Japanese, Thai) need rules of their own: their lines stay whisper.cpp's segments.
+//! The word lists are English's first, then those of other languages Chaya's people use, including Chinese and
+//! Japanese (with a two-token window for multi-character words split across whisper.cpp's BPE tokens).
 
 use crate::subtitles::Line;
 
-use super::whisper::{is_marker, Transcript, Word};
+use super::whisper::{is_marker, Segment, Transcript, Word};
 
 /// A line longer than this is cut, unless it is one word.
 const MOST_CHARS: usize = 44;
+/// A CJK line longer than this is cut, unless it is one word.
+const MOST_CHARS_CJK: usize = 20;
 /// Milliseconds. A line said over longer than this is cut, unless it is one word.
 const LONGEST: u64 = 5_000;
 /// A pause this long between two words ends a line, unless the word before leads into the next ("of", "the"): then
@@ -24,8 +26,10 @@ const LONGEST: u64 = 5_000;
 const CLEAR_PAUSE: u64 = 700;
 /// A half shorter than this scores low: a line of two words flashes by.
 const TOO_SHORT: usize = 12;
+const TOO_SHORT_CJK: usize = 5;
 /// A piece this short, or said this quickly, joins a neighbour when the two fit on one line.
 const TINY_CHARS: usize = 10;
+const TINY_CHARS_CJK: usize = 4;
 const TINY_TIME: u64 = 600;
 /// How much earlier than its first word a line shows, and how much longer than its last it stays.
 const EARLY: u64 = 200;
@@ -33,31 +37,172 @@ const LATE: u64 = 300;
 /// A line stays on screen at least this long, where the next one leaves room.
 const SHORTEST_SHOWN: u64 = 1_000;
 
+/// Whether `language` is written without spaces between words.
+pub(super) fn is_unspaced(language: &str) -> bool {
+    matches!(language, "zh" | "ja" | "th" | "lo" | "my" | "km" | "yue" | "bo")
+}
+
+/// Whether `c` opens a bracket or quotation that belongs with the token after it, not the one before.
+pub(super) fn is_opening_punct(c: char) -> bool {
+    matches!(c, '(' | '[' | '{' | '（' | '【' | '《' | '「' | '『' | '“' | '‘' | '‹' | '«')
+}
+
 /// The subtitle lines for what whisper.cpp heard.
 pub fn lines(transcript: &Transcript) -> Vec<Line> {
-    let spoken = || transcript.segments.iter().filter(|s| !s.text.is_empty() && !is_marker(&s.text));
+    let spoken = transcript.segments.iter().filter(|s| !s.text.is_empty() && !is_marker(&s.text));
     let words = Words::of(&transcript.language);
-    if words.unspaced {
-        let segments = spoken().filter(|s| s.end > s.start).map(|s| (s.start, s.end, s.text.clone()));
-        return shown(segments.collect());
-    }
     // whisper.cpp's segments end where its window of sound does as often as where a sentence does ("overlook the" |
     // "dangers of travel"), so its words are taken as one stream.
-    let all: Vec<&Word> = spoken().flat_map(|s| &s.words).filter(|w| !w.text.trim().is_empty()).collect();
+    let owned: Vec<Word>;
+    let all: Vec<&Word> = if words.unspaced {
+        owned = collect_unspaced(spoken, &words);
+        owned.iter().collect()
+    } else {
+        spoken.flat_map(|s| &s.words).filter(|w| !w.text.trim().is_empty()).collect()
+    };
     let mut pieces = Vec::new();
     let mut from = 0;
     for at in 1..=all.len() {
         let cut = at == all.len()
             || words.ends_sentence(&all[at - 1].text)
-            || pause(all[at - 1], all[at])
-                >= CLEAR_PAUSE * if words.leads_on(&bare(&all[at - 1].text)) { 2 } else { 1 };
+            || pause(all[at - 1], all[at]) >= CLEAR_PAUSE * if leads_before(&all, at, &words) { 2 } else { 1 };
         if cut {
             split(&all, from, at, &words, &mut pieces);
             from = at;
         }
     }
-    let pieces = join_tiny(&all, pieces);
-    shown(pieces.into_iter().map(|(from, to)| (all[from].start, all[to - 1].end, text(&all[from..to]))).collect())
+    let pieces = join_tiny(&all, pieces, &words);
+    shown(
+        pieces
+            .into_iter()
+            .map(|(from, to)| (all[from].start, all[to - 1].end, text(&all[from..to], words.unspaced)))
+            .collect(),
+    )
+}
+
+/// Collects unspaced words across segments, expanding empty-word or oversized single-word segments into character
+/// units with proportional timestamps so punctuation and character-budget splitting still apply.
+fn collect_unspaced<'a>(segments: impl Iterator<Item = &'a Segment>, words: &Words) -> Vec<Word> {
+    let mut out = Vec::new();
+    for segment in segments {
+        let non_empty: Vec<&Word> = segment.words.iter().filter(|w| !w.text.trim().is_empty()).collect();
+        if non_empty.is_empty() {
+            if segment.end > segment.start && !segment.text.trim().is_empty() {
+                let whole =
+                    Word { text: segment.text.trim().to_string(), start: segment.start, end: segment.end, p: 1.0 };
+                expand_unspaced(&whole, words, &mut out);
+            }
+        } else {
+            for word in non_empty {
+                expand_unspaced(word, words, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Expands an oversized or multi-sentence unspaced `Word` into atomic units with proportional timestamps.
+fn expand_unspaced(word: &Word, words: &Words, out: &mut Vec<Word>) {
+    let trimmed = word.text.trim();
+    let len = trimmed.chars().count();
+    let duration = word.end.saturating_sub(word.start);
+    let internal_sentence =
+        trimmed.chars().take(len.saturating_sub(1)).any(|c| matches!(c, '。' | '？' | '！' | '?' | '!' | '…'));
+    if len <= 1 || (len <= words.max_chars && duration <= LONGEST && !internal_sentence) {
+        out.push(word.clone());
+        return;
+    }
+    let units = split_unspaced_units(&word.text);
+    if units.len() <= 1 {
+        out.push(word.clone());
+        return;
+    }
+    let total: usize = units.iter().map(|u| u.trim().chars().count().max(1)).sum();
+    let mut seen = 0usize;
+    let last_idx = units.len() - 1;
+    for (i, unit) in units.into_iter().enumerate() {
+        let weight = unit.trim().chars().count().max(1);
+        let u_start = word.start + (duration.saturating_mul(seen as u64)) / total as u64;
+        seen += weight;
+        let u_end = if i == last_idx {
+            word.end.max(u_start)
+        } else {
+            (word.start + (duration.saturating_mul(seen as u64)) / total as u64).max(u_start)
+        };
+        out.push(Word { text: unit, start: u_start, end: u_end, p: word.p });
+    }
+}
+
+/// Splits an unspaced string into atomic units: contiguous ASCII words stay together, each non-ASCII character is its
+/// own unit, trailing punctuation and combining marks attach to the previous unit, and opening punctuation attaches to
+/// the next unit.
+fn split_unspaced_units(text: &str) -> Vec<String> {
+    let mut units: Vec<String> = Vec::new();
+    let mut pending_space = false;
+    let mut pending_open = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            pending_space = !units.is_empty();
+            i += 1;
+            continue;
+        }
+        if is_opening_punct(c) {
+            if pending_space && pending_open.is_empty() {
+                pending_open.push(' ');
+                pending_space = false;
+            }
+            pending_open.push(c);
+            i += 1;
+            continue;
+        }
+        if !c.is_alphanumeric() {
+            if let Some(last) = units.last_mut() {
+                last.push(c);
+            } else {
+                pending_open.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        let mut unit = String::new();
+        if pending_space {
+            unit.push(' ');
+            pending_space = false;
+        }
+        if !pending_open.is_empty() {
+            unit.push_str(&pending_open);
+            pending_open.clear();
+        }
+        if c.is_ascii_alphanumeric() {
+            while i < chars.len() {
+                let ch = chars[i];
+                if ch.is_ascii_alphanumeric()
+                    || matches!(ch, '\'' | '-')
+                    || (ch == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit())
+                {
+                    unit.push(ch);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            unit.push(c);
+            i += 1;
+        }
+        units.push(unit);
+    }
+    if !pending_open.is_empty() {
+        if let Some(last) = units.last_mut() {
+            last.push_str(&pending_open);
+        } else {
+            units.push(pending_open);
+        }
+    }
+    units
 }
 
 /// The silence between two words, in milliseconds.
@@ -65,22 +210,65 @@ fn pause(before: &Word, after: &Word) -> u64 {
     after.start.saturating_sub(before.end)
 }
 
-fn text(words: &[&Word]) -> String {
-    words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")
+fn text(words: &[&Word], unspaced: bool) -> String {
+    if !unspaced {
+        return words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+    }
+    let mut out = String::new();
+    for w in words {
+        let part = w.text.trim_end();
+        let trimmed = part.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out.is_empty() {
+            out.push_str(trimmed);
+        } else {
+            let needs_space = part.starts_with(char::is_whitespace)
+                || (out.chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
+                    && trimmed.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()));
+            if needs_space {
+                out.push(' ');
+            }
+            out.push_str(trimmed);
+        }
+    }
+    out
 }
 
-fn chars(words: &[&Word]) -> usize {
-    words.iter().map(|w| w.text.trim().chars().count()).sum::<usize>() + words.len().saturating_sub(1)
+fn chars(words: &[&Word], unspaced: bool) -> usize {
+    if !unspaced {
+        return words.iter().map(|w| w.text.trim().chars().count()).sum::<usize>() + words.len().saturating_sub(1);
+    }
+    let mut count = 0usize;
+    let mut prev_last: Option<char> = None;
+    for w in words {
+        let part = w.text.trim_end();
+        let trimmed = part.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(last) = prev_last {
+            if part.starts_with(char::is_whitespace)
+                || (last.is_ascii_alphanumeric() && trimmed.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()))
+            {
+                count += 1;
+            }
+        }
+        count += trimmed.chars().count();
+        prev_last = trimmed.chars().last();
+    }
+    count
 }
 
-fn fits(words: &[&Word]) -> bool {
+fn fits(words: &[&Word], rules: &Words) -> bool {
     let time = words.last().map_or(0, |w| w.end).saturating_sub(words.first().map_or(0, |w| w.start));
-    words.len() <= 1 || (chars(words) <= MOST_CHARS && time <= LONGEST)
+    words.len() <= 1 || (chars(words, rules.unspaced) <= rules.max_chars && time <= LONGEST)
 }
 
 /// Cuts words `from..to` into pieces that fit, at the best gap and then each half's, onto `pieces`.
 fn split(all: &[&Word], from: usize, to: usize, words: &Words, pieces: &mut Vec<(usize, usize)>) {
-    if fits(&all[from..to]) {
+    if fits(&all[from..to], words) {
         pieces.push((from, to));
         return;
     }
@@ -92,6 +280,25 @@ fn split(all: &[&Word], from: usize, to: usize, words: &Words, pieces: &mut Vec<
     split(all, best, to, words, pieces);
 }
 
+fn is_punctuated(text: &str) -> bool {
+    let last = text.trim_end().chars().last().unwrap_or(' ');
+    !last.is_alphanumeric()
+}
+
+fn leads_before(line: &[&Word], at: usize, words: &Words) -> bool {
+    let prev = bare(&line[at - 1].text);
+    if words.leads_on(&prev) {
+        return true;
+    }
+    if words.unspaced && at >= 2 && !is_punctuated(&line[at - 2].text) {
+        let prev2 = format!("{}{prev}", bare(&line[at - 2].text));
+        if words.leads_on(&prev2) {
+            return true;
+        }
+    }
+    false
+}
+
 /// How good a place the gap before `line[at]` is to end a line.
 fn score(line: &[&Word], at: usize, words: &Words) -> f32 {
     let (before, after) = (line[at - 1], line[at]);
@@ -100,7 +307,7 @@ fn score(line: &[&Word], at: usize, words: &Words) -> f32 {
     let mut score = 0.0;
     if words.ends_sentence(&before.text) {
         score += 5.0;
-    } else if matches!(last, ';' | ':' | '—' | '–') {
+    } else if matches!(last, ';' | ':' | '—' | '–' | '；' | '：') {
         score += 3.5;
     } else if matches!(last, ',' | '،' | '、' | '，') {
         score += 3.0;
@@ -108,23 +315,25 @@ fn score(line: &[&Word], at: usize, words: &Words) -> f32 {
     // A point for each quarter second of silence, up to four.
     score += (pause(before, after) as f32 / 250.0).min(4.0);
     let (prev, next) = (bare(&before.text), bare(&after.text));
-    if words.starts_clause(&next) {
+    let next2 = (words.unspaced && at + 1 < line.len() && !is_punctuated(&after.text))
+        .then(|| format!("{next}{}", bare(&line[at + 1].text)));
+    if words.starts_clause(&next) || next2.as_deref().is_some_and(|w| words.starts_clause(w)) {
         score += 2.0;
     } else if words.prepositions.contains(&next.as_str()) {
         score += 1.0;
     }
-    if !marked && words.leads_on(&prev) {
+    if !marked && leads_before(line, at, words) {
         score -= 4.0;
     }
-    if words.follows_on(&next) {
+    if words.follows_on(&next) || next2.as_deref().is_some_and(|w| words.follows_on(w)) {
         score -= 4.0;
     }
     if !marked && words.adjective_before_noun(&prev, &next) {
         score -= 2.0;
     }
-    let (a, b) = (chars(&line[..at]), chars(&line[at..]));
+    let (a, b) = (chars(&line[..at], words.unspaced), chars(&line[at..], words.unspaced));
     score += 2.0 * (1.0 - a.abs_diff(b) as f32 / (a + b).max(1) as f32);
-    if a.min(b) < TOO_SHORT {
+    if a.min(b) < words.too_short {
         score -= 4.0;
     }
     score
@@ -136,10 +345,11 @@ fn bare(word: &str) -> String {
 }
 
 /// Joins each piece too small to read on its own to the neighbour it is closer to in time, when the two fit.
-fn join_tiny(all: &[&Word], mut pieces: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+fn join_tiny(all: &[&Word], mut pieces: Vec<(usize, usize)>, rules: &Words) -> Vec<(usize, usize)> {
     let tiny = |(from, to): (usize, usize)| {
         let words = &all[from..to];
-        chars(words) < TINY_CHARS || words[words.len() - 1].end.saturating_sub(words[0].start) < TINY_TIME
+        chars(words, rules.unspaced) < rules.tiny_chars
+            || words[words.len() - 1].end.saturating_sub(words[0].start) < TINY_TIME
     };
     let mut i = 0;
     while i < pieces.len() {
@@ -148,7 +358,7 @@ fn join_tiny(all: &[&Word], mut pieces: Vec<(usize, usize)>) -> Vec<(usize, usiz
             continue;
         }
         let (from, to) = pieces[i];
-        let joined = |a: usize, b: usize| fits(&all[a..b]);
+        let joined = |a: usize, b: usize| fits(&all[a..b], rules);
         let before = (i > 0 && joined(pieces[i - 1].0, to)).then(|| pause(all[from - 1], all[from]));
         let after = (i + 1 < pieces.len() && joined(from, pieces[i + 1].1)).then(|| pause(all[to - 1], all[to]));
         match (before, after) {
@@ -191,8 +401,14 @@ fn shown(said: Vec<(u64, u64, String)>) -> Vec<Line> {
 
 /// The words a language's lines are cut by.
 struct Words {
-    /// Written without spaces between words: no word lists.
+    /// Written without spaces between words.
     unspaced: bool,
+    /// Maximum characters per line.
+    max_chars: usize,
+    /// A half shorter than this scores low.
+    too_short: usize,
+    /// A piece shorter than this joins a neighbour when the two fit.
+    tiny_chars: usize,
     /// Words that start a clause: a line may well start with them.
     clause: &'static [&'static str],
     /// Words that lead into the next ("the", "of", "to"): a line should not end with them.
@@ -212,6 +428,9 @@ impl Words {
     fn of(language: &str) -> Words {
         let none = Words {
             unspaced: false,
+            max_chars: MOST_CHARS,
+            too_short: TOO_SHORT,
+            tiny_chars: TINY_CHARS,
             clause: &[],
             leading: &[],
             prepositions: &[],
@@ -220,9 +439,160 @@ impl Words {
             adjectives: &[],
         };
         match language {
-            "zh" | "ja" | "th" | "lo" | "my" | "km" | "yue" | "bo" => Words { unspaced: true, ..none },
+            "zh" | "yue" => Words {
+                unspaced: true,
+                max_chars: MOST_CHARS_CJK,
+                too_short: TOO_SHORT_CJK,
+                tiny_chars: TINY_CHARS_CJK,
+                clause: &[
+                    "但是",
+                    "所以",
+                    "其实",
+                    "其實",
+                    "比如说",
+                    "比如說",
+                    "比如",
+                    "因为",
+                    "因為",
+                    "如果",
+                    "虽然",
+                    "雖然",
+                    "不过",
+                    "不過",
+                    "而且",
+                    "然后",
+                    "然後",
+                    "或者",
+                    "可是",
+                    "因此",
+                    "只要",
+                    "既然",
+                    "无论",
+                    "無論",
+                    "另外",
+                    "同时",
+                    "同時",
+                    "那么",
+                    "那麼",
+                    "接着",
+                    "接著",
+                    "于是",
+                    "於是",
+                    "但係",
+                    "跟住",
+                    "同埋",
+                ],
+                leading: &[
+                    "的", "这个", "這個", "那个", "那個", "这", "這", "那", "一", "每", "某", "很", "最", "更", "太",
+                    "非常", "比较", "比較", "在", "把", "被", "给", "給", "从", "從", "向", "对", "對", "和", "与",
+                    "與", "跟", "不", "没", "沒", "没有", "沒有", "别", "別", "会", "會", "能", "要", "想", "可以",
+                    "应该", "應該", "两", "兩", "几", "幾", "嘅", "呢個", "嗰個", "喺",
+                ],
+                following: &[
+                    "个", "個", "的", "地", "得", "了", "着", "著", "过", "過", "吗", "嗎", "呢", "吧", "啊", "呀",
+                    "嘛", "哦", "哈", "们", "們", "时候", "時候", "之后", "之後", "之前", "里面", "裡面", "上面",
+                    "下面", "嘅", "咗", "緊", "咩", "啦",
+                ],
+                ..none
+            },
+            "ja" => Words {
+                unspaced: true,
+                max_chars: MOST_CHARS_CJK,
+                too_short: TOO_SHORT_CJK,
+                tiny_chars: TINY_CHARS_CJK,
+                clause: &[
+                    "でも",
+                    "しかし",
+                    "だから",
+                    "なので",
+                    "それで",
+                    "そして",
+                    "また",
+                    "それから",
+                    "すると",
+                    "ところが",
+                    "ただし",
+                    "あるいは",
+                    "または",
+                    "もし",
+                    "ただ",
+                    "つまり",
+                    "たとえば",
+                    "例えば",
+                    "実は",
+                    "じつは",
+                    "それに",
+                    "しかも",
+                    "なぜなら",
+                ],
+                leading: &["この", "その", "あの", "どの", "とても", "すごく", "かなり", "もう", "まだ", "一番", "第"],
+                following: &[
+                    "は",
+                    "が",
+                    "を",
+                    "に",
+                    "で",
+                    "と",
+                    "へ",
+                    "の",
+                    "も",
+                    "や",
+                    "か",
+                    "ね",
+                    "よ",
+                    "わ",
+                    "ぞ",
+                    "ぜ",
+                    "な",
+                    "さ",
+                    "から",
+                    "まで",
+                    "より",
+                    "だけ",
+                    "しか",
+                    "ほど",
+                    "くらい",
+                    "ぐらい",
+                    "など",
+                    "って",
+                    "という",
+                    "です",
+                    "ます",
+                    "でした",
+                    "ました",
+                    "ません",
+                    "ない",
+                    "たい",
+                    "ている",
+                    "てる",
+                    "ていた",
+                    "て",
+                    "たり",
+                    "ながら",
+                    "ので",
+                    "のに",
+                    "けど",
+                    "けれど",
+                    "けれども",
+                    "ば",
+                    "たら",
+                    "なら",
+                    "さん",
+                    "くん",
+                    "ちゃん",
+                    "様",
+                    "さま",
+                    "たち",
+                    "達",
+                ],
+                ..none
+            },
+            "th" | "lo" | "my" | "km" | "bo" => Words { unspaced: true, ..none },
             "en" => Words {
                 unspaced: false,
+                max_chars: MOST_CHARS,
+                too_short: TOO_SHORT,
+                tiny_chars: TINY_CHARS,
                 clause: &[
                     "and", "but", "because", "or", "so", "which", "when", "while", "if", "although", "though", "since",
                     "unless", "until", "where", "whereas", "who", "whose", "yet", "then", "before", "after",
@@ -439,7 +809,7 @@ impl Words {
     }
 
     fn ends_sentence(&self, word: &str) -> bool {
-        let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']', '»']);
+        let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']', '»', '」', '』', '）', '】', '》']);
         let Some(last) = word.chars().last() else { return false };
         match last {
             '?' | '!' | '…' | '।' | '॥' | '؟' | '。' | '？' | '！' => true,
@@ -500,12 +870,13 @@ mod tests {
     }
 
     fn transcript(language: &str, segments: Vec<Vec<Word>>) -> Transcript {
+        let unspaced = Words::of(language).unspaced;
         let segments = segments
             .into_iter()
             .map(|words| Segment {
                 start: words[0].start,
                 end: words[words.len() - 1].end,
-                text: text(&words.iter().collect::<Vec<_>>()),
+                text: text(&words.iter().collect::<Vec<_>>(), unspaced),
                 words,
             })
             .collect();
@@ -673,11 +1044,111 @@ mod tests {
     }
 
     #[test]
-    fn languages_written_without_spaces_keep_whisper_cpps_segments() {
-        let words = vec![Word { text: "今日はいい天気ですね".into(), start: 0, end: 2_000, p: 0.9 }];
-        let t = transcript("ja", vec![words]);
-        assert_eq!(texts(&lines(&t)), ["今日はいい天気ですね"]);
-        assert_eq!((lines(&t)[0].start, lines(&t)[0].end), (0, 2_300));
+    fn chinese_boosts_clause_openers_and_guards_de_demonstratives_and_yi_ge() {
+        let zh = Words::of("zh");
+        // Clause opener split across two BPE tokens ("但" + "是") still gets boosted.
+        let s = said("我 很 喜 欢 这 部 电 影 但 是 时 间 太 长 了 所 以 没 看 完", 0, 200, 20);
+        let line: Vec<&Word> = s.iter().collect();
+        let before_danshi = line.iter().position(|w| w.text == "但").unwrap();
+        assert!(score(&line, before_danshi, &zh) > score(&line, before_danshi - 1, &zh));
+        assert!(score(&line, before_danshi, &zh) > score(&line, before_danshi + 1, &zh));
+
+        // Never break right after "的", after "这个" (even split as "这" + "个"), or between "一" and "个".
+        let de = said("我 们 喜 欢 的 电 影 在 周 末 上 映 了", 0, 200, 20);
+        let de_line: Vec<&Word> = de.iter().collect();
+        let after_de = de_line.iter().position(|w| w.text == "的").unwrap() + 1;
+        assert!(score(&de_line, after_de, &zh) < score(&de_line, after_de + 2, &zh));
+
+        let zhege = said("我 们 都 觉 得 这 个 问 题 真 的 非 常 重 要", 0, 200, 20);
+        let zhege_line: Vec<&Word> = zhege.iter().collect();
+        let after_zhege = zhege_line.iter().position(|w| w.text == "个").unwrap() + 1;
+        let before_zhege = zhege_line.iter().position(|w| w.text == "这").unwrap();
+        assert!(score(&zhege_line, after_zhege, &zh) < score(&zhege_line, before_zhege, &zh));
+
+        let yige = said("他 们 找 到 一 个 好 办 法 解 决 问 题", 0, 200, 20);
+        let yige_line: Vec<&Word> = yige.iter().collect();
+        let between_yi_ge = yige_line.iter().position(|w| w.text == "一").unwrap() + 1;
+        assert!(score(&yige_line, between_yi_ge, &zh) < score(&yige_line, between_yi_ge - 1, &zh));
+        assert!(score(&yige_line, between_yi_ge, &zh) < score(&yige_line, between_yi_ge + 2, &zh));
+
+        // End-to-end splitting of a long Chinese utterance with openers ("但是", "所以", "其实", "比如说").
+        let long = said(
+            "今 天 天 气 真 的 非 常 好 我 们 去 公 园 散 步 但 是 下 午 可 能 会 下 雨 所 以 还 是 带 把 伞 吧",
+            0,
+            200,
+            20,
+        );
+        let result = lines(&transcript("zh", vec![long]));
+        assert!(result.len() >= 2, "{:?}", texts(&result));
+        for line in &result {
+            assert!(line.text.chars().count() <= MOST_CHARS_CJK, "{}", line.text);
+            assert!(line.end - line.start <= LONGEST + EARLY + LATE, "{line:?}");
+            assert!(!line.text.ends_with('的'), "{}", line.text);
+            assert!(!line.text.ends_with("这个") && !line.text.ends_with("那个"), "{}", line.text);
+        }
+        assert!(result.iter().any(|l| l.text.starts_with("但是")), "{:?}", texts(&result));
+    }
+
+    #[test]
+    fn japanese_avoids_breaking_before_particles_and_boosts_conjunctions() {
+        let ja = Words::of("ja");
+        let s = said("今日 は とても いい 天気 です でも 午後 から 雨 が 降る かも しれません", 0, 200, 20);
+        let line: Vec<&Word> = s.iter().collect();
+        let before_wa = line.iter().position(|w| w.text == "は").unwrap();
+        let before_demo = line.iter().position(|w| w.text == "でも").unwrap();
+        let before_kara = line.iter().position(|w| w.text == "から").unwrap();
+        assert!(score(&line, before_wa, &ja) < score(&line, before_wa + 1, &ja));
+        assert!(score(&line, before_kara, &ja) < score(&line, before_kara + 1, &ja));
+        assert!(score(&line, before_demo, &ja) > score(&line, before_demo - 1, &ja));
+
+        let result = lines(&transcript("ja", vec![s]));
+        assert!(result.len() >= 2, "{:?}", texts(&result));
+        assert!(result.iter().any(|l| l.text.starts_with("でも")), "{:?}", texts(&result));
+        for l in &result {
+            assert!(!l.text.starts_with('は') && !l.text.starts_with("から"), "{}", l.text);
+        }
+    }
+
+    #[test]
+    fn thai_splits_on_clear_pauses() {
+        let mut words = said("วัน นี้ อา กาศ ดี มาก", 0, 200, 20);
+        words.extend(said("เรา ไป เดิน เล่น ที่ สวน กัน เถอะ", 3_000, 200, 20));
+        let result = lines(&transcript("th", vec![words]));
+        assert_eq!(texts(&result), ["วันนี้อากาศดีมาก", "เราไปเดินเล่นที่สวนกันเถอะ"]);
+    }
+
+    #[test]
+    fn unspaced_single_word_or_empty_word_segments_fall_back_to_budget_splitting() {
+        // Cloud provider returning empty `words` with a long Chinese segment.
+        let t = Transcript {
+            language: "zh".into(),
+            segments: vec![Segment {
+                start: 0,
+                end: 8_000,
+                text: "今天天气非常好我们想去公园散步但是下午可能会下雨所以还是在家休息吧".into(),
+                words: vec![],
+            }],
+        };
+        let result = lines(&t);
+        assert!(result.len() >= 2, "{:?}", texts(&result));
+        for l in &result {
+            assert!(l.text.chars().count() <= MOST_CHARS_CJK, "{}", l.text);
+            assert!(l.end - l.start <= LONGEST + EARLY + LATE, "{l:?}");
+        }
+        assert_eq!(texts(&result).join(""), t.segments[0].text);
+    }
+
+    #[test]
+    fn unspaced_preserves_spaces_around_embedded_latin_words_and_numbers() {
+        let words = vec![
+            Word { text: "我".into(), start: 0, end: 200, p: 0.9 },
+            Word { text: "用".into(), start: 200, end: 400, p: 0.9 },
+            Word { text: " ChatGPT".into(), start: 400, end: 900, p: 0.9 },
+            Word { text: " 写".into(), start: 900, end: 1_100, p: 0.9 },
+            Word { text: "代码".into(), start: 1_100, end: 1_500, p: 0.9 },
+        ];
+        let result = lines(&transcript("zh", vec![words]));
+        assert_eq!(texts(&result), ["我用 ChatGPT 写代码"]);
     }
 
     #[test]

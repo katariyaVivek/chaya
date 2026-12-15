@@ -31,6 +31,15 @@ pub const AT_ONCE: usize = 3;
 /// Tries after a dropped connection, and how long to wait before each.
 const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
+/// Maximum bytes buffered in memory for an AES-128 key.
+const MAX_KEY_BYTES: usize = 16;
+
+/// Maximum bytes buffered in memory for an HLS playlist.
+const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum bytes buffered in memory for one stream piece.
+const MAX_SEGMENT_BYTES: usize = 64 * 1024 * 1024;
+
 /// One thing to fetch and write, in order: a piece of the stream, or the initialization section that comes
 /// before pieces of fragmented MP4.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +156,7 @@ async fn pieces_of(client: &Client, source: &Source, sent: &Sent<'_>) -> Result<
     let mut url = Url::parse(&source.url).map_err(|_| DownloadError::UnreadableStream)?;
     for _ in 0..2 {
         // Pieces named relative to the playlist are found from where it really is, after any redirect.
-        let (at, body) = fetch_bytes(client, sent.to(&url), &url, None, None).await?;
+        let (at, body) = fetch_bytes(client, sent.to(&url), &url, None, MAX_PLAYLIST_BYTES, None).await?;
         match parse(&String::from_utf8_lossy(&body), &at)? {
             Playlist::Pieces(pieces) => return Ok(pieces),
             Playlist::Variants(variants) => {
@@ -340,7 +349,8 @@ async fn fetch_piece(
     keys: &Mutex<HashMap<Url, [u8; 16]>>,
     arrived: &AtomicU64,
 ) -> Result<Vec<u8>, DownloadError> {
-    let (_, mut bytes) = fetch_bytes(client, headers.to(&piece.url), &piece.url, piece.range, Some(arrived)).await?;
+    let (_, mut bytes) =
+        fetch_bytes(client, headers.to(&piece.url), &piece.url, piece.range, MAX_SEGMENT_BYTES, Some(arrived)).await?;
     if let Some(key) = &piece.key {
         let secret = key_bytes(client, headers, &key.url, keys).await?;
         let length = cbc::Decryptor::<aes::Aes128>::new(&secret.into(), &key.iv.into())
@@ -363,25 +373,26 @@ async fn key_bytes(
     if let Some(key) = keys.get(url) {
         return Ok(*key);
     }
-    let (_, body) = fetch_bytes(client, headers.to(url), url, None, None).await?;
+    let (_, body) = fetch_bytes(client, headers.to(url), url, None, MAX_KEY_BYTES, None).await?;
     let key: [u8; 16] = body.try_into().map_err(|_| DownloadError::UnreadableStream)?;
     keys.insert(url.clone(), key);
     Ok(key)
 }
 
-/// Fetches `url` (bytes `range` of it, when given), trying a dropped connection twice more; returns where it
-/// really came from and what it holds. What arrives is counted in `arrived` as it comes.
+/// Fetches `url` (bytes `range` of it, when given) up to `max_bytes`, trying a dropped connection twice more; returns
+/// where it really came from and what it holds. What arrives is counted in `arrived` as it comes.
 async fn fetch_bytes(
     client: &Client,
     headers: &BTreeMap<String, String>,
     url: &Url,
     range: Option<(u64, u64)>,
+    max_bytes: usize,
     arrived: Option<&AtomicU64>,
 ) -> Result<(Url, Vec<u8>), DownloadError> {
     let mut waits = RETRY_WAITS.iter();
     loop {
         let mut received = 0;
-        let result = fetch_bytes_once(client, headers, url, range, arrived, &mut received).await;
+        let result = fetch_bytes_once(client, headers, url, range, max_bytes, arrived, &mut received).await;
         if let (Err(_), Some(arrived)) = (&result, arrived) {
             arrived.fetch_sub(received, Ordering::Relaxed);
         }
@@ -400,6 +411,7 @@ async fn fetch_bytes_once(
     headers: &BTreeMap<String, String>,
     url: &Url,
     range: Option<(u64, u64)>,
+    max_bytes: usize,
     arrived: Option<&AtomicU64>,
     received: &mut u64,
 ) -> Result<(Url, Vec<u8>), DownloadError> {
@@ -408,18 +420,33 @@ async fn fetch_bytes_once(
         request = request.header(name.as_str(), value.as_str());
     }
     if let Some((start, length)) = range {
-        request = request.header(RANGE, format!("bytes={start}-{}", start + length.max(1) - 1));
+        if length > max_bytes as u64 {
+            return Err(DownloadError::UnreadableStream);
+        }
+        let end = start.checked_add(length.max(1) - 1).ok_or(DownloadError::UnreadableStream)?;
+        request = request.header(RANGE, format!("bytes={start}-{end}"));
     }
     let response = request.send().await.map_err(|e| DownloadError::from_http(&e))?;
     let status = response.status().as_u16();
     if !matches!(status, 200 | 206) {
         return Err(DownloadError::Http(status));
     }
+    if let (200, Some((start, length))) = (status, range) {
+        if start.checked_add(length).is_none_or(|end| end > max_bytes as u64) {
+            return Err(DownloadError::UnreadableStream);
+        }
+    }
+    if response.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err(DownloadError::UnreadableStream);
+    }
     let at = response.url().clone();
     let mut body = Vec::new();
     let mut chunks = response.bytes_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|_| DownloadError::Network)?;
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DownloadError::UnreadableStream);
+        }
         body.extend_from_slice(&chunk);
         *received += chunk.len() as u64;
         if let Some(arrived) = arrived {
@@ -428,8 +455,12 @@ async fn fetch_bytes_once(
     }
     // A server that ignored the range sent the whole file: the piece is cut out of it.
     if let (200, Some((start, length))) = (status, range) {
-        let end = usize::try_from(start + length).map_err(|_| DownloadError::Incomplete)?;
-        body = body.get(start as usize..end).ok_or(DownloadError::Incomplete)?.to_vec();
+        let end = start
+            .checked_add(length)
+            .and_then(|end| usize::try_from(end).ok())
+            .ok_or(DownloadError::UnreadableStream)?;
+        let start = usize::try_from(start).map_err(|_| DownloadError::UnreadableStream)?;
+        body = body.get(start..end).ok_or(DownloadError::Incomplete)?.to_vec();
     }
     Ok((at, body))
 }
@@ -798,5 +829,209 @@ mod tests {
         let (count, bytes) = resume_point(&part, &log_path(&part), parts.len()).await;
         assert!(count > 0 && count < parts.len(), "{count} pieces");
         assert_eq!(std::fs::read(&part).unwrap()[..bytes as usize], parts[..count].concat());
+    }
+
+    struct ChunkedServer {
+        addr: std::net::SocketAddr,
+        sent_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stream_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ChunkedServer {
+        /// Serves `files` with `Content-Length`, and streams `total_bytes` of zero bytes via
+        /// `Transfer-Encoding: chunked` at `stream_path`. After `throttle_after` bytes are written,
+        /// pauses briefly between chunks so a dropped client socket is observed before the full
+        /// stream can fit into the loopback kernel buffer.
+        fn start(
+            files: Vec<(String, Vec<u8>)>,
+            stream_path: &'static str,
+            total_bytes: usize,
+            chunk_size: usize,
+            throttle_after: usize,
+        ) -> Self {
+            use std::io::{BufRead, BufReader, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::AtomicUsize;
+            use std::sync::Arc;
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(files.into_iter().collect());
+            let sent_bytes = Arc::new(AtomicUsize::new(0));
+            let stream_requests = Arc::new(AtomicUsize::new(0));
+            let sent = sent_bytes.clone();
+            let reqs = stream_requests.clone();
+
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut conn) = stream else { continue };
+                    let (files, sent, reqs) = (files.clone(), sent.clone(), reqs.clone());
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(conn.try_clone().unwrap());
+                        let mut first = String::new();
+                        if reader.read_line(&mut first).is_err() {
+                            return;
+                        }
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                                break;
+                            }
+                        }
+                        let path = first.split_whitespace().nth(1).unwrap_or("/");
+                        if path == stream_path {
+                            reqs.fetch_add(1, Ordering::SeqCst);
+                            let header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                            if conn.write_all(header.as_bytes()).is_err() {
+                                return;
+                            }
+                            let zeros = vec![0u8; chunk_size];
+                            let mut written = 0usize;
+                            while written < total_bytes {
+                                let n = chunk_size.min(total_bytes - written);
+                                let prefix = format!("{n:x}\r\n");
+                                if conn.write_all(prefix.as_bytes()).is_err()
+                                    || conn.write_all(&zeros[..n]).is_err()
+                                    || conn.write_all(b"\r\n").is_err()
+                                    || conn.flush().is_err()
+                                {
+                                    return;
+                                }
+                                written += n;
+                                sent.fetch_add(n, Ordering::SeqCst);
+                                if written > throttle_after {
+                                    std::thread::sleep(Duration::from_millis(1));
+                                }
+                            }
+                            let _ = conn.write_all(b"0\r\n\r\n");
+                            let _ = conn.flush();
+                        } else if let Some(body) = files.get(path) {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = conn.write_all(head.as_bytes());
+                            let _ = conn.write_all(body);
+                            let _ = conn.flush();
+                        } else {
+                            let _ = conn
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                    });
+                }
+            });
+
+            ChunkedServer { addr, sent_bytes, stream_requests }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_oversized_chunked_aes_key_aborts_early_as_unreadable() {
+        let total = 16 * 1024 * 1024;
+        let playlist =
+            b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/oversized-key\"\n#EXTINF:2.0,\nseg-0.ts\n#EXT-X-ENDLIST\n";
+        let server = ChunkedServer::start(
+            vec![("/index.m3u8".into(), playlist.to_vec()), ("/seg-0.ts".into(), vec![0u8; 32])],
+            "/oversized-key",
+            total,
+            16 * 1024,
+            MAX_KEY_BYTES,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: format!("http://{}/index.m3u8", server.addr), stream: true, ..Source::default() };
+
+        let result = crate::download::http::fetch(&Client::new(), &source, &part, &stop, &mut |_| {}).await;
+
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+        assert_eq!(server.stream_requests.load(Ordering::SeqCst), 1, "oversized key must not be retried");
+        let sent = server.sent_bytes.load(Ordering::SeqCst);
+        assert!(sent < total, "expected early abort before {total} bytes, server sent {sent}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_chunked_playlist_aborts_early_as_unreadable() {
+        let total = MAX_PLAYLIST_BYTES + 16 * 1024 * 1024;
+        let server = ChunkedServer::start(vec![], "/index.m3u8", total, 64 * 1024, MAX_PLAYLIST_BYTES);
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.part");
+        let source = Source { url: format!("http://{}/index.m3u8", server.addr), stream: true, ..Source::default() };
+
+        let (result, _) = run(&source, &part).await;
+
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+        assert_eq!(server.stream_requests.load(Ordering::SeqCst), 1, "oversized playlist must not be retried");
+        let sent = server.sent_bytes.load(Ordering::SeqCst);
+        assert!(sent < total, "expected early abort before {total} bytes, server sent {sent}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_chunked_segment_aborts_early_as_unreadable() {
+        let total = MAX_SEGMENT_BYTES + 16 * 1024 * 1024;
+        let playlist = b"#EXTM3U\n#EXTINF:2.0,\nseg-0.ts\n#EXT-X-ENDLIST\n";
+        let server = ChunkedServer::start(
+            vec![("/index.m3u8".into(), playlist.to_vec())],
+            "/seg-0.ts",
+            total,
+            256 * 1024,
+            MAX_SEGMENT_BYTES,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.part");
+        let source = Source { url: format!("http://{}/index.m3u8", server.addr), stream: true, ..Source::default() };
+
+        let (result, _) = run(&source, &part).await;
+
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+        assert_eq!(server.stream_requests.load(Ordering::SeqCst), 1, "oversized segment must not be retried");
+        let sent = server.sent_bytes.load(Ordering::SeqCst);
+        assert!(sent < total, "expected early abort before {total} bytes, server sent {sent}");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_content_length_is_rejected_before_reading_the_body() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    MAX_PLAYLIST_BYTES + 1
+                );
+                let _ = conn.write_all(head.as_bytes());
+                let _ = conn.flush();
+                // Hold the socket open without sending the body; the client must abort on the header alone.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let url = Url::parse(&format!("http://{addr}/index.m3u8")).unwrap();
+        let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, None, MAX_PLAYLIST_BYTES, None).await;
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+    }
+
+    #[tokio::test]
+    async fn a_full_file_200_fallback_whose_range_end_exceeds_segment_cap_is_rejected() {
+        let server = TestServer::with_files(
+            vec![("/main.mp4".into(), vec![0u8; 64])],
+            Behaviour { ignore_range: true, ..Behaviour::default() },
+        );
+        let url = Url::parse(&server.url("/main.mp4")).unwrap();
+        let range = Some((MAX_SEGMENT_BYTES as u64, 32));
+
+        let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, range, MAX_SEGMENT_BYTES, None).await;
+
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
     }
 }

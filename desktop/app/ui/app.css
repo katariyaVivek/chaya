@@ -1430,7 +1430,7 @@ body.showing-downloads .found { display: none !important; }
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
 .tabstrip[hidden] { display: none; }
-.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; overflow: hidden; }
+.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; margin: 0; padding: 0; overflow: hidden; list-style: none; }
 .tab {
   display: flex;
   align-items: center;
@@ -1442,7 +1442,7 @@ body.showing-downloads .found { display: none !important; }
   transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
 .tab:hover { background: var(--wash); color: var(--text); }
-.tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.tab--active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .tab__title {
   flex: 1;
   min-width: 0;
@@ -1731,7 +1731,7 @@ body.showing-downloads .found { display: none !important; }
   box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.25), var(--accent-glow);
 }
 .cut__sweep { position: absolute; top: 0; bottom: 0; border-inline: 1px dashed var(--accent); background: rgb(var(--accent-rgb) / 0.1); }
-.cut__edge { position: absolute; top: 0; bottom: 0; width: 16px; pointer-events: auto; cursor: ew-resize; }
+.cut__edge { position: absolute; top: 0; bottom: 0; width: 24px; min-width: 24px; min-height: 24px; pointer-events: auto; cursor: ew-resize; }
 .cut__edge::after {
   content: '';
   position: absolute;
@@ -1744,8 +1744,8 @@ body.showing-downloads .found { display: none !important; }
   box-shadow: 0 0 0 2px var(--editor);
   transform: translate(-50%, -50%);
 }
-.cut__edge--start { left: -9px; }
-.cut__edge--end { right: -9px; }
+.cut__edge--start { left: -13px; }
+.cut__edge--end { right: -13px; }
 .cut__edge:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .cut__head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
 /* Its marker on the ruler, pointing down */

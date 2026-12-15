@@ -7,6 +7,7 @@ import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
 import com.chaya.app.subtitles.Subtitles
+import java.util.Locale
 
 /**
  * What the download manager needs to save this choice. A streaming manifest (HLS, DASH) is not a request:
@@ -56,11 +57,10 @@ fun PlatformChoice.toDownloadRequest(
 fun PlatformMedia.subtitlesToSave(fileUrl: String, headers: Map<String, String>): SubtitleSource? =
     Subtitles.toSave(subtitles, language, headers)?.let { it.copy(headers = SubtitleStore.headersFor(it.url, fileUrl, it.headers)) }
 
-/** Joined tracks always become MP4; a ready-made file keeps the container it came in. */
-internal fun PlatformChoice.savedExtension(): String {
-    if (needsMerge) return "mp4"
-    return file.ext?.lowercase()?.takeIf { it.isNotEmpty() } ?: if (isAudioOnly) "m4a" else "mp4"
-}
+/** Joined tracks become MP4 or WebM according to their codec; a ready-made file keeps the container it came in. */
+internal fun PlatformChoice.savedExtension(): String =
+    savedAs?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        ?: if (isAudioOnly) "m4a" else "mp4"
 
 internal fun mimeTypeFor(extension: String, audioOnly: Boolean): String = when (extension) {
     "m4a" -> "audio/mp4"

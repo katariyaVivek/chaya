@@ -26,18 +26,21 @@ import kotlin.concurrent.thread
  * written at its own place in the file; [PieceLog] keeps which are whole so a resume fetches only the rest.
  */
 class HttpDownloader(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(SafeRedirectInterceptor())
         .build(),
     /** How many bytes to ask for per request, or null for the whole file in one request. */
     private val chunkBytesFor: (url: String) -> Long? = ::youTubeChunkBytes,
     /** How many pieces of a file fetched in pieces are asked for at once; 1 fetches them one after another. */
     private val piecesAtOnce: Int = 1,
 ) : MediaDownloader {
+
+    private val client: OkHttpClient = client.withSafeRedirects()
 
     /** Everything one download has open, so cancel reaches every piece on the way. */
     private class Transfer {

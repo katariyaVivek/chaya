@@ -263,4 +263,33 @@ class CloudSpeechTest {
         assertEquals(Engine.Cloud(CloudSpeech.OWN), Engine.of(Engine.Cloud(CloudSpeech.OWN).key))
         assertEquals(Engine.Cloud(CloudSpeech.GEMINI), Engine.of(Engine.Cloud(CloudSpeech.GEMINI).key))
     }
+
+    @Test
+    fun `redirects are not followed and never forward API keys`() {
+        val target = MockWebServer()
+        try {
+            val location = target.url("/stolen").toString()
+            val listener = CloudListener()
+            for (code in listOf(307, 302)) {
+                target.enqueue(MockResponse().setBody("{}"))
+                server.enqueue(MockResponse().setResponseCode(code).setHeader("Location", location))
+                assertEquals(
+                    "gemini transcribe $code",
+                    AiResult.Failed(AiError.Status(code)),
+                    listener.transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(10), null),
+                )
+
+                target.enqueue(MockResponse().setBody("{}"))
+                server.enqueue(MockResponse().setResponseCode(code).setHeader("Location", location))
+                assertEquals(
+                    "groq transcribe $code",
+                    AiResult.Failed(AiError.Status(code)),
+                    listener.transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), null),
+                )
+            }
+            assertEquals("redirect target must receive zero requests", 0, target.requestCount)
+        } finally {
+            target.shutdown()
+        }
+    }
 }

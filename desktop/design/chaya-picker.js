@@ -70,6 +70,7 @@ export class Picker {
     this.button.type = 'button';
     this.button.id = `${id}-picker`;
     this.button.className = [...select.classList].filter((c) => c !== 'select').concat('picker__button').join(' ');
+    this.button.setAttribute('role', 'combobox');
     this.button.setAttribute('aria-haspopup', 'listbox');
     this.button.setAttribute('aria-expanded', 'false');
     this.value = document.createElement('span');
@@ -106,6 +107,9 @@ export class Picker {
 
     this.follow();
     this.button.addEventListener('click', () => (this.isOpen() ? this.close() : this.open()));
+    // Closed-state keys on window capture too, so a document-capture listener (like the player's) does not swallow
+    // them before they reach the combobox button.
+    window.addEventListener('keydown', (e) => e.target === this.button && this.keyClosed(e), true);
     this.button.addEventListener('keydown', (e) => this.keyClosed(e));
     this.list.addEventListener('pointermove', (e) => {
       const item = e.target.closest('[role="option"]');
@@ -124,6 +128,7 @@ export class Picker {
       if (open) window.addEventListener('keydown', this.onKey, true);
       else {
         window.removeEventListener('keydown', this.onKey, true);
+        this.active = -1;
         this.button.removeAttribute('aria-activedescendant');
       }
     });
@@ -185,7 +190,19 @@ export class Picker {
         return item;
       }),
     );
-    if (this.isOpen()) this.light(this.active, false);
+    if (this.isOpen()) {
+      const valid = this.active >= 0 && this.active < options.length && !options[this.active].disabled;
+      let next = this.active;
+      if (!valid) {
+        const forward = nextEnabled(options, Math.min(Math.max(this.active, -1), options.length - 1), 1);
+        if (forward >= 0 && forward < options.length && !options[forward].disabled) next = forward;
+        else {
+          const backward = nextEnabled(options, Math.min(this.active, options.length), -1);
+          next = backward >= 0 && backward < options.length && !options[backward].disabled ? backward : -1;
+        }
+      }
+      this.light(next, false);
+    }
   }
 
   open() {
@@ -198,7 +215,11 @@ export class Picker {
   }
 
   close() {
-    if (this.isOpen()) this.list.hidePopover();
+    if (this.isOpen()) {
+      this.list.hidePopover();
+      this.active = -1;
+      this.button.removeAttribute('aria-activedescendant');
+    }
   }
 
   /** The list under the button (above it when there is more room there), as wide as it at least. */
@@ -216,16 +237,19 @@ export class Picker {
 
   /** The choice `index` lit (the one Enter takes), scrolled into sight when it came by key. */
   light(index, scroll) {
-    this.active = index;
-    for (const item of this.list.children) item.classList.toggle('is-active', Number(item.dataset.index) === index);
-    const item = this.list.children[index];
-    if (item) {
+    const raw = index >= 0 ? this.list.children[index] : null;
+    const item = raw && raw.getAttribute('aria-disabled') !== 'true' ? raw : null;
+    this.active = item ? index : -1;
+    for (const child of this.list.children) child.classList.toggle('is-active', child === item);
+    if (item && this.isOpen()) {
       this.button.setAttribute('aria-activedescendant', item.id);
       // Only the list scrolls: scrolling a panel behind it would close it.
       if (scroll && item.offsetTop < this.list.scrollTop) this.list.scrollTop = item.offsetTop;
       else if (scroll && item.offsetTop + item.offsetHeight > this.list.scrollTop + this.list.clientHeight) {
         this.list.scrollTop = item.offsetTop + item.offsetHeight - this.list.clientHeight;
       }
+    } else {
+      this.button.removeAttribute('aria-activedescendant');
     }
   }
 
@@ -247,19 +271,35 @@ export class Picker {
 
   keyClosed(e) {
     if (this.isOpen() || e.ctrlKey || e.metaKey) return;
+    if (e.altKey) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.open();
+      }
+      return;
+    }
     if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
       e.preventDefault();
+      e.stopPropagation();
       this.open();
-    } else if (e.key.length === 1 && !e.altKey) {
+    } else if (e.key.length === 1) {
       const to = this.jump(e.key);
-      if (to >= 0) this.choose(to);
+      if (to >= 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.choose(to);
+      }
     }
   }
 
   keyOpen(e) {
     const options = this.options();
     let handled = true;
-    if (e.key === 'ArrowDown') this.light(nextEnabled(options, this.active, 1), true);
+    if (e.altKey) {
+      if (e.key === 'ArrowUp') this.choose(this.active);
+      else handled = false;
+    } else if (e.key === 'ArrowDown') this.light(nextEnabled(options, this.active, 1), true);
     else if (e.key === 'ArrowUp') this.light(nextEnabled(options, this.active, -1), true);
     else if (e.key === 'Home' || e.key === 'PageUp') this.light(edgeEnabled(options), true);
     else if (e.key === 'End' || e.key === 'PageDown') this.light(edgeEnabled(options, true), true);
@@ -268,7 +308,7 @@ export class Picker {
     else if (e.key === 'Tab') {
       this.close();
       handled = false;
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
       const to = this.jump(e.key);
       if (to >= 0) this.light(to, true);
     } else handled = false;

@@ -96,7 +96,7 @@ class DownloadManagerRefreshTest {
     ) = DownloadManager(
         context, dao, downloader, relookup = relookup,
         merger = object : MediaMerger {
-            override fun merge(picture: File, sound: File, output: File) {
+            override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
                 output.writeBytes(picture.readBytes() + sound.readBytes())
             }
         },
