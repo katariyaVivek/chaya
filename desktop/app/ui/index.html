@@ -477,7 +477,7 @@
             <div class="seg" role="group" aria-label="Speed" id="player-speed"></div>
           </div>
         </div>
-        <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
+        <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
         <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
         <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg><use href="#i-expand"/></svg></button>
       </div>
@@ -531,8 +531,8 @@
         <div class="cut__over">
           <div class="cut__sweep" id="cut-sweep" hidden></div>
           <div class="cut__region" id="cut-region" hidden>
-            <span class="cut__edge cut__edge--start" id="cut-start" role="slider" tabindex="0" aria-label="Clip start (I)" title="Clip start: drag, or press I at the playhead"></span>
-            <span class="cut__edge cut__edge--end" id="cut-end" role="slider" tabindex="0" aria-label="Clip end (O)" title="Clip end: drag, or press O at the playhead"></span>
+            <span class="cut__edge cut__edge--start" id="cut-start" role="slider" tabindex="0" aria-label="Clip start (I)" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00.0" title="Clip start: drag, or press I at the playhead"></span>
+            <span class="cut__edge cut__edge--end" id="cut-end" role="slider" tabindex="0" aria-label="Clip end (O)" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00.0" title="Clip end: drag, or press O at the playhead"></span>
           </div>
           <span class="cut__hover num" id="cut-hover" hidden></span>
           <span class="cut__head" id="cut-head" hidden></span>
