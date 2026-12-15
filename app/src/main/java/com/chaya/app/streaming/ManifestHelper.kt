@@ -6,7 +6,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.hls.HlsManifest
@@ -38,16 +37,12 @@ object ManifestHelper {
     ): Result<List<StreamTrack>> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             try {
-                val dataSourceFactory = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(15_000)
-                    .setReadTimeoutMs(30_000)
-                if (userAgent != null) {
-                    dataSourceFactory.setUserAgent(userAgent)
-                }
-                // The user agent is set above; the rest as the page's player sends them.
-                val headers = StreamHeaders.of(userAgent = null, cookies = cookies, referer = referer)
-                if (headers.isNotEmpty()) dataSourceFactory.setDefaultRequestProperties(headers)
+                val dataSourceFactory = OriginScopedHttpDataSource.Factory.forOrigin(
+                    manifestUrl = url,
+                    headers = StreamHeaders.forRequest(userAgent = userAgent, cookies = cookies, referer = referer),
+                    connectTimeoutMs = 15_000L,
+                    readTimeoutMs = 30_000L,
+                )
 
                 val mediaItem = if (mimeType != null) {
                     MediaItem.Builder().setUri(url).setMimeType(StreamMime.forMedia3(mimeType)).build()

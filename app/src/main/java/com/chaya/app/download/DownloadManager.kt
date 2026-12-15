@@ -539,7 +539,7 @@ class DownloadManager(
         val sd = obtainStreamDownloader()
         val (ua, ck) = sessionHeaders(t.url)
         return StreamPlayback(
-            factory = sd.playbackDataSourceFactory(ua, ck, t.pageUrl),
+            factory = sd.playbackDataSourceFactory(ua, ck, t.pageUrl, url = t.url),
             uri = Uri.parse(t.url),
             mimeType = t.mimeType
         )
