@@ -75,9 +75,9 @@ impl CosmeticRules {
         }
         let excepted = self.exceptions_for(page);
         let mut out: Vec<String> = Vec::new();
-        let keys = suffixes_of(&page.host).chain(std::iter::once(any_ending(&page.site)));
+        let keys = suffixes_of(&page.host).chain(std::iter::once(page.site_wildcard.as_str()));
         for key in keys {
-            for rule in self.procedural_by_site.get(&key).into_iter().flatten() {
+            for rule in self.procedural_by_site.get(key).into_iter().flatten() {
                 if rule.applies(page) && !excepted.contains(rule.selector.as_str()) && !out.contains(&rule.selector) {
                     out.push(rule.selector.clone());
                 }
@@ -90,9 +90,9 @@ impl CosmeticRules {
         let excepted = self.exceptions_for(page);
         let mut out = String::new();
         // Rules for `example.*` are filed under the site's first label followed by ".*".
-        let keys = suffixes_of(&page.host).chain(std::iter::once(any_ending(&page.site)));
+        let keys = suffixes_of(&page.host).chain(std::iter::once(page.site_wildcard.as_str()));
         for key in keys {
-            for rule in self.by_site.get(&key).into_iter().flatten() {
+            for rule in self.by_site.get(key).into_iter().flatten() {
                 if rule.applies(page) {
                     hide(&mut out, &rule.selector, &excepted);
                 }
@@ -124,16 +124,12 @@ impl CosmeticRules {
 
     fn exceptions_for(&self, page: &PageContext) -> HashSet<&str> {
         suffixes_of(&page.host)
-            .chain(std::iter::once(any_ending(&page.site)))
-            .filter_map(|key| self.exceptions_by_site.get(&key))
+            .chain(std::iter::once(page.site_wildcard.as_str()))
+            .filter_map(|key| self.exceptions_by_site.get(key))
             .flatten()
             .map(String::as_str)
             .collect()
     }
-}
-
-fn any_ending(site: &str) -> String {
-    format!("{}.*", site.split('.').next().unwrap_or(""))
 }
 
 fn hide(out: &mut String, rule: &str, excepted: &HashSet<&str>) {
@@ -313,11 +309,11 @@ pub(crate) fn leading_name(selector: &str) -> Option<&str> {
 }
 
 /// The host and each name it is under: a.b.example.com, b.example.com, example.com, com.
-pub(crate) fn suffixes_of(host: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn suffixes_of(host: &str) -> impl Iterator<Item = &str> {
     let mut next = (!host.is_empty()).then_some(host);
     std::iter::from_fn(move || {
         let suffix = next?;
         next = suffix.find('.').map(|dot| &suffix[dot + 1..]);
-        Some(suffix.to_string())
+        Some(suffix)
     })
 }

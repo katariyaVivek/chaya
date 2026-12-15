@@ -66,7 +66,7 @@ impl Pipeline {
     fn set_stage(&self, app: &AppHandle, id: u64, stage: PipelineStage, error: Option<String>) {
         let videos = app.state::<Videos>();
         let _ = videos.set_pipeline_stage(id, stage, error);
-        if let Some(plan) = videos.load(id).pipeline {
+        if let Some(plan) = videos.load_metadata(id).pipeline {
             self.emit(app, id, &plan);
         }
     }
@@ -78,7 +78,7 @@ impl Pipeline {
             return;
         }
         let videos = app.state::<Videos>();
-        if let Some(plan) = videos.load(task.id).pipeline {
+        if let Some(plan) = videos.load_metadata(task.id).pipeline {
             self.advance(app, task, &plan);
         } else {
             // No per-link plan saved (e.g. copied-link shortcut or older download): preserve `every_download`.
@@ -94,7 +94,7 @@ impl Pipeline {
             if task.kind != Kind::Video || task.is_own() || task.state != TaskState::Completed {
                 continue;
             }
-            if let Some(plan) = videos.load(task.id).pipeline {
+            if let Some(plan) = videos.load_metadata(task.id).pipeline {
                 if plan.stage.is_active() {
                     self.advance(app, &task, &plan);
                 }
@@ -131,7 +131,7 @@ impl Pipeline {
     /// Called by `Speaking` when a transcription job finishes, fails, or is stopped.
     pub fn on_speech_finished(&self, app: &AppHandle, id: u64, state: &str, message: Option<String>) {
         let videos = app.state::<Videos>();
-        let Some(plan) = videos.load(id).pipeline else { return };
+        let Some(plan) = videos.load_metadata(id).pipeline else { return };
         if !plan.stage.is_active() {
             return;
         }
@@ -155,7 +155,7 @@ impl Pipeline {
     /// Called by `Translating` when a translation job finishes, fails, or is stopped.
     pub fn on_translate_finished(&self, app: &AppHandle, id: u64, state: &str, message: Option<String>) {
         let videos = app.state::<Videos>();
-        let Some(plan) = videos.load(id).pipeline else { return };
+        let Some(plan) = videos.load_metadata(id).pipeline else { return };
         if !plan.stage.is_active() {
             return;
         }
@@ -180,7 +180,7 @@ pub fn pipeline_status(downloads: State<'_, Downloads>, videos: State<'_, Videos
         .list()
         .into_iter()
         .filter_map(|task| {
-            let plan = videos.load(task.id).pipeline?;
+            let plan = videos.load_metadata(task.id).pipeline?;
             if plan.has_work() {
                 Some(PipelineView::from_plan(task.id, &plan))
             } else {
@@ -214,7 +214,7 @@ pub fn retry_pipeline(
     videos: State<'_, Videos>,
 ) {
     let Some(task) = downloads.manager.get(id).filter(|t| t.state == TaskState::Completed) else { return };
-    let Some(mut plan) = videos.load(id).pipeline else { return };
+    let Some(mut plan) = videos.load_metadata(id).pipeline else { return };
     if !plan.has_work() {
         return;
     }

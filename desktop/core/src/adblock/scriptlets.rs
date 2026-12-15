@@ -125,11 +125,11 @@ impl ScriptletRules {
     /// once each, in the lists' order.
     pub fn for_page(&self, page: &PageContext, top: Option<&PageContext>) -> Vec<Vec<String>> {
         let names = names_of(page);
-        if names.iter().any(|n| self.off_by_site.contains(n)) {
+        if names.iter().any(|&n| self.off_by_site.contains(n)) {
             return Vec::new();
         }
         let excepted: HashSet<&str> =
-            names.iter().filter_map(|n| self.exceptions_by_site.get(n)).flatten().map(String::as_str).collect();
+            names.iter().filter_map(|&n| self.exceptions_by_site.get(n)).flatten().map(String::as_str).collect();
         let mut seen: HashSet<&str> = HashSet::new();
         let mut out = Vec::new();
         let mut take = |index: usize, on: &PageContext, out: &mut Vec<Vec<String>>| {
@@ -142,14 +142,14 @@ impl ScriptletRules {
         for &index in &self.generic {
             take(index, page, &mut out);
         }
-        for name in &names {
+        for &name in &names {
             for &index in self.by_site.get(name).into_iter().flatten() {
                 take(index, page, &mut out);
             }
         }
         if let Some(top) = top.filter(|_| !self.frames_by_site.is_empty()) {
             for name in names_of(top) {
-                for &index in self.frames_by_site.get(&name).into_iter().flatten() {
+                for &index in self.frames_by_site.get(name).into_iter().flatten() {
                     take(index, top, &mut out);
                 }
             }
@@ -158,9 +158,8 @@ impl ScriptletRules {
     }
 }
 
-fn names_of(page: &PageContext) -> Vec<String> {
-    let any_ending = format!("{}.*", page.site.split('.').next().unwrap_or(""));
-    suffixes_of(&page.host).chain(std::iter::once(any_ending)).collect()
+fn names_of(page: &PageContext) -> Vec<&str> {
+    suffixes_of(&page.host).chain(std::iter::once(page.site_wildcard.as_str())).collect()
 }
 
 #[derive(Default)]

@@ -1124,6 +1124,16 @@ private fun ProgressBlock(task: DownloadTask) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        if (progress.rate.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = progress.rate,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

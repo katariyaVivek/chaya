@@ -187,6 +187,87 @@ class FilterEngineTest {
     }
 
     @Test
+    fun `priority tier precedence for bare host, redirect, important and exceptions`() {
+        val pageUrl = "https://news.example/story"
+
+        // Bare-host + non-important redirect: redirect wins when not excepted.
+        val e1 = engine("||ads.example^", "||ads.example/player.js\$script,redirect=noop.js")
+        val p1 = e1.page(pageUrl)
+        assertEquals("noop.js", e1.block("https://ads.example/player.js", SCRIPT, p1)?.redirect)
+        val plain = e1.block("https://ads.example/other.js", SCRIPT, p1)
+        assertNotNull(plain)
+        assertNull(plain?.redirect)
+
+        // Bare-host + non-important redirect + exception: exception wins over both.
+        val e2 = engine(
+            "||ads.example^",
+            "||ads.example/player.js\$script,redirect=noop.js",
+            "@@||ads.example/player.js\$script",
+        )
+        assertNull(e2.block("https://ads.example/player.js", SCRIPT, e2.page(pageUrl)))
+
+        // Bare-host + redirect + exception + plain important: important beats exception.
+        val e3 = engine(
+            "||ads.example^",
+            "||ads.example/player.js\$script,redirect=noop.js",
+            "@@||ads.example/player.js\$script",
+            "||ads.example/player.js\$script,important",
+        )
+        val imp = e3.block("https://ads.example/player.js", SCRIPT, e3.page(pageUrl))
+        assertNotNull(imp)
+        assertNull(imp?.redirect)
+    }
+
+    @Test
+    fun `important redirect beats exceptions and non-important redirects`() {
+        val e = engine(
+            "||ads.example^",
+            "||ads.example/player.js\$script,redirect=other.js",
+            "@@||ads.example/player.js\$script",
+            "||ads.example/player.js\$script,important,redirect=google-ima.js",
+        )
+        assertEquals("google-ima.js", e.block("https://ads.example/player.js", SCRIPT, e.page("https://news.example/"))?.redirect)
+    }
+
+    @Test
+    fun `iterative wildcard matching handles multi-star, end-of-url separator and end anchors`() {
+        val e = engine(
+            "/a/*/b/*/c^",
+            "|https://track.example/*foo|",
+            "||cdn.example/x**y^|",
+            "||end.example/path*^",
+        )
+        assertTrue(e.blocks("https://site.example/a/1/b/2/c?k=v"))
+        assertTrue(e.blocks("https://site.example/a/1/2/b/3/4/c"))
+        assertFalse(e.blocks("https://site.example/a/1/b/2/cat"))
+        assertFalse(e.blocks("https://site.example/a/1/b/2/d"))
+
+        assertTrue(e.blocks("https://track.example/barfoobazfoo"))
+        assertFalse(e.blocks("https://track.example/barfoobaz"))
+
+        assertTrue(e.blocks("https://cdn.example/x123y"))
+        assertTrue(e.blocks("https://cdn.example/x123y/"))
+        assertFalse(e.blocks("https://cdn.example/x123y/extra"))
+
+        assertTrue(e.blocks("https://end.example/path"))
+        assertTrue(e.blocks("https://end.example/path/sub"))
+
+        val nasty = engine("a*a*a*a*a*a*a*a*b")
+        assertFalse(nasty.blocks("https://x.example/" + "a".repeat(60)))
+    }
+
+    @Test
+    fun `unique tokens deduplicate repeated words and skip single characters`() {
+        assertEquals(
+            listOf("https", "cdn", "example", "com", "js"),
+            FilterEngine.uniqueTokens("https://cdn.example.com/a/js/cdn?x=1&js=cdn"),
+        )
+        val many = (1..40).joinToString("&") { "tok$it=tok$it" }
+        val tokens = FilterEngine.uniqueTokens("https://example.com/?$many")
+        assertEquals(43, tokens.size) // https, example, com, tok1..tok40
+    }
+
+    @Test
     fun `only http and https requests are ever blocked`() {
         val e = engine("/ad.")
         assertFalse(e.blocks("data:text/plain,/ad.x"))
