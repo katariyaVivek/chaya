@@ -7,6 +7,8 @@ import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryDao
 import com.chaya.app.database.HistoryEntity
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +46,10 @@ class BrowsingRecord(
 
     val historyRows: Flow<List<HistoryEntity>> get() = history.all()
     val bookmarkRows: Flow<List<BookmarkEntity>> get() = bookmarks.all()
+
+    fun recentHistory(limit: Int): Flow<List<HistoryEntity>> = history.recent(limit)
+    fun matchingHistory(query: String, limit: Int): Flow<List<HistoryEntity>> = history.matchingFlow(query, limit)
+    fun recentBookmarks(limit: Int): Flow<List<BookmarkEntity>> = bookmarks.recent(limit)
 
     fun isBookmarked(url: String): Flow<Boolean> = bookmarks.isBookmarked(url)
 
@@ -88,9 +94,14 @@ class BrowsingRecord(
     suspend fun suggestions(typed: String, limit: Int = SUGGESTIONS): List<Suggestion> {
         val query = typed.trim()
         if (query.isEmpty()) return emptyList()
-        val starred = bookmarks.matching(query, limit).map { Suggestion(it.url, it.title, bookmarked = true) }
+        val (bookmarkMatches, historyMatches) = coroutineScope {
+            val starredDeferred = async { bookmarks.matching(query, limit) }
+            val historyDeferred = async { history.matching(query, CANDIDATES) }
+            starredDeferred.await() to historyDeferred.await()
+        }
+        val starred = bookmarkMatches.map { Suggestion(it.url, it.title, bookmarked = true) }
         val seen = starred.map { it.url }.toSet()
-        val pages = rank(history.matching(query, CANDIDATES), clock())
+        val pages = rank(historyMatches, clock())
             .filter { it.url !in seen }
             .map { Suggestion(it.url, it.title, bookmarked = false) }
         return (starred + pages).take(limit)

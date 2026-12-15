@@ -2,6 +2,7 @@ package com.chaya.app.database
 
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -10,7 +11,10 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /** A page that finished loading, once per address: the same address seen again updates its row. */
-@Entity(tableName = "history")
+@Entity(
+    tableName = "history",
+    indices = [Index(value = ["visitedAt"])],
+)
 data class HistoryEntity(
     @PrimaryKey val url: String,
     val title: String,
@@ -20,7 +24,10 @@ data class HistoryEntity(
 )
 
 /** A page the person starred. */
-@Entity(tableName = "bookmarks")
+@Entity(
+    tableName = "bookmarks",
+    indices = [Index(value = ["createdAt"])],
+)
 data class BookmarkEntity(
     @PrimaryKey val url: String,
     val title: String,
@@ -32,6 +39,9 @@ abstract class HistoryDao {
     @Query("SELECT * FROM history ORDER BY visitedAt DESC")
     abstract fun all(): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history ORDER BY visitedAt DESC LIMIT :limit")
+    abstract fun recent(limit: Int): Flow<List<HistoryEntity>>
+
     @Query("SELECT * FROM history WHERE url = :url")
     abstract suspend fun get(url: String): HistoryEntity?
 
@@ -41,6 +51,13 @@ abstract class HistoryDao {
             "ORDER BY visitedAt DESC LIMIT :limit",
     )
     abstract suspend fun matching(query: String, limit: Int): List<HistoryEntity>
+
+    /** Live view of pages whose address or title holds [query], most recent first. */
+    @Query(
+        "SELECT * FROM history WHERE url LIKE '%' || :query || '%' OR title LIKE '%' || :query || '%' " +
+            "ORDER BY visitedAt DESC LIMIT :limit",
+    )
+    abstract fun matchingFlow(query: String, limit: Int): Flow<List<HistoryEntity>>
 
     @Insert
     protected abstract suspend fun insert(row: HistoryEntity)
@@ -77,6 +94,9 @@ abstract class HistoryDao {
 interface BookmarkDao {
     @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC")
     fun all(): Flow<List<BookmarkEntity>>
+
+    @Query("SELECT * FROM bookmarks ORDER BY createdAt DESC LIMIT :limit")
+    fun recent(limit: Int): Flow<List<BookmarkEntity>>
 
     @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url = :url)")
     fun isBookmarked(url: String): Flow<Boolean>

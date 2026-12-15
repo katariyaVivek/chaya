@@ -375,6 +375,60 @@ class ChayaDatabaseMigrationTest {
         assertTrue(plain.copy(error = DownloadError.Network(RuntimeException("x"))).canTryAgain)
     }
 
+    @Test
+    fun `migrate 8 to 9 preserves history and bookmarks and adds timestamp indexes`() {
+        val file = createV2Database()
+        try {
+            val context = RuntimeEnvironment.getApplication()
+            val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(file.absolutePath)
+                .callback(object : SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+            val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+            val db = helper.writableDatabase
+            ChayaDatabase.MIGRATION_2_3.migrate(db)
+            ChayaDatabase.MIGRATION_3_4.migrate(db)
+            ChayaDatabase.MIGRATION_4_5.migrate(db)
+            ChayaDatabase.MIGRATION_5_6.migrate(db)
+            ChayaDatabase.MIGRATION_6_7.migrate(db)
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.execSQL("INSERT INTO history (url, title, visitedAt, visits) VALUES ('https://a.example/', 'A', 1000, 3)")
+            db.execSQL("INSERT INTO bookmarks (url, title, createdAt) VALUES ('https://b.example/', 'B', 2000)")
+
+            ChayaDatabase.MIGRATION_8_9.migrate(db)
+
+            db.query("SELECT url, title, visitedAt, visits FROM history").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://a.example/", cursor.getString(0))
+                assertEquals("A", cursor.getString(1))
+                assertEquals(1000L, cursor.getLong(2))
+                assertEquals(3, cursor.getInt(3))
+            }
+            db.query("SELECT url, title, createdAt FROM bookmarks").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://b.example/", cursor.getString(0))
+                assertEquals("B", cursor.getString(1))
+                assertEquals(2000L, cursor.getLong(2))
+            }
+            val indexes = buildSet {
+                db.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { cursor ->
+                    while (cursor.moveToNext()) add(cursor.getString(0))
+                }
+            }
+            assertTrue("index_history_visitedAt" in indexes)
+            assertTrue("index_bookmarks_createdAt" in indexes)
+
+            db.close()
+            helper.close()
+        } finally {
+            file.parentFile?.deleteRecursively()
+        }
+    }
+
     /**
      * Room itself opens an old v2 file through the whole chain and checks every table against what the app
      * expects; a migration that left a table a different shape fails here, as it would on a phone.
@@ -386,6 +440,7 @@ class ChayaDatabaseMigrationTest {
             .addMigrations(
                 ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
                 ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7, ChayaDatabase.MIGRATION_7_8,
+                ChayaDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -405,6 +460,16 @@ class ChayaDatabaseMigrationTest {
                 assertFalse(database.bookmarkDao().contains("https://a.example/"))
                 database.bookmarkDao().put(BookmarkEntity("https://a.example/", "A", 30))
                 assertTrue(database.bookmarkDao().isBookmarked("https://a.example/").first())
+
+                val indexes = buildSet {
+                    database.openHelper.readableDatabase
+                        .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+                        .use { cursor ->
+                            while (cursor.moveToNext()) add(cursor.getString(0))
+                        }
+                }
+                assertTrue("index_history_visitedAt" in indexes)
+                assertTrue("index_bookmarks_createdAt" in indexes)
             }
         } finally {
             database.close()
