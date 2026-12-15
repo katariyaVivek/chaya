@@ -731,8 +731,6 @@ private fun EmptyDownloads(
 @Composable
 private fun SwipeableDownloadCard(
     task: DownloadTask,
-    subtitleStage: SubtitleRowStage? = null,
-    modifier: Modifier = Modifier,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -740,6 +738,8 @@ private fun SwipeableDownloadCard(
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitleStage: SubtitleRowStage? = null,
     onShare: () -> Unit = {},
     onStopPipeline: () -> Unit = {},
     onRetryPipeline: () -> Unit = {},
