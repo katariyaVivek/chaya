@@ -1,21 +1,16 @@
 package com.chaya.app.ui.player
 
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +28,6 @@ import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Retime
 import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.ui.theme.NightContainer
-import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
@@ -58,7 +52,6 @@ fun saidNowStretches(synced: Long?, lineStart: Long): Boolean =
  * moves the lines so this one starts where the video is ([atMs]), or stretches them since the line put right at
  * [synced]; and every line a little earlier or later.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FixSheet(
     line: SubtitleLine,
@@ -71,7 +64,6 @@ fun FixSheet(
     /** The translation's line under this one, and its language's name, when a translation is shown. */
     translation: Pair<String, String>? = null,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var text by rememberSaveable(line) { mutableStateOf(line.text) }
     var translated by rememberSaveable(line, translation) { mutableStateOf(translation?.first.orEmpty()) }
     val fieldColors = TextFieldDefaults.colors(
@@ -81,87 +73,81 @@ fun FixSheet(
         unfocusedIndicatorColor = NightContainer,
         cursorColor = NightInk,
     )
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
-        Column(
-            // Above the keyboard while the line's words are typed
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Heading("LINE AT ${clockOf(line.start)}")
+    PlayerSheet(onDismiss = onDismiss) {
+        Heading("LINE AT ${clockOf(line.start)}")
+        TextField(
+            value = text,
+            onValueChange = { text = it },
+            textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The line's words" },
+        )
+        if (translation != null) {
+            Heading(translation.second.uppercase())
             TextField(
-                value = text,
-                onValueChange = { text = it },
+                value = translated,
+                onValueChange = { translated = it },
                 textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
                 shape = RoundedCornerShape(14.dp),
                 colors = fieldColors,
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The line's words" },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The translation's words" },
             )
-            if (translation != null) {
-                Heading(translation.second.uppercase())
-                TextField(
-                    value = translated,
-                    onValueChange = { translated = it },
-                    textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The translation's words" },
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Leave it empty to take the line out.",
+                color = NightMuted,
+                style = TextStyle(fontSize = 13.sp),
+                modifier = Modifier.weight(1f),
+            )
+            val translationChanged = translation != null && translated.trim() != translation.first.trim()
+            val changed = text.trim() != line.text.trim() || translationChanged
+            TextButton(onClick = { onKeep(text, translated.takeIf { translationChanged }) }, enabled = changed) {
+                Text(
+                    if (text.isBlank()) "Take out" else "Keep",
+                    color = if (changed) NightInk else NightMuted,
+                    style = TextStyle(fontWeight = FontWeight.SemiBold),
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        }
+
+        Heading("TIMING · EVERY LINE")
+        val stretches = saidNowStretches(synced, line.start)
+        Surface(
+            onClick = onSaidNow,
+            shape = RoundedCornerShape(14.dp),
+            color = NightContainer,
+            border = androidx.compose.foundation.BorderStroke(1.dp, NightOutlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                SaidAtLabel(atMsProvider = atMsProvider)
                 Text(
-                    "Leave it empty to take the line out.",
+                    if (stretches && synced != null) "Stretches the lines between ${clockOf(synced)} and here, for subtitles that drift"
+                    else "Moves every line so this one starts where the video is",
                     color = NightMuted,
                     style = TextStyle(fontSize = 13.sp),
-                    modifier = Modifier.weight(1f),
                 )
-                val translationChanged = translation != null && translated.trim() != translation.first.trim()
-                val changed = text.trim() != line.text.trim() || translationChanged
-                TextButton(onClick = { onKeep(text, translated.takeIf { translationChanged }) }, enabled = changed) {
-                    Text(
-                        if (text.isBlank()) "Take out" else "Keep",
-                        color = if (changed) NightInk else NightMuted,
-                        style = TextStyle(fontWeight = FontWeight.SemiBold),
-                    )
-                }
             }
-
-            Heading("TIMING · EVERY LINE")
-            val stretches = saidNowStretches(synced, line.start)
-            Surface(
-                onClick = onSaidNow,
-                shape = RoundedCornerShape(14.dp),
-                color = NightContainer,
-                border = androidx.compose.foundation.BorderStroke(1.dp, NightOutlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    SaidAtLabel(atMsProvider = atMsProvider)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            NUDGES.forEach { by ->
+                Surface(
+                    onClick = { onNudge(by) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = NightContainer,
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = "Every line ${"%.1f".format(java.util.Locale.ROOT, abs(by) / 1000.0)} seconds ${if (by < 0) "earlier" else "later"}"
+                    },
+                ) {
                     Text(
-                        if (stretches && synced != null) "Stretches the lines between ${clockOf(synced)} and here, for subtitles that drift"
-                        else "Moves every line so this one starts where the video is",
-                        color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
+                        nudgeLabel(by),
+                        color = NightInk,
+                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
                     )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                NUDGES.forEach { by ->
-                    Surface(
-                        onClick = { onNudge(by) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = NightContainer,
-                        modifier = Modifier.weight(1f).semantics {
-                            contentDescription = "Every line ${"%.1f".format(java.util.Locale.ROOT, abs(by) / 1000.0)} seconds ${if (by < 0) "earlier" else "later"}"
-                        },
-                    ) {
-                        Text(
-                            nudgeLabel(by),
-                            color = NightInk,
-                            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
-                        )
-                    }
                 }
             }
         }

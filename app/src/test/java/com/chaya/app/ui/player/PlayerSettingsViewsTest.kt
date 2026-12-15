@@ -1,7 +1,10 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -9,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -84,5 +88,29 @@ class PlayerSettingsViewsTest {
         composeRule.onNodeWithContentDescription("Unlock screen").performClick()
         assertEquals(1, unlocked)
         assertTrue(touched >= 0)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w800dp-h360dp-land")
+    fun `in landscape at large font scale, the settings sheet scrolls to Lock screen`() {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                PlayerSettingsSheet(
+                    speed = 1f,
+                    onSpeed = { asked += "speed $it" },
+                    loop = false,
+                    onLoop = { asked += "loop $it" },
+                    sleep = SleepTimer.Off,
+                    nowMs = 0,
+                    onSleep = { asked += it },
+                    onLock = { asked += "lock" },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("2×").performScrollTo().performClick()
+        composeRule.onNodeWithText("Lock screen").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(listOf<Any>("speed 2.0", "lock"), asked)
     }
 }
