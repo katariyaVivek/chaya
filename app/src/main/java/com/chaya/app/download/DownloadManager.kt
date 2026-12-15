@@ -43,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -97,6 +98,8 @@ class DownloadManager(
     private val subtitles: SubtitleStore? = null,
     /** Looks a download's link up again when its address has expired; null where that is not offered. */
     private val relookup: Relookup? = null,
+    /** Process-scoped connectivity monitor for auto-resume; null in tests that do not exercise network recovery. */
+    private val networkMonitor: NetworkMonitor? = null,
     /** Monotonic clock in milliseconds for transfer speed sampling; replaced in tests. */
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
@@ -120,7 +123,7 @@ class DownloadManager(
     internal suspend fun drainBackgroundWork(settleMillis: Long = 500) {
         withTimeoutOrNull(settleMillis) {
             while (true) {
-                val active = backgroundJob.children.filter { it.isActive }.toList()
+                val active = backgroundJob.children.filter { it.isActive && it != networkJob }.toList()
                 if (active.isEmpty()) break
                 active.joinAll()
             }
@@ -141,6 +144,7 @@ class DownloadManager(
     private val speedSamples = ConcurrentHashMap<Long, SpeedSample>()
 
     private var streamDownloader: StreamDownloader? = null
+    private var networkJob: Job? = null
 
     /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
     private val subtitleFetches = ConcurrentHashMap<Long, Job>()
@@ -173,6 +177,32 @@ class DownloadManager(
         idCounter.set(dao.getMaxId())
         ready.complete(Unit)
         scope.launch(Dispatchers.IO) { reattachMissingFiles() }
+
+        val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
+        if (waiting.isNotEmpty() && networkMonitor != null) {
+            if (networkMonitor.isCurrentlyOnline()) {
+                waiting.forEach { resumeDownload(it.id) }
+            } else {
+                ensureServiceRunning()
+            }
+        }
+        startNetworkObserver()
+    }
+
+    private fun startNetworkObserver() {
+        val monitor = networkMonitor ?: return
+        if (networkJob?.isActive == true) return
+        networkJob = scope.launch {
+            var wasOnline = monitor.isOnline.value
+            monitor.isOnline.collect { online ->
+                if (!online) {
+                    pauseOfflineArchiveRetries()
+                } else if (!wasOnline) {
+                    resumeWaitingTasks()
+                }
+                wasOnline = online
+            }
+        }
     }
 
     /**
@@ -220,7 +250,7 @@ class DownloadManager(
             val (ua, ck) = sessionHeaders(media.url)
             if (isStream(media.url, media.mimeType)) {
                 ensureServiceRunning()
-                startStream(id, media, ua, ck, null)
+                startStream(id, media, ua, null)
             } else if (!checkStorageForNewDownload(id, media)) {
                 return@launch
             } else {
@@ -244,8 +274,7 @@ class DownloadManager(
             val id = nextId()
             keepSubtitles(id, subtitles)
             keepChapters(id, chapters)
-            val (ua, ck) = sessionHeaders(media.url)
-            startStream(id, media, ua, ck, null, subtitlePipeline)
+            startStream(id, media, userAgent(), null, subtitlePipeline)
         }
     }
 
@@ -292,8 +321,7 @@ class DownloadManager(
         ensureServiceRunning()
         scope.launch {
             val id = nextId()
-            val (ua, ck) = sessionHeaders(media.url)
-            startStream(id, media, ua, ck, streamKeys)
+            startStream(id, media, userAgent(), streamKeys)
         }
     }
 
@@ -381,7 +409,7 @@ class DownloadManager(
 
     fun pauseDownload(id: Long) {
         val before = find(id) ?: return
-        if (before.state != DownloadState.DOWNLOADING) return
+        if (before.state != DownloadState.DOWNLOADING && before.state != DownloadState.WAITING_FOR_NETWORK) return
         if (stopSavingAsFile(id)) return
         // The task is read again once the run has ended: a refresh that was giving it fresh addresses finishes first,
         // and the pause keeps what that refresh gave it instead of putting the expired address back.
@@ -396,14 +424,24 @@ class DownloadManager(
             stopArchive(t)
             scope.launch { persist(id) }
         } else if (isStream(t.url, t.mimeType)) {
-            // Media3 will report back via onStreamPaused.
             streamDownloader?.pauseStream(id)
+            if (before.state == DownloadState.WAITING_FOR_NETWORK || streamDownloader == null) {
+                changeNow(id) { it.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()) }
+                scope.launch { persist(id) }
+            }
         } else {
             downloader.cancel(id)
             // The task as it is once the transfer is stopped: a success that came meanwhile may have renamed its file.
             changeNow(id) { it.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(it)) }
             scope.launch { persist(id) }
         }
+    }
+
+    /** Moves all tasks waiting for connectivity to PAUSED (used when the offline grace window expires). */
+    fun pauseWaitingTasks() {
+        _downloads.value
+            .filter { it.state == DownloadState.WAITING_FOR_NETWORK }
+            .forEach { pauseDownload(it.id) }
     }
 
     /** Resume a paused download, or retry a failed/cancelled one (keeps partial data). */
@@ -423,7 +461,7 @@ class DownloadManager(
                 runArchive(id)
             } else if (isStream(t.url, t.mimeType)) {
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
-                obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, ck, t.pageUrl)
+                obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, t.pageUrl)
             } else if (!checkStorageForResume(t)) {
                 return@launch
             } else if (t.hasOwnRequest) {
@@ -432,6 +470,7 @@ class DownloadManager(
             } else {
                 val file = ensureFileFor(t)
                 val from = partialBytes(t)
+                val run = runOf(id)
                 apply(
                     t.copy(
                         state = DownloadState.DOWNLOADING,
@@ -453,7 +492,7 @@ class DownloadManager(
                     onComplete = { result ->
                         result.fold(
                             onSuccess = { finishFile(id) },
-                            onFailure = { failTask(id, it) }
+                            onFailure = { handleHttpFailure(id, run, it) }
                         )
                     }
                 )
@@ -463,7 +502,7 @@ class DownloadManager(
 
     fun cancelDownload(id: Long) {
         val before = find(id) ?: return
-        if (!before.state.isActive) return
+        if (!before.state.isUnderway) return
         if (stopSavingAsFile(id)) return
         // Read again once the run has ended, as a pause does, so a refresh that finished in between keeps its addresses.
         val t = synchronized(lockOf(id)) {
@@ -487,7 +526,7 @@ class DownloadManager(
 
     fun cancelAll() {
         _downloads.value
-            .filter { it.state.isActive }
+            .filter { it.state.isUnderway }
             .forEach { cancelDownload(it.id) }
     }
 
@@ -582,9 +621,8 @@ class DownloadManager(
         val t = find(taskId) ?: return null
         if (!isStream(t.url, t.mimeType)) return null
         val sd = obtainStreamDownloader()
-        val (ua, ck) = sessionHeaders(t.url)
         return StreamPlayback(
-            factory = sd.playbackDataSourceFactory(ua, ck, t.pageUrl),
+            factory = sd.playbackDataSourceFactory(userAgent(), t.pageUrl, url = t.url),
             uri = Uri.parse(t.url),
             mimeType = t.mimeType
         )
@@ -618,6 +656,7 @@ class DownloadManager(
             qualityHeight = media.qualityHeight,
         )
         storeThenStart(task) {
+            val run = runOf(id)
             downloader.start(
                 taskId = id,
                 url = task.url,
@@ -631,7 +670,7 @@ class DownloadManager(
                 onComplete = { result ->
                     result.fold(
                         onSuccess = { finishFile(id) },
-                        onFailure = { failTask(id, it) }
+                        onFailure = { handleHttpFailure(id, run, it) }
                     )
                 }
             )
@@ -659,7 +698,6 @@ class DownloadManager(
         id: Long,
         media: DetectedMedia,
         ua: String?,
-        ck: String?,
         streamKeys: List<StreamKey>?,
         subtitlePipeline: SubtitlePipeline? = null,
     ) {
@@ -684,7 +722,6 @@ class DownloadManager(
             url = task.url,
             mimeType = task.mimeType,
             userAgent = ua,
-            cookies = ck,
             referer = task.pageUrl,
             streamKeys = streamKeys
         )
@@ -869,8 +906,13 @@ class DownloadManager(
     private fun transferFailed(id: Long, run: Long, error: Throwable) {
         // A transfer of a run the person has since paused, cancelled or restarted: what happened since owns the task.
         if (runOf(id) != run) return
+        val classified = DownloadError.from(error)
+        if (classified is DownloadError.Network && networkMonitor != null) {
+            dropped(id, run) { failRun(id, run, error) }
+            return
+        }
         val task = find(id)
-        val denied = DownloadError.from(error).isDenied
+        val denied = classified.isDenied
         when {
             // Failed only if the person has not paused or cancelled it since: their choice stands.
             task?.lookup == null || relookup == null || !denied -> failRun(id, run, error)
@@ -1198,7 +1240,13 @@ class DownloadManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (find(t.id)?.state == DownloadState.DOWNLOADING) failTask(t.id, e)
+                if (find(t.id)?.state == DownloadState.DOWNLOADING) {
+                    if (networkMonitor != null && DownloadError.from(e) is DownloadError.Network) {
+                        dropped(t.id, runOf(t.id)) { failTask(t.id, e) }
+                    } else {
+                        failTask(t.id, e)
+                    }
+                }
                 return@launch
             } finally {
                 listing.remove(t.id)
@@ -1253,7 +1301,18 @@ class DownloadManager(
             failTask(id, error)
             return
         }
+        // Offline, the files wait for the connection; a network error while online is retried as before.
+        if (networkMonitor != null && kind is DownloadError.Network && !networkMonitor.isCurrentlyOnline()) {
+            archiveRetries.remove(id)?.cancel()
+            waitForNetwork(id)
+            return
+        }
         if (!isGone(error) && kind.retryable) {
+            if (networkMonitor != null && !networkMonitor.isCurrentlyOnline()) {
+                archiveRetries.remove(id)?.cancel()
+                waitForNetwork(id)
+                return
+            }
             val failures = (archiveFailures[id]?.takeIf { it.first == entry.name }?.second ?: 0) + 1
             val wait = archiveRetryDelaysMillis.getOrNull(failures - 1)
             if (wait != null) {
@@ -1541,6 +1600,106 @@ class DownloadManager(
         }
     }
 
+    /** Routes HTTP transfer failures: network drops enter WAITING_FOR_NETWORK when a monitor is active. */
+    private fun handleHttpFailure(id: Long, run: Long, error: Throwable) {
+        if (networkMonitor != null && DownloadError.from(error) is DownloadError.Network) {
+            dropped(id, run) { failRun(id, run, error) }
+        } else {
+            failRun(id, run, error)
+        }
+    }
+
+    /**
+     * A transfer of [run] ended on a network error. It waits for the connection only when the phone has lost it, or
+     * loses it within [OFFLINE_SETTLE_MILLIS] (the transfer often hears first). A timeout, refusal or reset while the
+     * phone stays online is the site's: it [fail]s as before, with Try again, rather than wait for a reconnect that
+     * never comes.
+     */
+    private fun dropped(id: Long, run: Long, fail: () -> Unit) {
+        val monitor = networkMonitor ?: return fail()
+        if (!monitor.isCurrentlyOnline()) return waitForNetwork(id, run)
+        scope.launch {
+            val offline = withTimeoutOrNull(OFFLINE_SETTLE_MILLIS) { monitor.isOnline.first { !it } } != null
+            // The person may have paused, cancelled or restarted it meanwhile: what they did stands.
+            if (runOf(id) != run || find(id)?.state != DownloadState.DOWNLOADING) return@launch
+            if (offline) waitForNetwork(id, run) else fail()
+        }
+    }
+
+    /**
+     * Moves an active download to [DownloadState.WAITING_FOR_NETWORK], preserving partial files and
+     * [PieceLog] records so it can resume automatically when validated connectivity returns.
+     */
+    @VisibleForTesting
+    internal fun waitForNetwork(id: Long, run: Long? = null) {
+        val transitioned = synchronized(lockOf(id)) {
+            val current = find(id) ?: return@synchronized false
+            if (current.state != DownloadState.DOWNLOADING) return@synchronized false
+            if (run != null && runOf(id) != run) return@synchronized false
+            val savedBytes = if (current.isStream) {
+                current.downloadedBytes
+            } else {
+                partialBytes(current).coerceAtLeast(current.downloadedBytes)
+            }
+            apply(
+                current.copy(
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    downloadedBytes = savedBytes,
+                    error = null,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            true
+        }
+        if (transitioned) {
+            scope.launch { persist(id) }
+        }
+    }
+
+    /** Pauses pending archive fixed-timer retry waits while offline so retries do not burn through attempts. */
+    private fun pauseOfflineArchiveRetries() {
+        val ids = archiveRetries.keys.toList()
+        for (id in ids) {
+            archiveRetries.remove(id)?.cancel()
+            waitForNetwork(id)
+        }
+    }
+
+    /** Resumes all tasks waiting for connectivity once validated internet returns. */
+    private suspend fun resumeWaitingTasks() {
+        ready.await()
+        val waiting = _downloads.value.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
+        for (task in waiting) {
+            resumeDownload(task.id)
+        }
+    }
+
+    /** Marks a stream task active again when Media3 resumes it natively after connectivity returns. */
+    @VisibleForTesting
+    internal fun onStreamWaitingForNetwork(taskId: Long) {
+        waitForNetwork(taskId)
+    }
+
+    @VisibleForTesting
+    internal fun onStreamResumedFromNetwork(taskId: Long) {
+        val transitioned = synchronized(lockOf(taskId)) {
+            val current = find(taskId) ?: return@synchronized false
+            if (current.state != DownloadState.WAITING_FOR_NETWORK) return@synchronized false
+            apply(
+                current.copy(
+                    state = DownloadState.DOWNLOADING,
+                    error = null,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            true
+        }
+        if (transitioned) {
+            ensureServiceRunning()
+            scope.launch { persist(taskId) }
+        }
+    }
+
     // ------------------------------------------------------------------ //
     // Storage pre-flight (Phase 3.2)
     // ------------------------------------------------------------------ //
@@ -1708,19 +1867,21 @@ class DownloadManager(
         val intent = Intent(context, DownloadService::class.java)
         try {
             ContextCompat.startForegroundService(context, intent)
-        } catch (e: IllegalStateException) {
+        } catch (e: RuntimeException) {
             // Android 12 and later refuse a foreground service to an app that has just gone to the background
             // (ForegroundServiceStartNotAllowedException). The download goes on; it has no notification until the next.
-            eventLog?.record(ChayaEvent.CaughtException("download service", e::class.simpleName ?: "IllegalStateException"))
+            eventLog?.record(ChayaEvent.CaughtException("download service", e::class.simpleName ?: "RuntimeException"))
         }
     }
 
     /** Fresh UA + WebView session cookies for the given URL. */
     private fun sessionHeaders(url: String): Pair<String?, String?> {
-        val ua = WebSettings.getDefaultUserAgent(context)
         val ck = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-        return ua to ck
+        return userAgent() to ck
     }
+
+    /** A stream needs no cookies here: its data source asks the browser's store at every request (StreamDownloader). */
+    private fun userAgent(): String? = WebSettings.getDefaultUserAgent(context)
 
     /** Bytes already on disk for a partial HTTP download; for a picture-plus-sound task, across both files. */
     private fun partialBytes(t: DownloadTask): Long {
@@ -1782,6 +1943,9 @@ class DownloadManager(
             eventLog?.record(ChayaEvent.CaughtException("stream-fetch", ChayaEvent.scrubbedText(answer).take(300)))
         }, listener = object : StreamDownloader.Listener {
             override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
+                if (find(taskId)?.state == DownloadState.WAITING_FOR_NETWORK) {
+                    onStreamResumedFromNetwork(taskId)
+                }
                 progress(taskId, downloadedBytes, totalBytes)
             }
 
@@ -1789,13 +1953,26 @@ class DownloadManager(
 
             override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
                 // The cause, when there is one, lets a refused or dropped connection be explained as such.
-                failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
+                if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
+                    dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
+                } else {
+                    failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
+                }
             }
 
             override fun onStreamPaused(taskId: Long) {
                 val t = find(taskId) ?: return
+                if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
                 apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
                 scope.launch { persist(taskId) }
+            }
+
+            override fun onStreamWaitingForNetwork(taskId: Long) {
+                this@DownloadManager.onStreamWaitingForNetwork(taskId)
+            }
+
+            override fun onStreamResumedFromNetwork(taskId: Long) {
+                this@DownloadManager.onStreamResumedFromNetwork(taskId)
             }
         }).also { streamDownloader = it }
 
@@ -1921,6 +2098,9 @@ class DownloadManager(
             val encoded = URLEncoder.encode(url, "UTF-8").take(40)
             return "${encoded}$ext"
         }
+
+        /** How long a network error waits for the phone to say it is offline before it counts as the site's. */
+        internal const val OFFLINE_SETTLE_MILLIS = 3_000L
 
         /** Minimum elapsed time between speed samples to avoid noisy spikes. */
         private const val MIN_SPEED_WINDOW_MS = 300L

@@ -9,8 +9,10 @@ import com.chaya.app.adblock.FilterLists
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.diagnostics.CrashReporter
 import com.chaya.app.diagnostics.EventLog
+import com.chaya.app.download.AndroidNetworkMonitor
 import com.chaya.app.download.CompletionNotices
 import com.chaya.app.download.DownloadManager
+import com.chaya.app.download.NetworkMonitor
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
 import com.chaya.app.platform.PlatformEngine
@@ -129,6 +131,7 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.Whisper.transcribe(file, model.dtw, samples, language, listener)
             },
             keep = { id, language, lines -> subtitles.write(id, "$id.$language.srt", com.chaya.app.subtitles.Subtitles.toSrt(lines)) },
+            keepWords = { id, words -> subtitles.saveWords(id, words) },
             stopListening = com.chaya.app.speech.Whisper::stop,
             stopCloud = { cloudListener.cancel() },
             listenParakeet = { folder, samples, heard, stopped ->
@@ -197,6 +200,9 @@ class ChayaApplication : Application() {
     /** Which finished downloads still need their "complete" notification; one for the whole process. */
     val completionNotices = CompletionNotices(appStartedAt = System.currentTimeMillis())
 
+    /** Process-scoped connectivity monitor for auto-resuming interrupted downloads. */
+    val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(this, appScope) }
+
     /** Blocks ads and trackers in the browser; reads its lists when the browser first shows. */
     val adBlocker: AdBlocker by lazy { AdBlocker(AdBlockSettings.from(this), FilterLists.from(this)) }
 
@@ -230,6 +236,7 @@ class ChayaApplication : Application() {
             archiveLister = ProfileLister(platformEngine, WebViewSignIn(this)),
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
+            networkMonitor = networkMonitor,
         )
         // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
         // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).

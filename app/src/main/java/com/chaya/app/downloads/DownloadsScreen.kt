@@ -745,7 +745,7 @@ private fun SwipeableDownloadCard(
     onRetryPipeline: () -> Unit = {},
 ) {
     val currentDelete by rememberUpdatedState(onDelete)
-    val inFlight = task.state.isActive || subtitleStage?.inFlight == true
+    val inFlight = task.state.isUnderway || subtitleStage?.inFlight == true
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -1144,12 +1144,13 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     val dotColor = when (state) {
         DownloadState.COMPLETED -> extended.success
         DownloadState.FAILED -> MaterialTheme.colorScheme.error
-        DownloadState.PAUSED -> MaterialTheme.colorScheme.tertiary
+        DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     val label = when (state) {
         DownloadState.QUEUED -> "Waiting to start"
+        DownloadState.WAITING_FOR_NETWORK -> "Waiting for connection · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.PAUSED -> "Paused · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.COMPLETED -> completedLine(task)
         DownloadState.FAILED -> task.error?.userMessage?.takeIf { it.isNotBlank() }?.let { "Failed · $it" }
@@ -1201,7 +1202,8 @@ internal fun ActionsRow(
 
     // Cancel is the only way out of a queued download, so it is the primary action there.
     val menuItems: List<Pair<String, () -> Unit>> = when {
-        task.state == DownloadState.DOWNLOADING -> listOf("Cancel" to onCancel)
+        task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+            listOf("Cancel" to onCancel)
         task.state == DownloadState.QUEUED -> emptyList()
         // A stream that lives only in the cache plays here; saving it makes a file other apps can open.
         task.canSaveAsFile -> listOf("Save as MP4" to onSaveAsFile, "Delete" to onDelete)
@@ -1213,7 +1215,8 @@ internal fun ActionsRow(
         when {
             subtitleStage?.inFlight == true -> PrimaryAction(Icons.Default.Close, "Stop", onStopPipeline)
             subtitleStage?.failed == true -> PrimaryAction(Icons.Default.Refresh, "Try again", onRetryPipeline, highlighted = true)
-            task.state == DownloadState.DOWNLOADING -> PrimaryAction(Icons.Default.Pause, "Pause", onPause)
+            task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+                PrimaryAction(Icons.Default.Pause, "Pause", onPause)
             task.state == DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
             task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
