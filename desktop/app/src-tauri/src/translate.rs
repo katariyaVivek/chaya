@@ -101,19 +101,11 @@ impl Translating {
         stop: &watch::Receiver<bool>,
     ) -> Result<TranslateView, (TranslateError, String)> {
         let failed = |message: &str| (TranslateError::Incomplete(0), message.to_string());
-        let settings = Settings::load(&app.state::<AiPlace>().0);
-        let service = settings.service().ok_or_else(|| failed("Set up your AI model in Settings › AI model first."))?;
-        let model = settings.model.clone().filter(|m| !m.trim().is_empty());
-        let model = model.ok_or_else(|| failed("Choose a model in Settings › AI model first."))?;
-        let endpoint = person_ai::endpoint(&settings).map_err(|message| failed(&message))?;
-        let task = app.state::<Downloads>().manager.get(wanted.id).filter(|t| t.state == TaskState::Completed);
-        let task = task.ok_or_else(|| failed("This video isn't saved any more."))?;
-        let source = subtitles::tracks_for(&task.path).into_iter().find(|t| t.language == wanted.from);
-        let source = source.ok_or_else(|| failed("These subtitles aren't next to the video any more."))?;
-        let texts: Vec<String> = source.lines.iter().map(|l| l.text.clone()).collect();
+        let work =
+            person_ai::prepare_subtitles(app, wanted.id, wanted.from.as_deref()).map_err(|message| failed(&message))?;
+        let texts: Vec<String> = work.source.lines.iter().map(|l| l.text.clone()).collect();
 
-        let named = if service.id == "custom" { "The service" } else { service.name };
-        let label = label(service, &model);
+        let label = label(work.service, &work.model);
         let videos = app.state::<Videos>();
         let same = |t: &Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
         let kept = videos.load_translations(wanted.id).into_iter().find(same);
@@ -137,9 +129,9 @@ impl Translating {
         };
         self.show(app, view(&translation.lines));
 
-        let job = Job { title: &task.title, lines: &texts, into: &wanted.into, model: model.trim() };
+        let job = Job { title: &work.task.title, lines: &texts, into: &wanted.into, model: work.model.trim() };
         let mut lines = std::mem::take(&mut translation.lines);
-        let result = translate::translate(&endpoint, &job, &mut lines, stop, &mut |done| {
+        let result = translate::translate(&work.endpoint, &job, &mut lines, stop, &mut |done| {
             let _ = videos.translated(wanted.id, &Translation { lines: done.to_vec(), ..translation.clone() });
             self.show(app, view(done));
         })
@@ -147,11 +139,11 @@ impl Translating {
         translation.lines = lines;
         let _ = videos.translated(wanted.id, &translation);
         result.map_err(|error| {
-            let message = error.message(named);
+            let message = error.message(work.named);
             (error, message)
         })?;
 
-        save(&videos, wanted.id, &task.path, task.is_own(), &source.lines, &translation)
+        save(&videos, wanted.id, &work.task.path, work.task.is_own(), &work.source.lines, &translation)
             .map_err(|message| failed(&message))?;
         Ok(view(&translation.lines))
     }
