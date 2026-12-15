@@ -10,7 +10,7 @@ was on the page. The mark's rules, and how it moves on Windows, are in
 | [`chaya-icon.svg`](chaya-icon.svg) | Master picture, for anything outside the apps (README, store pages) |
 | [`android-icon.mjs`](android-icon.mjs) | Writes that picture and the phone's launcher icon in `app/src/main/res/drawable/` from the mark's constants in `desktop/design/chaya-mark.js` |
 
-The phone's launcher icon is an adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml`):
+The phone's launcher icon is an adaptive icon (`mipmap-anydpi/ic_launcher.xml`):
 
 - **Background:** Stage's night ground (`#16151A`, the Windows icon's plate), the same in light and dark mode.
 - **Foreground:** the mark at rest, centred, inside the 66-unit safe circle so no launcher mask clips it. An Android

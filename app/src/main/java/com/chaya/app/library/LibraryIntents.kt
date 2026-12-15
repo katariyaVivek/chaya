@@ -1,21 +1,15 @@
 package com.chaya.app.library
 
 import android.content.ClipData
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.chaya.app.download.exportToMediaStore
 import java.io.File
-import java.io.IOException
 
 /** Sharing, opening and saving the library's files through other apps. Nothing leaves the phone otherwise. */
 object LibraryIntents {
@@ -71,35 +65,5 @@ object LibraryIntents {
      * gallery and other apps see it. Needs Android 10 or newer; false when it could not be saved.
      */
     suspend fun saveToPhone(context: Context, file: File, name: String, mimeType: String): Boolean =
-        withContext(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
-            val (collection, folder) = when {
-                mimeType.startsWith("video/") ->
-                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES
-                mimeType.startsWith("audio/") ->
-                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MUSIC
-                mimeType.startsWith("image/") ->
-                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES
-                else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI to Environment.DIRECTORY_DOWNLOADS
-            }
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return@withContext false
-            try {
-                resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
-                    ?: throw IOException("Could not write $name")
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                true
-            } catch (e: Exception) {
-                runCatching { resolver.delete(uri, null, null) }
-                false
-            }
-        }
+        exportToMediaStore(context, file, name, mimeType) != null
 }
