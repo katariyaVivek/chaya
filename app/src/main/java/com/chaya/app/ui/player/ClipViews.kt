@@ -219,7 +219,7 @@ fun ClipEditor(
         containerColor = NightGround,
     ) {
         Column(
-            // Above the keyboard while the clip's name is typed; scrolls on small screens
+            // Above the keyboard while the clip's name is typed; scrollable on 360dp-wide phones
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())

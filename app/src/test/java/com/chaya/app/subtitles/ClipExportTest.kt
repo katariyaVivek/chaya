@@ -95,16 +95,35 @@ class ClipExportTest {
 
     @Test
     fun `the panel saves what is chosen, at the size chosen, and offers Share once it is made`() {
-        val asked = mutableListOf<Pair<ExportKind, Int?>>()
+        val asked = mutableListOf<Triple<ExportKind, Int?, CaptionLook>>()
         var state by mutableStateOf<Exporting>(Exporting.Idle)
         composeRule.setContent {
-            ExportPanel(hasSubtitles = true, state = state, onExport = { k, s -> asked += k to s }, onStop = {}, onShare = { _, _ -> }, onSave = { _, _ -> })
+            ExportPanel(
+                hasSubtitles = true,
+                hasWords = true,
+                state = state,
+                onExport = { k, s, l -> asked += Triple(k, s, l) },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
         }
+        composeRule.onNodeWithText("STYLE").assertExists()
         composeRule.onNodeWithText("25 MB").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
-        composeRule.onNodeWithText("Subtitles (SRT)").performClick()
+        composeRule.onNodeWithText("Highlight").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
-        assertEquals(listOf(ExportKind.WITH_SUBTITLES to 25, ExportKind.SRT to null), asked)
+        composeRule.onNodeWithText("Subtitles (SRT)").performClick()
+        composeRule.onNodeWithText("STYLE").assertDoesNotExist()
+        composeRule.onNodeWithText("Save clip").performClick()
+        assertEquals(
+            listOf(
+                Triple(ExportKind.WITH_SUBTITLES, 25, CaptionLook.BOX),
+                Triple(ExportKind.WITH_SUBTITLES, 25, CaptionLook.HIGHLIGHT),
+                Triple(ExportKind.SRT, null, CaptionLook.HIGHLIGHT),
+            ),
+            asked,
+        )
         state = Exporting.Done(File("A walk - Clip 1.mp4"), "video/mp4")
         composeRule.onNodeWithText("Share").assertExists()
         composeRule.onNodeWithText("Save to phone").assertExists()
@@ -113,14 +132,15 @@ class ClipExportTest {
     }
 
     @Test
-    fun `switching export format or size clears a finished export and restores Save clip`() {
+    fun `switching export format, style, or size clears a finished export and restores Save clip`() {
         var state by mutableStateOf<Exporting>(Exporting.Done(File("Clip 1.mp4"), "video/mp4"))
         var invalidations = 0
         composeRule.setContent {
             ExportPanel(
                 hasSubtitles = true,
+                hasWords = true,
                 state = state,
-                onExport = { _, _ -> },
+                onExport = { _, _, _ -> },
                 onStop = {},
                 onShare = { _, _ -> },
                 onSave = { _, _ -> },
@@ -136,9 +156,17 @@ class ClipExportTest {
         composeRule.onNodeWithText("Share").assertExists()
         composeRule.onNodeWithText("Save clip").assertDoesNotExist()
 
-        // Switching size chip invalidates Done and restores Save clip.
-        composeRule.onNodeWithText("10 MB").performClick()
+        // Switching caption style chip invalidates Done and restores Save clip.
+        composeRule.onNodeWithText("Highlight").performClick()
         assertEquals(1, invalidations)
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+
+        // Switching size chip invalidates Done and restores Save clip.
+        state = Exporting.Done(File("Clip 1.mp4"), "video/mp4")
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("10 MB").performClick()
+        assertEquals(2, invalidations)
         composeRule.onNodeWithText("Save clip").assertExists()
         composeRule.onNodeWithText("Share").assertDoesNotExist()
         composeRule.onNodeWithText("Save to phone").assertDoesNotExist()
@@ -147,7 +175,7 @@ class ClipExportTest {
         state = Exporting.Done(File("Clip 1.mp4"), "video/mp4")
         composeRule.onNodeWithText("Share").assertExists()
         composeRule.onNodeWithText("Subtitles (SRT)").performClick()
-        assertEquals(2, invalidations)
+        assertEquals(3, invalidations)
         composeRule.onNodeWithText("Save clip").assertExists()
         composeRule.onNodeWithText("Share").assertDoesNotExist()
 
@@ -184,7 +212,7 @@ class ClipExportTest {
                         hasSubtitles = true,
                         state = state,
                         onOptionsChanged = { state = Exporting.Idle },
-                        onExport = { _, _ ->
+                        onExport = { _, _, _ ->
                             flush()
                             exported += cut.name
                         },
@@ -248,7 +276,7 @@ class ClipExportTest {
                         hasSubtitles = false,
                         state = state,
                         onOptionsChanged = { state = Exporting.Idle },
-                        onExport = { _, _ -> },
+                        onExport = { _, _, _ -> },
                         onStop = {},
                         onShare = { _, _ -> },
                         onSave = { _, _ -> },
@@ -271,5 +299,35 @@ class ClipExportTest {
         assertTrue("Expected trim drag to persist updated clip", persisted.isNotEmpty())
         assertNotEquals(initial.start, persisted.last().start)
         assertTrue(persisted.last().start > initial.start)
+    }
+
+    @Test
+    fun `the panel shows all seven styles with saved words and only static styles with note without words`() {
+        var hasWords by mutableStateOf(true)
+        composeRule.setContent {
+            ExportPanel(
+                hasSubtitles = true,
+                hasWords = hasWords,
+                state = Exporting.Idle,
+                onExport = { _, _, _ -> },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
+        }
+        CaptionLook.entries.forEach { look ->
+            composeRule.onNodeWithText(look.label).assertExists()
+        }
+        composeRule.onNodeWithText("Word styles need subtitles made by Chaya.").assertDoesNotExist()
+
+        hasWords = false
+        composeRule.waitForIdle()
+        CaptionLook.staticLooks.forEach { look ->
+            composeRule.onNodeWithText(look.label).assertExists()
+        }
+        listOf("Highlight", "Karaoke", "Pop", "One at a time").forEach { label ->
+            composeRule.onNodeWithText(label).assertDoesNotExist()
+        }
+        composeRule.onNodeWithText("Word styles need subtitles made by Chaya.").assertExists()
     }
 }

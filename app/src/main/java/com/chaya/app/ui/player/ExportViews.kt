@@ -26,6 +26,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chaya.app.subtitles.CaptionLook
 import com.chaya.app.subtitles.ClipExport
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -54,28 +55,49 @@ fun sizeLabel(mb: Int?) = if (mb == null) "As it is" else "$mb MB"
 
 /**
  * Under a clip's timeline: what to save it as (a video with its subtitles drawn on, a clean video, or its subtitles as
- * SRT), a size to fit for sending, *Save clip* in ink; then how far, with *Stop*; then *Share* in ink beside *Save to
- * phone* once made. Changing format or size notifies [onOptionsChanged] so any finished or running export clears.
+ * SRT), caption style chips when burning subtitles, a size to fit for sending, *Save clip* in ink; then how far, with
+ * *Stop*; then *Share* in ink beside *Save to phone* once made. Changing format, style, or size notifies
+ * [onOptionsChanged] so any finished or running export clears.
  */
 @Composable
 fun ExportPanel(
     hasSubtitles: Boolean,
     state: Exporting,
-    onExport: (ExportKind, Int?) -> Unit,
+    onExport: (ExportKind, Int?, CaptionLook) -> Unit,
     onStop: () -> Unit,
     onShare: (File, String) -> Unit,
     onSave: (File, String) -> Unit,
     onOptionsChanged: () -> Unit = {},
+    hasWords: Boolean = false,
 ) {
     val kinds = ExportKind.entries.filter { hasSubtitles || it == ExportKind.VIDEO }
     var kind by rememberSaveable { mutableStateOf(kinds.first()) }
+    var look by rememberSaveable { mutableStateOf(CaptionLook.BOX) }
     var size by rememberSaveable { mutableStateOf<Int?>(null) }
+    val activeLook = if (hasWords || !look.byWord) look else CaptionLook.BOX
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Heading("SAVE AS")
         Chips(kinds, kind, { it.label }) { chosen ->
             if (chosen != kind) {
                 kind = chosen
                 onOptionsChanged()
+            }
+        }
+        if (kind == ExportKind.WITH_SUBTITLES) {
+            Heading("STYLE")
+            val looks = if (hasWords) CaptionLook.entries else CaptionLook.staticLooks
+            Chips(looks, activeLook, { it.label }) { chosen ->
+                if (chosen != activeLook) {
+                    look = chosen
+                    onOptionsChanged()
+                }
+            }
+            if (!hasWords) {
+                Text(
+                    "Word styles need subtitles made by Chaya.",
+                    color = NightMuted,
+                    style = TextStyle(fontSize = 12.sp),
+                )
             }
         }
         if (kind != ExportKind.SRT) {
@@ -103,7 +125,11 @@ fun ExportPanel(
             }
             Exporting.Idle, is Exporting.Failed -> {
                 if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
-                Surface(onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }) }, shape = CircleShape, color = NightInk) {
+                Surface(
+                    onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }, activeLook) },
+                    shape = CircleShape,
+                    color = NightInk,
+                ) {
                     Text("Save clip", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
                 }
             }

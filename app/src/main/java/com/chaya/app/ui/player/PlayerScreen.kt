@@ -119,6 +119,7 @@ import com.chaya.app.subtitles.Retiming
 import com.chaya.app.subtitles.SavedSubtitles
 import com.chaya.app.subtitles.SubtitleEdits
 import com.chaya.app.subtitles.SubtitleFixes
+import com.chaya.app.subtitles.SubtitleWord
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.Whisper
 import com.chaya.app.subtitles.Clip
@@ -189,8 +190,13 @@ fun PlayerScreen(
     // The site's subtitles kept with the video, read from their file off the main thread; null without any. Putting
     // them right replaces them
     var subtitles by remember { mutableStateOf<SavedSubtitles?>(null) }
+    var subtitleWords by remember { mutableStateOf<List<SubtitleWord>>(emptyList()) }
     LaunchedEffect(taskId) {
-        subtitles = withContext(Dispatchers.IO) { app.subtitles.load(taskId) }
+        val (loaded, loadedWords) = withContext(Dispatchers.IO) {
+            app.subtitles.load(taskId) to app.subtitles.loadWords(taskId)
+        }
+        subtitles = loaded
+        subtitleWords = loadedWords
     }
     // Its translations, a version for each language and model, read again as a translation goes on
     val translating by app.translations.states.collectAsState()
@@ -238,7 +244,13 @@ fun PlayerScreen(
         }
     }
     LaunchedEffect(making) {
-        if (making == Making.Idle && subtitles == null) subtitles = withContext(Dispatchers.IO) { app.subtitles.load(taskId) }
+        if (making == Making.Idle && subtitles == null) {
+            val (loaded, loadedWords) = withContext(Dispatchers.IO) {
+                app.subtitles.load(taskId) to app.subtitles.loadWords(taskId)
+            }
+            subtitles = loaded
+            subtitleWords = loadedWords
+        }
     }
     // Its clips; lines being chosen in the transcript (from where the long press was, to the line tapped last); the
     // clip open on its timeline; and the clip playing, which stops at its end
@@ -475,12 +487,35 @@ fun PlayerScreen(
         }
     }
 
+    /** Shifts or stretches the subtitles and their word timestamps by [retime], and says [said] with Undo. */
+    fun retimeSubtitles(said: String, retime: Retime, after: () -> Unit = {}) {
+        val language = subtitles?.language ?: return
+        scope.launch {
+            val (lines, refreshedWords) = withContext(Dispatchers.IO) {
+                val updated = app.subtitleEdits.retime(taskId, retime)
+                updated to if (updated != null) app.subtitles.loadWords(taskId) else subtitleWords
+            }
+            fixed = if (lines == null) {
+                Fixed("Chaya couldn't change the subtitles.", canUndo = false)
+            } else {
+                subtitles = SavedSubtitles(language, lines)
+                subtitleWords = refreshedWords
+                after()
+                Fixed(said, canUndo = app.subtitleEdits.undoable(taskId) > 0)
+            }
+        }
+    }
+
     fun undoChange() {
         val language = subtitles?.language ?: return
         scope.launch {
-            val lines = withContext(Dispatchers.IO) { app.subtitleEdits.undo(taskId) }
+            val (lines, refreshedWords) = withContext(Dispatchers.IO) {
+                val undone = app.subtitleEdits.undo(taskId)
+                undone to if (undone != null) app.subtitles.loadWords(taskId) else subtitleWords
+            }
             if (lines != null) {
                 subtitles = SavedSubtitles(language, lines)
+                subtitleWords = refreshedWords
                 synced = null
             }
             fixed = Fixed(if (lines == null) "Nothing to undo." else "Undone.", canUndo = app.subtitleEdits.undoable(taskId) > 0)
@@ -857,11 +892,11 @@ fun PlayerScreen(
                 } else {
                     SubtitleFixes.moved(at - fixingLine.start)
                 }
-                changeSubtitles(said, { Retime.of(asked).apply(it) }, after = { synced = at })
+                retimeSubtitles(said, Retime.of(asked), after = { synced = at })
             },
             onNudge = { by ->
                 fixing = null
-                changeSubtitles(SubtitleFixes.moved(by), { Retime.shift(by).apply(it) })
+                retimeSubtitles(SubtitleFixes.moved(by), Retime.shift(by))
             },
             onDismiss = { fixing = null },
         )
@@ -908,6 +943,7 @@ fun PlayerScreen(
                         withContext(Dispatchers.IO) { app.subtitles.forgetSubtitles(taskId) }
                         app.subtitleEdits.forget(taskId)
                         subtitles = null
+                        subtitleWords = emptyList()
                         translations = VideoTranslations()
                         found = null
                         choosingFrom = null
@@ -990,9 +1026,10 @@ fun PlayerScreen(
                 val said = subtitles
                 ExportPanel(
                     hasSubtitles = said != null,
+                    hasWords = subtitleWords.isNotEmpty(),
                     state = exporting,
                     onOptionsChanged = { resetExport() },
-                    onExport = { kind, size ->
+                    onExport = { kind, size, look ->
                         flush()
                         val target = clips.firstOrNull { it.id == cut.id } ?: cut
                         val file = source.uri.takeIf { source.cached == null }
@@ -1002,18 +1039,29 @@ fun PlayerScreen(
                             exporting = Exporting.Failed("This video is kept as a stream. Save it as an MP4 from the Library first.")
                             return@ExportPanel
                         }
-                        val lines = said?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, translated) }.orEmpty()
+                        val srtLines = said?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, translated) }.orEmpty()
+                        val primaryLines = said?.lines.orEmpty()
                         val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), target.name, kind.extension)
                         exportJob?.cancel()
                         exportJob = scope.launch {
                             exporting = Exporting.Running(0f)
                             exporting = try {
                                 if (kind == ExportKind.SRT) {
-                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(lines, target.start, target.end, out) }
+                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(srtLines, target.start, target.end, out) }
                                 } else {
                                     ClipExporter.export(
                                         context,
-                                        ClipExporter.Job(file!!, target.start, target.end, if (kind == ExportKind.WITH_SUBTITLES) lines else emptyList(), size, out),
+                                        ClipExporter.Job(
+                                            video = file!!,
+                                            start = target.start,
+                                            end = target.end,
+                                            lines = if (kind == ExportKind.WITH_SUBTITLES) primaryLines else emptyList(),
+                                            sizeMb = size,
+                                            out = out,
+                                            look = look,
+                                            words = if (kind == ExportKind.WITH_SUBTITLES) subtitleWords else emptyList(),
+                                            translated = if (kind == ExportKind.WITH_SUBTITLES) translated else null,
+                                        ),
                                     ) { exporting = Exporting.Running(it) }
                                 }
                                 Exporting.Done(out, kind.mimeType)
