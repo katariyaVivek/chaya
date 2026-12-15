@@ -171,7 +171,7 @@ fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit)
 fun ClipEditor(
     clip: Clip,
     durationMs: Long,
-    atMs: Long,
+    atMsProvider: () -> Long,
     edges: Pair<List<Long>, List<Long>>,
     videoId: Long,
     file: Uri?,
@@ -259,7 +259,7 @@ fun ClipEditor(
             ClipTimeline(
                 window = window,
                 clip = edited,
-                atMs = atMs,
+                atMsProvider = atMsProvider,
                 peaks = peaks,
                 frames = frames,
                 onEdge = { start, ms ->
@@ -283,6 +283,37 @@ fun ClipEditor(
     }
 }
 
+@Composable
+fun ClipEditor(
+    clip: Clip,
+    durationMs: Long,
+    atMs: Long,
+    edges: Pair<List<Long>, List<Long>>,
+    videoId: Long,
+    file: Uri?,
+    onPlay: (Clip) -> Unit,
+    onSeek: (Long) -> Unit,
+    onChange: (Clip) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit = {},
+    extra: @Composable (clip: Clip, flush: () -> Unit) -> Unit = { _, _ -> },
+) = ClipEditor(
+    clip = clip,
+    durationMs = durationMs,
+    atMsProvider = { atMs },
+    edges = edges,
+    videoId = videoId,
+    file = file,
+    onPlay = onPlay,
+    onSeek = onSeek,
+    onChange = onChange,
+    onDelete = onDelete,
+    onDismiss = onDismiss,
+    onEdit = onEdit,
+    extra = extra,
+)
+
 private const val FRAMES = 6
 private const val NAME_SAVE_DEBOUNCE_MS = 350L
 
@@ -291,7 +322,7 @@ private const val NAME_SAVE_DEBOUNCE_MS = 350L
 fun ClipTimeline(
     window: LongRange,
     clip: Clip,
-    atMs: Long,
+    atMsProvider: () -> Long,
     peaks: ByteArray?,
     frames: List<ImageBitmap?>,
     onEdge: (start: Boolean, ms: Long) -> Unit,
@@ -389,7 +420,31 @@ fun ClipTimeline(
             drawRoundRect(NightInk, topLeft = Offset(left - handle / 2, 0f), size = Size(handle, size.height), cornerRadius = CornerRadius(handle / 2))
             drawRoundRect(NightInk, topLeft = Offset(right - handle / 2, 0f), size = Size(handle, size.height), cornerRadius = CornerRadius(handle / 2))
             // Where the video is
+            val atMs = atMsProvider()
             if (atMs in window) drawRect(Color.White, topLeft = Offset(x(atMs) - 1.dp.toPx(), 0f), size = Size(2.dp.toPx(), size.height))
         }
     }
 }
+
+@Composable
+fun ClipTimeline(
+    window: LongRange,
+    clip: Clip,
+    atMs: Long,
+    peaks: ByteArray?,
+    frames: List<ImageBitmap?>,
+    onEdge: (start: Boolean, ms: Long) -> Unit,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    onEdgeDone: () -> Unit = {},
+) = ClipTimeline(
+    window = window,
+    clip = clip,
+    atMsProvider = { atMs },
+    peaks = peaks,
+    frames = frames,
+    onEdge = onEdge,
+    onSeek = onSeek,
+    modifier = modifier,
+    onEdgeDone = onEdgeDone,
+)

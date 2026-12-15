@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { SPEEDS, nextSpeed } from '../ui/shortcuts.js';
 
 const read = (name) => readFileSync(new URL(`../ui/${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -168,4 +169,79 @@ test('the tab strip is a semantic navigation list, not nested ARIA tabs', () => 
 
   assert.match(rule('.tab--active') ?? '', /background:\s*var\(--surface\)/);
   assert.equal(rule('.tab[aria-selected="true"]'), null);
+});
+
+test('Settings update text announces changes politely and #downloads-lines has an inline error slot', () => {
+  const updateText = html.match(/<p[^>]*id="update-text"[^>]*>/)[0];
+  assert.match(updateText, /aria-live="polite"/);
+
+  const lines = html.slice(html.indexOf('id="downloads-lines"'), html.indexOf('</section>', html.indexOf('id="downloads-lines"')));
+  assert.match(lines, /class="lines__error"/);
+  assert.match(rule('.lines__error') ?? '', /color:\s*var\(--muted\)/);
+});
+
+test('main.js handles IPC rejections for file actions, recognise_link, update retry, and line search failure', () => {
+  const main = read('main.js');
+  // Update retry keeps #update-install visible, re-enables it, and relabels it Try again
+  const updateBlock = main.slice(main.indexOf("updateInstall.addEventListener('click'"), main.indexOf('// ── The title bar'));
+  assert.match(updateBlock, /updateInstall\.hidden\s*=\s*false/);
+  assert.match(updateBlock, /updateInstall\.disabled\s*=\s*false/);
+  assert.match(updateBlock, /updateInstall\.textContent\s*=\s*'Try again'/);
+
+  // Every open_download and show_download invoke in main.js has a catch handler
+  const fileInvokes = [...main.matchAll(/tauri\.core\.invoke\('(?:open_download|show_download)',\s*\{[^}]*\}\)[^\n;]*/g)].map((m) => m[0]);
+  assert.equal(fileInvokes.length, 4, 'expected viewer-folder, openSaved, player-open/player-problem-open, and player-folder');
+  for (const call of fileInvokes) {
+    assert.match(call, /\.catch\(fileActionFailed\)/, `missing catch handler on: ${call}`);
+  }
+  const mainActionBlock = main.slice(main.indexOf('function mainAction(id)'), main.indexOf('function metaOf(task)'));
+  assert.match(mainActionBlock, /if \(command === 'show_download'\) tauri\.core\.invoke\(command, \{ id \}\)\.catch\(fileActionFailed\)/);
+
+  // showNarrowing hides #downloads-none when lineSearch failed
+  assert.match(main, /downloadsNone\.hidden\s*=[^;\n]*\|\|\s*said\.failed/);
+
+  // recognise() shows a problem card when recognise_link rejects for the latest query
+  const recogniseStart = main.indexOf('async function recognise(');
+  const recogniseBlock = main.slice(recogniseStart, main.indexOf("document.getElementById('address-form')", recogniseStart));
+  assert.match(recogniseBlock, /if \(ask === asked\) showProblem\(text,\s*"Chaya couldn't check this link\. Try again\."\)/);
+});
+
+test('clip editing lends mute, speed, and CC into #clip-transport-extras without clipping the upward speed panel', () => {
+  const transportStart = html.indexOf('id="clip-transport"');
+  assert.notEqual(transportStart, -1);
+  const transportEnd = html.indexOf('<div class="player__about">', transportStart);
+  const transport = html.slice(transportStart, transportEnd);
+  assert.match(transport, /<div class="clip-transport__extras" id="clip-transport-extras"><\/div>/);
+  assert.ok(transport.indexOf('class="clip-transport__span"') < transport.indexOf('id="clip-transport-extras"'));
+
+  const speedButton = html.match(/<button[^>]*id="player-speed-button"[\s\S]*?<\/button>/)[0];
+  assert.match(speedButton, /title="Speed \(< \/ >\)"/);
+
+  const transportRule = rule('.clip-transport') ?? '';
+  assert.match(transportRule, /display:\s*flex/);
+  assert.doesNotMatch(transportRule, /overflow:\s*hidden/);
+
+  const extrasRule = rule('.clip-transport__extras') ?? '';
+  assert.match(extrasRule, /display:\s*flex/);
+  assert.doesNotMatch(extrasRule, /overflow:\s*hidden/);
+
+  const extrasBtnRule = rule('.clip-transport__extras .controls__btn') ?? '';
+  assert.match(extrasBtnRule, /height:\s*36px/);
+
+  const speedPanelRule = rule('.player__speed-panel') ?? '';
+  assert.match(speedPanelRule, /position:\s*absolute/);
+  assert.match(speedPanelRule, /bottom:\s*calc\(100% \+ var\(--space-1\)\)/);
+  assert.doesNotMatch(speedPanelRule, /display:\s*none/);
+});
+
+test('playback speed stepping walks SPEEDS and clamps cleanly at 0.5x and 2x', () => {
+  assert.deepEqual([...SPEEDS], [0.5, 0.75, 1, 1.25, 1.5, 2]);
+  assert.equal(nextSpeed(1, 1), 1.25);
+  assert.equal(nextSpeed(1.25, 1), 1.5);
+  assert.equal(nextSpeed(1.5, 1), 2);
+  assert.equal(nextSpeed(2, 1), 2);
+  assert.equal(nextSpeed(1, -1), 0.75);
+  assert.equal(nextSpeed(0.75, -1), 0.5);
+  assert.equal(nextSpeed(0.5, -1), 0.5);
+  assert.equal(nextSpeed(NaN, 1), 1.25);
 });

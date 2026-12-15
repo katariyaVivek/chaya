@@ -104,12 +104,7 @@ class TranslationStore(private val dir: File) {
         load(id).versions.firstOrNull { it.from == from && it.to == to && it.model == model }
 
     private fun write(id: Long, translations: VideoTranslations): VideoTranslations {
-        runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "${file(id).name}.part")
-            partial.writeText(toJson(translations).toString())
-            if (!partial.renameTo(file(id))) partial.delete()
-        }
+        writeTextAtomically(file(id), toJson(translations).toString())
         return translations
     }
 

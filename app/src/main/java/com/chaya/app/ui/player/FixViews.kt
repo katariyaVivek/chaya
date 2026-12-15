@@ -62,7 +62,7 @@ fun saidNowStretches(synced: Long?, lineStart: Long): Boolean =
 @Composable
 fun FixSheet(
     line: SubtitleLine,
-    atMs: Long,
+    atMsProvider: () -> Long,
     synced: Long?,
     onKeep: (text: String, translated: String?) -> Unit,
     onSaidNow: () -> Unit,
@@ -135,11 +135,7 @@ fun FixSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    Text(
-                        "This line is said at ${clockOf(atMs)}",
-                        color = NightInk,
-                        style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    )
+                    SaidAtLabel(atMsProvider = atMsProvider)
                     Text(
                         if (stretches && synced != null) "Stretches the lines between ${clockOf(synced)} and here, for subtitles that drift"
                         else "Moves every line so this one starts where the video is",
@@ -170,6 +166,36 @@ fun FixSheet(
             }
         }
     }
+}
+
+@Composable
+fun FixSheet(
+    line: SubtitleLine,
+    atMs: Long,
+    synced: Long?,
+    onKeep: (text: String, translated: String?) -> Unit,
+    onSaidNow: () -> Unit,
+    onNudge: (Long) -> Unit,
+    onDismiss: () -> Unit,
+    translation: Pair<String, String>? = null,
+) = FixSheet(
+    line = line,
+    atMsProvider = { atMs },
+    synced = synced,
+    onKeep = onKeep,
+    onSaidNow = onSaidNow,
+    onNudge = onNudge,
+    onDismiss = onDismiss,
+    translation = translation,
+)
+
+@Composable
+private fun SaidAtLabel(atMsProvider: () -> Long) {
+    Text(
+        "This line is said at ${clockOf(atMsProvider())}",
+        color = NightInk,
+        style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+    )
 }
 
 /** What the last change did, with Undo while there is something to undo. */
