@@ -23,10 +23,14 @@ import com.chaya.app.SharedLinks
 import com.chaya.app.browser.BrowserScreen
 import com.chaya.app.diagnostics.DiagnosticsScreen
 import com.chaya.app.downloads.DownloadsScreen
+import com.chaya.app.downloads.DownloadsViewModel
 import com.chaya.app.history.BookmarksScreen
 import com.chaya.app.history.HistoryScreen
 import com.chaya.app.history.PagesToOpen
-import com.chaya.app.library.playsInChaya
+import com.chaya.app.library.PictureViewerRoute
+import com.chaya.app.library.SavedOpenTarget
+import com.chaya.app.library.ZipViewerRoute
+import com.chaya.app.library.openTargetOf
 import com.chaya.app.home.HomeScreen
 import com.chaya.app.home.Place
 import com.chaya.app.home.PlaceStep
@@ -86,15 +90,20 @@ fun ChayaNavHost(navController: NavHostController) {
         if (pageToOpen != null) go(Place.BROWSE)
     }
 
-    // A "Download complete" notification tapped: a video or a sound plays, anything else (a picture, an archive) is
-    // shown in the Library.
+    // A "Download complete" notification tapped: videos play, pictures and ZIPs open in Chaya's viewers,
+    // and anything else is shown in the Library.
     val app = LocalContext.current.applicationContext as ChayaApplication
     val openedDownload by OpenedDownloads.pending.collectAsState()
     LaunchedEffect(openedDownload) {
         val id = openedDownload ?: return@LaunchedEffect
         OpenedDownloads.consume(id)
         val task = app.downloadManager.downloads.value.firstOrNull { it.id == id }
-        if (task != null && playsInChaya(task)) navController.navigate(Screen.playerRoute(id)) else go(Place.LIBRARY)
+        when (val target = task?.let(::openTargetOf)) {
+            is SavedOpenTarget.Player -> navController.navigate(Screen.playerRoute(target.taskId))
+            is SavedOpenTarget.Pictures -> navController.navigate(Screen.pictureViewerRoute(target.taskId, target.post))
+            is SavedOpenTarget.Zip -> navController.navigate(Screen.zipViewerRoute(target.taskId))
+            is SavedOpenTarget.External, null -> go(Place.LIBRARY)
+        }
     }
 
     NavHost(
@@ -113,6 +122,8 @@ fun ChayaNavHost(navController: NavHostController) {
             HomeScreen(
                 onPlace = ::go,
                 onPlay = { taskId -> navController.navigate(Screen.playerRoute(taskId)) },
+                onViewPictures = { taskId, post -> navController.navigate(Screen.pictureViewerRoute(taskId, post)) },
+                onOpenZip = { taskId -> navController.navigate(Screen.zipViewerRoute(taskId)) },
                 onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
             )
         }
@@ -132,6 +143,8 @@ fun ChayaNavHost(navController: NavHostController) {
                     navController.navigate(Screen.playerRoute(taskId))
                 },
                 onPlayAt = { taskId, atMs -> navController.navigate(Screen.playerRoute(taskId, atMs)) },
+                onViewPictures = { taskId, post -> navController.navigate(Screen.pictureViewerRoute(taskId, post)) },
+                onOpenZip = { taskId -> navController.navigate(Screen.zipViewerRoute(taskId)) },
                 onPlace = ::go,
                 onOpenSettings = { navController.navigate(Screen.Settings.route) { launchSingleTop = true } },
             )
@@ -164,6 +177,59 @@ fun ChayaNavHost(navController: NavHostController) {
                 startAtMs = at,
                 onNavigateBack = { navController.popBackStack() },
                 onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
+            )
+        }
+        composable(
+            route = Screen.PictureViewer.route,
+            arguments = listOf(
+                navArgument(Screen.VIEWER_TASK_ID) { type = NavType.LongType },
+                navArgument(Screen.VIEWER_MODE) {
+                    type = NavType.StringType
+                    defaultValue = PictureViewerMode.SINGLE.arg
+                },
+                navArgument(Screen.VIEWER_INDEX) {
+                    type = NavType.IntType
+                    defaultValue = 0
+                },
+            ),
+        ) { backStackEntry ->
+            val taskId = backStackEntry.arguments?.getLong(Screen.VIEWER_TASK_ID) ?: -1L
+            val mode = PictureViewerMode.fromArg(backStackEntry.arguments?.getString(Screen.VIEWER_MODE))
+            val index = backStackEntry.arguments?.getInt(Screen.VIEWER_INDEX) ?: 0
+            val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+            val tasks by app.downloadManager.downloads.collectAsState()
+            PictureViewerRoute(
+                taskId = taskId,
+                mode = mode,
+                startIndex = index,
+                tasks = tasks,
+                files = app.libraryFiles,
+                onClose = { navController.popBackStack() },
+                onPlay = { id -> navController.navigate(Screen.playerRoute(id)) },
+                onOpenExternal = { task, onError -> downloadsViewModel.open(task, onError) },
+                onShareTasks = { chosen, onError -> downloadsViewModel.share(chosen, onError) },
+                onShareFile = { file, mime, onError -> downloadsViewModel.shareFile(file, mime, onError) },
+                onSaveFile = { file, name, mime, onMessage -> downloadsViewModel.saveFile(file, name, mime, onMessage) },
+            )
+        }
+        composable(
+            route = Screen.ZipViewer.route,
+            arguments = listOf(
+                navArgument(Screen.VIEWER_TASK_ID) { type = NavType.LongType },
+            ),
+        ) { backStackEntry ->
+            val taskId = backStackEntry.arguments?.getLong(Screen.VIEWER_TASK_ID) ?: -1L
+            val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+            val tasks by app.downloadManager.downloads.collectAsState()
+            ZipViewerRoute(
+                taskId = taskId,
+                tasks = tasks,
+                files = app.libraryFiles,
+                onClose = { navController.popBackStack() },
+                onOpenPicture = { zipId, index -> navController.navigate(Screen.zipPictureRoute(zipId, index)) },
+                onOpenFile = { file, mime, onError -> downloadsViewModel.openFile(file, mime, onError) },
+                onShareFile = { file, mime, onError -> downloadsViewModel.shareFile(file, mime, onError) },
+                onSaveFile = { file, name, mime, onMessage -> downloadsViewModel.saveFile(file, name, mime, onMessage) },
             )
         }
         composable(Screen.Diagnostics.route) {

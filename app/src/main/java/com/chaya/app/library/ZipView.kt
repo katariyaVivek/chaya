@@ -56,12 +56,28 @@ import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 import java.io.File
+import java.io.FileNotFoundException
 
 /** Loading, ready, or failed state when reading an account's ZIP. */
 sealed interface ZipLoadState {
     data object Loading : ZipLoadState
     data class Ready(val items: List<ZipItem>) : ZipLoadState
     data class Failed(val message: String) : ZipLoadState
+
+    companion object {
+        /** What reading a ZIP's listing came to, with a missing file told apart from one that cannot be read. */
+        fun of(result: Result<List<ZipItem>>): ZipLoadState = result.fold(
+            onSuccess = { Ready(it) },
+            onFailure = { error ->
+                Failed(
+                    when (error) {
+                        is FileNotFoundException -> "This ZIP file isn't on this phone anymore."
+                        else -> "Couldn't read this ZIP. Check that the file is still on your phone and try again."
+                    }
+                )
+            },
+        )
+    }
 }
 
 /**

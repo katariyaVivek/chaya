@@ -53,10 +53,75 @@ fun kindOf(task: DownloadTask): FileKind? = when {
 
 /**
  * Whether a saved thing plays in Chaya's own player: a video, file or stream, and anything only Media3's cache holds
- * (no other app can read that). Pictures, sound files and ZIPs open as before.
+ * (no other app can read that). Pictures, sound files and ZIPs are not played in the video player.
  */
 fun playsInChaya(task: DownloadTask): Boolean =
     kindOf(task) == FileKind.VIDEO || (task.filePath == null && task.exportedUri == null)
+
+/** Where a saved item or completed download opens when tapped. */
+sealed interface SavedOpenTarget {
+    /** Opens in Chaya's built-in video player. */
+    data class Player(val taskId: Long) : SavedOpenTarget
+
+    /** Opens in Chaya's built-in picture viewer; [post] opens all completed siblings in the post. */
+    data class Pictures(val taskId: Long, val post: Boolean) : SavedOpenTarget
+
+    /** Opens in Chaya's built-in ZIP contents viewer. */
+    data class Zip(val taskId: Long) : SavedOpenTarget
+
+    /** Opens in another app on the phone (audio, documents, or anything without a built-in viewer). */
+    data class External(val task: DownloadTask) : SavedOpenTarget
+}
+
+/** Resolves where a completed [task] opens: in-app player, picture viewer, ZIP viewer, or an external app. */
+fun openTargetOf(task: DownloadTask): SavedOpenTarget = when {
+    kindOf(task) == FileKind.PICTURE -> SavedOpenTarget.Pictures(task.id, post = task.groupKey != null)
+    kindOf(task) == FileKind.ZIP && task.filePath != null -> SavedOpenTarget.Zip(task.id)
+    playsInChaya(task) -> SavedOpenTarget.Player(task.id)
+    else -> SavedOpenTarget.External(task)
+}
+
+/** Resolves where a [LibraryItem] tile opens: posts open in the picture viewer; singles follow [openTargetOf]. */
+fun openTargetOf(item: LibraryItem): SavedOpenTarget = when (item) {
+    is LibraryItem.Post -> SavedOpenTarget.Pictures(item.cover.id, post = true)
+    is LibraryItem.Single -> when {
+        kindOf(item.task) == FileKind.PICTURE -> SavedOpenTarget.Pictures(item.task.id, post = false)
+        else -> openTargetOf(item.task)
+    }
+}
+
+/** Whether [task] opens in one of Chaya's built-in viewers rather than an external app. */
+fun opensInChaya(task: DownloadTask): Boolean = openTargetOf(task) !is SavedOpenTarget.External
+
+/** Resolved pages and starting index for [PictureViewer] when opened for a download or post. */
+data class PictureViewerPages(val tasks: List<DownloadTask>, val startIndex: Int)
+
+/**
+ * Resolves the list of tasks and starting page for [PictureViewer] given [taskId] and [post] mode.
+ * Returns null if [taskId] is no longer present in [tasks].
+ */
+fun resolvePictureViewerPages(
+    tasks: List<DownloadTask>,
+    taskId: Long,
+    post: Boolean,
+): PictureViewerPages? {
+    val target = tasks.firstOrNull { it.id == taskId } ?: return null
+    val groupKey = target.groupKey
+    val shown = if (post && groupKey != null) {
+        tasks.filter { it.state == DownloadState.COMPLETED && it.groupKey == groupKey }
+            .sortedBy { it.id }
+            .ifEmpty { listOf(target) }
+    } else {
+        libraryItems(tasks)
+            .filterIsInstance<LibraryItem.Single>()
+            .map { it.task }
+            .filter { kindOf(it) == FileKind.PICTURE }
+            .takeIf { list -> list.any { it.id == taskId } }
+            ?: listOf(target)
+    }
+    val start = shown.indexOfFirst { it.id == taskId }.coerceAtLeast(0)
+    return PictureViewerPages(shown, start)
+}
 
 /** pinterest.com and its country sites: pinterest.co.uk, de.pinterest.com... */
 private val PINTEREST_HOST = Regex("""(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})""")
