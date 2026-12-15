@@ -108,4 +108,23 @@ class SubtitleStoreTest {
 
         assertTrue(store.loadChapters(7).isEmpty())
     }
+
+    @Test
+    fun `word timestamps are saved atomically in sidecar json and deleted with subtitles or download`() {
+        val words = listOf(SubtitleWord("Hello", 100, 500), SubtitleWord("there.", 600, 1_100))
+        assertTrue(store.saveWords(12, words))
+        assertTrue(store.hasWords(12))
+        assertEquals(words, store.loadWords(12))
+        assertFalse("empty list removes sidecar", store.saveWords(13, emptyList()))
+        assertFalse(store.hasWords(13))
+
+        store.write(12, "12.en.srt", Subtitles.toSrt(listOf(SubtitleLine(100, 1_100, "Hello there."))))
+        assertTrue(store.forgetSubtitles(12))
+        assertFalse(store.hasWords(12))
+        assertTrue(store.loadWords(12).isEmpty())
+
+        assertTrue(store.saveWords(14, words))
+        store.forget(14)
+        assertFalse(store.hasWords(14))
+    }
 }
