@@ -12,22 +12,40 @@ class SubtitleEdits(private val store: SubtitleStore) {
         fun of(lines: List<SubtitleLine>): List<SubtitleLine>?
     }
 
+    private data class Snapshot(val name: String, val srt: String, val words: String?, val wordsChanged: Boolean)
+
     /** Each video's files as they were before each change, the latest last. */
-    private val undos = HashMap<Long, ArrayDeque<Pair<String, String>>>()
+    private val undos = HashMap<Long, ArrayDeque<Snapshot>>()
 
     /**
      * Changes download [id]'s subtitles by [change], keeping them as they were for Undo. Their lines after; null when
      * the video has none, the change cannot be made, or the file could not be written (nothing changed then).
      */
     @Synchronized
-    fun change(id: Long, change: Change): List<SubtitleLine>? {
+    fun change(id: Long, change: Change): List<SubtitleLine>? = apply(id, change, retime = null)
+
+    /**
+     * Shifts or stretches download [id]'s subtitles by [retime], keeping `<id>.words.json` synchronized when present,
+     * and recording both files for Undo.
+     */
+    @Synchronized
+    fun retime(id: Long, retime: Retime): List<SubtitleLine>? = apply(id, Change { retime.apply(it) }, retime = retime)
+
+    private fun apply(id: Long, change: Change, retime: Retime?): List<SubtitleLine>? {
         val (name, before) = store.raw(id) ?: return null
         val lines = Subtitles.parse(before)
         val changed = change.of(lines) ?: return null
         if (changed == lines) return lines
+        val beforeWords = if (retime != null) store.rawWords(id) else null
         if (!store.write(id, name, Subtitles.toSrt(changed))) return null
+        var wordsChanged = false
+        if (retime != null && beforeWords != null) {
+            val retimedWords = retime.applyWords(CaptionLooks.decodeWords(beforeWords))
+            store.saveWords(id, retimedWords)
+            wordsChanged = true
+        }
         val kept = undos.getOrPut(id) { ArrayDeque() }
-        kept.addLast(name to before)
+        kept.addLast(Snapshot(name, before, beforeWords, wordsChanged))
         if (kept.size > UNDOS) kept.removeFirst()
         return changed
     }
@@ -36,14 +54,17 @@ class SubtitleEdits(private val store: SubtitleStore) {
     @Synchronized
     fun undo(id: Long): List<SubtitleLine>? {
         val kept = undos[id] ?: return null
-        val (name, before) = kept.removeLastOrNull() ?: return null
+        val snapshot = kept.removeLastOrNull() ?: return null
         if (kept.isEmpty()) undos.remove(id)
-        if (!store.write(id, name, before)) {
-            kept.addLast(name to before)
+        if (!store.write(id, snapshot.name, snapshot.srt)) {
+            kept.addLast(snapshot)
             undos[id] = kept
             return null
         }
-        return Subtitles.parse(before)
+        if (snapshot.wordsChanged) {
+            store.writeWordsRaw(id, snapshot.words)
+        }
+        return Subtitles.parse(snapshot.srt)
     }
 
     /** How many of download [id]'s changes can be undone. */

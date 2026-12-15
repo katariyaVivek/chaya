@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chaya_core::ai::Endpoint;
@@ -23,7 +23,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{watch, Notify};
 
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// How often a model's fetch tells the window how far it has got.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -68,10 +68,6 @@ pub struct JobView {
     pub language: Option<String>,
     pub model: Option<String>,
     pub seconds: Option<u64>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Speaking {

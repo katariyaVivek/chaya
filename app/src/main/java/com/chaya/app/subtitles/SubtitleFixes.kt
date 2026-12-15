@@ -35,6 +35,14 @@ data class Retime(val scale: Double, val offset: Double) {
         SubtitleLine(start, end.roundToLong().coerceAtLeast(start + 1), line.text)
     }
 
+    /** [words] with their times changed by the same shift/stretch as [apply], keeping `<id>.words.json` in sync. */
+    fun applyWords(words: List<SubtitleWord>): List<SubtitleWord> = words.mapNotNull { word ->
+        val end = at(word.end)
+        if (end <= 0.0) return@mapNotNull null
+        val start = at(word.start).coerceAtLeast(0.0).roundToLong()
+        SubtitleWord(word.text, start, end.roundToLong().coerceAtLeast(start + 1))
+    }
+
     companion object {
         /**
          * How far a stretch may go: a track at most this much faster or slower than the video (25 against 23.976

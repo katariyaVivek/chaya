@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use chaya_core::clips::Clip;
 use chaya_core::download::manager::State as TaskState;
@@ -21,7 +21,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{watch, Notify};
 
 use crate::clips::Ffmpeg;
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// How the clips are saved, as the Export dialog chose.
 #[derive(Clone, Debug, Deserialize)]
@@ -113,10 +113,6 @@ struct Jobs {
 pub struct Exporting {
     jobs: Mutex<Jobs>,
     wake: Notify,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Exporting {
