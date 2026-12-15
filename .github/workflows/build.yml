@@ -99,6 +99,9 @@ jobs:
       - name: Run scriptlet tests
         run: node --test app/src/test/js/*.test.mjs
 
+      - name: Localization catalog check
+        run: node scripts/i18n.mjs --check
+
       # The full reports (with each failure's message, stack and output) for when the log is not enough.
       - name: Upload test reports
         if: failure()

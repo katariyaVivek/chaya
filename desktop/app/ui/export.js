@@ -9,6 +9,8 @@
 // A language is named here by its key: the track's language code, or '' for a track without one, as the app takes
 // it. `styleOf(key)` gives that language's player style: { color, size, font }, the font capitalised ('Sans').
 
+import { i18n } from './i18n.js';
+
 export const LOOKS = ['outline', 'boxed', 'large'];
 /** The looks that follow each word as it is said, offered for subtitles Chaya made (it has each word's time). */
 export const WORD_LOOKS = ['highlight', 'karaoke', 'pop', 'oneAtATime'];
@@ -198,14 +200,14 @@ export function fileCount(choice, clips) {
 }
 
 /** The Export button's words. */
-export function exportLabel(choice, clips) {
+export function exportLabel(choice, clips, translator = i18n) {
   if (choice.saveAs === 'srt') {
     const files = fileCount(choice, clips);
-    return `Export ${files} subtitle file${files === 1 ? '' : 's'}`;
+    return translator.tn('export_srt', files);
   }
-  if (choice.saveAs === 'gif') return clips === 1 ? 'Export GIF' : `Export ${clips} GIFs`;
-  if (isProject(choice)) return clips === 1 ? 'Export project' : `Export project of ${clips} clips`;
-  return clips === 1 ? 'Export clip' : `Export ${clips} clips`;
+  if (choice.saveAs === 'gif') return translator.tn('export_gif', clips);
+  if (isProject(choice)) return translator.tn('export_project', clips);
+  return translator.tn('export_clip', clips);
 }
 
 /** Where the files go, with the first one's name as an example (`clips` of them chosen). */

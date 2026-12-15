@@ -13,6 +13,8 @@ on:
   pull_request:
     paths:
       - 'desktop/**'
+      - 'i18n/**'
+      - 'scripts/i18n.mjs'
       - 'app/src/main/python/**'
       - 'app/src/main/assets/adblock/**'
       - 'app/build.gradle.kts'
@@ -23,6 +25,8 @@ on:
     tags: [ 'windows-v*' ]
     paths:
       - 'desktop/**'
+      - 'i18n/**'
+      - 'scripts/i18n.mjs'
       - 'app/src/main/python/**'
       - 'app/src/main/assets/adblock/**'
   workflow_dispatch:
@@ -175,6 +179,9 @@ jobs:
 
       # The rules the window follows as clips are cut, lines are found and your own videos are added (desktop/app/ui/
       # clips.js, search.js, own.js): plain Node, a second.
+      - name: Localization catalog check
+        run: node scripts/i18n.mjs --check
+
       - name: Window tests
         working-directory: desktop/app
         run: node --test test/*.test.mjs

@@ -2,15 +2,17 @@ package com.chaya.app.ui.theme
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
+import com.chaya.app.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Whether Chaya follows the phone's light or dark setting, or keeps one of its own. */
-enum class ThemeMode(val label: String) {
-    SYSTEM("Same as phone"),
-    LIGHT("Light"),
-    DARK("Dark");
+enum class ThemeMode(val label: String, @param:StringRes val labelResId: Int) {
+    SYSTEM("Same as phone", R.string.settings_theme_system_phone),
+    LIGHT("Light", R.string.settings_theme_light),
+    DARK("Dark", R.string.settings_theme_dark);
 
     fun isDark(systemIsDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemIsDark

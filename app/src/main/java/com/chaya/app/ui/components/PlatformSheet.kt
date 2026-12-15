@@ -57,11 +57,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.chaya.app.R
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
@@ -108,14 +111,14 @@ private fun Looking(state: LinkState.Looking) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
             Spacer(Modifier.width(16.dp))
             Text(
-                text = "Finding the ${state.match.lookingFor}…",
+                text = stringResource(R.string.platform_finding, state.match.lookingFor),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "From ${state.match.platform.displayName}. This takes a few seconds.",
+            text = stringResource(R.string.platform_from_site, state.match.platform.displayName),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -198,7 +201,7 @@ private fun FoundHeader(state: LinkState.Found) {
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "FOUND ON ${state.match.platform.displayName.uppercase()}",
+                text = stringResource(R.string.platform_found_on, state.match.platform.displayName.uppercase()),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -252,7 +255,7 @@ private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> 
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = if (choice.isAudioOnly) "Audio" else choice.label,
+            text = if (choice.isAudioOnly) stringResource(R.string.common_audio) else choice.label,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -305,7 +308,7 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
                 if (postItems.size > 1) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Or tap one to save just that.",
+                        text = stringResource(R.string.platform_tap_one),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -321,7 +324,11 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
                     row.forEach { (index, item) ->
                         PostTile(
                             item = item,
-                            description = "Save ${kindOf(item)} ${index + 1} of ${postItems.size}",
+                            description = stringResource(
+                                if (item.isVideo) R.string.platform_save_video_of else R.string.platform_save_picture_of,
+                                index + 1,
+                                postItems.size,
+                            ),
                             onClick = { onSave(listOf(index)) },
                             modifier = Modifier.weight(1f),
                         )
@@ -381,18 +388,27 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
 
 private const val POST_COLUMNS = 3
 
-private fun kindOf(item: PostItem) = if (item.isVideo) "video" else "picture"
-
-/** "4 pictures", "3 videos", "5 items" for a mix. */
+/** "4 pictures", "3 videos", "5 items" for a mix, formatted with CLDR plurals. */
+@Composable
 private fun countOf(items: List<PostItem>): String {
-    val kinds = items.map { kindOf(it) }.distinct()
-    val noun = if (kinds.size == 1) kinds.single() else "item"
-    return if (items.size == 1) "1 $noun" else "${items.size} ${noun}s"
+    val allVideos = items.all { it.isVideo }
+    val allPictures = items.none { it.isVideo }
+    val pluralRes = when {
+        allVideos -> R.plurals.video_count
+        allPictures -> R.plurals.picture_count
+        else -> R.plurals.item_count
+    }
+    return pluralStringResource(pluralRes, items.size, items.size)
 }
 
 /** "Save picture", "Save video", or "Save all 5". */
+@Composable
 private fun saveAllLabel(items: List<PostItem>): String =
-    if (items.size == 1) "Save ${kindOf(items.single())}" else "Save all ${items.size}"
+    if (items.size == 1) {
+        stringResource(if (items.single().isVideo) R.string.platform_save_video else R.string.platform_save_picture)
+    } else {
+        stringResource(R.string.platform_save_all, items.size)
+    }
 
 @Composable
 private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSignIn: () -> Unit) {
@@ -407,13 +423,13 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
             Spacer(Modifier.width(14.dp))
             Column {
                 Text(
-                    text = "Couldn't get this video",
+                    text = stringResource(R.string.platform_failed_title),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = state.problem.message ?: "The site didn't say why. The video may be private, removed or not shown where you are.",
+                    text = state.problem.message ?: stringResource(R.string.platform_failed_default),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -426,7 +442,7 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
                 shape = CircleShape,
                 modifier = Modifier.height(48.dp).pressScale(0.98f),
             ) {
-                Text("Try again", style = MaterialTheme.typography.labelLarge)
+                Text(stringResource(R.string.common_try_again), style = MaterialTheme.typography.labelLarge)
             }
             if (state.signInMayHelp) {
                 FilledTonalButton(
@@ -434,15 +450,14 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
                     shape = CircleShape,
                     modifier = Modifier.height(48.dp).pressScale(0.98f),
                 ) {
-                    Text("Use my sign-in", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.platform_use_sign_in), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
         if (state.signInMayHelp) {
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "This uses the account you're signed in to here. Some sites limit accounts that " +
-                    "download a lot, so it is only done when you ask.",
+                text = stringResource(R.string.platform_sign_in_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -451,10 +466,11 @@ private fun Failed(state: LinkState.Failed, onRetry: () -> Unit, onRetryWithSign
 }
 
 /** "Save 1080p", "Save audio", or just "Save" for a bare file with no quality to name. */
+@Composable
 private fun saveLabel(choice: PlatformChoice): String = when {
-    choice.isAudioOnly -> "Save audio"
-    choice.quality == null -> "Save"
-    else -> "Save ${choice.label}"
+    choice.isAudioOnly -> stringResource(R.string.platform_save_audio)
+    choice.quality == null -> stringResource(R.string.common_save)
+    else -> stringResource(R.string.platform_save_quality, choice.label)
 }
 
 /** "Rick Astley · 3:33 · YouTube". */

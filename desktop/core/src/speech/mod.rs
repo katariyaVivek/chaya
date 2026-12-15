@@ -19,7 +19,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::download::error::DownloadError;
+use crate::download::error::{DownloadError, DownloadErrorInfo};
 use crate::download::http::Progress;
 use crate::subtitles;
 
@@ -52,7 +52,39 @@ pub enum SpeechError {
     Service(String),
 }
 
+/// Structured speech error code and parameters serialized across IPC for UI localization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SpeechErrorInfo {
+    pub code: &'static str,
+    #[serde(rename = "downloadError", skip_serializing_if = "Option::is_none")]
+    pub download_error: Option<DownloadErrorInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 impl SpeechError {
+    /// Structured variant code and parameters for UI localization, independent of English prose.
+    pub fn info(&self) -> SpeechErrorInfo {
+        let plain = |code| SpeechErrorInfo { code, download_error: None, detail: None };
+        match self {
+            SpeechError::NoProgram => plain("no_program"),
+            SpeechError::ModelFetch(error) => {
+                SpeechErrorInfo { code: "model_fetch", download_error: Some(error.info()), detail: None }
+            }
+            SpeechError::WrongSum => plain("wrong_sum"),
+            SpeechError::NoSound => plain("no_sound"),
+            SpeechError::CouldNotListen => plain("could_not_listen"),
+            SpeechError::Unreadable => plain("unreadable"),
+            SpeechError::NothingHeard => plain("nothing_heard"),
+            SpeechError::CantWrite => plain("cant_write"),
+            SpeechError::Taken => plain("taken"),
+            SpeechError::Stopped => plain("stopped"),
+            SpeechError::Service(said) => {
+                SpeechErrorInfo { code: "service", download_error: None, detail: Some(said.clone()) }
+            }
+        }
+    }
+
     /// What the window says.
     pub fn message(&self) -> String {
         match self {
@@ -416,5 +448,36 @@ mod tests {
         assert!(std::fs::read_to_string(&made.path).unwrap().contains("Hola a todos."));
         assert!(!steps.iter().any(|s| matches!(s, Step::Model { .. })), "no model fetched: {steps:?}");
         assert!(!dir.path().join("speech").join("work").join("1").exists(), "its work folder is gone");
+    }
+
+    #[test]
+    fn every_speech_error_serializes_structured_info_and_parameters() {
+        let model_fetch = serde_json::to_value(SpeechError::ModelFetch(DownloadError::Http(503)).info()).unwrap();
+        assert_eq!(
+            model_fetch,
+            serde_json::json!({
+                "code": "model_fetch",
+                "downloadError": { "code": "http_server", "status": 503 }
+            })
+        );
+
+        let service = serde_json::to_value(SpeechError::Service("Groq refused the key.".into()).info()).unwrap();
+        assert_eq!(service, serde_json::json!({"code": "service", "detail": "Groq refused the key."}));
+
+        let plain_cases = [
+            (SpeechError::NoProgram, "no_program"),
+            (SpeechError::WrongSum, "wrong_sum"),
+            (SpeechError::NoSound, "no_sound"),
+            (SpeechError::CouldNotListen, "could_not_listen"),
+            (SpeechError::Unreadable, "unreadable"),
+            (SpeechError::NothingHeard, "nothing_heard"),
+            (SpeechError::CantWrite, "cant_write"),
+            (SpeechError::Taken, "taken"),
+            (SpeechError::Stopped, "stopped"),
+        ];
+        for (error, expected_code) in plain_cases {
+            let json = serde_json::to_value(error.info()).unwrap();
+            assert_eq!(json, serde_json::json!({"code": expected_code}));
+        }
     }
 }

@@ -1,5 +1,9 @@
 package com.chaya.app.settings
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +22,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -35,9 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
+import com.chaya.app.R
 import com.chaya.app.speech.SpeechModel
 import com.chaya.app.ui.components.AppearanceDialog
 import com.chaya.app.ui.components.ScreenHeader
@@ -46,10 +53,11 @@ import com.chaya.app.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
- * Chaya's settings, in one place, opened from Home's top row: how it looks, the AI model for translation and
- * highlights, the speech models on the phone, and Diagnostics. The Library is only for what was saved.
+ * Chaya's settings, in one place, opened from Home's top row: how it looks, language, the AI model for
+ * translation and highlights, the speech models on the phone, and Diagnostics. The Library is only for what was saved.
  */
 @Composable
 fun SettingsScreen(
@@ -59,17 +67,31 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
-    val app = LocalContext.current.applicationContext as ChayaApplication
+    val context = LocalContext.current
+    val app = context.applicationContext as ChayaApplication
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var appearanceOpen by remember { mutableStateOf(false) }
     var speechModelsOpen by remember { mutableStateOf(false) }
+
+    val openLanguageSettings: (() -> Unit)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        {
+            val intent = Intent(
+                Settings.ACTION_APP_LOCALE_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+            )
+            context.startActivity(intent)
+        }
+    } else {
+        null
+    }
 
     SettingsContent(
         themeMode = themeMode,
         snackbarHostState = snackbarHostState,
         onNavigateBack = onNavigateBack,
         onAppearance = { appearanceOpen = true },
+        onLanguage = openLanguageSettings,
         onAiModel = onOpenAiModel,
         onSpeechModels = { speechModelsOpen = true },
         onDiagnostics = onOpenDiagnostics,
@@ -87,7 +109,9 @@ fun SettingsScreen(
                 scope.launch {
                     withContext(Dispatchers.IO) { app.speechModels.delete(model) }
                     fetched = fetched - model
-                    snackbarHostState.showSnackbar("Deleted the ${model.label} model (${model.megabytes})")
+                    snackbarHostState.showSnackbar(
+                        context.getString(R.string.settings_deleted_model, model.label, model.megabytes),
+                    )
                 }
             },
             onDismiss = { speechModelsOpen = false },
@@ -102,22 +126,55 @@ internal fun SettingsContent(
     snackbarHostState: SnackbarHostState,
     onNavigateBack: () -> Unit,
     onAppearance: () -> Unit,
+    onLanguage: (() -> Unit)? = null,
     onAiModel: () -> Unit,
     onSpeechModels: () -> Unit,
     onDiagnostics: () -> Unit,
 ) {
+    val currentLanguage = remember {
+        val locale = Locale.getDefault()
+        locale.getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+    }
     Scaffold(
-        topBar = { ScreenHeader("Settings", onBack = onNavigateBack) },
+        topBar = { ScreenHeader(stringResource(R.string.settings_title), onBack = onNavigateBack) },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         ) {
-            SettingRow(Icons.Default.Contrast, "Appearance", themeMode.label, onAppearance)
-            SettingRow(Icons.Default.AutoAwesome, "AI model", "Your own model, for translation and highlights", onAiModel)
-            SettingRow(Icons.Default.GraphicEq, "Speech models", "The models on this phone that make subtitles", onSpeechModels)
-            SettingRow(Icons.Default.Description, "Diagnostics", "What Chaya noted, to share when something goes wrong", onDiagnostics)
+            SettingRow(
+                Icons.Default.Contrast,
+                stringResource(R.string.settings_appearance),
+                stringResource(themeMode.labelResId),
+                onAppearance,
+            )
+            if (onLanguage != null) {
+                SettingRow(
+                    Icons.Default.Language,
+                    stringResource(R.string.settings_language),
+                    currentLanguage.ifBlank { stringResource(R.string.settings_language_system_phone) },
+                    onLanguage,
+                )
+            }
+            SettingRow(
+                Icons.Default.AutoAwesome,
+                stringResource(R.string.settings_ai_model),
+                stringResource(R.string.settings_ai_model_detail),
+                onAiModel,
+            )
+            SettingRow(
+                Icons.Default.GraphicEq,
+                stringResource(R.string.settings_speech_models),
+                stringResource(R.string.settings_speech_models_detail),
+                onSpeechModels,
+            )
+            SettingRow(
+                Icons.Default.Description,
+                stringResource(R.string.settings_diagnostics),
+                stringResource(R.string.settings_diagnostics_detail),
+                onDiagnostics,
+            )
         }
     }
 }

@@ -268,4 +268,27 @@ mod tests {
         assert_eq!(duration(213.4), "3:33");
         assert_eq!(duration(3725.0), "1:02:05");
     }
+
+    #[test]
+    fn every_failure_kind_serializes_its_structured_reason_code() {
+        let cases = [
+            (FailureKind::BotCheck, "bot_check"),
+            (FailureKind::Private, "private"),
+            (FailureKind::NeedsLogin, "needs_login"),
+            (FailureKind::Geo, "geo"),
+            (FailureKind::Unsupported, "unsupported"),
+            (FailureKind::Unavailable, "unavailable"),
+            (FailureKind::Live, "live"),
+            (FailureKind::NoFormat, "no_format"),
+            (FailureKind::Network, "network"),
+            (FailureKind::Engine, "engine"),
+            (FailureKind::Unknown, "unknown"),
+        ];
+        for (kind, expected) in cases {
+            let json = serde_json::to_value(Lookup::failed(kind)).unwrap();
+            assert_eq!(json["kind"], "failed");
+            assert_eq!(json["reason"], expected);
+            assert_eq!(json["message"], kind.message());
+        }
+    }
 }

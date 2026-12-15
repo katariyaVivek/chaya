@@ -39,6 +39,7 @@ import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
+import { i18n, LANGUAGE_KEY, resolveLocalePreference } from './i18n.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -100,6 +101,56 @@ function applyAppearance({ theme, motion, shortcuts }) {
 
 const appearance = loadAppearance();
 applyAppearance(appearance);
+
+// ── Language ────────────────────────────────────────────────────────────────────────────────
+
+function loadLanguagePreference() {
+  try {
+    return localStorage.getItem(LANGUAGE_KEY) || 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function saveLanguagePreference(pref) {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, pref);
+  } catch {
+    // Preference still applies for the current session.
+  }
+}
+
+const languageSelect = document.getElementById('settings-language');
+let languageSwitchSeq = 0;
+
+async function applyLanguagePreference(pref) {
+  const seq = ++languageSwitchSeq;
+  const target = resolveLocalePreference(pref);
+  await i18n.loadLocale(target);
+  if (seq !== languageSwitchSeq) return;
+  i18n.hydrateDocument(document);
+  if (languageSelect) {
+    languageSelect.value = pref;
+    // Notify custom picker wrapper to refresh its displayed label after option text hydration.
+    languageSelect.dispatchEvent(new Event('chaya-picker-sync'));
+  }
+  if (typeof showTitles === 'function') showTitles();
+  if (typeof showList === 'function') showList();
+  if (typeof showMaximized === 'function' && appWindow) showMaximized();
+}
+
+if (languageSelect) {
+  const initialLanguage = loadLanguagePreference();
+  languageSelect.value = initialLanguage;
+  languageSelect.addEventListener('change', () => {
+    const chosen = languageSelect.value || 'system';
+    saveLanguagePreference(chosen);
+    void applyLanguagePreference(chosen);
+  });
+  void applyLanguagePreference(initialLanguage);
+} else {
+  void applyLanguagePreference(loadLanguagePreference());
+}
 
 // ── Updates ─────────────────────────────────────────────────────────────────────────────────
 //
@@ -452,14 +503,14 @@ function qualityPicker(choices, save, state) {
 
 function showFailed(card, lookup, failed) {
   card.classList.add('card--failed');
-  card.querySelector('.card__meta').textContent = failed.message;
+  card.querySelector('.card__meta').textContent = i18n.formatLookupError(failed.reason, failed.message);
   const state = card.querySelector('.card__state');
   state.replaceChildren();
   const actions = document.createElement('div');
   actions.className = 'card__actions';
-  if (RETRYABLE.has(failed.reason)) actions.append(pill('Try again', () => lookup.again()));
+  if (RETRYABLE.has(failed.reason)) actions.append(pill(i18n.t('common.try_again'), () => lookup.again()));
   if (failed.signIn === 'use' && lookup.withSignIn) {
-    actions.append(pill('Use my sign-in', () => lookup.withSignIn(), true));
+    actions.append(pill(i18n.t('platform.use_sign_in'), () => lookup.withSignIn(), true));
     state.append(actions, paragraph(
       `This uses the ${lookup.site} account you're signed in to in Chaya's browser. Some sites limit accounts ` +
         'that download a lot, so it is only done when you ask.',
@@ -517,7 +568,7 @@ function paragraph(text, className = '') {
 }
 
 function count(n, word) {
-  return n === 0 ? '' : `${n} ${word}${n === 1 ? '' : 's'}`;
+  return n === 0 ? '' : i18n.tn(`${word}_count`, n);
 }
 
 // ── Downloading ─────────────────────────────────────────────────────────────────────────────
@@ -669,7 +720,7 @@ function countRunning() {
 function showTitles() {
   const library = inLibrary();
   const { saved, bytes } = libraryTotals(tasks.values());
-  document.getElementById('downloads-title').textContent = library ? 'Library' : 'Under way';
+  document.getElementById('downloads-title').textContent = library ? i18n.t('nav.library') : i18n.t('library.under_way');
   const sub = document.getElementById('downloads-sub');
   sub.textContent = library && saved ? `${count(saved, 'download')} saved${bytes ? ` · ${fileSize(bytes)}` : ''} · everything stays on this PC` : '';
   sub.hidden = !sub.textContent;
@@ -850,7 +901,7 @@ function metaOf(task) {
       return `${task.own ? 'On this PC' : 'Saved'} · ${fileSize(task.total ?? task.done)} · ${task.folder.split(/[\\/]/).pop()}`;
     }
     case 'failed':
-      return task.error ?? 'The download failed.';
+      return i18n.formatDownloadError(task.errorInfo, task.error);
     default:
       return '';
   }
@@ -1526,13 +1577,7 @@ const TABS = {
   clips: ['tab-clips', 'panel-clips'],
   subtitles: ['tab-subtitles', 'panel-subtitles'],
 };
-const languageNames = (() => {
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'language' });
-  } catch {
-    return null;
-  }
-})();
+// Active UI locale's Intl.DisplayNames is managed by i18n.languageName(code).
 
 /** What plays: the download, its subtitles by language, the one chosen (or null), and its line on show. */
 let playing = null;
@@ -1570,12 +1615,7 @@ function clock(seconds) {
 }
 
 function languageName(code) {
-  if (!code) return 'Subtitles';
-  try {
-    return languageNames?.of(code) ?? code;
-  } catch {
-    return code;
-  }
+  return i18n.languageName(code);
 }
 
 /** Plays saved video `id` from where it stopped, or, with `from` (a line found by the search), from `from.at`
@@ -2584,7 +2624,7 @@ function speechText(job) {
       return job.on === 'processorAfterCard' ? `${made}. The graphics card couldn’t run this model.` : made;
     }
     default:
-      return job.message ?? 'Subtitles couldn’t be made.';
+      return i18n.formatSpeechError(job.errorInfo, job.message);
   }
 }
 

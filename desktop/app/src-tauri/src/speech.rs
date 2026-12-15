@@ -16,7 +16,7 @@ use chaya_core::reqwest::Client;
 use chaya_core::speech::cloud::{self, Ask, Cloud};
 use chaya_core::speech::models::{self, Model};
 use chaya_core::speech::whisper::{Device, Whisper};
-use chaya_core::speech::{Settings, Speech, SpeechError, Step, Tools};
+use chaya_core::speech::{Settings, Speech, SpeechError, SpeechErrorInfo, Step, Tools};
 use chaya_core::subtitles;
 use chaya_core::video::{VideoData, Videos};
 use serde::Serialize;
@@ -58,8 +58,11 @@ pub struct JobView {
     pub total: u64,
     /// For "listening": how far.
     pub percent: u8,
-    /// For "failed": why, in words.
+    /// For "failed": why, in words (deterministic English fallback).
     pub message: Option<String>,
+    /// For "failed": structured error code and parameters for UI localization.
+    #[serde(rename = "errorInfo", skip_serializing_if = "Option::is_none")]
+    pub error_info: Option<SpeechErrorInfo>,
     /// For "listening" and "done": where whisper.cpp listened, the graphics card or the processor (and whether that
     /// was after the card failed).
     pub on: Device,
@@ -136,8 +139,16 @@ impl Speaking {
                     lock(&speaking.jobs).views.remove(&id);
                     let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
                 }
-                Err(error) => speaking
-                    .show(&app, JobView { id, state: "failed", message: Some(error.message()), ..JobView::default() }),
+                Err(error) => speaking.show(
+                    &app,
+                    JobView {
+                        id,
+                        state: "failed",
+                        message: Some(error.message()),
+                        error_info: Some(error.info()),
+                        ..JobView::default()
+                    },
+                ),
             }
         }
     }

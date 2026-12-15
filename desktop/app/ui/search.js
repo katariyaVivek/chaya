@@ -5,6 +5,8 @@
 // The rules (`pieces`, `groups`, `summary`) are plain functions, tested with Node (`test/search.test.mjs`); `lineSearch`
 // puts them in the window.
 
+import { i18n } from './i18n.js';
+
 /** How long typing has to pause before the lines are searched. */
 export const PAUSE = 140;
 
@@ -48,11 +50,11 @@ export function groups(hits) {
 }
 
 /** What the lines' heading says: "3 lines in 2 videos", or, past what came back, "The first 200 of 312 lines". */
-export function summary({ hits, total }) {
-  const lines = (n) => `${n} ${n === 1 ? 'line' : 'lines'}`;
-  if (total > hits.length) return `The first ${hits.length} of ${lines(total)}`;
+export function summary({ hits, total }, translator = i18n) {
+  const lines = translator.tn('line_count', total);
+  if (total > hits.length) return translator.t('search.first_of_lines', { shown: hits.length, lines });
   const videos = new Set(hits.map((h) => h.id)).size;
-  return `${lines(total)} in ${videos} ${videos === 1 ? 'video' : 'videos'}`;
+  return translator.t('search.lines_in_videos', { lines, videos: translator.tn('video_count', videos) });
 }
 
 /**

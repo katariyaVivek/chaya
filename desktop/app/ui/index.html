@@ -53,172 +53,179 @@
        it equal. main.js brings it to life with the downloads. The row is the window's to drag, as the title bar is -->
   <div class="side__brand" data-tauri-drag-region><svg class="mark" viewBox="0 0 64 64" width="26" height="26" role="img" aria-label="Chaya"><defs><mask id="side-mark-sun"><rect width="64" height="64" fill="#fff"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask><mask id="side-mark-twin"><rect width="64" height="64" fill="#fff"/><circle cx="24" cy="27" r="18.20" fill="#000"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask></defs><circle class="mark__twin" cx="41.00" cy="38.00" r="15" mask="url(#side-mark-twin)"/><circle class="mark__sun" cx="24" cy="27" r="16" mask="url(#side-mark-sun)"/></svg><span class="side__name wordmark" aria-hidden="true">Chaya</span></div>
   <ul class="side__places">
-    <li><button class="side__place pressable" type="button" id="place-home" data-place="home" title="Home"><svg><use href="#i-home"/></svg><span>Home</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-browse" data-place="browse" title="Browse: the pages you have open" hidden><svg><use href="#i-page"/></svg><span>Browse</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-library" data-place="library" title="Library: everything you have saved"><svg><use href="#i-library"/></svg><span>Library</span><span class="side__badge num" hidden></span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-home" data-place="home" data-i18n-title="nav.home" title="Home"><svg><use href="#i-home"/></svg><span data-i18n="nav.home">Home</span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-browse" data-place="browse" data-i18n-title="nav.browse_title" title="Browse: the pages you have open" hidden><svg><use href="#i-page"/></svg><span data-i18n="nav.browse">Browse</span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-library" data-place="library" data-i18n-title="nav.library_title" title="Library: everything you have saved"><svg><use href="#i-library"/></svg><span data-i18n="nav.library">Library</span><span class="side__badge num" hidden></span></button></li>
   </ul>
   <!-- In the Library: where its downloads came from, each one choosing only those (the Library's one site filter) -->
   <div class="side__sources" id="side-sources" hidden>
-    <p class="side__group" id="side-sources-head">Sources</p>
+    <p class="side__group" data-i18n="nav.sources" id="side-sources-head">Sources</p>
     <ul class="side__places" aria-labelledby="side-sources-head"></ul>
   </div>
   <p class="side__library" id="side-library" hidden><span class="side__saved"></span><span class="side__bytes num"></span></p>
 </nav>
 
 <header class="top" data-tauri-drag-region="deep">
-  <nav class="tabstrip" id="tabstrip" aria-label="Tabs" hidden>
+  <nav class="tabstrip" id="tabstrip" data-i18n-aria-label="nav.tabs" aria-label="Tabs" hidden>
     <ul class="tabstrip__tabs"></ul>
-    <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
+    <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" data-i18n-aria-label="nav.new_tab" aria-label="New tab" data-i18n-title="nav.new_tab_title" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
   </nav>
   <div class="settings">
-    <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
+    <button class="icon-btn pressable" type="button" id="settings-button" data-i18n-aria-label="settings.title" aria-label="Settings" data-i18n-title="settings.title" title="Settings" aria-expanded="false" aria-controls="settings-panel">
       <svg><use href="#i-settings"/></svg>
     </button>
     <!-- The window's one side sheet (app.css, .sheet), as the ad blocker's and what the page holds are -->
     <div class="sheet" id="settings-panel" role="region" aria-labelledby="settings-title" data-tauri-drag-region="false" hidden>
       <div class="sheet__head">
-        <h2 class="sheet__title" id="settings-title">Settings</h2>
-        <button class="icon-btn pressable" type="button" id="settings-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+        <h2 class="sheet__title" data-i18n="settings.title" id="settings-title">Settings</h2>
+        <button class="icon-btn pressable" type="button" id="settings-close" data-i18n-aria-label="common.close" aria-label="Close" data-i18n-title="common.close_esc" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
       </div>
       <!-- Each group in reach as the panel opens: it is long, and the player's setup links go straight to theirs -->
-      <nav class="settings__jump" aria-label="Go to">
-        <button class="chip" type="button" data-jump="settings-look">Look</button>
-        <button class="chip" type="button" data-jump="settings-speech">Subtitles</button>
-        <button class="chip" type="button" data-jump="settings-copied">Copied links</button>
-        <button class="chip" type="button" data-jump="settings-ai">AI model</button>
-        <button class="chip" type="button" data-jump="settings-update">Update</button>
+      <nav class="settings__jump" data-i18n-aria-label="settings.go_to" aria-label="Go to">
+        <button class="chip" type="button" data-i18n="settings.look" data-jump="settings-look">Look</button>
+        <button class="chip" type="button" data-i18n="settings.subtitles" data-jump="settings-speech">Subtitles</button>
+        <button class="chip" type="button" data-i18n="settings.copied_links" data-jump="settings-copied">Copied links</button>
+        <button class="chip" type="button" data-i18n="settings.ai_model" data-jump="settings-ai">AI model</button>
+        <button class="chip" type="button" data-i18n="settings.update" data-jump="settings-update">Update</button>
       </nav>
-      <h2 class="settings__section" id="settings-look">Look</h2>
-      <p class="settings__label">Theme</p>
-      <div class="seg" role="group" aria-label="Theme">
-        <button type="button" data-theme-choice="day">Day</button>
-        <button type="button" data-theme-choice="night">Night</button>
-        <button type="button" data-theme-choice="system">Same as Windows</button>
+      <h2 class="settings__section" data-i18n="settings.look" id="settings-look">Look</h2>
+      <label class="settings__label" data-i18n="settings.language" for="settings-language">Language</label>
+      <select class="select" id="settings-language">
+        <option value="system" data-i18n="settings.language_system_windows">Same as Windows</option>
+        <option value="en">English</option>
+        <option value="es">Español</option>
+        <option value="ar">العربية</option>
+      </select>
+      <p class="settings__label" data-i18n="settings.theme">Theme</p>
+      <div class="seg" role="group" data-i18n-aria-label="settings.theme" aria-label="Theme">
+        <button type="button" data-i18n="settings.day" data-theme-choice="day">Day</button>
+        <button type="button" data-i18n="settings.night" data-theme-choice="night">Night</button>
+        <button type="button" data-i18n="settings.same_as_windows" data-theme-choice="system">Same as Windows</button>
       </div>
-      <p class="settings__label">Motion</p>
-      <div class="seg" role="group" aria-label="Motion">
-        <button type="button" data-motion-choice="system">Same as Windows</button>
-        <button type="button" data-motion-choice="reduce">Reduced</button>
+      <p class="settings__label" data-i18n="settings.motion">Motion</p>
+      <div class="seg" role="group" data-i18n-aria-label="settings.motion" aria-label="Motion">
+        <button type="button" data-i18n="settings.same_as_windows" data-motion-choice="system">Same as Windows</button>
+        <button type="button" data-i18n="settings.reduced" data-motion-choice="reduce">Reduced</button>
       </div>
-      <p class="settings__label" id="settings-shortcuts-label">Single-key shortcuts</p>
+      <p class="settings__label" data-i18n="settings.shortcuts" id="settings-shortcuts-label">Single-key shortcuts</p>
       <div class="seg" role="group" aria-labelledby="settings-shortcuts-label">
-        <button type="button" data-shortcuts-choice="on">On</button>
-        <button type="button" data-shortcuts-choice="off">Off</button>
+        <button type="button" data-i18n="common.on" data-shortcuts-choice="on">On</button>
+        <button type="button" data-i18n="common.off" data-shortcuts-choice="off">Off</button>
       </div>
       <div class="settings__speech" id="settings-speech" hidden>
-        <h2 class="settings__section">Subtitles</h2>
-        <p class="settings__label" id="speech-model-label">Speech recognition</p>
+        <h2 class="settings__section" data-i18n="settings.subtitles">Subtitles</h2>
+        <p class="settings__label" data-i18n="settings.speech_recognition" id="speech-model-label">Speech recognition</p>
         <ul class="models" id="speech-models" aria-labelledby="speech-model-label"></ul>
         <p class="settings__note text-sm muted" id="speech-used" aria-live="polite"></p>
-        <label class="settings__label" for="speech-language">Language spoken</label>
+        <label class="settings__label" data-i18n="settings.language_spoken" for="speech-language">Language spoken</label>
         <select class="select" id="speech-language"></select>
-        <p class="settings__label" id="speech-every-label">Make subtitles</p>
+        <p class="settings__label" data-i18n="settings.make_subtitles" id="speech-every-label">Make subtitles</p>
         <div class="seg" role="group" aria-labelledby="speech-every-label" id="speech-every">
-          <button type="button" data-every="false">When I ask</button>
-          <button type="button" data-every="true">For every download</button>
+          <button type="button" data-i18n="settings.when_i_ask" data-every="false">When I ask</button>
+          <button type="button" data-i18n="settings.for_every_download" data-every="true">For every download</button>
         </div>
         <div id="speech-card-box" hidden>
-          <p class="settings__label" id="speech-card-label">Listen on</p>
+          <p class="settings__label" data-i18n="settings.listen_on" id="speech-card-label">Listen on</p>
           <div class="seg" role="group" aria-labelledby="speech-card-label" id="speech-card">
-            <button type="button" data-card="true">Graphics card</button>
-            <button type="button" data-card="false">Processor</button>
+            <button type="button" data-i18n="settings.graphics_card" data-card="true">Graphics card</button>
+            <button type="button" data-i18n="settings.processor" data-card="false">Processor</button>
           </div>
         </div>
         <p class="settings__note text-sm muted" id="speech-sent" aria-live="polite"></p>
-        <p class="settings__label" id="speech-own-label">Your own subtitle service</p>
-        <p class="settings__note text-sm muted">Any service that answers OpenAI’s /audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key under AI model.</p>
+        <p class="settings__label" data-i18n="settings.own_service" id="speech-own-label">Your own subtitle service</p>
+        <p class="settings__note text-sm muted" data-i18n="settings.own_service_note">Any service that answers OpenAI’s /audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key under AI model.</p>
         <div class="ai__part">
-          <label class="settings__label" for="speech-own-address">Address</label>
+          <label class="settings__label" data-i18n="settings.address" for="speech-own-address">Address</label>
           <input class="field" id="speech-own-address" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/v1">
         </div>
         <div class="ai__part">
-          <label class="settings__label" for="speech-own-model">Model</label>
+          <label class="settings__label" data-i18n="settings.model" for="speech-own-model">Model</label>
           <div class="ai__row">
             <input class="field" id="speech-own-model" spellcheck="false" autocomplete="off" placeholder="whisper-large-v3">
-            <button class="pill glass pressable" type="button" id="speech-own-test">Test</button>
+            <button class="pill glass pressable" type="button" data-i18n="common.test" id="speech-own-test">Test</button>
           </div>
         </div>
         <div class="ai__part">
-          <label class="settings__label" for="speech-own-key">Key, if it takes one</label>
+          <label class="settings__label" data-i18n="settings.key_optional" for="speech-own-key">Key, if it takes one</label>
           <div class="ai__row">
             <input class="field" id="speech-own-key" type="password" spellcheck="false" autocomplete="off">
-            <button class="pill glass pressable" type="button" id="speech-own-key-save">Save</button>
+            <button class="pill glass pressable" type="button" data-i18n="common.save" id="speech-own-key-save">Save</button>
           </div>
         </div>
         <p class="settings__note text-sm" id="speech-own-note" aria-live="polite"></p>
-        <p class="settings__credit">Chaya listens on this PC unless you choose a service, which is sent the video’s sound. A model is fetched once, from Hugging Face, the first time it’s used.</p>
+        <p class="settings__credit" data-i18n="settings.speech_credit">Chaya listens on this PC unless you choose a service, which is sent the video’s sound. A model is fetched once, from Hugging Face, the first time it’s used.</p>
       </div>
       <div class="settings__copied" id="settings-copied">
-        <h2 class="settings__section" id="copied-label">Copied links</h2>
+        <h2 class="settings__section" data-i18n="settings.copied_links" id="copied-label">Copied links</h2>
         <div class="seg" role="group" aria-labelledby="copied-label" id="copied-on">
-          <button type="button" data-copied="false">Off</button>
+          <button type="button" data-i18n="common.off" data-copied="false">Off</button>
           <button type="button" data-copied="true"><span class="num" id="copied-key">Ctrl+Alt+D</span> saves them</button>
         </div>
         <div id="copied-quality-box" hidden>
-          <p class="settings__label" id="copied-quality-label">At</p>
+          <p class="settings__label" data-i18n="settings.at_quality" id="copied-quality-label">At</p>
           <div class="seg" role="group" aria-labelledby="copied-quality-label" id="copied-quality">
-            <button type="button" data-wanted="best">Best</button>
-            <button type="button" data-wanted="upTo1080">Up to 1080p</button>
-            <button type="button" data-wanted="upTo720">Up to 720p</button>
-            <button type="button" data-wanted="sound">Sound only</button>
+            <button type="button" data-i18n="settings.best" data-wanted="best">Best</button>
+            <button type="button" data-i18n="settings.up_to_1080" data-wanted="upTo1080">Up to 1080p</button>
+            <button type="button" data-i18n="settings.up_to_720" data-wanted="upTo720">Up to 720p</button>
+            <button type="button" data-i18n="settings.sound_only" data-wanted="sound">Sound only</button>
           </div>
         </div>
         <p class="settings__note text-sm" id="copied-note" aria-live="polite" hidden></p>
-        <p class="settings__credit">Copy a link to a video or post anywhere, press the key, and Chaya saves it without coming to the front. What you copied is read only when you press it.</p>
+        <p class="settings__credit" data-i18n="settings.copied_credit">Copy a link to a video or post anywhere, press the key, and Chaya saves it without coming to the front. What you copied is read only when you press it.</p>
       </div>
       <div class="settings__ai" id="settings-ai">
-        <h2 class="settings__section">AI model</h2>
-        <label class="settings__label" for="ai-service">Service</label>
+        <h2 class="settings__section" data-i18n="settings.ai_model">AI model</h2>
+        <label class="settings__label" data-i18n="settings.service" for="ai-service">Service</label>
         <select class="select" id="ai-service"></select>
         <div class="ai__part" id="ai-address-box" hidden>
-          <label class="settings__label" for="ai-address">Address</label>
+          <label class="settings__label" data-i18n="settings.address" for="ai-address">Address</label>
           <input class="field" id="ai-address" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/v1">
         </div>
         <div class="ai__part" id="ai-key-box" hidden>
-          <label class="settings__label" for="ai-key">Key</label>
+          <label class="settings__label" data-i18n="settings.key" for="ai-key">Key</label>
           <div class="ai__row">
             <input class="field" id="ai-key" type="password" spellcheck="false" autocomplete="off">
-            <button class="pill glass pressable" type="button" id="ai-key-save">Save</button>
+            <button class="pill glass pressable" type="button" data-i18n="common.save" id="ai-key-save">Save</button>
           </div>
           <p class="settings__note text-sm muted" id="ai-key-note"></p>
         </div>
         <div class="ai__part" id="ai-model-box" hidden>
-          <label class="settings__label" for="ai-model">Model</label>
+          <label class="settings__label" data-i18n="settings.model" for="ai-model">Model</label>
           <div class="ai__row">
-            <input class="field" id="ai-model" list="ai-models" spellcheck="false" autocomplete="off" placeholder="Pick or type a model">
+            <input class="field" id="ai-model" list="ai-models" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.pick_or_type_model" placeholder="Pick or type a model">
             <datalist id="ai-models"></datalist>
-            <button class="pill glass pressable" type="button" id="ai-test">Test</button>
+            <button class="pill glass pressable" type="button" data-i18n="common.test" id="ai-test">Test</button>
           </div>
         </div>
         <p class="settings__note text-sm" id="ai-note" aria-live="polite"></p>
-        <p class="settings__credit">Nothing is sent until you use it to translate or find highlights, and then only a video's subtitles and title, only to this service. Keys are kept in Windows Credential Manager.</p>
+        <p class="settings__credit" data-i18n="settings.ai_credit">Nothing is sent until you use it to translate or find highlights, and then only a video's subtitles and title, only to this service. Keys are kept in Windows Credential Manager.</p>
       </div>
       <div class="settings__update" id="settings-update" hidden>
-        <h2 class="settings__section">Update</h2>
+        <h2 class="settings__section" data-i18n="settings.update">Update</h2>
         <p class="settings__note" id="update-text"></p>
-        <button class="pill pill--primary pressable" type="button" id="update-install">Update and restart</button>
+        <button class="pill pill--primary pressable" type="button" data-i18n="settings.update_install" id="update-install">Update and restart</button>
       </div>
       <p class="settings__credit"><span id="app-version"></span> Titles are set in Cabinet Grotesk by Indian Type Foundry.</p>
     </div>
   </div>
   <!-- Chaya draws the window's title bar: this row. Its buttons are Windows' own three, drawn as Windows draws them. -->
   <div class="caption" id="caption">
-    <button class="caption__btn" type="button" id="caption-min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
-    <button class="caption__btn" type="button" id="caption-max" aria-label="Maximize"><svg viewBox="0 0 10 10"><rect class="caption__max" x="0.5" y="0.5" width="9" height="9"/><path class="caption__restore" d="M2.5 2.5V0.5h7v7h-2M0.5 2.5h7v7h-7z"/></svg></button>
-    <button class="caption__btn caption__btn--close" type="button" id="caption-close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+    <button class="caption__btn" type="button" id="caption-min" data-i18n-aria-label="window.minimize" aria-label="Minimize" data-i18n-title="window.minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
+    <button class="caption__btn" type="button" id="caption-max" data-i18n-aria-label="window.maximize" aria-label="Maximize"><svg viewBox="0 0 10 10"><rect class="caption__max" x="0.5" y="0.5" width="9" height="9"/><path class="caption__restore" d="M2.5 2.5V0.5h7v7h-2M0.5 2.5h7v7h-7z"/></svg></button>
+    <button class="caption__btn caption__btn--close" type="button" id="caption-close" data-i18n-aria-label="common.close" aria-label="Close" data-i18n-title="common.close" title="Close"><svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
   </div>
 </header>
 
 <main class="main">
   <form class="urlbar" id="address-form" autocomplete="off">
     <div class="page-nav" data-browsing hidden>
-      <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg><use href="#i-back"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg><use href="#i-forward"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg><use href="#i-retry"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-back" data-i18n-aria-label="browser.back" aria-label="Back" data-i18n-title="browser.back" title="Back"><svg><use href="#i-back"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-forward" data-i18n-aria-label="browser.forward" aria-label="Forward" data-i18n-title="browser.forward" title="Forward"><svg><use href="#i-forward"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-reload" data-i18n-aria-label="browser.reload" aria-label="Reload" data-i18n-title="browser.reload" title="Reload"><svg><use href="#i-retry"/></svg></button>
     </div>
     <label class="urlbar__field glass" for="address">
       <svg class="urlbar__icon"><use href="#i-link"/></svg>
-      <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
+      <input class="urlbar__input" id="address" type="text" spellcheck="false" data-i18n-placeholder="browser.address_placeholder" placeholder="Paste a link, or search" data-i18n-aria-label="browser.address_label" aria-label="Address" aria-describedby="address-hint">
       <span class="kbd" id="address-hint">Ctrl L</span>
       <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
            between it and the page -->
@@ -229,22 +236,22 @@
         <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg><use href="#i-video"/></svg><span class="page-media__label"></span></button>
       </div>
       <div class="shield">
-        <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
+        <button class="icon-btn pressable page-shield" type="button" id="page-shield" data-i18n-aria-label="browser.ad_blocker" aria-label="Ad blocker" data-i18n-title="browser.ad_blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
         <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" hidden>
           <div class="sheet__head">
-            <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
-            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+            <h2 class="sheet__title" data-i18n="browser.ad_blocker" id="shield-title">Ad blocker</h2>
+            <button class="icon-btn pressable" type="button" id="shield-close" data-i18n-aria-label="common.close" aria-label="Close" data-i18n-title="common.close_esc" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
           </div>
           <p class="shield__status" id="shield-status" role="status"></p>
-          <p class="settings__label" id="shield-site-label">On this site</p>
+          <p class="settings__label" data-i18n="browser.on_this_site" id="shield-site-label">On this site</p>
           <div class="seg" role="group" aria-labelledby="shield-site-label" id="shield-site">
-            <button type="button" data-site-ads="block">Block ads</button>
-            <button type="button" data-site-ads="show">Show ads</button>
+            <button type="button" data-i18n="browser.block_ads" data-site-ads="block">Block ads</button>
+            <button type="button" data-i18n="browser.show_ads" data-site-ads="show">Show ads</button>
           </div>
-          <p class="settings__label" id="shield-all-label">Everywhere</p>
+          <p class="settings__label" data-i18n="browser.everywhere" id="shield-all-label">Everywhere</p>
           <div class="seg" role="group" aria-labelledby="shield-all-label">
-            <button type="button" data-all-ads="block">Block ads</button>
-            <button type="button" data-all-ads="show">Show ads</button>
+            <button type="button" data-i18n="browser.block_ads" data-all-ads="block">Block ads</button>
+            <button type="button" data-i18n="browser.show_ads" data-all-ads="show">Show ads</button>
           </div>
           <p class="settings__credit" id="shield-lists"></p>
         </div>
@@ -254,7 +261,7 @@
 
   <section class="result" id="result" aria-live="polite"></section>
 
-  <section class="found" id="found" aria-label="Found on this page" hidden>
+  <section class="found" id="found" data-i18n-aria-label="browser.found_on_page" aria-label="Found on this page" hidden>
     <ul class="found__list"></ul>
     <button class="found__more" type="button" hidden></button>
   </section>
@@ -267,12 +274,12 @@
       <h2 class="hero__title" id="hero-title"></h2>
       <p class="hero__meta" id="hero-meta"></p>
       <div class="hero__actions">
-        <button class="hero__btn hero__btn--play pressable" type="button" id="hero-play"><svg><use href="#i-play"/></svg><span>Play</span></button>
-        <button class="hero__btn pressable" type="button" id="hero-clip">Make a clip</button>
-        <button class="hero__btn pressable" type="button" id="hero-transcript">Transcript</button>
+        <button class="hero__btn hero__btn--play pressable" type="button" id="hero-play"><svg><use href="#i-play"/></svg><span data-i18n="hero.play">Play</span></button>
+        <button class="hero__btn pressable" type="button" data-i18n="hero.make_clip" id="hero-clip">Make a clip</button>
+        <button class="hero__btn pressable" type="button" data-i18n="hero.transcript" id="hero-transcript">Transcript</button>
       </div>
     </div>
-    <div class="hero__watched" id="hero-watched" role="progressbar" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
+    <div class="hero__watched" id="hero-watched" role="progressbar" data-i18n-aria-label="hero.watched" aria-label="Watched" aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
   </section>
 
   <div class="page-frame" data-browsing hidden>
@@ -282,8 +289,8 @@
          holds the page's own video, looked up, and what its players load (main.js, setBrowsing). -->
     <aside class="sheet found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
       <div class="sheet__head">
-        <h2 class="sheet__title" id="found-panel-title">Found on this page</h2>
-        <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+        <h2 class="sheet__title" data-i18n="browser.found_on_page" id="found-panel-title">Found on this page</h2>
+        <button class="icon-btn pressable" type="button" id="found-panel-close" data-i18n-aria-label="common.close" aria-label="Close" data-i18n-title="common.close_esc" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="found-panel__body" id="found-panel-body"></div>
     </aside>
@@ -293,22 +300,22 @@
     <div class="downloads__head">
       <div class="downloads__titles">
         <!-- "Library" in the Library; on Home, where only what is under way is listed, "Under way" -->
-        <h1 class="title" id="downloads-title">Library</h1>
+        <h1 class="title" data-i18n="nav.library" id="downloads-title">Library</h1>
         <p class="downloads__sub" id="downloads-sub"></p>
       </div>
-      <div class="seg downloads__view" role="group" aria-label="Show downloads as" id="downloads-view" hidden>
-        <button type="button" data-view="list" aria-pressed="true">List</button>
-        <button type="button" data-view="grid" aria-pressed="false">Grid</button>
+      <div class="seg downloads__view" role="group" data-i18n-aria-label="library.show_as" aria-label="Show downloads as" id="downloads-view" hidden>
+        <button type="button" data-i18n="library.list" data-view="list" aria-pressed="true">List</button>
+        <button type="button" data-i18n="library.grid" data-view="grid" aria-pressed="false">Grid</button>
       </div>
       <label class="find" id="downloads-find-field" hidden>
         <svg><use href="#i-search"/></svg>
-        <input class="find__input" id="downloads-find" type="search" spellcheck="false" placeholder="Find in names and subtitles" aria-label="Find in names and subtitles (Ctrl+F)" title="Ctrl+F">
+        <input class="find__input" id="downloads-find" type="search" spellcheck="false" data-i18n-placeholder="library.find_placeholder" placeholder="Find in names and subtitles" data-i18n-aria-label="library.find_label" aria-label="Find in names and subtitles (Ctrl+F)" title="Ctrl+F">
       </label>
       <!-- Your own videos (own.js): picked here, or dropped anywhere on the window -->
-      <button class="pill glass pressable downloads__add" type="button" id="downloads-add" title="Add videos and sounds from this PC. They stay where they are."><svg><use href="#i-plus"/></svg>Add from this PC</button>
+      <button class="pill glass pressable downloads__add" type="button" id="downloads-add" data-i18n-title="library.add_from_pc_title" title="Add videos and sounds from this PC. They stay where they are."><svg><use href="#i-plus"/></svg><span data-i18n="library.add_from_pc">Add from this PC</span></button>
     </div>
-    <p class="own-note" id="own-note" role="status" hidden><span></span><button class="downloads__all" type="button">OK</button></p>
-    <div class="narrow" id="downloads-narrow" role="group" aria-label="Show only" hidden>
+    <p class="own-note" id="own-note" role="status" hidden><span></span><button class="downloads__all" type="button" data-i18n="common.ok">OK</button></p>
+    <div class="narrow" id="downloads-narrow" role="group" data-i18n-aria-label="library.show_only" aria-label="Show only" hidden>
       <div class="narrow__group" id="narrow-kind"></div>
     </div>
     <ul class="list" id="download-list" aria-labelledby="downloads-title"></ul>
@@ -319,21 +326,21 @@
     </div>
     <!-- The lines said in the videos that hold the words in the find box (search.js) -->
     <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
-      <h2 class="list__head" id="lines-head">Said in your videos · <span class="lines__summary"></span></h2>
+      <h2 class="list__head" id="lines-head"><span data-i18n="library.said_in_videos">Said in your videos</span> · <span class="lines__summary"></span></h2>
       <ul class="lines__list"></ul>
     </section>
-    <p class="downloads__none" id="downloads-none" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
+    <p class="downloads__none" id="downloads-none" hidden><span data-i18n="library.nothing_matches">Nothing here matches.</span> <button class="downloads__all" type="button" data-i18n="library.show_everything" id="narrow-clear">Show everything</button></p>
     <div class="empty" id="downloads-empty">
       <span class="empty__icon"><svg><use href="#i-download"/></svg></span>
-      <p>What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
+      <p data-i18n="library.empty">What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
     </div>
   </section>
 
   <!-- Home: the newest saved, as the Library's cards; See all opens the Library -->
   <section class="shelf" id="home-recent" aria-labelledby="recent-title" hidden>
     <div class="shelf__head">
-      <h2 class="shelf__title" id="recent-title">Recently saved</h2>
-      <button class="shelf__all pressable" type="button" id="recent-all">See all</button>
+      <h2 class="shelf__title" data-i18n="library.recently_saved" id="recent-title">Recently saved</h2>
+      <button class="shelf__all pressable" type="button" data-i18n="library.see_all" id="recent-all">See all</button>
     </div>
     <ul class="grid shelf__cards" id="recent-cards" aria-labelledby="recent-title"></ul>
   </section>
@@ -344,8 +351,8 @@
   <div class="drop__card glass">
     <span class="empty__icon"><svg><use href="#i-plus"/></svg></span>
     <div>
-      <p class="drop__title">Drop to add to Chaya</p>
-      <p class="drop__note">Videos and sounds stay where they are on this PC, and nothing is uploaded.</p>
+      <p class="drop__title" data-i18n="library.drop_title">Drop to add to Chaya</p>
+      <p class="drop__note" data-i18n="library.drop_note">Videos and sounds stay where they are on this PC, and nothing is uploaded.</p>
     </div>
   </div>
 </div>
@@ -417,51 +424,51 @@
   </article>
 </template>
 <!-- A saved picture, or a post's files, one at a time over the window -->
-<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Pictures" hidden>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" data-i18n-aria-label="viewer.pictures" aria-label="Pictures" hidden>
   <div class="viewer__top">
     <p class="viewer__title" id="viewer-title"></p>
     <span class="viewer__count num" id="viewer-count"></span>
-    <button class="icon-btn pressable" type="button" id="viewer-folder" aria-label="Show in folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
-    <button class="icon-btn pressable" type="button" id="viewer-close" aria-label="Close (Esc)" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="viewer-folder" data-i18n-aria-label="viewer.show_in_folder" aria-label="Show in folder" data-i18n-title="viewer.show_in_folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="viewer-close" data-i18n-aria-label="common.close_esc" aria-label="Close (Esc)" data-i18n-title="common.close_esc" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
   </div>
   <div class="viewer__stage">
-    <button class="icon-btn pressable viewer__step" type="button" id="viewer-prev" aria-label="Previous" title="Previous (←)"><svg><use href="#i-back"/></svg></button>
+    <button class="icon-btn pressable viewer__step" type="button" id="viewer-prev" data-i18n-aria-label="viewer.previous" aria-label="Previous" title="Previous (←)"><svg><use href="#i-back"/></svg></button>
     <figure class="viewer__frame" id="viewer-frame"></figure>
-    <button class="icon-btn pressable viewer__step" type="button" id="viewer-next" aria-label="Next" title="Next (→)"><svg><use href="#i-forward"/></svg></button>
+    <button class="icon-btn pressable viewer__step" type="button" id="viewer-next" data-i18n-aria-label="viewer.next" aria-label="Next" title="Next (→)"><svg><use href="#i-forward"/></svg></button>
   </div>
 </div>
 <!-- A saved video or sound, played in Chaya. Its own controls over the picture, and under it the clip being trimmed;
      beside it, tabs: the transcript to read, jump through and choose lines from, highlights, clips, and the subtitles
      to choose or make. -->
-<div class="player" id="player" role="dialog" aria-modal="true" aria-label="Player" hidden>
+<div class="player" id="player" role="dialog" aria-modal="true" data-i18n-aria-label="player.label" aria-label="Player" hidden>
   <!-- Stage: back to the place it was opened from, then what is done with the video as a whole -->
   <div class="viewer__top player__top">
-    <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg><use href="#i-back"/></svg><span id="player-back-label">Home</span></button>
+    <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg><use href="#i-back"/></svg><span data-i18n="nav.home" id="player-back-label">Home</span></button>
     <span class="player__gap"></span>
     <!-- Editing a clip (Stage): which clip, from which video -->
     <p class="player__clip-title" id="player-clip-title" hidden><b id="player-clip-name"></b><span id="player-clip-from"></span></p>
-    <button class="icon-btn pressable player__wide" type="button" id="player-open" aria-label="Open in another app" title="Open in another app"><svg><use href="#i-open"/></svg></button>
-    <button class="icon-btn pressable player__wide" type="button" id="player-folder" aria-label="Show in folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
-    <button class="player__action player__action--strong pressable" type="button" id="player-export-top" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden>Export</button>
+    <button class="icon-btn pressable player__wide" type="button" id="player-open" data-i18n-aria-label="player.open_other_app" aria-label="Open in another app" data-i18n-title="player.open_other_app" title="Open in another app"><svg><use href="#i-open"/></svg></button>
+    <button class="icon-btn pressable player__wide" type="button" id="player-folder" data-i18n-aria-label="viewer.show_in_folder" aria-label="Show in folder" data-i18n-title="viewer.show_in_folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
+    <button class="player__action player__action--strong pressable" type="button" data-i18n="player.export" id="player-export-top" data-i18n-title="player.export_title" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden>Export</button>
   </div>
   <div class="player__body">
     <div class="player__main">
     <div class="player__stage" id="player-stage">
-      <video class="player__video" id="player-video" tabindex="0" aria-label="Video" preload="metadata" disablepictureinpicture disableremoteplayback></video>
+      <video class="player__video" id="player-video" tabindex="0" data-i18n-aria-label="player.video" aria-label="Video" preload="metadata" disablepictureinpicture disableremoteplayback></video>
       <div class="player__caption" id="player-caption" hidden>
         <p class="caption__line" id="player-caption-top"></p>
         <p class="caption__line" id="player-caption-under"></p>
       </div>
-      <p class="player__note glass" id="player-resumed" role="status" hidden><span></span><button class="downloads__all" type="button" id="player-restart">Start over</button></p>
+      <p class="player__note glass" id="player-resumed" role="status" hidden><span></span><button class="downloads__all" type="button" data-i18n="player.start_over" id="player-restart">Start over</button></p>
       <div class="player__problem" id="player-problem" hidden>
-        <p>Chaya can't play this file. Another app on this PC may.</p>
-        <button class="pill pill--primary glass pressable" type="button" id="player-problem-open">Open in another app</button>
+        <p data-i18n="player.cant_play">Chaya can't play this file. Another app on this PC may.</p>
+        <button class="pill pill--primary glass pressable" type="button" data-i18n="player.open_other_app" id="player-problem-open">Open in another app</button>
       </div>
     </div>
     <!-- The player's own controls (Stage): a bar under the picture; in full window, over it, fading while it plays and
          back when the pointer moves -->
     <div class="controls" id="player-controls">
-      <div class="controls__seek" id="player-seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <div class="controls__seek" id="player-seek" role="slider" tabindex="0" data-i18n-aria-label="player.position" aria-label="Position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
         <span class="controls__buffered" id="player-buffered"></span>
         <span class="controls__played" id="player-played"></span>
         <span class="controls__chapters" id="player-chapters" aria-hidden="true"></span>
@@ -470,27 +477,27 @@
         <span class="controls__hover num" id="player-hover" hidden></span>
       </div>
       <div class="controls__row">
-        <button class="controls__play" type="button" id="player-play" aria-label="Play (Space)" title="Play (Space)"><svg><use href="#i-play"/></svg></button>
+        <button class="controls__play" type="button" id="player-play" data-i18n-aria-label="player.play_space" aria-label="Play (Space)" data-i18n-title="player.play_space" title="Play (Space)"><svg><use href="#i-play"/></svg></button>
         <button class="controls__btn" type="button" id="player-mute" aria-label="Mute (M)" title="Mute (M)"><svg><use href="#i-sound"/></svg></button>
         <span class="controls__time num" id="player-time">0:00 / 0:00</span>
         <span class="controls__chapter" id="player-chapter" title="Ctrl+← and Ctrl+→ go between chapters" hidden></span>
         <span class="controls__gap"></span>
         <div class="player__speed">
-          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" title="Speed">1×</button>
+          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" data-i18n-title="player.speed" title="Speed">1×</button>
           <div class="settings__panel player__speed-panel" id="player-speed-panel" hidden>
-            <p class="settings__label">Speed</p>
-            <div class="seg" role="group" aria-label="Speed" id="player-speed"></div>
+            <p class="settings__label" data-i18n="player.speed">Speed</p>
+            <div class="seg" role="group" data-i18n-aria-label="player.speed" aria-label="Speed" id="player-speed"></div>
           </div>
         </div>
         <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
-        <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
+        <button class="controls__btn controls__text" type="button" data-i18n="player.clip" id="player-clip-button" data-i18n-title="hero.make_clip" title="Make a clip">Clip</button>
         <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg><use href="#i-expand"/></svg></button>
       </div>
     </div>
     <!-- Editing a clip: its own controls in place of the player's -->
     <div class="clip-transport" id="clip-transport" hidden>
-      <button class="clip-transport__btn pressable" type="button" id="clip-start" aria-label="Back to the clip's start" title="Back to the clip's start"><svg><use href="#i-start"/></svg></button>
-      <button class="clip-transport__play pressable" type="button" id="clip-play" aria-label="Play clip" title="Play clip"><svg><use href="#i-play"/></svg></button>
+      <button class="clip-transport__btn pressable" type="button" id="clip-start" data-i18n-aria-label="player.clip_start_btn" aria-label="Back to the clip's start" data-i18n-title="player.clip_start_btn" title="Back to the clip's start"><svg><use href="#i-start"/></svg></button>
+      <button class="clip-transport__play pressable" type="button" id="clip-play" data-i18n-aria-label="player.play_clip" aria-label="Play clip" data-i18n-title="player.play_clip" title="Play clip"><svg><use href="#i-play"/></svg></button>
       <p class="clip-transport__span"><b id="clip-length"></b><span id="clip-where"></span></p>
     </div>
     <div class="player__about">
@@ -500,37 +507,37 @@
     <!-- The timeline, as an editor has it, while the Clips tab is open or a clip is chosen: a ruler, the chapters (when
          the site named any), the picture, the lines, the sound and the clips. A clip chosen is lit between two handles that snap to the lines; I and O set
          them at the playhead; dragging across the tracks makes a new clip. -->
-    <section class="cut" id="cut" aria-label="Timeline" hidden>
+    <section class="cut" id="cut" data-i18n-aria-label="player.timeline" aria-label="Timeline" hidden>
       <div class="cut__bar">
         <div class="cut__clip" id="cut-clip">
-          <input class="field cut__name" id="cut-name" maxlength="80" spellcheck="false" autocomplete="off" aria-label="Clip name">
+          <input class="field cut__name" id="cut-name" maxlength="80" spellcheck="false" autocomplete="off" data-i18n-aria-label="player.clip_name" aria-label="Clip name">
           <span class="cut__times num" id="cut-times"></span>
         </div>
-        <p class="cut__title" id="cut-title"><b>Timeline</b><span>Drag across it to make a clip</span></p>
+        <p class="cut__title" id="cut-title"><b data-i18n="player.timeline">Timeline</b><span data-i18n="player.timeline_hint">Drag across it to make a clip</span></p>
         <span class="cut__gap"></span>
-        <button class="cut__btn" type="button" id="cut-play" title="Play clip"><svg><use href="#i-play"/></svg><span class="cut__play-label">Play clip</span></button>
-        <button class="cut__btn cut__btn--icon" type="button" id="cut-remove" aria-label="Remove clip" title="Remove clip"><svg><use href="#i-trash"/></svg></button>
-        <span class="cut__zoom" role="group" aria-label="Zoom">
-          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl+wheel)"><svg><use href="#i-minus"/></svg></button>
-          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl+wheel)"><svg><use href="#i-plus"/></svg></button>
+        <button class="cut__btn" type="button" id="cut-play" data-i18n-title="player.play_clip" title="Play clip"><svg><use href="#i-play"/></svg><span class="cut__play-label" data-i18n="player.play_clip">Play clip</span></button>
+        <button class="cut__btn cut__btn--icon" type="button" id="cut-remove" data-i18n-aria-label="player.remove_clip" aria-label="Remove clip" data-i18n-title="player.remove_clip" title="Remove clip"><svg><use href="#i-trash"/></svg></button>
+        <span class="cut__zoom" role="group" data-i18n-aria-label="player.zoom" aria-label="Zoom">
+          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-out" data-i18n-aria-label="player.zoom_out" aria-label="Zoom out" title="Zoom out (Ctrl+wheel)"><svg><use href="#i-minus"/></svg></button>
+          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-in" data-i18n-aria-label="player.zoom_in" aria-label="Zoom in" title="Zoom in (Ctrl+wheel)"><svg><use href="#i-plus"/></svg></button>
         </span>
-        <button class="cut__btn cut__btn--icon" type="button" id="cut-close" aria-label="Done with this clip" title="Done with this clip"><svg><use href="#i-close"/></svg></button>
+        <button class="cut__btn cut__btn--icon" type="button" id="cut-close" data-i18n-aria-label="player.done_clip" aria-label="Done with this clip" data-i18n-title="player.done_clip" title="Done with this clip"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="cut__editor" id="cut-editor">
         <span class="cut__label cut__label--ruler" aria-hidden="true"></span>
         <div class="cut__ruler" id="cut-ruler" aria-hidden="true"></div>
-        <span class="cut__label" data-lane="chapters" hidden>Chapters</span>
+        <span class="cut__label" data-i18n="player.chapters" data-lane="chapters" hidden>Chapters</span>
         <div class="cut__lane cut__chapters" id="cut-chapters" data-lane="chapters" aria-hidden="true" hidden></div>
-        <span class="cut__label" data-lane="picture">Picture</span>
+        <span class="cut__label" data-i18n="player.picture" data-lane="picture">Picture</span>
         <canvas class="cut__lane cut__pictures" id="cut-pictures" data-lane="picture" aria-hidden="true"></canvas>
-        <span class="cut__label" id="cut-label-lines">Lines</span>
+        <span class="cut__label" data-i18n="player.lines" id="cut-label-lines">Lines</span>
         <div class="cut__lane cut__lines" id="cut-lines" aria-hidden="true"></div>
-        <span class="cut__label">Sound</span>
+        <span class="cut__label" data-i18n="player.sound">Sound</span>
         <div class="cut__lane cut__soundlane">
           <canvas class="cut__sound" id="cut-sound" aria-hidden="true"></canvas>
           <span class="cut__note" id="cut-sound-note" hidden></span>
         </div>
-        <span class="cut__label">Clips</span>
+        <span class="cut__label" data-i18n="player.clips">Clips</span>
         <div class="cut__lane cut__clips" id="cut-clips"></div>
         <!-- Over the tracks: a clip being swept out, the clip chosen with its handles, the time under the pointer, the playhead -->
         <div class="cut__over">
@@ -547,33 +554,33 @@
     </div>
     <aside class="player__panel" id="player-panel" aria-label="Transcript, highlights, clips and subtitles">
       <!-- Editing a clip (Stage): its name, and what is said in it, in place of the tabs -->
-      <section class="clip-card" id="clip-card" aria-label="Clip" hidden>
-        <p class="settings__label">Name</p>
+      <section class="clip-card" id="clip-card" data-i18n-aria-label="player.clip" aria-label="Clip" hidden>
+        <p class="settings__label" data-i18n="player.name">Name</p>
         <div class="clip-card__name" id="clip-card-name"></div>
-        <p class="settings__label" id="clip-card-said">Said in it</p>
+        <p class="settings__label" data-i18n="player.said_in_it" id="clip-card-said">Said in it</p>
         <ol class="clip-card__lines" id="clip-card-lines" aria-labelledby="clip-card-said"></ol>
-        <p class="clip-card__note">Clips are kept with the video. Export this one now, or later from the Clips tab.</p>
+        <p class="clip-card__note" data-i18n="player.clips_kept_note">Clips are kept with the video. Export this one now, or later from the Clips tab.</p>
       </section>
       <div class="tabs" role="tablist" id="player-tabs">
         <span class="tabs__light" aria-hidden="true"></span>
-        <button class="tabs__tab" type="button" role="tab" id="tab-transcript" aria-controls="panel-transcript" aria-selected="true">Transcript</button>
-        <button class="tabs__tab" type="button" role="tab" id="tab-highlights" aria-controls="panel-highlights" aria-selected="false" tabindex="-1">Highlights</button>
-        <button class="tabs__tab" type="button" role="tab" id="tab-clips" aria-controls="panel-clips" aria-selected="false" tabindex="-1">Clips</button>
-        <button class="tabs__tab" type="button" role="tab" id="tab-subtitles" aria-controls="panel-subtitles" aria-selected="false" tabindex="-1">Subtitles</button>
+        <button class="tabs__tab" type="button" role="tab" data-i18n="player.tab_transcript" id="tab-transcript" aria-controls="panel-transcript" aria-selected="true">Transcript</button>
+        <button class="tabs__tab" type="button" role="tab" data-i18n="player.tab_highlights" id="tab-highlights" aria-controls="panel-highlights" aria-selected="false" tabindex="-1">Highlights</button>
+        <button class="tabs__tab" type="button" role="tab" data-i18n="player.tab_clips" id="tab-clips" aria-controls="panel-clips" aria-selected="false" tabindex="-1">Clips</button>
+        <button class="tabs__tab" type="button" role="tab" data-i18n="player.tab_subtitles" id="tab-subtitles" aria-controls="panel-subtitles" aria-selected="false" tabindex="-1">Subtitles</button>
       </div>
       <!-- How making subtitles is going, whichever tab is open -->
       <div class="making" id="player-making" role="status" hidden>
-        <div class="making__text"><span id="player-making-text"></span><button class="downloads__all" type="button" id="player-making-action">Stop</button></div>
+        <div class="making__text"><span id="player-making-text"></span><button class="downloads__all" type="button" data-i18n="common.stop" id="player-making-action">Stop</button></div>
         <span class="making__bar"><span id="player-making-bar"></span></span>
       </div>
       <!-- After subtitles are put right: what changed, and Undo -->
       <div class="fixed" id="player-fixed" role="status" hidden>
         <span class="fixed__text" id="player-fixed-text"></span>
-        <button class="downloads__all" type="button" id="player-fixed-undo">Undo</button>
-        <button class="icon-btn pressable fixed__close" type="button" id="player-fixed-close" aria-label="Done" title="Done"><svg><use href="#i-close"/></svg></button>
+        <button class="downloads__all" type="button" data-i18n="common.undo" id="player-fixed-undo">Undo</button>
+        <button class="icon-btn pressable fixed__close" type="button" id="player-fixed-close" data-i18n-aria-label="common.done" aria-label="Done" data-i18n-title="common.done" title="Done"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="making" id="player-translating" role="status" hidden>
-        <div class="making__text"><span id="player-translating-text"></span><button class="downloads__all" type="button" id="player-translating-action">Stop</button></div>
+        <div class="making__text"><span id="player-translating-text"></span><button class="downloads__all" type="button" data-i18n="common.stop" id="player-translating-action">Stop</button></div>
         <span class="making__bar"><span></span></span>
       </div>
       <section class="tabpanel" role="tabpanel" id="panel-transcript" aria-labelledby="tab-transcript">
@@ -582,67 +589,67 @@
         <!-- Lines chosen: a line clicked, and another Shift-clicked -->
         <div class="pick glass" id="player-pick" role="status" hidden>
           <span class="pick__text num" id="player-pick-text"></span>
-          <button class="pill pill--primary glass pressable" type="button" id="player-pick-make" title="Make clip (Ctrl+B)">Make clip</button>
-          <button class="downloads__all" type="button" id="player-pick-clear">Clear</button>
+          <button class="pill pill--primary glass pressable" type="button" data-i18n="player.make_clip" id="player-pick-make" title="Make clip (Ctrl+B)">Make clip</button>
+          <button class="downloads__all" type="button" data-i18n="common.clear" id="player-pick-clear">Clear</button>
         </div>
         <div class="tabpanel__empty" id="player-none" hidden>
-          <p class="tabpanel__title">No subtitles yet</p>
+          <p class="tabpanel__title" data-i18n="player.no_subtitles">No subtitles yet</p>
           <p class="tabpanel__note" id="player-none-note"></p>
-          <button class="pill pill--primary glass pressable" type="button" id="player-make-first">Make subtitles</button>
+          <button class="pill pill--primary glass pressable" type="button" data-i18n="settings.make_subtitles" id="player-make-first">Make subtitles</button>
         </div>
       </section>
       <section class="tabpanel" role="tabpanel" id="panel-highlights" aria-labelledby="tab-highlights" hidden>
         <div class="tabpanel__headrow" id="player-highlights-top" hidden>
           <p class="tabpanel__head num" id="player-highlights-head"></p>
-          <button class="downloads__all" type="button" id="player-highlights-all">Add all to clips</button>
+          <button class="downloads__all" type="button" data-i18n="player.add_all_clips" id="player-highlights-all">Add all to clips</button>
         </div>
         <ol class="highlights" id="player-highlights"></ol>
         <div class="tabpanel__make" id="player-find-box">
-          <p class="settings__label" id="player-find-label">Find highlights</p>
+          <p class="settings__label" data-i18n="player.find_highlights" id="player-find-label">Find highlights</p>
           <p class="tabpanel__note" id="player-find-note"></p>
           <div class="ai__row" id="player-find-row">
-            <select class="select" id="player-find-count" aria-label="How many">
+            <select class="select" id="player-find-count" data-i18n-aria-label="player.how_many" aria-label="How many">
               <option value="3">3 highlights</option>
               <option value="5">5 highlights</option>
               <option value="8">8 highlights</option>
               <option value="12">12 highlights</option>
             </select>
-            <button class="pill glass pressable" type="button" id="player-find">Find</button>
+            <button class="pill glass pressable" type="button" data-i18n="player.find" id="player-find">Find</button>
           </div>
-          <button class="pill glass pressable" type="button" id="player-find-setup" hidden>Set up an AI model</button>
+          <button class="pill glass pressable" type="button" data-i18n="player.setup_ai" id="player-find-setup" hidden>Set up an AI model</button>
         </div>
       </section>
       <section class="tabpanel" role="tabpanel" id="panel-clips" aria-labelledby="tab-clips" hidden>
         <div class="tabpanel__headrow clips__top">
           <p class="tabpanel__head num" id="player-clips-head" hidden></p>
-          <button class="downloads__all" type="button" id="player-chapter-clips" hidden>Add chapters to clips</button>
-          <button class="pill glass pressable clips__export" type="button" id="player-export" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden><svg><use href="#i-export"/></svg>Export</button>
+          <button class="downloads__all" type="button" data-i18n="player.add_chapters_clips" id="player-chapter-clips" hidden>Add chapters to clips</button>
+          <button class="pill glass pressable clips__export" type="button" id="player-export" data-i18n-title="player.export_title" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden><svg><use href="#i-export"/></svg><span data-i18n="player.export">Export</span></button>
         </div>
         <ol class="highlights" id="player-clips"></ol>
         <!-- Clips being exported from this video: each with how far it is, and Stop -->
         <div class="exports-box" id="player-exports-box" hidden>
-          <p class="tabpanel__head" id="player-exports-head">Exporting</p>
+          <p class="tabpanel__head" data-i18n="player.exporting" id="player-exports-head">Exporting</p>
           <ul class="exports" id="player-exports" aria-labelledby="player-exports-head"></ul>
         </div>
         <div class="tabpanel__empty" id="player-clips-none">
-          <p class="tabpanel__title">No clips yet</p>
+          <p class="tabpanel__title" data-i18n="player.no_clips">No clips yet</p>
           <p class="tabpanel__note">Drag across the timeline under the picture, or in the transcript click the line a clip starts with and Shift-click the one it ends with, then <b>Make clip</b> (Ctrl+B). Highlights and chapters become clips in one click too.</p>
         </div>
       </section>
       <section class="tabpanel" role="tabpanel" id="panel-subtitles" aria-labelledby="tab-subtitles" hidden>
-        <p class="settings__label" id="player-subtitles-label">Show</p>
+        <p class="settings__label" data-i18n="player.show" id="player-subtitles-label">Show</p>
         <div class="seg seg--wrap" role="group" aria-labelledby="player-subtitles-label" id="player-subtitles"></div>
         <div class="tabpanel__part" id="player-second-box" hidden>
-          <p class="settings__label" id="player-second-label">Also show</p>
+          <p class="settings__label" data-i18n="player.also_show" id="player-second-label">Also show</p>
           <div class="seg seg--wrap" role="group" aria-labelledby="player-second-label" id="player-second"></div>
         </div>
         <div class="tabpanel__part" id="player-top-box" hidden>
-          <p class="settings__label" id="player-top-label">On top</p>
+          <p class="settings__label" data-i18n="player.on_top" id="player-top-label">On top</p>
           <div class="seg seg--wrap" role="group" aria-labelledby="player-top-label" id="player-top"></div>
         </div>
         <!-- Timing: lines that come early or late, moved -->
         <div class="tabpanel__part" id="player-timing" hidden>
-          <p class="settings__label" id="player-timing-label">Timing</p>
+          <p class="settings__label" data-i18n="player.timing" id="player-timing-label">Timing</p>
           <p class="tabpanel__note">Lines early or late? Move them a little at a time, or press <svg class="inline-icon" aria-label="Said now"><use href="#i-sync"/></svg> on a line in the transcript as it is said. Do it on a second line further on to fix lines that drift.</p>
           <div class="seg seg--wrap" role="group" aria-labelledby="player-timing-label" id="player-timing-nudge">
             <button type="button" data-by="-500" title="Lines 0.5 s earlier">−0.5 s</button>
@@ -651,25 +658,25 @@
             <button type="button" data-by="500" title="Lines 0.5 s later">+0.5 s</button>
           </div>
           <div class="seg" role="group" aria-label="Which subtitles move" id="player-timing-which">
-            <button type="button" data-every="no">This language</button>
-            <button type="button" data-every="yes">Every language</button>
+            <button type="button" data-i18n="player.this_language" data-every="no">This language</button>
+            <button type="button" data-i18n="player.every_language" data-every="yes">Every language</button>
           </div>
         </div>
         <div class="tabpanel__part" id="player-versions" hidden></div>
         <div class="tabpanel__part" id="player-styles" hidden></div>
         <div class="tabpanel__make" id="player-make-box" hidden>
-          <p class="settings__label">Made on this PC</p>
+          <p class="settings__label" data-i18n="player.made_on_pc">Made on this PC</p>
           <p class="tabpanel__note" id="player-make-note"></p>
-          <button class="pill glass pressable" type="button" id="player-make">Make subtitles</button>
+          <button class="pill glass pressable" type="button" data-i18n="settings.make_subtitles" id="player-make">Make subtitles</button>
         </div>
         <div class="tabpanel__make" id="player-translate-box" hidden>
-          <p class="settings__label" id="player-translate-label">Translate</p>
+          <p class="settings__label" data-i18n="player.translate" id="player-translate-label">Translate</p>
           <p class="tabpanel__note" id="player-translate-note"></p>
           <div class="ai__row" id="player-translate-row">
             <select class="select" id="player-translate-to" aria-labelledby="player-translate-label"></select>
-            <button class="pill glass pressable" type="button" id="player-translate">Translate</button>
+            <button class="pill glass pressable" type="button" data-i18n="player.translate" id="player-translate">Translate</button>
           </div>
-          <button class="pill glass pressable" type="button" id="player-translate-setup" hidden>Set up an AI model</button>
+          <button class="pill glass pressable" type="button" data-i18n="player.setup_ai" id="player-translate-setup" hidden>Set up an AI model</button>
         </div>
       </section>
     </aside>
@@ -680,70 +687,70 @@
 <div class="export" id="export" hidden>
   <section class="export__sheet" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="export-title" aria-describedby="export-where">
     <div class="export__head">
-      <h2 class="export__title" id="export-title">Export</h2>
-      <button class="icon-btn pressable" type="button" id="export-close" aria-label="Close (Esc)" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+      <h2 class="export__title" data-i18n="player.export" id="export-title">Export</h2>
+      <button class="icon-btn pressable" type="button" id="export-close" data-i18n-aria-label="common.close_esc" aria-label="Close (Esc)" data-i18n-title="common.close_esc" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
     </div>
     <div class="export__form">
-      <p class="settings__label" id="export-clips-label">Clips</p>
+      <p class="settings__label" data-i18n="player.clips" id="export-clips-label">Clips</p>
       <div class="export__field" id="export-clips"></div>
-      <p class="settings__label" id="export-as-label">Save as</p>
+      <p class="settings__label" data-i18n="export.save_as" id="export-as-label">Save as</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-as-label" id="export-as">
-        <button type="button" data-save-as="video">Video</button>
-        <button type="button" data-save-as="gif" title="An animated GIF, without sound, for a clip up to a minute">GIF</button>
-        <button type="button" data-save-as="srt">Subtitle files (SRT)</button>
-        <button type="button" data-save-as="fcpxml" title="One file for Final Cut Pro, DaVinci Resolve or Premiere Pro: the clips cut from this video as it is, nothing re-encoded">Editor project</button>
+        <button type="button" data-i18n="export.video" data-save-as="video">Video</button>
+        <button type="button" data-i18n="export.gif" data-save-as="gif" title="An animated GIF, without sound, for a clip up to a minute">GIF</button>
+        <button type="button" data-i18n="export.srt" data-save-as="srt">Subtitle files (SRT)</button>
+        <button type="button" data-i18n="export.editor_project" data-save-as="fcpxml" title="One file for Final Cut Pro, DaVinci Resolve or Premiere Pro: the clips cut from this video as it is, nothing re-encoded">Editor project</button>
       </div>
-      <p class="settings__label" id="export-editor-label">For</p>
+      <p class="settings__label" data-i18n="export.for_editor" id="export-editor-label">For</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-editor-label" id="export-editor">
-        <button type="button" data-editor="fcpxml">Final Cut Pro or Resolve</button>
-        <button type="button" data-editor="xmeml">Premiere Pro</button>
+        <button type="button" data-i18n="export.fcpxml" data-editor="fcpxml">Final Cut Pro or Resolve</button>
+        <button type="button" data-i18n="export.xmeml" data-editor="xmeml">Premiere Pro</button>
       </div>
-      <p class="settings__label" id="export-subtitles-label" data-for="video">Subtitles</p>
+      <p class="settings__label" data-i18n="settings.subtitles" id="export-subtitles-label" data-for="video">Subtitles</p>
       <div class="export__field" id="export-subtitles" data-for="video"></div>
-      <p class="settings__label" id="export-first-label" data-for="video">Language</p>
+      <p class="settings__label" data-i18n="export.language" id="export-first-label" data-for="video">Language</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-first-label" id="export-first" data-for="video"></div>
-      <p class="settings__label" id="export-second-label" data-for="video">Second language</p>
+      <p class="settings__label" data-i18n="export.second_language" id="export-second-label" data-for="video">Second language</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-second-label" id="export-second" data-for="video"></div>
-      <p class="settings__label" id="export-top-label" data-for="video">On top</p>
+      <p class="settings__label" data-i18n="player.on_top" id="export-top-label" data-for="video">On top</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-top-label" id="export-top" data-for="video"></div>
-      <p class="settings__label" id="export-look-label" data-for="video">Look</p>
+      <p class="settings__label" data-i18n="settings.look" id="export-look-label" data-for="video">Look</p>
       <div class="looks" role="group" aria-labelledby="export-look-label" id="export-look" data-for="video"></div>
-      <p class="settings__label" id="export-quality-label" data-for="video">Quality</p>
+      <p class="settings__label" data-i18n="export.quality" id="export-quality-label" data-for="video">Quality</p>
       <div class="seg" role="group" aria-labelledby="export-quality-label" id="export-quality" data-for="video">
         <button type="button" data-quality="p720">720p</button>
         <button type="button" data-quality="p1080">1080p</button>
-        <button type="button" data-quality="original">Original</button>
+        <button type="button" data-i18n="export.original" data-quality="original">Original</button>
       </div>
-      <p class="settings__label" id="export-fit-label">Fit in</p>
+      <p class="settings__label" data-i18n="export.fit_in" id="export-fit-label">Fit in</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-fit-label" id="export-fit">
-        <button type="button" data-fit="">Any size</button>
+        <button type="button" data-i18n="export.any_size" data-fit="">Any size</button>
         <button type="button" data-fit="10" title="Discord's limit: the picture is made smaller if it must be">10 MB</button>
         <button type="button" data-fit="25" title="E-mail's limit: the picture is made smaller if it must be">25 MB</button>
         <button type="button" data-fit="50" title="The picture is made smaller if it must be">50 MB</button>
       </div>
-      <p class="settings__label" id="export-sound-label">Sound</p>
+      <p class="settings__label" data-i18n="player.sound" id="export-sound-label">Sound</p>
       <div class="seg" role="group" aria-labelledby="export-sound-label" id="export-sound">
-        <button type="button" data-even="no">As it is</button>
-        <button type="button" data-even="yes" title="Brought to a steady level, as streaming services and podcasts have it">Even loudness</button>
+        <button type="button" data-i18n="export.as_it_is" data-even="no">As it is</button>
+        <button type="button" data-i18n="export.even_loudness" data-even="yes" title="Brought to a steady level, as streaming services and podcasts have it">Even loudness</button>
       </div>
-      <p class="settings__label" id="export-srt-label" data-for="srt">Languages</p>
+      <p class="settings__label" data-i18n="export.languages" id="export-srt-label" data-for="srt">Languages</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-srt-label" id="export-srt" data-for="srt"></div>
-      <p class="settings__label" id="export-together-label">Files</p>
+      <p class="settings__label" data-i18n="export.files" id="export-together-label">Files</p>
       <div class="seg" role="group" aria-labelledby="export-together-label" id="export-together">
-        <button type="button" data-together="no">One for each language</button>
-        <button type="button" data-together="yes">One with both</button>
+        <button type="button" data-i18n="export.one_each" data-together="no">One for each language</button>
+        <button type="button" data-i18n="export.one_both" data-together="yes">One with both</button>
       </div>
     </div>
     <p class="export__where" id="export-where"></p>
     <p class="export__error" id="export-error" role="alert" hidden></p>
     <div class="export__foot">
-      <button class="pill glass pressable" type="button" id="export-cancel">Cancel</button>
-      <button class="pill pill--primary glass pressable" type="button" id="export-go">Export</button>
+      <button class="pill glass pressable" type="button" data-i18n="common.cancel" id="export-cancel">Cancel</button>
+      <button class="pill pill--primary glass pressable" type="button" data-i18n="player.export" id="export-go">Export</button>
     </div>
   </section>
 </div>
 <!-- Notices that stay whatever is shown: an export saved or failed, and exports still going while their list is out of
      sight. Over a page they sit below it: the page is drawn over the window, so it is made shorter for them. -->
-<section class="toasts" id="toasts" aria-label="Notices" aria-live="polite"></section>
+<section class="toasts" id="toasts" data-i18n-aria-label="export.notices" aria-label="Notices" aria-live="polite"></section>
 </body>
 </html>

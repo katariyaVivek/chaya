@@ -92,11 +92,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.chaya.app.R
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
@@ -940,13 +943,15 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
+    val context = LocalContext.current
     val label = when (state) {
-        DownloadState.QUEUED -> "Waiting to start"
-        DownloadState.PAUSED -> "Paused · ${formatFileSize(task.downloadedBytes)}"
+        DownloadState.QUEUED -> stringResource(R.string.downloads_state_waiting)
+        DownloadState.PAUSED -> stringResource(R.string.downloads_state_paused, formatFileSize(task.downloadedBytes))
         DownloadState.COMPLETED -> completedLine(task)
-        DownloadState.FAILED -> task.error?.userMessage?.takeIf { it.isNotBlank() }?.let { "Failed · $it" }
-            ?: "Failed"
-        DownloadState.CANCELLED -> "Stopped · ${formatFileSize(task.downloadedBytes)}"
+        DownloadState.FAILED -> task.error?.localizedMessage(context)?.takeIf { it.isNotBlank() }?.let {
+            stringResource(R.string.downloads_state_failed_with_reason, it)
+        } ?: stringResource(R.string.downloads_state_failed)
+        DownloadState.CANCELLED -> stringResource(R.string.downloads_state_stopped, formatFileSize(task.downloadedBytes))
         DownloadState.DOWNLOADING -> ""
     }
 

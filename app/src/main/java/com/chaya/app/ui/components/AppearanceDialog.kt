@@ -14,8 +14,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.chaya.app.R
 import com.chaya.app.ui.theme.ThemeMode
 
 /** Light, dark, or the same as the phone. Choosing one applies it at once and closes the dialog. */
@@ -27,7 +29,7 @@ fun AppearanceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Appearance") },
+        title = { Text(stringResource(R.string.settings_appearance)) },
         text = {
             Column(Modifier.selectableGroup()) {
                 ThemeMode.entries.forEach { mode ->
@@ -44,7 +46,7 @@ fun AppearanceDialog(
                     ) {
                         RadioButton(selected = mode == current, onClick = null)
                         Text(
-                            mode.label,
+                            stringResource(mode.labelResId),
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.padding(start = 16.dp),
                         )
@@ -52,6 +54,6 @@ fun AppearanceDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) } },
     )
 }

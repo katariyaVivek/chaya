@@ -196,8 +196,11 @@ pub struct TaskView {
     pub group: Option<String>,
     /// "queued", "downloading", "paused", "completed" or "failed".
     pub state: &'static str,
-    /// Why it failed, in words.
+    /// Why it failed, in words (deterministic English fallback).
     pub error: Option<String>,
+    /// Structured error code and parameters for UI localization.
+    #[serde(rename = "errorInfo", skip_serializing_if = "Option::is_none")]
+    pub error_info: Option<super::error::DownloadErrorInfo>,
     pub retryable: bool,
     pub done: u64,
     pub total: Option<u64>,
@@ -233,6 +236,7 @@ impl From<&Task> for TaskView {
             group: task.group.clone(),
             state,
             error: error.map(DownloadError::message),
+            error_info: error.map(DownloadError::info),
             retryable: error
                 .is_some_and(|error| error.retryable() && (!error.refused() || task.lookup_from().is_some())),
             done: task.done,

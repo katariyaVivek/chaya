@@ -44,7 +44,53 @@ pub enum DownloadError {
     CouldNotList,
 }
 
+/// Structured error code and parameters serialized across IPC for UI localization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DownloadErrorInfo {
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<&'static str>,
+}
+
 impl DownloadError {
+    /// Structured variant code and parameters for UI localization, independent of English prose.
+    pub fn info(self) -> DownloadErrorInfo {
+        let plain = |code| DownloadErrorInfo { code, status: None, site: None };
+        match self {
+            DownloadError::Network => plain("network"),
+            DownloadError::Http(code @ (401 | 403 | 410)) => {
+                DownloadErrorInfo { code: "http_expired", status: Some(code), site: None }
+            }
+            DownloadError::Http(404) => DownloadErrorInfo { code: "http_not_found", status: Some(404), site: None },
+            DownloadError::Http(429) => DownloadErrorInfo { code: "http_rate_limited", status: Some(429), site: None },
+            DownloadError::Http(code @ 500..=599) => {
+                DownloadErrorInfo { code: "http_server", status: Some(code), site: None }
+            }
+            DownloadError::Http(code) => DownloadErrorInfo { code: "http_other", status: Some(code), site: None },
+            DownloadError::RefusedAgain => plain("refused_again"),
+            DownloadError::OldAddressRefused => plain("old_address_refused"),
+            DownloadError::StorageFull => plain("storage_full"),
+            DownloadError::CantWrite => plain("cant_write"),
+            DownloadError::Incomplete => plain("incomplete"),
+            DownloadError::CouldNotJoin => plain("could_not_join"),
+            DownloadError::CouldNotConvert => plain("could_not_convert"),
+            DownloadError::UnreadableStream => plain("unreadable_stream"),
+            DownloadError::Protected => plain("protected"),
+            DownloadError::SignInNeeded(site) => {
+                DownloadErrorInfo { code: "sign_in_needed", status: None, site: Some(site.display_name()) }
+            }
+            DownloadError::SignInAgain(site) => {
+                DownloadErrorInfo { code: "sign_in_again", status: None, site: Some(site.display_name()) }
+            }
+            DownloadError::PrivateAccount => plain("private_account"),
+            DownloadError::NoSuchAccount => plain("no_such_account"),
+            DownloadError::NothingToSave => plain("nothing_to_save"),
+            DownloadError::CouldNotList => plain("could_not_list"),
+        }
+    }
+
     pub fn message(self) -> String {
         match self {
             DownloadError::Network => "The connection was lost. Check your network and try again.".into(),
@@ -175,6 +221,45 @@ mod tests {
         ] {
             let message = error.message();
             assert!(message.ends_with('.') && !message.contains('—'), "{error:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn every_variant_serializes_structured_error_info_and_parameters() {
+        let http_other = serde_json::to_value(DownloadError::Http(418).info()).unwrap();
+        assert_eq!(http_other, serde_json::json!({"code": "http_other", "status": 418}));
+
+        let http_403 = serde_json::to_value(DownloadError::Http(403).info()).unwrap();
+        assert_eq!(http_403, serde_json::json!({"code": "http_expired", "status": 403}));
+
+        let sign_in = serde_json::to_value(DownloadError::SignInNeeded(Platform::Instagram).info()).unwrap();
+        assert_eq!(sign_in, serde_json::json!({"code": "sign_in_needed", "site": "Instagram"}));
+
+        let sign_in_again = serde_json::to_value(DownloadError::SignInAgain(Platform::X).info()).unwrap();
+        assert_eq!(sign_in_again, serde_json::json!({"code": "sign_in_again", "site": "X"}));
+
+        let cases = [
+            (DownloadError::Network, "network"),
+            (DownloadError::Http(404), "http_not_found"),
+            (DownloadError::Http(429), "http_rate_limited"),
+            (DownloadError::Http(503), "http_server"),
+            (DownloadError::RefusedAgain, "refused_again"),
+            (DownloadError::OldAddressRefused, "old_address_refused"),
+            (DownloadError::StorageFull, "storage_full"),
+            (DownloadError::CantWrite, "cant_write"),
+            (DownloadError::Incomplete, "incomplete"),
+            (DownloadError::CouldNotJoin, "could_not_join"),
+            (DownloadError::CouldNotConvert, "could_not_convert"),
+            (DownloadError::UnreadableStream, "unreadable_stream"),
+            (DownloadError::Protected, "protected"),
+            (DownloadError::PrivateAccount, "private_account"),
+            (DownloadError::NoSuchAccount, "no_such_account"),
+            (DownloadError::NothingToSave, "nothing_to_save"),
+            (DownloadError::CouldNotList, "could_not_list"),
+        ];
+        for (error, expected_code) in cases {
+            let json = serde_json::to_value(error.info()).unwrap();
+            assert_eq!(json["code"], expected_code, "{error:?}");
         }
     }
 }
