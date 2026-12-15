@@ -820,4 +820,36 @@ mod tests {
         let words = "OpenAI refused the key. Check it, or make a new one.";
         assert_eq!(failed.err(), Some(SpeechError::Service(words.into())));
     }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed_and_never_forward_keys() {
+        for status in [307u16, 302] {
+            let target = StandIn::answering(|_| Answer::ok("{}"));
+            let location = target.url("/stolen");
+            let source = StandIn::answering(move |_| Answer::redirect(status, location.clone()));
+
+            let gemini = at(&source, "gemini", "/v1beta/openai", Some("chaya-canary-gemini-key"));
+            let client = gemini.client_for(std::time::Duration::from_secs(10));
+            assert_eq!(
+                listen(&client, &ask(Cloud::Gemini, &gemini, None), &[0u8; 32]).await,
+                Err(AiError::Status(status)),
+                "gemini listen {status}"
+            );
+
+            let groq = at(&source, "groq", "/openai/v1", Some("chaya-canary-groq-key"));
+            let client = groq.client_for(std::time::Duration::from_secs(10));
+            assert_eq!(
+                listen(&client, &ask(Cloud::Groq, &groq, None), &[0u8; 32]).await,
+                Err(AiError::Status(status)),
+                "groq listen {status}"
+            );
+
+            assert_eq!(source.sent().len(), 2, "source saw both requests for {status}");
+            assert!(
+                target.sent().is_empty(),
+                "redirect target must receive zero requests for {status}, got: {:?}",
+                target.sent()
+            );
+        }
+    }
 }

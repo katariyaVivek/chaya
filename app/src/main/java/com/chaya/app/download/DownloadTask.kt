@@ -33,6 +33,8 @@ data class DownloadTask(
     val step: DownloadStep? = null,
     /** What became of saving a stream as a file, when there is something to say (re-encoded, or why not); not stored. */
     val saveNote: String? = null,
+    /** Smoothed live transfer rate in bytes per second while downloading; not stored. */
+    val bytesPerSecond: Long = 0L,
     /** The link this was looked up from, kept so an expired address can be looked up again; null for a file saved from a page. */
     val lookup: LookupSource? = null,
 ) {

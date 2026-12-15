@@ -1,5 +1,6 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.download.LocalHttpsTestHelper
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -107,5 +108,118 @@ class SubtitleStoreTest {
         store.forget(7)
 
         assertTrue(store.loadChapters(7).isEmpty())
+    }
+
+    @Test
+    fun `word timestamps are saved atomically in sidecar json and deleted with subtitles or download`() {
+        val words = listOf(SubtitleWord("Hello", 100, 500), SubtitleWord("there.", 600, 1_100))
+        assertTrue(store.saveWords(12, words))
+        assertTrue(store.hasWords(12))
+        assertEquals(words, store.loadWords(12))
+        assertFalse("empty list removes sidecar", store.saveWords(13, emptyList()))
+        assertFalse(store.hasWords(13))
+
+        store.write(12, "12.en.srt", Subtitles.toSrt(listOf(SubtitleLine(100, 1_100, "Hello there."))))
+        assertTrue(store.forgetSubtitles(12))
+        assertFalse(store.hasWords(12))
+        assertTrue(store.loadWords(12).isEmpty())
+
+        assertTrue(store.saveWords(14, words))
+        store.forget(14)
+        assertFalse(store.hasWords(14))
+    }
+
+    @Test
+    fun `same-origin HTTPS redirect preserves Cookie and saves subtitles`() = runBlocking {
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val tlsStore = SubtitleStore(folder.newFolder("subtitles-https"), LocalHttpsTestHelper.clientBuilder().build())
+        try {
+            httpsServer.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/final.vtt"))
+            httpsServer.enqueue(MockResponse().setBody(vtt))
+
+            val source = SubtitleSource(
+                "en",
+                httpsServer.url("/start.vtt").toString(),
+                mapOf("Cookie" to "SID=secret", "User-Agent" to "Chaya"),
+            )
+            assertTrue(tlsStore.save(30, source))
+            assertEquals(listOf("Hello there.", "Goodbye."), tlsStore.load(30)?.lines?.map { it.text })
+
+            httpsServer.takeRequest()
+            val followed = httpsServer.takeRequest()
+            assertEquals("SID=secret", followed.getHeader("Cookie"))
+            assertEquals("Chaya", followed.getHeader("User-Agent"))
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `cross-host redirect strips Cookie while still saving subtitles`() = runBlocking {
+        val otherServer = MockWebServer().apply { start() }
+        try {
+            val otherUrl = otherServer.url("/cdn.vtt").toString().replace("localhost", "127.0.0.1")
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", otherUrl))
+            otherServer.enqueue(MockResponse().setBody(vtt))
+
+            val source = SubtitleSource(
+                "en",
+                server.url("/subs.vtt").toString(),
+                mapOf("Cookie" to "SID=secret", "User-Agent" to "Chaya"),
+            )
+            assertTrue(store.save(31, source))
+            assertEquals(listOf("Hello there.", "Goodbye."), store.load(31)?.lines?.map { it.text })
+
+            assertEquals("SID=secret", server.takeRequest().getHeader("Cookie"))
+            val cdnRequest = otherServer.takeRequest()
+            assertNull("Cookie must be stripped on cross-host redirect", cdnRequest.getHeader("Cookie"))
+            assertEquals("Chaya", cdnRequest.getHeader("User-Agent"))
+        } finally {
+            otherServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `HTTPS-to-HTTP downgrade redirect strips Cookie while saving subtitles`() = runBlocking {
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val tlsStore = SubtitleStore(folder.newFolder("subtitles-downgrade"), LocalHttpsTestHelper.clientBuilder().build())
+        try {
+            httpsServer.enqueue(MockResponse().setResponseCode(302).setHeader("Location", server.url("/plain.vtt").toString()))
+            server.enqueue(MockResponse().setBody(vtt))
+
+            val source = SubtitleSource(
+                "en",
+                httpsServer.url("/secure.vtt").toString(),
+                mapOf("Cookie" to "SID=secret", "User-Agent" to "Chaya"),
+            )
+            assertTrue(tlsStore.save(32, source))
+            assertEquals(listOf("Hello there.", "Goodbye."), tlsStore.load(32)?.lines?.map { it.text })
+
+            assertEquals("SID=secret", httpsServer.takeRequest().getHeader("Cookie"))
+            val plainRequest = server.takeRequest()
+            assertNull("Cookie must never be sent over HTTP downgrade", plainRequest.getHeader("Cookie"))
+            assertEquals("Chaya", plainRequest.getHeader("User-Agent"))
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `redirect loop exceeding hop limit or non-HTTP scheme saves nothing`() = runBlocking {
+        for (i in 1..12) {
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/loop-$i"))
+        }
+        assertFalse(store.save(33, SubtitleSource("en", server.url("/loop-0").toString())))
+        assertNull(store.load(33))
+
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "file:///etc/passwd"))
+        assertFalse(store.save(34, SubtitleSource("en", server.url("/bad-scheme").toString())))
+        assertNull(store.load(34))
     }
 }

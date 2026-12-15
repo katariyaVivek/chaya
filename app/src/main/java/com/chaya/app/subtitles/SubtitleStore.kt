@@ -1,5 +1,7 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.download.SafeRedirectInterceptor
+import com.chaya.app.download.withSafeRedirects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -25,8 +27,9 @@ class SavedSubtitles(val language: String, val lines: List<SubtitleLine>) {
  */
 class SubtitleStore(
     private val dir: File,
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient = defaultClient(),
 ) {
+    private val client: OkHttpClient = client.withSafeRedirects()
     /** Fetches [source] for download [id] and keeps it; whether anything was kept. Never throws. */
     suspend fun save(id: Long, source: SubtitleSource): Boolean = withContext(Dispatchers.IO) {
         runCatching { fetch(source) }.getOrNull()?.let { text ->
@@ -92,6 +95,49 @@ class SubtitleStore(
 
     private fun chaptersFile(id: Long) = File(dir, "$id.chapters")
 
+    private fun wordsFile(id: Long) = File(dir, "$id.words.json")
+
+    /** Keeps per-word timestamps [words] atomically in `<id>.words.json`; removes the sidecar if [words] is empty. */
+    fun saveWords(id: Long, words: List<SubtitleWord>): Boolean {
+        val file = wordsFile(id)
+        if (words.isEmpty()) {
+            file.delete()
+            return false
+        }
+        return runCatching {
+            dir.mkdirs()
+            val partial = File(dir, "${file.name}.part")
+            partial.writeText(CaptionLooks.encodeWords(words))
+            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
+        }.getOrDefault(false)
+    }
+
+    /** Per-word timestamps kept for download [id], or empty when none are saved. Reads a file, so not on the main thread. */
+    fun loadWords(id: Long): List<SubtitleWord> =
+        runCatching { wordsFile(id).takeIf { it.isFile }?.readText()?.let(CaptionLooks::decodeWords) }.getOrNull().orEmpty()
+
+    /** Whether download [id] has a saved `<id>.words.json` sidecar. */
+    fun hasWords(id: Long): Boolean = wordsFile(id).isFile
+
+    /** Raw JSON of `<id>.words.json` for download [id], or null when absent. */
+    fun rawWords(id: Long): String? =
+        wordsFile(id).takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+
+    /** Atomically writes raw JSON [text] to `<id>.words.json`, or deletes it when [text] is null. */
+    fun writeWordsRaw(id: Long, text: String?): Boolean {
+        val file = wordsFile(id)
+        if (text == null) {
+            file.delete()
+            return true
+        }
+        return runCatching {
+            dir.mkdirs()
+            val partial = File(dir, "${file.name}.part")
+            partial.writeText(text)
+            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
+        }.getOrDefault(false)
+    }
+
     /** The file of download [id]'s subtitles, by name ("12.en.srt"), and what it says; null when it has none. */
     fun raw(id: Long): Pair<String, String>? {
         val file = fileFor(id) ?: return null
@@ -117,13 +163,18 @@ class SubtitleStore(
 
     /**
      * Download [id]'s subtitles deleted, so new ones can be made (a better model, or a service): with them go what was
-     * made from their lines, the translations and highlights, which would no longer match. Its chapters and clips,
-     * which are times in the video, stay. Whether anything was there to delete.
+     * made from their lines, the word timestamps, translations and highlights, which would no longer match. Its
+     * chapters and clips, which are times in the video, stay. Whether anything was there to delete.
      */
     fun forgetSubtitles(id: Long): Boolean {
         val made = dir.listFiles { file ->
             file.name.startsWith("$id.") &&
-                (file.name.endsWith(".srt") || file.name == "$id.translations.json" || file.name == "$id.highlights.json")
+                (
+                    file.name.endsWith(".srt") ||
+                        file.name == "$id.words.json" ||
+                        file.name == "$id.translations.json" ||
+                        file.name == "$id.highlights.json"
+                    )
         }.orEmpty()
         made.forEach { it.delete() }
         return made.any { it.name.endsWith(".srt") }
@@ -145,6 +196,9 @@ class SubtitleStore(
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(SafeRedirectInterceptor())
             .build()
 
         /**

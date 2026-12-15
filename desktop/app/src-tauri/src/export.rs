@@ -203,15 +203,17 @@ impl Exporting {
         let failed = |message: &str| ExportError::Failed(message.to_string());
         let task = app.state::<Downloads>().manager.get(id).filter(|t| t.state == TaskState::Completed);
         let task = task.ok_or_else(|| failed("This video isn't saved any more."))?;
-        let data = app.state::<Videos>().load(id);
+        let videos = app.state::<Videos>();
+        let transcript = videos.load_transcript(id);
+        let kept_clips = videos.load_metadata(id).clips;
         // What whisper.cpp heard, word by word, and in which language's file, when Chaya made the subtitles: the word
         // looks follow those words.
-        let heard_in = data.transcript.as_ref().and_then(|t| subtitles::file_language(&t.language));
+        let heard_in = transcript.as_ref().and_then(|t| subtitles::file_language(&t.language));
         let heard: Vec<Word> =
-            data.transcript.iter().flat_map(|t| &t.segments).flat_map(|s| s.words.iter().cloned()).collect();
+            transcript.iter().flat_map(|t| &t.segments).flat_map(|s| s.words.iter().cloned()).collect();
         let heard = Heard { words: &heard, language: heard_in.as_deref() };
         // The clips still there, in the video's order.
-        let clips: Vec<Clip> = data.clips.into_iter().filter(|c| wanted.contains(&c.id)).collect();
+        let clips: Vec<Clip> = kept_clips.into_iter().filter(|c| wanted.contains(&c.id)).collect();
         let clip = clips.first().cloned().ok_or_else(|| failed("This clip isn't there any more."))?;
         let folder = task.path.parent().map(PathBuf::from).ok_or(ExportError::CantWrite)?;
         let tracks = subtitles::tracks_for(&task.path);
@@ -401,7 +403,7 @@ pub fn export_clips(
     if options.subtitles.len() > 2 && options.save_as != SaveAs::Srt {
         return Err("A video shows two languages at most.".into());
     }
-    let kept = videos.load(id).clips;
+    let kept = videos.load_metadata(id).clips;
     let mut jobs = Vec::new();
     if options.save_as.is_project() {
         // One project holds every clip chosen, in the video's order.

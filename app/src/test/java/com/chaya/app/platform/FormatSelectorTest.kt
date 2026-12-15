@@ -407,6 +407,79 @@ class FormatSelectorTest {
         assertEquals(20_971_520L, FormatSelector.choices(media, canMerge = true).first().sizeBytes)
     }
 
+    @Test
+    fun `1440p and 2160p AV1 MP4, HEVC MP4, and VP9 WebM are offered while 1080p still prefers H264 MP4`() {
+        val media = media(
+            pictureOnly("401", 3840, 2160, ext = "mp4", vcodec = "av01.0.12M.08", size = 100_000_000),
+            pictureOnly("313", 3840, 2160, ext = "webm", vcodec = "vp9", size = 120_000_000),
+            pictureOnly("271", 2560, 1440, ext = "webm", vcodec = "vp09.00.50.08", size = 60_000_000),
+            pictureOnly("hevc-1080", 1920, 1080, ext = "mp4", vcodec = "hvc1.1.6.L93.B0", tbr = 6000.0),
+            pictureOnly("399", 1920, 1080, ext = "mp4", vcodec = "av01.0.08M.08", tbr = 5000.0),
+            pictureOnly("137", 1920, 1080, ext = "mp4", vcodec = "avc1.640028", tbr = 4000.0, size = 30_000_000),
+            audio("140", ext = "m4a", abr = 129.0, size = 3_000_000),
+            PlatformFormatFixtures.format(
+                id = "251", ext = "webm", vcodec = "none", acodec = "opus", abr = 160.0, size = 4_000_000,
+            ),
+        )
+
+        val choices = FormatSelector.choices(media) { com.chaya.app.download.Mp4Merger.canJoinPicture(it.videoCodec) }
+
+        assertEquals(listOf("2160p", "1440p", "1080p", "Audio only"), choices.map { it.label })
+
+        val uhd = choices[0]
+        assertEquals("401", uhd.file.id)
+        assertEquals("140", uhd.audioToMerge?.id)
+        assertEquals("mp4", uhd.savedAs)
+        assertTrue("expected MP4 detail: ${uhd.detail}", uhd.detail.startsWith("MP4 · "))
+
+        val qhd = choices[1]
+        assertEquals("271", qhd.file.id)
+        assertEquals("251", qhd.audioToMerge?.id)
+        assertEquals("webm", qhd.savedAs)
+        assertTrue("expected WebM detail: ${qhd.detail}", qhd.detail.startsWith("WebM · "))
+        assertEquals(64_000_000L, qhd.sizeBytes)
+
+        val fhd = choices[2]
+        assertEquals("137", fhd.file.id)
+        assertEquals("140", fhd.audioToMerge?.id)
+        assertEquals("mp4", fhd.savedAs)
+
+        // Default selection remains capped at 1080p.
+        assertEquals(2, firstPick(choices))
+    }
+
+    @Test
+    fun `HEVC MP4 is offered at 2160p with AAC audio when no H264 exists`() {
+        val media = media(
+            pictureOnly("hevc-2160", 3840, 2160, ext = "mp4", vcodec = "hev1.1.6.L150.B0", size = 80_000_000),
+            audio("140", ext = "m4a", size = 3_000_000),
+        )
+
+        val choices = FormatSelector.choices(media) { com.chaya.app.download.Mp4Merger.canJoinPicture(it.videoCodec) }
+
+        assertEquals(listOf("2160p", "Audio only"), choices.map { it.label })
+        assertEquals("hevc-2160", choices.first().file.id)
+        assertEquals("140", choices.first().audioToMerge?.id)
+        assertEquals("mp4", choices.first().savedAs)
+    }
+
+    @Test
+    fun `VP9 WebM pairs with Vorbis audio when Opus is absent`() {
+        val media = media(
+            pictureOnly("313", 3840, 2160, ext = "webm", vcodec = "vp9", size = 104_857_600),
+            PlatformFormatFixtures.format(
+                id = "171", ext = "webm", vcodec = "none", acodec = "vorbis", abr = 128.0, size = 2_097_152,
+            ),
+        )
+
+        val choices = FormatSelector.choices(media) { com.chaya.app.download.Mp4Merger.canJoinPicture(it.videoCodec) }
+
+        assertEquals(listOf("2160p", "Audio only"), choices.map { it.label })
+        assertEquals("313", choices.first().file.id)
+        assertEquals("171", choices.first().audioToMerge?.id)
+        assertEquals("WebM · ≈ 102.0 MB", choices.first().detail)
+    }
+
     // region fixtures
 
     private fun media(vararg formats: PlatformFormat, live: Boolean = false) = PlatformMedia(

@@ -194,8 +194,9 @@ fun ClipEditor(
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
         Column(
-            // Above the keyboard while the clip's name is typed
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+            // Above the keyboard while the clip's name is typed; scrollable on 360dp-wide phones
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")

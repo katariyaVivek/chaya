@@ -69,5 +69,5 @@ pub fn stop_highlights(id: u64, finding: State<'_, Finding>) {
 /// The highlights found for download `id` before, if any.
 #[tauri::command]
 pub fn video_highlights(id: u64, videos: State<'_, Videos>) -> Option<Highlights> {
-    videos.load(id).highlights
+    videos.load_metadata(id).highlights
 }

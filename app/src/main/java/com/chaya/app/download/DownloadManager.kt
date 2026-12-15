@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
@@ -55,6 +56,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.roundToLong
 
 /**
  * Coordinates all downloads: creates tasks, delegates HTTP transfers to the
@@ -94,6 +96,8 @@ class DownloadManager(
     private val subtitles: SubtitleStore? = null,
     /** Looks a download's link up again when its address has expired; null where that is not offered. */
     private val relookup: Relookup? = null,
+    /** Monotonic clock in milliseconds for transfer speed sampling; replaced in tests. */
+    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
     /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] joins it. */
     private val backgroundJob = SupervisorJob()
@@ -126,6 +130,14 @@ class DownloadManager(
 
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
+
+    private data class SpeedSample(
+        val bytes: Long,
+        val timeMillis: Long,
+        val smoothedBytesPerSecond: Long,
+    )
+
+    private val speedSamples = ConcurrentHashMap<Long, SpeedSample>()
 
     private var streamDownloader: StreamDownloader? = null
 
@@ -474,6 +486,7 @@ class DownloadManager(
                     context.contentResolver.releasePersistableUriPermission(u.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
             }
+            speedSamples.remove(id)
             _downloads.update { list -> list.filterNot { it.id == id } }
             scope.launch { dao.delete(id) }
             return
@@ -502,6 +515,7 @@ class DownloadManager(
                 runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
             }
         }
+        speedSamples.remove(id)
         _downloads.update { list -> list.filterNot { it.id == id } }
         scope.launch { dao.delete(id) }
     }
@@ -1045,8 +1059,9 @@ class DownloadManager(
             return
         }
         val joined = File("${output.path}$JOINING_SUFFIX")
+        val container = JoinContainer.forFile(output)
         val failure = try {
-            merger.merge(picture, sound, joined)
+            merger.merge(picture, sound, joined, container)
             null
         } catch (e: CancellationException) {
             joined.delete()
@@ -1310,8 +1325,16 @@ class DownloadManager(
      * onto a task that has stopped.
      */
     private fun setStep(id: Long, step: DownloadStep) {
+        val transfer = isTransferStep(step)
+        if (!transfer) speedSamples.remove(id)
         _downloads.update { tasks ->
-            tasks.map { if (it.id == id && it.state == DownloadState.DOWNLOADING) it.copy(step = step) else it }
+            tasks.map {
+                if (it.id == id && it.state == DownloadState.DOWNLOADING) {
+                    if (transfer) it.copy(step = step) else it.copy(step = step, bytesPerSecond = 0L)
+                } else {
+                    it
+                }
+            }
         }
     }
 
@@ -1533,17 +1556,72 @@ class DownloadManager(
     // ---- progress ---- //
 
     private fun progress(id: Long, downloadedBytes: Long, totalBytes: Long?) {
+        val current = find(id)
+        val speed = if (current != null && current.state == DownloadState.DOWNLOADING && isTransferStep(current.step)) {
+            sampleSpeed(id, downloadedBytes)
+        } else {
+            0L
+        }
         _downloads.update { list ->
-            list.map { if (it.id == id) it.copy(downloadedBytes = downloadedBytes, totalBytes = totalBytes) else it }
+            list.map {
+                if (it.id == id) {
+                    val liveSpeed = if (it.state == DownloadState.DOWNLOADING && isTransferStep(it.step)) speed else 0L
+                    it.copy(downloadedBytes = downloadedBytes, totalBytes = totalBytes, bytesPerSecond = liveSpeed)
+                } else {
+                    it
+                }
+            }
         }
     }
 
+    private fun sampleSpeed(id: Long, downloadedBytes: Long): Long {
+        val now = nowMillis()
+        val updated = speedSamples.compute(id) { _, prev ->
+            if (prev == null || downloadedBytes < prev.bytes || now < prev.timeMillis) {
+                SpeedSample(downloadedBytes, now, 0L)
+            } else {
+                val elapsed = now - prev.timeMillis
+                if (elapsed < MIN_SPEED_WINDOW_MS) {
+                    prev
+                } else {
+                    val deltaBytes = downloadedBytes - prev.bytes
+                    val instant = (deltaBytes * 1000.0 / elapsed).roundToLong()
+                    val smoothed = if (prev.smoothedBytesPerSecond == 0L) {
+                        instant
+                    } else {
+                        (SPEED_EMA_ALPHA * instant + (1.0 - SPEED_EMA_ALPHA) * prev.smoothedBytesPerSecond).roundToLong()
+                    }
+                    SpeedSample(downloadedBytes, now, smoothed)
+                }
+            }
+        }
+        return updated?.smoothedBytesPerSecond ?: 0L
+    }
+
+    private fun isTransferStep(step: DownloadStep?): Boolean = when (step) {
+        null,
+        DownloadStep.FetchingPicture,
+        DownloadStep.FetchingSound -> true
+        is DownloadStep.FetchingFiles -> !step.packing
+        is DownloadStep.FindingPosts,
+        DownloadStep.Joining,
+        is DownloadStep.SavingAsMp4 -> false
+    }
+
     private fun apply(changed: DownloadTask) {
-        // A step is what a running download is doing, so a download that is not running has none.
-        val task = if (changed.state == DownloadState.DOWNLOADING) changed else changed.copy(step = null)
         // Single choke point for terminal transitions: every state flip is
         // recorded here, not scattered across complete/fail/pause paths.
-        val previous = find(task.id)?.state
+        val previous = find(changed.id)?.state
+        val running = changed.state == DownloadState.DOWNLOADING
+        val transfer = running && isTransferStep(changed.step)
+        val enteringDownload = running && previous != DownloadState.DOWNLOADING
+        if (!transfer || enteringDownload) speedSamples.remove(changed.id)
+        // A step is what a running download is doing, so a download that is not running has none.
+        val task = when {
+            !running -> changed.copy(step = null, bytesPerSecond = 0L)
+            !transfer || enteringDownload -> changed.copy(bytesPerSecond = 0L)
+            else -> changed
+        }
         _downloads.update { list -> list.map { if (it.id == task.id) task else it } }
         if (previous != null && previous != task.state) {
             eventLog?.record(
@@ -1810,6 +1888,12 @@ class DownloadManager(
             val encoded = URLEncoder.encode(url, "UTF-8").take(40)
             return "${encoded}$ext"
         }
+
+        /** Minimum elapsed time between speed samples to avoid noisy spikes. */
+        private const val MIN_SPEED_WINDOW_MS = 300L
+
+        /** Exponential moving average weight for newly measured transfer rate. */
+        private const val SPEED_EMA_ALPHA = 0.3
 
         /** Media container extensions a URL may carry; anything else (php, m3u8, …) is ignored. */
         private val FILE_EXTENSIONS = setOf(
