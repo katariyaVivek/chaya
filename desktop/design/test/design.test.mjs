@@ -20,6 +20,7 @@ import {
 const read = (name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
 const tokensCss = read('tokens.css');
 const componentsCss = read('components.css');
+const siteCss = read('../../site/site.css');
 
 /** The declarations inside the first block whose selector is exactly `selector`. */
 function block(css, selector) {
@@ -95,13 +96,13 @@ test('the brief\'s colors are what the tokens say', () => {
   assert.equal(day.get('--surface'), 'rgb(255 255 255 / 0.8)');
   assert.equal(day.get('--surface-blur'), '20px');
   assert.equal(day.get('--text'), '#1A1917');
-  assert.equal(day.get('--muted'), '#6B6862');
+  assert.equal(day.get('--muted'), '#615E58');
   assert.equal(nightPicked.get('--bg'), '#0B0B0D');
   assert.equal(nightPicked.get('--surface'), 'rgb(255 255 255 / 0.06)');
   assert.equal(nightPicked.get('--surface-blur'), '24px');
   assert.equal(nightPicked.get('--border'), 'rgb(255 255 255 / 0.08)');
   assert.equal(nightPicked.get('--text'), '#F2F1EE');
-  assert.equal(nightPicked.get('--muted'), '#8A8883');
+  assert.equal(nightPicked.get('--muted'), '#9A9893');
   assert.equal(day.get('--accent'), '#F2B25A');
   assert.ok(!nightPicked.has('--accent'), 'the accent is shared, not redefined for Night');
 });
@@ -115,7 +116,7 @@ const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i]
 const luminance = (rgb) => {
   const [r, g, b] = rgb.map((c) => {
     const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
@@ -125,18 +126,69 @@ const contrast = (a, b) => {
 };
 
 for (const [name, theme] of [['Day', day], ['Night', nightPicked]]) {
-  test(`${name}: text and muted text read at 4.5:1 on the ground and on glass`, () => {
+  test(`${name}: text and muted text read at 4.5:1 on the ground, glass, and washes`, () => {
     const bg = hex(theme.get('--bg'));
     const glass = over(rgbAlpha(theme.get('--surface')), bg);
+    const wash = rgbAlpha(theme.get('--wash'));
+    const washStrong = rgbAlpha(theme.get('--wash-strong'));
+    const grounds = [
+      ['background', bg],
+      ['glass', glass],
+      ['wash over background', over(wash, bg)],
+      ['wash over glass', over(wash, glass)],
+      ['wash-strong over background', over(washStrong, bg)],
+      ['wash-strong over glass', over(washStrong, glass)],
+    ];
     for (const token of ['--text', '--muted']) {
       const fg = hex(theme.get(token));
-      for (const [ground, rgb] of [['background', bg], ['glass', glass]]) {
+      for (const [ground, rgb] of grounds) {
         const ratio = contrast(fg, rgb);
         assert.ok(ratio >= 4.5, `${token} on ${ground}: ${ratio.toFixed(2)}`);
       }
     }
   });
 }
+
+const siteLight = block(siteCss, ':root');
+const siteDarkSystem = nested(siteCss, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="light"])');
+const siteDarkPicked = block(siteCss, ':root[data-theme="dark"]');
+
+test('site dark picked and dark from system are the same values', () => {
+  assert.deepEqual([...siteDarkPicked], [...siteDarkSystem]);
+});
+
+for (const [name, theme] of [['site light', siteLight], ['site dark', siteDarkPicked]]) {
+  test(`${name}: ink, danger, and muted tokens read at 4.5:1 across surfaces`, () => {
+    const grounds = [
+      ['--bg', hex(theme.get('--bg'))],
+      ['--raised', hex(theme.get('--raised'))],
+      ['--wash', hex(theme.get('--wash'))],
+      ['--wash-strong', hex(theme.get('--wash-strong'))],
+    ];
+    for (const token of ['--ink', '--ink-2', '--ink-3']) {
+      const fg = hex(theme.get(token));
+      for (const [ground, rgb] of grounds) {
+        const ratio = contrast(fg, rgb);
+        assert.ok(ratio >= 4.5, `${name} ${token} on ${ground}: ${ratio.toFixed(2)}`);
+      }
+    }
+    const danger = hex(theme.get('--danger'));
+    for (const ground of ['--wash', '--wash-strong']) {
+      const ratio = contrast(danger, hex(theme.get(ground)));
+      assert.ok(ratio >= 4.5, `${name} --danger on ${ground}: ${ratio.toFixed(2)}`);
+    }
+  });
+}
+
+test('site footer muted text reads at 4.5:1 over #1A120D and site styles use semantic tokens', () => {
+  const footBg = hex('#1A120D');
+  const footMuted = over(rgbAlpha(siteLight.get('--foot-muted')), footBg);
+  const ratio = contrast(footMuted, footBg);
+  assert.ok(ratio >= 4.5, `--foot-muted on #1A120D: ${ratio.toFixed(2)}`);
+  assert.match(siteCss, /\.states \.failed \.item__meta\s*\{[^}]*color:\s*var\(--danger\)/);
+  assert.match(siteCss, /\.foot h4\s*\{[^}]*color:\s*var\(--foot-muted\)/);
+  assert.match(siteCss, /\.foot__small\s*\{[^}]*color:\s*var\(--foot-muted\)/);
+});
 
 test("the window's close button is Windows' red under the pointer, its cross readable on it, in both themes", () => {
   assert.equal(day.get('--caption-close'), '#C42B1C');
