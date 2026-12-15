@@ -33,9 +33,9 @@ class MainActivity : ComponentActivity() {
             val mode by (application as ChayaApplication).themeSettings.mode.collectAsState()
             val dark = mode.isDark(isSystemInDarkTheme())
             val navController = rememberNavController()
-            // The player is dark in either theme: its picture is the light
-            val playing = navController.currentBackStackEntryAsState().value?.destination?.route == Screen.Player.route
-            val darkBars = dark || playing
+            // The player and picture viewer are dark in either theme: their picture is the light
+            val route = navController.currentBackStackEntryAsState().value?.destination?.route
+            val darkBars = dark || Screen.usesDarkBars(route)
             // The bars' icons follow the app's choice, not the phone's, or they vanish on a light screen.
             DisposableEffect(darkBars) {
                 enableEdgeToEdge(

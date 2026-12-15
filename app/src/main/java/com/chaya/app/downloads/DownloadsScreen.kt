@@ -37,8 +37,10 @@ import androidx.compose.material.icons.Icons
 // of the AutoMirrored one so LTR/RTL layouts mirror the glyph correctly.
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -122,7 +124,6 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.produceState
 import com.chaya.app.history.SearchField
 import com.chaya.app.subtitles.LineSearch
 import com.chaya.app.library.FileKind
@@ -131,18 +132,11 @@ import com.chaya.app.library.LibraryFilter
 import com.chaya.app.library.LibraryGrid
 import com.chaya.app.library.LibraryIntents
 import com.chaya.app.library.LibraryItem
-import com.chaya.app.library.PictureViewer
+import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.SourceSite
-import com.chaya.app.library.ViewerPage
-import com.chaya.app.library.ZipItem
-import com.chaya.app.library.ZipLoadState
-import com.chaya.app.library.ZipView
-import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
-import com.chaya.app.library.playsInChaya
+import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.unfinishedCount
-import java.io.File
-import java.io.FileNotFoundException
 
 @Composable
 fun DownloadsScreen(
@@ -150,6 +144,10 @@ fun DownloadsScreen(
     onPlay: (Long) -> Unit,
     /** A saved video plays in Chaya's player from a time (milliseconds). */
     onPlayAt: (Long, Long) -> Unit = { id, _ -> onPlay(id) },
+    /** A saved picture, or a multi-file post, opens in Chaya's picture viewer. */
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    /** A saved ZIP opens in Chaya's ZIP viewer. */
+    onOpenZip: (Long) -> Unit = {},
     /** Chaya's places, at the Library's foot (Stage); none where the Library is shown on its own (tests). */
     onPlace: ((Place) -> Unit)? = null,
     /** Settings, as Home's header has it. */
@@ -206,11 +204,10 @@ fun DownloadsScreen(
             open = { task -> viewModel.open(task, ::message) },
             play = onPlay,
             playAt = onPlayAt,
+            viewPictures = onViewPictures,
+            openZip = onOpenZip,
             saveAsFile = viewModel::saveAsFile,
             share = { chosen -> viewModel.share(chosen, ::message) },
-            openFile = { file, mime -> viewModel.openFile(file, mime, ::message) },
-            shareFile = { file, mime -> viewModel.shareFile(file, mime, ::message) },
-            saveFile = { file, name, mime -> viewModel.saveFile(file, name, mime, ::message) },
         ),
         menu = DownloadsMenu(
             onAddVideo = { runCatching { pickVideo.launch(arrayOf("video/*", "audio/*")) }.onFailure { message("No app on this phone can pick a file") } },
@@ -232,12 +229,12 @@ internal class DownloadActions(
     val play: (Long) -> Unit = {},
     /** Plays a saved video from a time (milliseconds): a line found by the search. */
     val playAt: (Long, Long) -> Unit = { _, _ -> },
+    /** Opens a saved picture or multi-file post in Chaya's picture viewer. */
+    val viewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    /** Opens a saved ZIP archive in Chaya's ZIP viewer. */
+    val openZip: (Long) -> Unit = {},
     val saveAsFile: (Long) -> Unit = {},
     val share: (List<DownloadTask>) -> Unit = {},
-    /** A file taken out of a ZIP: opened, shared or saved to the phone's folders. */
-    val openFile: (File, String) -> Unit = { _, _ -> },
-    val shareFile: (File, String) -> Unit = { _, _ -> },
-    val saveFile: (File, String, String) -> Unit = { _, _, _ -> },
 )
 
 /** How long typing must pause before what is said in the saved videos is searched. */
@@ -254,9 +251,6 @@ internal class DownloadsMenu(
     /** Opens Settings; none where the Library is shown on its own (tests). */
     val onOpenSettings: (() -> Unit)? = null,
 )
-
-/** Pictures being looked at in the viewer, and which one first. */
-private class Viewing(val pages: List<ViewerPage>, val start: Int, val tasks: List<DownloadTask>)
 
 /**
  * The Downloads screen: the list, best for what is downloading, or the grid of what is done. Kind, site and
@@ -287,10 +281,6 @@ internal fun DownloadsContent(
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(emptySet<String>()) }
-    var viewing by remember { mutableStateOf<Viewing?>(null) }
-    var zipTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var zipViewing by remember { mutableStateOf<Viewing?>(null) }
-    val scope = rememberCoroutineScope()
 
     val narrowed = LibraryFilter(kind, site, query)
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
@@ -318,37 +308,18 @@ internal fun DownloadsContent(
 
     BackHandler(enabled = choosing) { chosen = emptySet() }
 
-    fun pagesOf(pictures: List<DownloadTask>) = pictures.map { task ->
-        val video = kindOf(task) == FileKind.VIDEO
-        ViewerPage(
-            key = "task:${task.id}",
-            title = displayTitle(task),
-            // A video in a post shows a frame of itself, else the post's poster, under its play button.
-            model = if (video) task.thumbnailUrl else task.filePath?.let(::File) ?: task.thumbnailUrl,
-            isVideo = video,
-            load = if (video && files != null) suspend { files.frameFor(task) ?: task.thumbnailUrl } else null,
-        )
-    }
-
-    fun openItem(item: LibraryItem) {
-        val task = item.cover
-        when {
-            item is LibraryItem.Post -> viewing = Viewing(pagesOf(item.tasks), 0, item.tasks)
-            kindOf(task) == FileKind.PICTURE -> {
-                // A picture on its own swipes to the other pictures on their own, in the grid's order.
-                val pictures = items.filterIsInstance<LibraryItem.Single>().map { it.task }
-                    .filter { kindOf(it) == FileKind.PICTURE }
-                viewing = Viewing(pagesOf(pictures), pictures.indexOf(task).coerceAtLeast(0), pictures)
-            }
-            kindOf(task) == FileKind.ZIP && task.filePath != null -> zipTaskId = task.id
-            playsInChaya(task) -> actions.play(task.id)
-            else -> actions.open(task)
+    fun openTarget(target: SavedOpenTarget) {
+        when (target) {
+            is SavedOpenTarget.Player -> actions.play(target.taskId)
+            is SavedOpenTarget.Pictures -> actions.viewPictures(target.taskId, target.post)
+            is SavedOpenTarget.Zip -> actions.openZip(target.taskId)
+            is SavedOpenTarget.External -> actions.open(target.task)
         }
     }
 
-    fun openTask(task: DownloadTask) {
-        if (playsInChaya(task)) actions.play(task.id) else actions.open(task)
-    }
+    fun openItem(item: LibraryItem) = openTarget(openTargetOf(item))
+
+    fun openTask(task: DownloadTask) = openTarget(openTargetOf(task))
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -468,6 +439,7 @@ internal fun DownloadsContent(
                                     onCancel = { actions.cancel(task.id) },
                                     onDelete = { actions.delete(listOf(task)) },
                                     onOpen = { actions.open(task) },
+                                    onView = { openTask(task) },
                                     onPlay = { actions.play(task.id) },
                                     onSaveAsFile = { actions.saveAsFile(task.id) },
                                     onShare = { actions.share(listOf(task)) },
@@ -490,74 +462,7 @@ internal fun DownloadsContent(
             )
         }
 
-        val zipTask = zipTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
-        if (zipTaskId != null && zipTask == null) zipTaskId = null
-        if (zipTask != null) {
-            var zipRetry by remember(zipTask.id) { mutableIntStateOf(0) }
-            val zipState by produceState<ZipLoadState>(initialValue = ZipLoadState.Loading, zipTask.id, zipRetry) {
-                value = ZipLoadState.Loading
-                val result = files?.zipItems(zipTask) ?: Result.success(emptyList())
-                value = result.fold(
-                    onSuccess = { ZipLoadState.Ready(it) },
-                    onFailure = { error ->
-                        ZipLoadState.Failed(
-                            when (error) {
-                                is FileNotFoundException -> "This ZIP file isn't on this phone anymore."
-                                else -> "Couldn't read this ZIP. Check that the file is still on your phone and try again."
-                            }
-                        )
-                    },
-                )
-            }
-            val zipItems = (zipState as? ZipLoadState.Ready)?.items.orEmpty()
-            suspend fun fileOf(item: ZipItem) = files?.zipFile(zipTask, item)
-            fun withFile(item: ZipItem, use: (File) -> Unit) {
-                scope.launch {
-                    val file = fileOf(item)
-                    if (file != null) use(file) else snackbarHostState.showSnackbar("Couldn't take ${item.name} out of the ZIP")
-                }
-            }
-            ZipView(
-                title = displayTitle(zipTask),
-                state = zipState,
-                fileFor = ::fileOf,
-                onClose = { zipTaskId = null },
-                onRetry = { zipRetry++ },
-                onView = { item ->
-                    val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
-                    if (item.kind == FileKind.PICTURE) {
-                        zipViewing = Viewing(
-                            pictures.map { picture ->
-                                ViewerPage(key = picture.path, title = picture.name, model = null, load = { fileOf(picture) })
-                            },
-                            pictures.indexOf(item),
-                            emptyList(),
-                        )
-                    } else {
-                        withFile(item) { actions.openFile(it, LibraryIntents.mimeOf(item.name)) }
-                    }
-                },
-                onShare = { item -> withFile(item) { actions.shareFile(it, LibraryIntents.mimeOf(item.name)) } },
-                onSave = { item -> withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) } },
-            )
-            zipViewing?.let { shown ->
-                val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
-                PictureViewer(
-                    pages = shown.pages,
-                    start = shown.start,
-                    onClose = { zipViewing = null },
-                    onShare = { index -> pictures.getOrNull(index)?.let { item -> withFile(item) { actions.shareFile(it, LibraryIntents.mimeOf(item.name)) } } },
-                    onPlay = {},
-                    onSave = { index ->
-                        pictures.getOrNull(index)?.let { item ->
-                            withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) }
-                        }
-                    },
-                )
-            }
-        }
-
-        if (onPlace != null && !choosing && zipTask == null) {
+        if (onPlace != null && !choosing) {
             ChayaBar(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
@@ -566,16 +471,6 @@ internal fun DownloadsContent(
                 onPlace = onPlace,
                 onAction = PagesToOpen::paste,
                 modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-
-        viewing?.let { shown ->
-            PictureViewer(
-                pages = shown.pages,
-                start = shown.start,
-                onClose = { viewing = null },
-                onShare = { index -> shown.tasks.getOrNull(index)?.let { actions.share(listOf(it)) } },
-                onPlay = { index -> shown.tasks.getOrNull(index)?.let(::openTask) },
             )
         }
     }
@@ -736,6 +631,7 @@ private fun SwipeableDownloadCard(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
+    onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
     onShare: () -> Unit = {}
@@ -760,7 +656,7 @@ private fun SwipeableDownloadCard(
         enableDismissFromEndToStart = !inFlight,
         backgroundContent = { DeleteBackdrop() }
     ) {
-        DownloadCard(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare)
+        DownloadCard(task, onPause, onResume, onCancel, onDelete, onOpen, onView, onPlay, onSaveAsFile, onShare)
     }
 }
 
@@ -791,12 +687,17 @@ private fun DownloadCard(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
+    onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
     onShare: () -> Unit
 ) {
-    // Videos, and streams that live only in Media3's cache, play in Chaya; anything else opens in another app.
-    val openAction = if (playsInChaya(task)) onPlay else onOpen
+    // Videos play in Chaya, pictures and ZIPs open in Chaya's built-in viewers, anything else opens externally.
+    val openAction = when (openTargetOf(task)) {
+        is SavedOpenTarget.Player -> onPlay
+        is SavedOpenTarget.Pictures, is SavedOpenTarget.Zip -> onView
+        is SavedOpenTarget.External -> onOpen
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -832,7 +733,7 @@ private fun DownloadCard(
             }
 
             Spacer(Modifier.width(4.dp))
-            ActionsRow(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare)
+            ActionsRow(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare, onView)
         }
     }
 }
@@ -1002,7 +903,8 @@ internal fun ActionsRow(
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit = {},
-    onShare: () -> Unit = {}
+    onShare: () -> Unit = {},
+    onView: () -> Unit = onOpen,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -1031,12 +933,11 @@ internal fun ActionsRow(
                     PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
                 }
             }
-            DownloadState.COMPLETED -> {
-                if (playsInChaya(task)) {
-                    PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
-                } else {
-                    PrimaryAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onOpen, highlighted = true)
-                }
+            DownloadState.COMPLETED -> when (openTargetOf(task)) {
+                is SavedOpenTarget.Player -> PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
+                is SavedOpenTarget.Pictures -> PrimaryAction(Icons.Default.Collections, "View", onView, highlighted = true)
+                is SavedOpenTarget.Zip -> PrimaryAction(Icons.Default.FolderZip, "View", onView, highlighted = true)
+                is SavedOpenTarget.External -> PrimaryAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onOpen, highlighted = true)
             }
         }
 
