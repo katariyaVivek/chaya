@@ -31,17 +31,19 @@ object ManifestHelper {
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String? = null,
         /** The embedded player's page for a stream found inside a frame; its server may expect it. */
         referer: String? = null,
+        /** The cookies the browser would send to an address; asked at every request and redirect. */
+        cookiesFor: (url: String) -> String? = ::browserCookies,
     ): Result<List<StreamTrack>> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             try {
-                val dataSourceFactory = OriginScopedHttpDataSource.Factory.forOrigin(
-                    manifestUrl = url,
-                    headers = StreamHeaders.forRequest(userAgent = userAgent, cookies = cookies, referer = referer),
+                val headers = StreamHeaders.of(userAgent = userAgent, referer = referer)
+                val dataSourceFactory = BrowserCookieHttpDataSource.Factory(
                     connectTimeoutMs = 15_000L,
                     readTimeoutMs = 30_000L,
+                    headersFor = { headers },
+                    cookiesFor = cookiesFor,
                 )
 
                 val mediaItem = if (mimeType != null) {

@@ -1,6 +1,7 @@
 package com.chaya.app.streaming
 
 import android.net.Uri
+import android.webkit.CookieManager
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -23,16 +24,22 @@ import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 
+/** What the browser would send to [url]: its cookie store applies each cookie's Domain, Path and Secure. */
+internal fun browserCookies(url: String): String? = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+
 /**
- * OkHttp-backed Media3 [HttpDataSource] that scopes `Cookie` headers strictly to the exact
- * normalized origin (`scheme://host[:port]`) and never sends `Cookie` across cross-origin requests,
- * cross-origin redirects, or HTTPS-to-HTTP protocol downgrades.
+ * A stream's requests as the browser makes them: OkHttp-backed Media3 [HttpDataSource] that follows redirects itself
+ * and asks [cookiesFor] at every hop for the cookies of that hop's own address. With the browser's cookie store, that is
+ * what the page would send there: a cookie goes only to the domain and path it was set for, a Secure one only over HTTPS,
+ * so one site's sign-in never reaches another site's server, a redirect to a sibling host keeps the cookies it shares, and
+ * two downloads at once each send their own. A Cookie header from anywhere else is dropped.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class OriginScopedHttpDataSource internal constructor(
+class BrowserCookieHttpDataSource internal constructor(
     private val client: OkHttpClient,
-    private val resolveHeadersForOrigin: (origin: String?) -> StreamRequestHeaders?,
-    private val fallbackNonCookieHeaders: () -> Map<String, String> = { emptyMap() },
+    /** Every header but Cookie, for a request that starts at this address. */
+    private val headersFor: (url: String) -> Map<String, String>,
+    private val cookiesFor: (url: String) -> String? = ::browserCookies,
 ) : BaseDataSource(/* isNetwork= */ true), HttpDataSource {
 
     private val requestProperties = HttpDataSource.RequestProperties()
@@ -78,14 +85,10 @@ class OriginScopedHttpDataSource internal constructor(
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN,
             )
 
-        val initialOrigin = StreamHeaders.originOf(initialHttpUrl.toString())
-        val registeredHeaders = resolveHeadersForOrigin(initialOrigin)
-
         val finalResponse = executeWithRedirects(
             dataSpec = dataSpec,
             initialUrl = initialHttpUrl,
-            initialOrigin = initialOrigin,
-            registeredHeaders = registeredHeaders,
+            headers = headersFor(initialUrlString),
         )
         this.response = finalResponse
 
@@ -209,28 +212,20 @@ class OriginScopedHttpDataSource internal constructor(
     private fun executeWithRedirects(
         dataSpec: DataSpec,
         initialUrl: HttpUrl,
-        initialOrigin: String?,
-        registeredHeaders: StreamRequestHeaders?,
+        headers: Map<String, String>,
     ): Response {
         var currentUrl = initialUrl
         var currentMethod = dataSpec.httpMethod
         var currentBody = dataSpec.httpBody
-        var downgradedFromHttps = false
 
         for (redirectCount in 0..MAX_REDIRECTS) {
-            val hopOrigin = StreamHeaders.originOf(currentUrl.toString())
-            val allowCookie = registeredHeaders != null &&
-                initialOrigin != null &&
-                hopOrigin == initialOrigin &&
-                !downgradedFromHttps
-
             val request = buildRequest(
                 url = currentUrl,
                 method = currentMethod,
                 body = currentBody,
                 dataSpec = dataSpec,
-                registeredHeaders = registeredHeaders,
-                allowCookie = allowCookie,
+                headers = headers,
+                cookie = cookiesFor(currentUrl.toString())?.takeIf { it.isNotBlank() },
             )
 
             val hopResponse = try {
@@ -275,10 +270,6 @@ class OriginScopedHttpDataSource internal constructor(
                 )
             }
 
-            if (currentUrl.isHttps && !nextUrl.isHttps) {
-                downgradedFromHttps = true
-            }
-
             if (currentMethod == DataSpec.HTTP_METHOD_POST &&
                 (code == HttpURLConnection.HTTP_MOVED_PERM ||
                     code == HttpURLConnection.HTTP_MOVED_TEMP ||
@@ -304,32 +295,17 @@ class OriginScopedHttpDataSource internal constructor(
         method: Int,
         body: ByteArray?,
         dataSpec: DataSpec,
-        registeredHeaders: StreamRequestHeaders?,
-        allowCookie: Boolean,
+        headers: Map<String, String>,
+        cookie: String?,
     ): Request {
         val builder = Request.Builder().url(url)
 
-        val scopedHeaders = if (registeredHeaders != null) {
-            registeredHeaders.headersFor(includeCookie = allowCookie)
-        } else {
-            // Unregistered origin (e.g. cross-origin CDN segment/key): forward non-cookie headers only.
-            fallbackNonCookieHeaders().filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        for (given in listOf(headers, requestProperties.snapshot, dataSpec.httpRequestHeaders)) {
+            for ((name, value) in given) {
+                if (!name.equals("Cookie", ignoreCase = true)) builder.header(name, value)
+            }
         }
-
-        for ((name, value) in scopedHeaders) {
-            if (!allowCookie && name.equals("Cookie", ignoreCase = true)) continue
-            builder.header(name, value)
-        }
-
-        for ((name, value) in requestProperties.snapshot) {
-            if (!allowCookie && name.equals("Cookie", ignoreCase = true)) continue
-            builder.header(name, value)
-        }
-
-        for ((name, value) in dataSpec.httpRequestHeaders) {
-            if (!allowCookie && name.equals("Cookie", ignoreCase = true)) continue
-            builder.header(name, value)
-        }
+        cookie?.let { builder.header("Cookie", it) }
 
         val rangeHeader = HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)
         if (rangeHeader != null) {
@@ -401,48 +377,27 @@ class OriginScopedHttpDataSource internal constructor(
 
     class Factory internal constructor(
         private val client: OkHttpClient,
-        private val resolveHeadersForOrigin: (origin: String?) -> StreamRequestHeaders?,
-        private val fallbackNonCookieHeaders: () -> Map<String, String> = { emptyMap() },
+        private val headersFor: (url: String) -> Map<String, String>,
+        private val cookiesFor: (url: String) -> String? = ::browserCookies,
     ) : DataSource.Factory {
 
         constructor(
             connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
             readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
-            resolveHeadersForOrigin: (origin: String?) -> StreamRequestHeaders?,
-            fallbackNonCookieHeaders: () -> Map<String, String> = { emptyMap() },
+            headersFor: (url: String) -> Map<String, String>,
+            cookiesFor: (url: String) -> String? = ::browserCookies,
         ) : this(
             client = newClient(connectTimeoutMs, readTimeoutMs),
-            resolveHeadersForOrigin = resolveHeadersForOrigin,
-            fallbackNonCookieHeaders = fallbackNonCookieHeaders,
+            headersFor = headersFor,
+            cookiesFor = cookiesFor,
         )
 
-        override fun createDataSource(): OriginScopedHttpDataSource =
-            OriginScopedHttpDataSource(
-                client = client,
-                resolveHeadersForOrigin = resolveHeadersForOrigin,
-                fallbackNonCookieHeaders = fallbackNonCookieHeaders,
-            )
+        override fun createDataSource(): BrowserCookieHttpDataSource =
+            BrowserCookieHttpDataSource(client = client, headersFor = headersFor, cookiesFor = cookiesFor)
 
         companion object {
             const val DEFAULT_CONNECT_TIMEOUT_MS = 30_000L
             const val DEFAULT_READ_TIMEOUT_MS = 60_000L
-
-            fun forOrigin(
-                manifestUrl: String,
-                headers: StreamRequestHeaders,
-                connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
-                readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
-            ): Factory {
-                val allowedOrigin = StreamHeaders.originOf(manifestUrl)
-                return Factory(
-                    connectTimeoutMs = connectTimeoutMs,
-                    readTimeoutMs = readTimeoutMs,
-                    resolveHeadersForOrigin = { origin ->
-                        if (allowedOrigin != null && origin == allowedOrigin) headers else null
-                    },
-                    fallbackNonCookieHeaders = { headers.nonCookieHeaders },
-                )
-            }
 
             internal fun newClient(
                 connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,

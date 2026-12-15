@@ -47,6 +47,8 @@ class StreamDownloader(
     private val listener: Listener,
     /** Told what the server answered for the first requests of each stream (see [ReportingDataSource]). */
     private val onFetch: (String) -> Unit = {},
+    /** The cookies the browser would send to an address; asked at every request and redirect. */
+    cookiesFor: (url: String) -> String? = ::browserCookies,
 ) {
     interface Listener {
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
@@ -61,23 +63,23 @@ class StreamDownloader(
     private val databaseProvider = StandaloneDatabaseProvider(context)
     private val cache = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
 
-    /** Request headers keyed by normalized manifest origin (`scheme://host[:port]`). */
-    private val headersByOrigin = ConcurrentHashMap<String, StreamRequestHeaders>()
+    /** Each stream's headers but Cookie, by its manifest's origin, so two downloads at once each send their own. */
+    private val headersByOrigin = ConcurrentHashMap<String, Map<String, String>>()
 
-    /** Latest non-cookie headers forwarded to unregistered origins (e.g. cross-origin CDNs). */
-    private val fallbackNonCookieHeaders = AtomicReference<Map<String, String>>(emptyMap())
+    /** The headers of the stream started last, for a request to an origin no manifest came from (a CDN's pieces). */
+    private val latestHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
-    private val httpFactory = OriginScopedHttpDataSource.Factory(
+    private val httpFactory = BrowserCookieHttpDataSource.Factory(
         connectTimeoutMs = 30_000L,
         readTimeoutMs = 60_000L,
-        resolveHeadersForOrigin = { origin -> origin?.let(headersByOrigin::get) },
-        fallbackNonCookieHeaders = { fallbackNonCookieHeaders.get() },
+        headersFor = { url -> StreamHeaders.originOf(url)?.let(headersByOrigin::get) ?: latestHeaders.get() },
+        cookiesFor = cookiesFor,
     )
 
     /** How many more requests of the stream started last are reported to [onFetch]. */
     private val requestsToReport = AtomicInteger(0)
 
-    /** Wraps the origin-scoped HTTP factory so each request resolves cookies for its exact origin. */
+    /** Reports the first requests of the stream started last to [onFetch]. */
     private val upstreamFactory = DataSource.Factory {
         val source = httpFactory.createDataSource()
         if (requestsToReport.getAndDecrement() > 0) ReportingDataSource(source, onFetch) else source
@@ -151,11 +153,10 @@ class StreamDownloader(
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String?,
         referer: String? = null,
         streamKeys: List<StreamKey>? = null
     ) {
-        applyHeaders(url, userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         val contentId = contentIdFor(taskId)
         if (downloadManager.currentDownloads.any { it.request.id == contentId }) {
             // Already known to Media3 (e.g. resume after process death) —
@@ -188,10 +189,9 @@ class StreamDownloader(
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String?,
         referer: String? = null
     ) {
-        applyHeaders(url, userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         val contentId = contentIdFor(taskId)
         val stopped = downloadManager.currentDownloads.any {
             it.request.id == contentId && it.state == Download.STATE_STOPPED
@@ -202,7 +202,7 @@ class StreamDownloader(
             // Either the download is gone (completed/failed/removed) or was
             // never a stream download — (re)start is correct in both cases
             // and reuses the same derived content id either way.
-            startStreamDownload(taskId, url, mimeType, userAgent, cookies, referer)
+            startStreamDownload(taskId, url, mimeType, userAgent, referer)
         }
     }
 
@@ -212,11 +212,10 @@ class StreamDownloader(
     /** Cache-aware data source factory for in-app playback of finished streams. */
     fun playbackDataSourceFactory(
         userAgent: String?,
-        cookies: String?,
         referer: String?,
         url: String? = null,
     ): DataSource.Factory {
-        applyHeaders(url, userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         return cacheDataSourceFactory
     }
 
@@ -262,9 +261,9 @@ class StreamDownloader(
             .takeIf { it != contentId }
             ?.toLongOrNull()
 
-    private fun applyHeaders(url: String?, ua: String?, cookies: String?, referer: String?) {
-        val headers = StreamHeaders.forRequest(ua, cookies, referer)
-        fallbackNonCookieHeaders.set(headers.nonCookieHeaders)
+    private fun applyHeaders(url: String?, ua: String?, referer: String?) {
+        val headers = StreamHeaders.of(ua, referer)
+        latestHeaders.set(headers)
         url?.let(StreamHeaders::originOf)?.let { origin ->
             headersByOrigin[origin] = headers
         }

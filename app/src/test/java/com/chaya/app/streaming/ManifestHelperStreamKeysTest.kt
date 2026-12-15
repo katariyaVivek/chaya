@@ -73,12 +73,16 @@ class ManifestHelperStreamKeysTest {
     private fun parse(
         url: String = server.url("/master.m3u8").toString(),
         userAgent: String? = null,
-        cookies: String? = null,
         referer: String? = null,
+        /** The browser's cookie store, by origin. */
+        browserCookies: Map<String, String> = emptyMap(),
     ): List<StreamTrack> {
         var result: Result<List<StreamTrack>>? = null
         scope.launch {
-            result = ManifestHelper.parse(context, url, "application/x-mpegURL", userAgent, cookies, referer)
+            result = ManifestHelper.parse(
+                context, url, "application/x-mpegURL", userAgent, referer,
+                cookiesFor = { address -> StreamHeaders.originOf(address)?.let(browserCookies::get) },
+            )
         }
         val deadline = System.currentTimeMillis() + 30_000
         while (result == null && System.currentTimeMillis() < deadline) {
@@ -116,7 +120,7 @@ class ManifestHelperStreamKeysTest {
     }
 
     @Test
-    fun sameOriginManifestCarriesCookieWhileCrossOriginVariantOmitsIt() {
+    fun aVariantOnASiteTheBrowserHasNoCookiesForGetsNone() {
         val crossOriginServer = MockWebServer()
         val originServer = MockWebServer()
         val originCookies = CopyOnWriteArrayList<Pair<String, String?>>()
@@ -159,13 +163,14 @@ class ManifestHelperStreamKeysTest {
             val tracks = parse(
                 url = originServer.url("/master.m3u8").toString(),
                 userAgent = "chaya-manifest-test",
-                cookies = "session=manifest-secret",
                 referer = "https://example.com/page",
+                browserCookies = mapOf(StreamHeaders.originOf(originServer.url("/").toString())!! to "session=manifest-secret"),
             )
 
             assertTrue(tracks.isNotEmpty())
             assertEquals(listOf("/master.m3u8" to "session=manifest-secret"), originCookies.toList())
             assertTrue("expected cross-origin variant request", crossOriginRequests.isNotEmpty())
+            // The browser has no cookies for the other server, so none go there.
             for ((path, cookie, ua) in crossOriginRequests) {
                 assertNull("cross-origin variant $path leaked Cookie", cookie)
                 assertEquals("chaya-manifest-test", ua)
@@ -177,7 +182,7 @@ class ManifestHelperStreamKeysTest {
     }
 
     @Test
-    fun crossOriginRedirectDuringManifestParseOmitsCookie() {
+    fun aRedirectWhileReadingTheManifestCarriesTheTargetsOwnCookies() {
         val originServer = MockWebServer()
         val redirectTarget = MockWebServer()
         val originCookies = CopyOnWriteArrayList<Pair<String, String?>>()
@@ -216,13 +221,17 @@ class ManifestHelperStreamKeysTest {
             val tracks = parse(
                 url = originServer.url("/master.m3u8").toString(),
                 userAgent = "chaya-manifest-test",
-                cookies = "session=manifest-redirect-secret",
+                browserCookies = mapOf(
+                    StreamHeaders.originOf(originServer.url("/").toString())!! to "session=manifest-redirect-secret",
+                    StreamHeaders.originOf(targetMasterUrl)!! to "t=redirect",
+                ),
             )
 
             assertTrue(tracks.isNotEmpty())
             assertEquals(listOf("/master.m3u8" to "session=manifest-redirect-secret"), originCookies.toList())
             assertTrue("expected requests on redirect target", targetCookies.isNotEmpty())
-            assertTrue("redirect target leaked Cookie: $targetCookies", targetCookies.all { it.second == null })
+            // Each request after the redirect carries the target's own cookies, never the first server's.
+            assertTrue("redirect target cookies: $targetCookies", targetCookies.all { it.second == "t=redirect" })
         } finally {
             runCatching { originServer.shutdown() }
             runCatching { redirectTarget.shutdown() }

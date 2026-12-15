@@ -1,6 +1,7 @@
 package com.chaya.app.streaming
 
 import android.net.Uri
+import android.webkit.CookieManager
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
@@ -31,7 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @androidx.annotation.OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
-class OriginScopedHttpDataSourceTest {
+class BrowserCookieHttpDataSourceTest {
 
     private lateinit var server: MockWebServer
 
@@ -43,9 +44,13 @@ class OriginScopedHttpDataSourceTest {
     @After
     fun tearDown() {
         runCatching { server.shutdown() }
+        CookieManager.getInstance().removeAllCookies(null)
     }
 
-    private fun readAll(dataSource: OriginScopedHttpDataSource, dataSpec: DataSpec): ByteArray {
+    private fun factory(cookiesFor: (String) -> String?) =
+        BrowserCookieHttpDataSource.Factory(headersFor = { mapOf("User-Agent" to "chaya-test") }, cookiesFor = cookiesFor)
+
+    private fun readAll(dataSource: BrowserCookieHttpDataSource, dataSpec: DataSpec): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         try {
             dataSource.open(dataSpec)
@@ -62,7 +67,7 @@ class OriginScopedHttpDataSourceTest {
     }
 
     @Test
-    fun sameOriginRedirectPreservesCookieAndUpdatesFinalUri() {
+    fun eachHopCarriesWhatTheBrowserHasForThatHopsOwnAddress() {
         val cookiesByPath = CopyOnWriteArrayList<Pair<String, String?>>()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -78,23 +83,25 @@ class OriginScopedHttpDataSourceTest {
         server.start()
 
         val startUrl = server.url("/start").toString()
-        val factory = OriginScopedHttpDataSource.Factory.forOrigin(
-            manifestUrl = startUrl,
-            headers = StreamHeaders.forRequest(userAgent = "chaya-test", cookies = "sid=same", referer = null),
-        )
-        val dataSource = factory.createDataSource()
+        val asked = CopyOnWriteArrayList<String>()
+        // A store with a cookie on the second path only, as a cookie set with Path=/final is.
+        val dataSource = factory { url ->
+            asked += url
+            if (url.endsWith("/final")) "sid=same; f=1" else "sid=same"
+        }.createDataSource()
 
         val body = readAll(dataSource, DataSpec(Uri.parse(startUrl)))
 
         assertEquals("ok", body.decodeToString())
+        assertEquals(listOf(startUrl, server.url("/final").toString()), asked.toList())
         assertEquals(
-            listOf("/start" to "sid=same", "/final" to "sid=same"),
+            listOf("/start" to "sid=same", "/final" to "sid=same; f=1"),
             cookiesByPath.toList(),
         )
     }
 
     @Test
-    fun httpsToHttpDowngradeRedirectStripsCookieAndNeverReattachesOnReupgrade() {
+    fun aSecureCookieIsLeftOffTheHttpHopOfARedirectAndSentAgainOverHttps() {
         val httpCookies = CopyOnWriteArrayList<String?>()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -142,19 +149,14 @@ class OriginScopedHttpDataSourceTest {
             }
         }
 
-        val client = OriginScopedHttpDataSource.Factory.newClient {
+        val client = BrowserCookieHttpDataSource.Factory.newClient {
             addInterceptor(interceptor)
         }
-        val headers = StreamHeaders.forRequest(
-            userAgent = "chaya-test",
-            cookies = "sid=https-secret",
-            referer = "https://secure.example/player",
-        )
-        val allowedOrigin = StreamHeaders.originOf("https://secure.example/start")
-        val dataSource = OriginScopedHttpDataSource(
+        // A store holding one Secure cookie: the browser sends it over HTTPS only.
+        val dataSource = BrowserCookieHttpDataSource(
             client = client,
-            resolveHeadersForOrigin = { origin -> if (origin == allowedOrigin) headers else null },
-            fallbackNonCookieHeaders = { headers.nonCookieHeaders },
+            headersFor = { StreamHeaders.of("chaya-test", "https://secure.example/player") },
+            cookiesFor = { url -> if (url.startsWith("https://secure.example/")) "sid=https-secret" else null },
         )
 
         val body = readAll(dataSource, DataSpec(Uri.parse("https://secure.example/start")))
@@ -162,7 +164,7 @@ class OriginScopedHttpDataSourceTest {
         assertEquals("done", body.decodeToString())
         assertEquals(listOf<String?>(null), httpCookies.toList())
         assertEquals(
-            listOf("/start" to "sid=https-secret", "/after-downgrade" to null),
+            listOf("/start" to "sid=https-secret", "/after-downgrade" to "sid=https-secret"),
             httpsSeen.toList(),
         )
     }
@@ -178,10 +180,7 @@ class OriginScopedHttpDataSourceTest {
         server.start()
 
         val startUrl = server.url("/r0").toString()
-        val dataSource = OriginScopedHttpDataSource.Factory.forOrigin(
-            manifestUrl = startUrl,
-            headers = StreamRequestHeaders(),
-        ).createDataSource()
+        val dataSource = factory { null }.createDataSource()
 
         try {
             dataSource.open(DataSpec(Uri.parse(startUrl)))
@@ -217,13 +216,10 @@ class OriginScopedHttpDataSourceTest {
         }
         server.start()
 
-        val factory = OriginScopedHttpDataSource.Factory.forOrigin(
-            manifestUrl = server.url("/partial").toString(),
-            headers = StreamRequestHeaders(),
-        )
+        val sources = factory { null }
 
         val partialData = readAll(
-            factory.createDataSource(),
+            sources.createDataSource(),
             DataSpec.Builder()
                 .setUri(server.url("/partial").toString())
                 .setPosition(10)
@@ -233,7 +229,7 @@ class OriginScopedHttpDataSourceTest {
         assertArrayEquals(fullPayload.copyOfRange(10, 26), partialData)
 
         val fallbackData = readAll(
-            factory.createDataSource(),
+            sources.createDataSource(),
             DataSpec.Builder()
                 .setUri(server.url("/full").toString())
                 .setPosition(10)
@@ -242,6 +238,46 @@ class OriginScopedHttpDataSourceTest {
         )
         assertArrayEquals(fullPayload.copyOfRange(10, 26), fallbackData)
         assertEquals(listOf("bytes=10-25", "bytes=10-25"), seenRanges.toList())
-        assertNull(factory.createDataSource().uri)
+        assertNull(sources.createDataSource().uri)
+    }
+
+    @Test
+    fun aCookieGivenAnyOtherWayIsNeverSentOnlyTheBrowsersOwn() {
+        val seen = CopyOnWriteArrayList<String?>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seen += request.getHeader("Cookie")
+                return MockResponse().setResponseCode(200).setBody("ok")
+            }
+        }
+        server.start()
+        val url = server.url("/piece").toString()
+        val spec = DataSpec.Builder().setUri(url).setHttpRequestHeaders(mapOf("Cookie" to "from=spec")).build()
+
+        val withNone = factory { null }.createDataSource().apply { setRequestProperty("Cookie", "from=property") }
+        readAll(withNone, spec)
+        val withOne = factory { "from=browser" }.createDataSource().apply { setRequestProperty("Cookie", "from=property") }
+        readAll(withOne, spec)
+
+        assertEquals(listOf(null, "from=browser"), seen.toList())
+    }
+
+    @Test
+    fun unlessToldOtherwiseTheCookiesAreTheBrowsersOwn() {
+        val seen = CopyOnWriteArrayList<String?>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seen += request.getHeader("Cookie")
+                return MockResponse().setResponseCode(200).setBody("ok")
+            }
+        }
+        server.start()
+        val url = server.url("/piece").toString()
+        CookieManager.getInstance().setCookie(url, "sid=browser")
+
+        readAll(BrowserCookieHttpDataSource.Factory(headersFor = { emptyMap() }).createDataSource(), DataSpec(Uri.parse(url)))
+
+        assertEquals(1, seen.size)
+        assertTrue("cookie sent: ${seen.single()}", seen.single().orEmpty().contains("sid=browser"))
     }
 }
