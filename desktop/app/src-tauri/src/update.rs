@@ -73,16 +73,27 @@ pub fn update_waiting(updates: State<'_, Updates>) -> Option<UpdateView> {
     update.as_ref().map(|u| UpdateView { version: u.version.clone(), notes: u.body.clone() })
 }
 
+const INSTALL_FAILED: &str = "The update couldn't be installed. Check your connection and try again.";
+
+/// Runs `install` on the waiting update, putting it back if installation fails so the person can try again.
+async fn try_install<T, E, F>(slot: &Mutex<Option<T>>, install: F) -> Result<(), String>
+where
+    F: AsyncFnOnce(&T) -> Result<(), E>,
+{
+    let update = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(update) = update else { return Err("There is no update waiting.".into()) };
+    if install(&update).await.is_err() {
+        slot.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(update);
+        return Err(INSTALL_FAILED.into());
+    }
+    Ok(())
+}
+
 /// Fetches the update, checks its signature, installs it and starts Chaya again. On Windows the installer closes
 /// Chaya itself; downloads running are paused and carry on after, as after any restart.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, updates: State<'_, Updates>) -> Result<(), String> {
-    let update = updates.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(update) = update else { return Err("There is no update waiting.".into()) };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|_| "The update couldn't be installed. Chaya will offer it again tomorrow.".to_string())?;
+    try_install(&updates.0, async |update| update.download_and_install(|_, _| {}, || {}).await).await?;
     app.restart();
 }
 
@@ -114,5 +125,27 @@ mod tests {
         assert!(!due(Some(1_000), 1_000 + EVERY - 1));
         assert!(due(Some(1_000), 1_000 + EVERY));
         assert!(due(Some(5_000), 1_000), "the clock went back");
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_waiting_update_so_try_again_can_install_it() {
+        let slot = Mutex::new(Some("0.4.0".to_string()));
+
+        let first = tauri::async_runtime::block_on(try_install(&slot, async |version| {
+            assert_eq!(version, "0.4.0");
+            Err::<(), &str>("network error")
+        }));
+        assert_eq!(first.unwrap_err(), INSTALL_FAILED);
+        assert_eq!(slot.lock().unwrap().as_deref(), Some("0.4.0"), "waiting update is kept after failure");
+
+        let retry = tauri::async_runtime::block_on(try_install(&slot, async |version| {
+            assert_eq!(version, "0.4.0");
+            Ok::<(), &str>(())
+        }));
+        assert!(retry.is_ok());
+        assert!(slot.lock().unwrap().is_none(), "waiting update is consumed once installed");
+
+        let empty = tauri::async_runtime::block_on(try_install(&slot, async |_| Ok::<(), &str>(())));
+        assert_eq!(empty.unwrap_err(), "There is no update waiting.");
     }
 }

@@ -195,7 +195,7 @@
       </div>
       <div class="settings__update" id="settings-update" hidden>
         <h2 class="settings__section">Update</h2>
-        <p class="settings__note" id="update-text"></p>
+        <p class="settings__note" id="update-text" aria-live="polite"></p>
         <button class="pill pill--primary pressable" type="button" id="update-install">Update and restart</button>
       </div>
       <p class="settings__credit"><span id="app-version"></span> Titles are set in Cabinet Grotesk by Indian Type Foundry.</p>
@@ -319,7 +319,8 @@
     </div>
     <!-- The lines said in the videos that hold the words in the find box (search.js) -->
     <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
-      <h2 class="list__head" id="lines-head">Said in your videos · <span class="lines__summary"></span></h2>
+      <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary"></span></h2>
+      <p class="lines__error" role="status" hidden></p>
       <ul class="lines__list"></ul>
     </section>
     <p class="downloads__none" id="downloads-none" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
