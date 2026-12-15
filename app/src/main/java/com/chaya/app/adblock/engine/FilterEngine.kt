@@ -21,6 +21,8 @@ package com.chaya.app.adblock.engine
  */
 class FilterEngine private constructor(
     private val resolver: DomainResolver,
+    private val important: FilterSet,
+    private val redirects: FilterSet,
     private val blocking: FilterSet,
     private val exceptions: FilterSet,
     private val documents: FilterSet,
@@ -69,11 +71,23 @@ class FilterEngine private constructor(
         if (host.isEmpty()) return null
         var site: String? = null
         val requestSite = { site ?: resolver.siteOf(host).also { site = it } }
+        var cachedTokens: List<String>? = null
+        val tokens = { cachedTokens ?: uniqueTokens(lower).also { cachedTokens = it } }
 
-        val blocked = blocking.match(url, lower, host, type, page, requestSite) ?: return null
-        val important = blocked is NetworkFilter && blocked.important
-        if (!important && exceptions.match(url, lower, host, type, page, requestSite) != null) return null
-        return Block((blocked as? NetworkFilter)?.redirect)
+        if (!important.isEmpty()) {
+            important.findFirst(url, lower, host, type, page, requestSite, tokens)?.let {
+                return Block(it.redirect)
+            }
+        }
+        if (!redirects.isEmpty()) {
+            redirects.findFirst(url, lower, host, type, page, requestSite, tokens)?.let {
+                if (exceptions.matchesAny(url, lower, host, type, page, requestSite, tokens)) return null
+                return Block(it.redirect)
+            }
+        }
+        if (!blocking.matchesAny(url, lower, host, type, page, requestSite, tokens)) return null
+        if (exceptions.matchesAny(url, lower, host, type, page, requestSite, tokens)) return null
+        return Block(null)
     }
 
     /** Whether a new window opening [url] from [page] is an ad pop-up. */
@@ -83,9 +97,9 @@ class FilterEngine private constructor(
         val host = hostOf(lower)
         if (host.isEmpty()) return false
         val requestSite = { resolver.siteOf(host) }
-        val blocking = popupFilters.firstOrNull { it.matchesPopup(url, lower, page, requestSite) } ?: return false
+        val blocking = popupFilters.firstOrNull { it.matchesPopup(url, lower, host, page, requestSite) } ?: return false
         if (blocking.important) return true
-        return popupExceptions.none { it.matchesPopup(url, lower, page, requestSite) }
+        return popupExceptions.none { it.matchesPopup(url, lower, host, page, requestSite) }
     }
 
     /**
@@ -99,7 +113,9 @@ class FilterEngine private constructor(
         val host = hostOf(lower)
         if (host.isEmpty()) return false
         val requestSite = { resolver.siteOf(host) }
-        if (documents.match(url, lower, host, RequestType.UNKNOWN, page, requestSite) == null) return false
+        var cachedTokens: List<String>? = null
+        val tokens = { cachedTokens ?: uniqueTokens(lower).also { cachedTokens = it } }
+        if (!documents.matchesAny(url, lower, host, RequestType.UNKNOWN, page, requestSite, tokens)) return false
         return !page(url).allowAll
     }
 
@@ -118,10 +134,16 @@ class FilterEngine private constructor(
     fun scriptlets(frame: PageContext, top: PageContext? = null): List<List<String>> =
         if (frame.allowAll || top?.allowAll == true) emptyList() else scriptletRules.forPage(frame, top)
 
-    private fun NetworkFilter.matchesPopup(url: String, lower: String, page: PageContext, site: () -> String) =
+    private fun NetworkFilter.matchesPopup(
+        url: String,
+        lower: String,
+        host: String,
+        page: PageContext,
+        site: () -> String,
+    ) =
         (domains == null || domains.allows(page.host, page.site)) &&
             (thirdParty == null || thirdParty == (site() != page.site)) &&
-            matchesTarget(lower, site) &&
+            matchesTarget(host, site) &&
             matchesAddress(if (matchCase) url else lower)
 
     /**
@@ -157,83 +179,111 @@ class FilterEngine private constructor(
         val byPage = HashMap<String, MutableList<NetworkFilter>>()
         val untokenized = ArrayList<NetworkFilter>()
 
+        fun isEmpty(): Boolean =
+            hosts.isEmpty() && byHost.isEmpty() && byToken.isEmpty() && byPage.isEmpty() && untokenized.isEmpty()
+
         /**
-         * The rule matching a request: an `$important` one if any, else one with a stand-in (`$redirect`, so a player
-         * waiting for the blocked file carries on), else the first found ([PLAIN_HOST] for a bare host rule); null
-         * when none matches.
+         * Returns the first matching filter in this tier, exiting on the first hit.
+         * Used for `important` and `redirects` tiers (which never store bare `hosts`).
          */
-        fun match(
+        fun findFirst(
             url: String,
             lower: String,
             host: String,
             type: Int,
             page: PageContext,
             requestSite: () -> String,
-        ): Any? {
-            var found: Any? = null
-            var redirecting: NetworkFilter? = null
-            fun keep(f: NetworkFilter) {
-                if (found == null) found = f
-                if (redirecting == null && f.redirect != null) redirecting = f
-            }
-            // A bare `||host^` rule applies to the host and everything under it.
-            var suffix = host
-            while (true) {
-                if (found == null && suffix in hosts) found = PLAIN_HOST
-                byHost[suffix]?.let { list ->
-                    for (f in list) if (f.matchesKind(type, page, requestSite) && f.matchesTarget(lower, requestSite)) {
-                        if (f.important) return f
-                        keep(f)
-                    }
-                }
-                val dot = suffix.indexOf('.')
-                if (dot < 0) break
-                suffix = suffix.substring(dot + 1)
-            }
-            var start = -1
-            for (i in 0..lower.length) {
-                val word = i < lower.length && isTokenChar(lower[i])
-                if (word && start < 0) start = i
-                if (!word && start >= 0) {
-                    byToken[lower.substring(start, i)]?.let { list ->
-                        for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
-                            if (f.important) return f
-                            keep(f)
+            tokens: () -> List<String>,
+        ): NetworkFilter? {
+            if (isEmpty()) return null
+            if (byHost.isNotEmpty()) {
+                var suffix = host
+                while (true) {
+                    byHost[suffix]?.let { list ->
+                        for (f in list) {
+                            if (f.matchesKind(type, page, requestSite) && f.matchesTarget(host, requestSite)) {
+                                return f
+                            }
                         }
                     }
-                    start = -1
+                    val dot = suffix.indexOf('.')
+                    if (dot < 0) break
+                    suffix = suffix.substring(dot + 1)
                 }
             }
-            for (f in untokenized) if (f.matches(url, lower, type, page, requestSite)) {
-                if (f.important) return f
-                keep(f)
+            return findNonHost(url, lower, host, type, page, requestSite, tokens)
+        }
+
+        /** Returns `true` on the first matching rule in this tier (including bare-host rules). */
+        fun matchesAny(
+            url: String,
+            lower: String,
+            host: String,
+            type: Int,
+            page: PageContext,
+            requestSite: () -> String,
+            tokens: () -> List<String>,
+        ): Boolean {
+            if (isEmpty()) return false
+            if (hosts.isNotEmpty() || byHost.isNotEmpty()) {
+                // A bare `||host^` rule applies to the host and everything under it.
+                var suffix = host
+                while (true) {
+                    if (suffix in hosts) return true
+                    byHost[suffix]?.let { list ->
+                        for (f in list) {
+                            if (f.matchesKind(type, page, requestSite) && f.matchesTarget(host, requestSite)) {
+                                return true
+                            }
+                        }
+                    }
+                    val dot = suffix.indexOf('.')
+                    if (dot < 0) break
+                    suffix = suffix.substring(dot + 1)
+                }
             }
+            return findNonHost(url, lower, host, type, page, requestSite, tokens) != null
+        }
+
+        private fun findNonHost(
+            url: String,
+            lower: String,
+            host: String,
+            type: Int,
+            page: PageContext,
+            requestSite: () -> String,
+            tokens: () -> List<String>,
+        ): NetworkFilter? {
+            if (byToken.isNotEmpty()) {
+                for (token in tokens()) {
+                    byToken[token]?.let { list ->
+                        for (f in list) if (f.matches(url, lower, host, type, page, requestSite)) return f
+                    }
+                }
+            }
+            for (f in untokenized) if (f.matches(url, lower, host, type, page, requestSite)) return f
             if (byPage.isNotEmpty()) {
                 var name = page.host
                 while (true) {
                     byPage[name]?.let { list ->
-                        for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
-                            if (f.important) return f
-                            keep(f)
-                        }
+                        for (f in list) if (f.matches(url, lower, host, type, page, requestSite)) return f
                     }
                     val dot = name.indexOf('.')
                     if (dot < 0) break
                     name = name.substring(dot + 1)
                 }
-                byPage[page.site.substringBefore('.') + ".*"]?.let { list ->
-                    for (f in list) if (f.matches(url, lower, type, page, requestSite)) {
-                        if (f.important) return f
-                        keep(f)
-                    }
+                byPage[page.siteWildcard]?.let { list ->
+                    for (f in list) if (f.matches(url, lower, host, type, page, requestSite)) return f
                 }
             }
-            return redirecting ?: found
+            return null
         }
     }
 
     /** Collects rules line by line, then builds the engine. Not thread-safe; build once, then share the engine. */
     class Builder(private val resolver: DomainResolver) {
+        private val important = FilterSet()
+        private val redirects = FilterSet()
         private val blocking = FilterSet()
         private val exceptions = FilterSet()
         private val documents = FilterSet()
@@ -297,8 +347,8 @@ class FilterEngine private constructor(
             }
             networkLines.clear()
             return FilterEngine(
-                resolver, blocking, exceptions, documents, popupFilters, popupExceptions, pageExceptions,
-                cosmetics.build(), scriptlets.build(), count,
+                resolver, important, redirects, blocking, exceptions, documents, popupFilters, popupExceptions,
+                pageExceptions, cosmetics.build(), scriptlets.build(), count,
             )
         }
 
@@ -423,7 +473,13 @@ class FilterEngine private constructor(
             if ((document || all) && !exception) add(documents, filter, regex, pattern, hostAnchored, endAnchored)
             // A rule only for pop-ups or pages (`$popup`, `$doc`) leaves the page's own requests alone.
             if (all || !anyType || !(popup || document)) {
-                add(if (exception) exceptions else blocking, filter, regex, pattern, hostAnchored, endAnchored)
+                val target = when {
+                    exception -> exceptions
+                    filter.important -> this.important
+                    filter.redirect != null -> redirects
+                    else -> blocking
+                }
+                add(target, filter, regex, pattern, hostAnchored, endAnchored)
             }
             return true
         }
@@ -464,13 +520,47 @@ class FilterEngine private constructor(
         const val PAGE_GENERICHIDE = 4
         private val OTHER_COSMETIC = Regex("#@?[?$%]#")
         private val OPTION_BADFILTER = Regex("""(?<=[$,])badfilter(?=,|$)""")
-        /** A bare `||host^` rule matched: it hands nothing in place of what it blocks. */
-        private val PLAIN_HOST = Any()
 
         /** Words in nearly every address; a rule indexed by one of them would be tried on almost every request. */
         private val COMMON_WORDS = setOf("http", "https", "www", "com", "net", "org", "js", "html", "php", "cdn")
 
         fun isTokenChar(c: Char): Boolean = c in 'a'..'z' || c in '0'..'9' || c == '%'
+
+        /** Deduplicated tokens of length >= 2 in [lower], avoiding substring allocations for duplicates. */
+        fun uniqueTokens(lower: String): List<String> {
+            val out = ArrayList<String>(16)
+            var seen: HashSet<String>? = null
+            var start = -1
+            for (i in 0..lower.length) {
+                val word = i < lower.length && isTokenChar(lower[i])
+                if (word && start < 0) start = i
+                if (!word && start >= 0) {
+                    val len = i - start
+                    if (len >= 2) {
+                        if (seen != null) {
+                            val token = lower.substring(start, i)
+                            if (seen.add(token)) out += token
+                        } else {
+                            var dup = false
+                            for (k in 0 until out.size) {
+                                val existing = out[k]
+                                if (existing.length == len && lower.regionMatches(start, existing, 0, len)) {
+                                    dup = true
+                                    break
+                                }
+                            }
+                            if (!dup) {
+                                val token = lower.substring(start, i)
+                                out += token
+                                if (out.size == 32) seen = HashSet(out)
+                            }
+                        }
+                    }
+                    start = -1
+                }
+            }
+            return out
+        }
 
         /**
          * A rule's text for comparing with a `$badfilter`: its options in one order, the separator left where it was.

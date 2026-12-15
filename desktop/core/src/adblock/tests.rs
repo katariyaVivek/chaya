@@ -178,6 +178,133 @@ fn a_redirect_rule_still_blocks() {
 }
 
 #[test]
+fn priority_tier_precedence_for_bare_host_redirect_important_and_exception() {
+    let page_url = "https://news.example/story";
+    // Bare-host + non-important redirect: redirect wins when not excepted.
+    let e1 = engine(&["||ads.example^", "||ads.example/player.js$script,redirect=noop.js"]);
+    let p1 = e1.page(page_url);
+    assert_eq!(
+        e1.block("https://ads.example/player.js", SCRIPT, &p1),
+        Some(Block { redirect: Some("noop.js".into()) }),
+    );
+    assert_eq!(e1.block("https://ads.example/other.js", SCRIPT, &p1), Some(Block { redirect: None }));
+
+    // Bare-host + non-important redirect + exception: exception wins over both.
+    let e2 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=noop.js",
+        "@@||ads.example/player.js$script",
+    ]);
+    let p2 = e2.page(page_url);
+    assert_eq!(e2.block("https://ads.example/player.js", SCRIPT, &p2), None);
+
+    // Bare-host + redirect + exception + plain important: important beats exception.
+    let e3 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=noop.js",
+        "@@||ads.example/player.js$script",
+        "||ads.example/player.js$script,important",
+    ]);
+    let p3 = e3.page(page_url);
+    assert_eq!(e3.block("https://ads.example/player.js", SCRIPT, &p3), Some(Block { redirect: None }));
+
+    // Important with redirect beats both exceptions and non-important redirects.
+    let e4 = engine(&[
+        "||ads.example^",
+        "||ads.example/player.js$script,redirect=other.js",
+        "@@||ads.example/player.js$script",
+        "||ads.example/player.js$script,important,redirect=google-ima.js",
+    ]);
+    let p4 = e4.page(page_url);
+    assert_eq!(
+        e4.block("https://ads.example/player.js", SCRIPT, &p4),
+        Some(Block { redirect: Some("google-ima.js".into()) }),
+    );
+}
+
+#[test]
+fn iterative_wildcards_handle_multi_star_end_separator_and_end_anchor() {
+    let e = engine(&["/a/*/b/*/c^", "|https://track.example/*foo|", "||cdn.example/x**y^|", "||end.example/path*^"]);
+    // Multi-`*` with `^` matching both separator and end-of-URL.
+    assert!(blocks(&e, "https://site.example/a/1/b/2/c?k=v"));
+    assert!(blocks(&e, "https://site.example/a/1/2/b/3/4/c"));
+    assert!(!blocks(&e, "https://site.example/a/1/b/2/cat"));
+    assert!(!blocks(&e, "https://site.example/a/1/b/2/d"));
+
+    // `end_anchored` with `*` requiring backtracking past an earlier match of `foo`.
+    assert!(blocks(&e, "https://track.example/barfoobazfoo"));
+    assert!(!blocks(&e, "https://track.example/barfoobaz"));
+
+    // Consecutive `*` with `^` at end of URL and `end_anchored`.
+    assert!(blocks(&e, "https://cdn.example/x123y"));
+    assert!(blocks(&e, "https://cdn.example/x123y/"));
+    assert!(!blocks(&e, "https://cdn.example/x123y/extra"));
+
+    // `*` followed by `^` at end of URL.
+    assert!(blocks(&e, "https://end.example/path"));
+    assert!(blocks(&e, "https://end.example/path/sub"));
+
+    // Pathological multi-`*` non-match finishes cleanly without exponential backtracking.
+    let nasty = engine(&["a*a*a*a*a*a*a*a*b"]);
+    let long = format!("https://x.example/{}", "a".repeat(60));
+    assert!(!blocks(&nasty, &long));
+}
+
+#[test]
+fn bundled_lists_parity_across_1000_mixed_requests() {
+    use super::kind::XHR;
+    let engine = real_engine();
+    let templates: [(&str, &str, u16); 25] = [
+        ("https://www.theguardian.com/story", "https://securepubads.g.doubleclick.net/tag/js/gpt.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://www.googletagmanager.com/gtm.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://www.google-analytics.com/g/collect", XHR),
+        ("https://www.theguardian.com/story", "https://c.amazon-adsystem.com/aax2/apstag.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://cdn.taboola.com/libtrc/x/loader.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://pixel.quantserve.com/pixel/p-123.gif", IMAGE),
+        ("https://www.theguardian.com/story", "https://sb.scorecardresearch.com/beacon.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://connect.facebook.net/en_US/fbevents.js", SCRIPT),
+        ("https://www.theguardian.com/story", "https://bat.bing.com/bat.js", SCRIPT),
+        ("https://news.example/article", "https://cdn.example.org/ads/banner/300x250.js", SCRIPT),
+        ("https://news.example/article", "https://assets.example.org/prebid/adserver.js", SCRIPT),
+        ("https://news.example/article", "https://static.example.org/js/popunder.js", SCRIPT),
+        ("https://news.example/article", "https://img.example.org/advert/leaderboard.png", IMAGE),
+        ("https://news.example/article", "https://static.chartbeat.com/js/chartbeat.js", SCRIPT),
+        ("https://news.example/article", "https://static.chartbeat.com/js/chartbeat_mab.js", SCRIPT),
+        ("https://news.example/article", "https://d21y75miwcfqoq.cloudfront.net/436f3341", IMAGE),
+        (
+            "https://news.example/article",
+            "https://pcoptimizedsettings.com/wp-content/plugins/koko-analytics/a.js",
+            SCRIPT,
+        ),
+        ("https://phileweb.com/news/1", "https://clarity.ms/tag/abc123", SCRIPT),
+        ("https://abema.tv/video/1", "https://bam.nr-data.net/1/abc", XHR),
+        ("https://abema.tv/video/1", "https://js-agent.newrelic.com/nr-1.js", SCRIPT),
+        ("https://news.example/article", "https://code.jquery.com/jquery-3.7.1.min.js", SCRIPT),
+        ("https://news.example/article", "https://fonts.googleapis.com/css2?family=Inter", STYLESHEET),
+        ("https://www.youtube.com/watch?v=1", "https://www.youtube.com/s/player/abc/base.js", SCRIPT),
+        ("https://www.youtube.com/watch?v=1", "https://i.ytimg.com/vi/abc/hqdefault.jpg", IMAGE),
+    ];
+    let pages: Vec<PageContext> = templates.iter().map(|(p, _, _)| engine.page(p)).collect();
+    let (mut plain_blocks, mut redirects, mut allowed) = (0usize, 0usize, 0usize);
+    for i in 0..40 {
+        for (idx, (_, base_url, k)) in templates.iter().enumerate() {
+            let sep = if base_url.contains('?') { '&' } else { '?' };
+            let url = format!("{base_url}{sep}id={i}&src=cdn&ref=cdn&tag=js&ext=js");
+            match engine.block(&url, *k, &pages[idx]) {
+                None => allowed += 1,
+                Some(Block { redirect: None }) => plain_blocks += 1,
+                Some(Block { redirect: Some(_) }) => redirects += 1,
+            }
+        }
+    }
+    assert_eq!(plain_blocks + redirects + allowed, 1000);
+    assert_eq!(plain_blocks, 520);
+    assert_eq!(redirects, 160);
+    assert_eq!(allowed, 320);
+}
+
+#[test]
 fn only_http_and_https_requests_are_ever_blocked() {
     let e = engine(&["/ad."]);
     assert!(!blocks(&e, "data:text/plain,/ad.x"));
