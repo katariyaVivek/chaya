@@ -73,6 +73,17 @@ class DownloadsActionsTest {
     }
 
     @Test
+    fun `waiting for network offers pause, and cancel from the menu`() {
+        val fired = render(DownloadState.WAITING_FOR_NETWORK)
+
+        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Pause").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("pause", "cancel"), fired)
+    }
+
+    @Test
     fun `queued offers cancel directly and no menu`() {
         val fired = render(DownloadState.QUEUED)
 

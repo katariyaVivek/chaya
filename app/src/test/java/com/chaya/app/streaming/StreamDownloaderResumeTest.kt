@@ -1,6 +1,8 @@
 package com.chaya.app.streaming
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.Download
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -89,6 +92,11 @@ class StreamDownloaderResumeTest {
         // Android main-looper bridge and the delay loop stays virtual.
         Dispatchers.setMain(UnconfinedTestDispatcher())
         context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
         listener = FakeListener()
         // Defensive wipe so no test depends on another's leftover state.
         File(context.cacheDir, "media3-cache").deleteRecursively()
