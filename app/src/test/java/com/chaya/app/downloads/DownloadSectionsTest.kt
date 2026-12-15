@@ -267,4 +267,14 @@ class DownloadSectionsTest {
         // Paused, failed or cancelled is not saving: the list's In progress shows them, with Resume or Retry
         assertEquals("0 saved", librarySummary(listOf(task(1, DownloadState.PAUSED), task(2, DownloadState.FAILED), task(3, DownloadState.CANCELLED))))
     }
+
+    @Test
+    fun `waiting for network appears under In progress and counts as saving`() {
+        val waiting = task(1, DownloadState.WAITING_FOR_NETWORK)
+        val sections = groupDownloads(listOf(waiting), DownloadFilter.ALL, now, ZoneOffset.UTC, Locale.ENGLISH)
+
+        assertEquals(listOf("In progress"), sections.map { it.title })
+        assertEquals(listOf(1L), sections[0].items.map { it.id })
+        assertEquals("1 saving · 0 saved", librarySummary(listOf(waiting)))
+    }
 }

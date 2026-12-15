@@ -170,11 +170,6 @@ class HighlightStore(private val dir: File) {
                 }
             },
         )
-        runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "${file(id).name}.part")
-            partial.writeText(json.toString())
-            if (!partial.renameTo(file(id))) partial.delete()
-        }
+        writeTextAtomically(file(id), json.toString())
     }
 }

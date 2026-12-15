@@ -9,9 +9,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,7 +55,8 @@ internal fun PictureViewerRoute(
             return
         }
         val zipPictures by produceState<List<ZipItem>?>(initialValue = null, zipTask.id) {
-            value = files?.zipItems(zipTask).orEmpty().filter { it.kind == FileKind.PICTURE }
+            // A ZIP that can no longer be read has no pictures to show: the viewer closes, as for a missing one
+            value = files?.zipItems(zipTask)?.getOrNull().orEmpty().filter { it.kind == FileKind.PICTURE }
         }
         val pictures = zipPictures
         if (pictures == null) {
@@ -173,9 +176,12 @@ internal fun ZipViewerRoute(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    val zipItems by produceState<List<ZipItem>?>(initialValue = null, zipTask.id) {
-        value = files?.zipItems(zipTask) ?: emptyList()
+    var retry by remember(zipTask.id) { mutableIntStateOf(0) }
+    val zipState by produceState<ZipLoadState>(initialValue = ZipLoadState.Loading, zipTask.id, retry) {
+        value = ZipLoadState.Loading
+        value = ZipLoadState.of(files?.zipItems(zipTask) ?: Result.success(emptyList()))
     }
+    val zipItems = (zipState as? ZipLoadState.Ready)?.items.orEmpty()
     suspend fun fileOf(item: ZipItem) = files?.zipFile(zipTask, item)
     fun withFile(item: ZipItem, use: (File) -> Unit) {
         scope.launch {
@@ -187,12 +193,13 @@ internal fun ZipViewerRoute(
     Box(modifier = Modifier.fillMaxSize()) {
         ZipView(
             title = displayTitle(zipTask),
-            items = zipItems,
+            state = zipState,
             fileFor = ::fileOf,
             onClose = onClose,
+            onRetry = { retry++ },
             onView = { item ->
                 if (item.kind == FileKind.PICTURE) {
-                    val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
+                    val pictures = zipItems.filter { it.kind == FileKind.PICTURE }
                     val index = pictures.indexOf(item).coerceAtLeast(0)
                     onOpenPicture(zipTask.id, index)
                 } else {

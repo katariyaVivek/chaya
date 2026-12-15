@@ -1,12 +1,11 @@
 package com.chaya.app.streaming
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
@@ -23,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -47,6 +47,8 @@ class StreamDownloader(
     private val listener: Listener,
     /** Told what the server answered for the first requests of each stream (see [ReportingDataSource]). */
     private val onFetch: (String) -> Unit = {},
+    /** The cookies the browser would send to an address; asked at every request and redirect. */
+    cookiesFor: (url: String) -> String? = ::browserCookies,
 ) {
     interface Listener {
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
@@ -54,6 +56,10 @@ class StreamDownloader(
         /** [cause] is what Media3 reported, when it reported one; it decides how the failure is explained. */
         fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?)
         fun onStreamPaused(taskId: Long)
+        /** Media3 paused this stream because the network requirement is not met. */
+        fun onStreamWaitingForNetwork(taskId: Long) {}
+        /** Media3's network requirement is met again and this stream is resuming. */
+        fun onStreamResumedFromNetwork(taskId: Long) {}
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -61,23 +67,24 @@ class StreamDownloader(
     private val databaseProvider = StandaloneDatabaseProvider(context)
     private val cache = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
 
-    /** Headers applied to the next created upstream data source. */
-    private val currentHeaders =
-        AtomicReference<Map<String, String>>(emptyMap())
+    /** Each stream's headers but Cookie, by its manifest's origin, so two downloads at once each send their own. */
+    private val headersByOrigin = ConcurrentHashMap<String, Map<String, String>>()
 
-    private val httpFactory = DefaultHttpDataSource.Factory()
-        .setAllowCrossProtocolRedirects(true)
-        .setConnectTimeoutMs(30_000)
-        .setReadTimeoutMs(60_000)
+    /** The headers of the stream started last, for a request to an origin no manifest came from (a CDN's pieces). */
+    private val latestHeaders = AtomicReference<Map<String, String>>(emptyMap())
+
+    private val httpFactory = BrowserCookieHttpDataSource.Factory(
+        connectTimeoutMs = 30_000L,
+        readTimeoutMs = 60_000L,
+        headersFor = { url -> StreamHeaders.originOf(url)?.let(headersByOrigin::get) ?: latestHeaders.get() },
+        cookiesFor = cookiesFor,
+    )
 
     /** How many more requests of the stream started last are reported to [onFetch]. */
     private val requestsToReport = AtomicInteger(0)
 
-    /** Wraps the HTTP factory so each data source picks up the latest headers. */
+    /** Reports the first requests of the stream started last to [onFetch]. */
     private val upstreamFactory = DataSource.Factory {
-        currentHeaders.get().takeIf { it.isNotEmpty() }?.let { headers ->
-            httpFactory.setDefaultRequestProperties(headers)
-        }
         val source = httpFactory.createDataSource()
         if (requestsToReport.getAndDecrement() > 0) ReportingDataSource(source, onFetch) else source
     }
@@ -97,13 +104,31 @@ class StreamDownloader(
         Runnable::run
     ).apply {
         maxParallelDownloads = 3
-        requirements = Requirements(0)
+        requirements = Requirements(Requirements.NETWORK)
         // Used directly instead of through a DownloadService, Media3's manager starts out paused, so every
         // download would sit in the queue at 0% for ever. Pausing is per download (stop reasons, below),
         // so nothing pauses the manager as a whole.
         resumeDownloads()
 
         addListener(object : DownloadManager.Listener {
+            override fun onRequirementsStateChanged(
+                downloadManager: DownloadManager,
+                requirements: Requirements,
+                notMetRequirements: Int
+            ) {
+                val networkUnmet = (notMetRequirements and Requirements.NETWORK) != 0
+                for (download in downloadManager.currentDownloads) {
+                    if (download.stopReason != Download.STOP_REASON_NONE) continue
+                    if (download.state != Download.STATE_QUEUED && download.state != Download.STATE_DOWNLOADING) continue
+                    val taskId = taskIdFor(download.request.id) ?: continue
+                    if (networkUnmet) {
+                        listener.onStreamWaitingForNetwork(taskId)
+                    } else {
+                        listener.onStreamResumedFromNetwork(taskId)
+                    }
+                }
+            }
+
             override fun onDownloadChanged(
                 downloadManager: DownloadManager,
                 download: Download,
@@ -121,7 +146,18 @@ class StreamDownloader(
                     Download.STATE_STOPPED -> {
                         taskId?.let { listener.onStreamPaused(it) }
                     }
-                    Download.STATE_DOWNLOADING, Download.STATE_QUEUED -> {
+                    Download.STATE_QUEUED -> {
+                        taskId?.let {
+                            val networkUnmet = (downloadManager.notMetRequirements and Requirements.NETWORK) != 0
+                            if (networkUnmet && download.stopReason == Download.STOP_REASON_NONE) {
+                                listener.onStreamWaitingForNetwork(it)
+                            } else {
+                                val total = download.contentLength.takeIf { len -> len > 0 }
+                                listener.onStreamProgress(it, download.bytesDownloaded, total)
+                            }
+                        }
+                    }
+                    Download.STATE_DOWNLOADING -> {
                         taskId?.let {
                             val total = download.contentLength.takeIf { len -> len > 0 }
                             listener.onStreamProgress(it, download.bytesDownloaded, total)
@@ -150,11 +186,10 @@ class StreamDownloader(
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String?,
         referer: String? = null,
         streamKeys: List<StreamKey>? = null
     ) {
-        applyHeaders(userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         val contentId = contentIdFor(taskId)
         if (downloadManager.currentDownloads.any { it.request.id == contentId }) {
             // Already known to Media3 (e.g. resume after process death) —
@@ -163,7 +198,7 @@ class StreamDownloader(
             downloadManager.setStopReason(contentId, Download.STOP_REASON_NONE)
             return
         }
-        val builder = DownloadRequest.Builder(contentId, Uri.parse(url))
+        val builder = DownloadRequest.Builder(contentId, url.toUri())
         StreamMime.forMedia3(mimeType)?.let { builder.setMimeType(it) }
         if (!streamKeys.isNullOrEmpty()) builder.setStreamKeys(streamKeys)
         downloadManager.addDownload(builder.build())
@@ -187,10 +222,9 @@ class StreamDownloader(
         url: String,
         mimeType: String?,
         userAgent: String?,
-        cookies: String?,
         referer: String? = null
     ) {
-        applyHeaders(userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         val contentId = contentIdFor(taskId)
         val stopped = downloadManager.currentDownloads.any {
             it.request.id == contentId && it.state == Download.STATE_STOPPED
@@ -201,7 +235,7 @@ class StreamDownloader(
             // Either the download is gone (completed/failed/removed) or was
             // never a stream download — (re)start is correct in both cases
             // and reuses the same derived content id either way.
-            startStreamDownload(taskId, url, mimeType, userAgent, cookies, referer)
+            startStreamDownload(taskId, url, mimeType, userAgent, referer)
         }
     }
 
@@ -211,10 +245,10 @@ class StreamDownloader(
     /** Cache-aware data source factory for in-app playback of finished streams. */
     fun playbackDataSourceFactory(
         userAgent: String?,
-        cookies: String?,
-        referer: String?
+        referer: String?,
+        url: String? = null,
     ): DataSource.Factory {
-        applyHeaders(userAgent, cookies, referer)
+        applyHeaders(url, userAgent, referer)
         return cacheDataSourceFactory
     }
 
@@ -260,8 +294,12 @@ class StreamDownloader(
             .takeIf { it != contentId }
             ?.toLongOrNull()
 
-    private fun applyHeaders(ua: String?, cookies: String?, referer: String?) {
-        currentHeaders.set(StreamHeaders.of(ua, cookies, referer))
+    private fun applyHeaders(url: String?, ua: String?, referer: String?) {
+        val headers = StreamHeaders.of(ua, referer)
+        latestHeaders.set(headers)
+        url?.let(StreamHeaders::originOf)?.let { origin ->
+            headersByOrigin[origin] = headers
+        }
         // The playlists and the first pieces: enough to see whether the server sends video or something else.
         requestsToReport.set(REPORTED_REQUESTS)
     }

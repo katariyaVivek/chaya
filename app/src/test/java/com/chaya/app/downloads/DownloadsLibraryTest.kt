@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
@@ -19,10 +20,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.home.Place
+import com.chaya.app.library.CachedLibraryFiles
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.ZipItem
 import com.chaya.app.subtitles.LineSearch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,7 +36,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * The Downloads screen as a library: list and grid, kind, site and title, a post's pictures in the viewer,
@@ -90,9 +97,11 @@ class DownloadsLibraryTest {
         ZipItem("b.mp4", "b.mp4", 20, FileKind.VIDEO),
     )
 
-    private val files = object : LibraryFiles {
+    private fun libraryFiles(
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
+    ) = object : LibraryFiles {
         override suspend fun frameFor(task: DownloadTask): File? = null
-        override suspend fun zipItems(task: DownloadTask) = zipEntries
+        override suspend fun zipItems(task: DownloadTask) = loadZip(task)
         override suspend fun zipFile(task: DownloadTask, item: ZipItem) = File(dir, item.name).apply { writeText(item.name) }
         override fun forget(task: DownloadTask) = Unit
     }
@@ -112,7 +121,10 @@ class DownloadsLibraryTest {
         tasks: List<DownloadTask> = all,
         searchLines: (suspend (String, List<DownloadTask>, Set<Long>) -> LineSearch.Results)? = null,
         menu: DownloadsMenu = DownloadsMenu(),
+        onPlace: ((Place) -> Unit)? = null,
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
     ) {
+        val fakeFiles = libraryFiles(loadZip)
         composeRule.setContent {
             var grid by remember { mutableStateOf(startInGrid) }
             DownloadsContent(
@@ -122,9 +134,10 @@ class DownloadsLibraryTest {
                     grid = it
                     events += "grid $it"
                 },
-                files = files,
+                files = fakeFiles,
                 actions = actions,
                 menu = menu,
+                onPlace = onPlace,
                 searchLines = searchLines,
             )
         }
@@ -306,6 +319,32 @@ class DownloadsLibraryTest {
         composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
 
         assertEquals(listOf("zip 7"), events)
+    }
+
+    @Test
+    fun `CachedLibraryFiles zipItems fails when the archive is missing or corrupt and succeeds when valid`() = runBlocking {
+        val realFiles = CachedLibraryFiles(ApplicationProvider.getApplicationContext())
+
+        // Missing file on disk
+        val missingResult = realFiles.zipItems(zip)
+        assertTrue(missingResult.isFailure)
+        assertTrue(missingResult.exceptionOrNull() is FileNotFoundException)
+
+        // Corrupt file on disk
+        val zipFile = File(zip.filePath!!)
+        zipFile.writeText("not a valid zip archive")
+        val corruptResult = realFiles.zipItems(zip)
+        assertTrue(corruptResult.isFailure)
+
+        // Valid archive on disk
+        ZipOutputStream(zipFile.outputStream()).use { out ->
+            out.putNextEntry(ZipEntry("photo.jpg"))
+            out.write(byteArrayOf(1, 2, 3))
+            out.closeEntry()
+        }
+        val okResult = realFiles.zipItems(zip)
+        assertTrue(okResult.isSuccess)
+        assertEquals(listOf("photo.jpg"), okResult.getOrThrow().map { it.name })
     }
 
     @Test

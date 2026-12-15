@@ -38,17 +38,7 @@ class SubtitleStore(
             // The language was made safe for a file's name by Subtitles.fileLanguage; checked again all the same
             val language = Subtitles.fileLanguage(source.language)?.takeIf { it == source.language }
                 ?: return@withContext false
-            runCatching {
-                dir.mkdirs()
-                val file = File(dir, "$id.$language.srt")
-                val partial = File(dir, "${file.name}.part")
-                partial.writeText(Subtitles.toSrt(lines))
-                if (!partial.renameTo(file)) {
-                    partial.delete()
-                    return@withContext false
-                }
-                true
-            }.getOrDefault(false)
+            writeTextAtomically(File(dir, "$id.$language.srt"), Subtitles.toSrt(lines))
         } ?: false
     }
 
@@ -80,13 +70,7 @@ class SubtitleStore(
     /** Keeps [chapters] for download [id], or nothing when it has none; whether they were kept. Never throws. */
     fun saveChapters(id: Long, chapters: List<Chapter>): Boolean {
         if (chapters.size < 2) return false
-        return runCatching {
-            dir.mkdirs()
-            val file = chaptersFile(id)
-            val partial = File(dir, "${file.name}.part")
-            partial.writeText(Chapters.toText(chapters))
-            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
-        }.getOrDefault(false)
+        return writeTextAtomically(chaptersFile(id), Chapters.toText(chapters))
     }
 
     /** The chapters kept for download [id]; none when it has none. Reads a file, so not on the main thread. */
@@ -94,6 +78,49 @@ class SubtitleStore(
         runCatching { chaptersFile(id).takeIf { it.isFile }?.readText()?.let(Chapters::fromText) }.getOrNull().orEmpty()
 
     private fun chaptersFile(id: Long) = File(dir, "$id.chapters")
+
+    private fun wordsFile(id: Long) = File(dir, "$id.words.json")
+
+    /** Keeps per-word timestamps [words] atomically in `<id>.words.json`; removes the sidecar if [words] is empty. */
+    fun saveWords(id: Long, words: List<SubtitleWord>): Boolean {
+        val file = wordsFile(id)
+        if (words.isEmpty()) {
+            file.delete()
+            return false
+        }
+        return runCatching {
+            dir.mkdirs()
+            val partial = File(dir, "${file.name}.part")
+            partial.writeText(CaptionLooks.encodeWords(words))
+            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
+        }.getOrDefault(false)
+    }
+
+    /** Per-word timestamps kept for download [id], or empty when none are saved. Reads a file, so not on the main thread. */
+    fun loadWords(id: Long): List<SubtitleWord> =
+        runCatching { wordsFile(id).takeIf { it.isFile }?.readText()?.let(CaptionLooks::decodeWords) }.getOrNull().orEmpty()
+
+    /** Whether download [id] has a saved `<id>.words.json` sidecar. */
+    fun hasWords(id: Long): Boolean = wordsFile(id).isFile
+
+    /** Raw JSON of `<id>.words.json` for download [id], or null when absent. */
+    fun rawWords(id: Long): String? =
+        wordsFile(id).takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+
+    /** Atomically writes raw JSON [text] to `<id>.words.json`, or deletes it when [text] is null. */
+    fun writeWordsRaw(id: Long, text: String?): Boolean {
+        val file = wordsFile(id)
+        if (text == null) {
+            file.delete()
+            return true
+        }
+        return runCatching {
+            dir.mkdirs()
+            val partial = File(dir, "${file.name}.part")
+            partial.writeText(text)
+            partial.renameTo(file).also { kept -> if (!kept) partial.delete() }
+        }.getOrDefault(false)
+    }
 
     /** The file of download [id]'s subtitles, by name ("12.en.srt"), and what it says; null when it has none. */
     fun raw(id: Long): Pair<String, String>? {
@@ -107,12 +134,7 @@ class SubtitleStore(
      */
     fun write(id: Long, name: String, text: String): Boolean {
         if (!name.startsWith("$id.") || !name.endsWith(".srt") || '/' in name) return false
-        return runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "$name.part")
-            partial.writeText(text)
-            partial.renameTo(File(dir, name)).also { written -> if (!written) partial.delete() }
-        }.getOrDefault(false)
+        return writeTextAtomically(File(dir, name), text)
     }
 
     /** Whether download [id] has subtitles kept. */
@@ -120,13 +142,18 @@ class SubtitleStore(
 
     /**
      * Download [id]'s subtitles deleted, so new ones can be made (a better model, or a service): with them go what was
-     * made from their lines, the translations and highlights, which would no longer match. Its chapters and clips,
-     * which are times in the video, stay. Whether anything was there to delete.
+     * made from their lines, the word timestamps, translations and highlights, which would no longer match. Its
+     * chapters and clips, which are times in the video, stay. Whether anything was there to delete.
      */
     fun forgetSubtitles(id: Long): Boolean {
         val made = dir.listFiles { file ->
             file.name.startsWith("$id.") &&
-                (file.name.endsWith(".srt") || file.name == "$id.translations.json" || file.name == "$id.highlights.json")
+                (
+                    file.name.endsWith(".srt") ||
+                        file.name == "$id.words.json" ||
+                        file.name == "$id.translations.json" ||
+                        file.name == "$id.highlights.json"
+                    )
         }.orEmpty()
         made.forEach { it.delete() }
         return made.any { it.name.endsWith(".srt") }
@@ -163,3 +190,14 @@ class SubtitleStore(
         }
     }
 }
+
+/**
+ * Writes [text] (UTF-8) to `[target].part` beside [target], then renames it into place so a crash never leaves half a
+ * file. Creates [target]'s parent directory if needed, deletes the `.part` file if renaming fails, and never throws.
+ */
+internal fun writeTextAtomically(target: File, text: String): Boolean = runCatching {
+    target.parentFile?.mkdirs()
+    val partial = File(target.parentFile, "${target.name}.part")
+    partial.writeText(text)
+    partial.renameTo(target).also { written -> if (!written) partial.delete() }
+}.getOrDefault(false)

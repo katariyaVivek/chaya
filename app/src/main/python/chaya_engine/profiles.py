@@ -15,16 +15,6 @@ from gallery_dl.extractor.message import Message
 
 from . import posts
 
-# Pages of an account that are not its posts.
-_INSTAGRAM_NOT_USERS = {
-    'p', 'reel', 'reels', 'tv', 'stories', 'explore', 'accounts', 'direct', 'about', 'developer', 'legal',
-    'web', 'challenge', 'emails', 'privacy', 'terms', 'session', 'oauth', 'directory',
-}
-_X_NOT_USERS = {
-    'home', 'explore', 'notifications', 'messages', 'i', 'settings', 'search', 'compose', 'login', 'logout',
-    'signup', 'tos', 'privacy', 'hashtag', 'intent', 'share', 'jobs', 'download', 'account',
-}
-
 
 def posts_url(platform, username):
     """The page gallery-dl reads for an account's posts: Instagram's posts grid, or X's media timeline."""
