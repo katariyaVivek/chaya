@@ -652,7 +652,7 @@ class DownloadManagerTest {
         val joinEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
         val finishJoin = kotlinx.coroutines.CompletableDeferred<Unit>()
         val blockingMerger = object : MediaMerger {
-            override fun merge(picture: File, sound: File, output: File) {
+            override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
                 joinEntered.complete(Unit)
                 runBlocking { finishJoin.await() }
                 output.writeBytes(byteArrayOf(1, 2, 3))
