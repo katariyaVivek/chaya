@@ -151,7 +151,7 @@ class StreamDownloaderResumeTest {
         val previous = StreamDownloader(context, FakeListener())
         previous.downloadManager.pauseDownloads()
         previous.startStreamDownload(
-            taskId, hungUrl, "application/x-mpegurl", userAgent = null, cookies = null
+            taskId, hungUrl, "application/x-mpegurl", userAgent = null
         )
         val started = awaitUntil { prefixDownloads(previous).any { it.request.id == contentId } }
         check(started) { "download never appeared in the previous process" }
@@ -187,7 +187,7 @@ class StreamDownloaderResumeTest {
         assertFalse("downloads must not start paused", sd.downloadManager.downloadsPaused)
 
         sd.startStreamDownload(
-            taskId, startHangingMediaServer(), "application/x-mpegurl", userAgent = null, cookies = null
+            taskId, startHangingMediaServer(), "application/x-mpegurl", userAgent = null
         )
 
         val left = awaitUntil {
@@ -218,7 +218,7 @@ class StreamDownloaderResumeTest {
         val sd = newDownloader()
         assertTrue(awaitUntil { prefixDownloads(sd).any { it.request.id == contentId } })
 
-        sd.resumeStream(taskId, hungUrl, "application/x-mpegurl", userAgent = null, cookies = null)
+        sd.resumeStream(taskId, hungUrl, "application/x-mpegurl", userAgent = null)
 
         // The resumed download must surface as task 42 — not a phantom new
         // task. The hung socket keeps it in QUEUED/DOWNLOADING, so the event
@@ -242,7 +242,7 @@ class StreamDownloaderResumeTest {
         assertTrue(awaitUntil { prefixDownloads(sd).any { it.request.id == contentId } })
 
         sd.startStreamDownload(
-            taskId, hungUrl, "application/x-mpegurl", userAgent = null, cookies = null
+            taskId, hungUrl, "application/x-mpegurl", userAgent = null
         )
 
         val cleared = awaitUntil { listener.anyEventFor(taskId) }
