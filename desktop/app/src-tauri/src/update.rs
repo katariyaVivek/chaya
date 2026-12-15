@@ -60,7 +60,7 @@ pub fn start(app: &AppHandle, path: PathBuf) {
         let _ = std::fs::write(&path, serde_json::to_vec(&Checked { at }).unwrap_or_default());
         if let Some(update) = found {
             let view = UpdateView { version: update.version.clone(), notes: update.body.clone() };
-            *app.state::<Updates>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+            *crate::lock(&app.state::<Updates>().0) = Some(update);
             let _ = app.emit_to("main", "update", view);
         }
     });
@@ -69,7 +69,7 @@ pub fn start(app: &AppHandle, path: PathBuf) {
 /// The update waiting, if any, for a window that missed the event.
 #[tauri::command]
 pub fn update_waiting(updates: State<'_, Updates>) -> Option<UpdateView> {
-    let update = updates.0.lock().unwrap_or_else(|e| e.into_inner());
+    let update = crate::lock(&updates.0);
     update.as_ref().map(|u| UpdateView { version: u.version.clone(), notes: u.body.clone() })
 }
 
@@ -77,7 +77,7 @@ pub fn update_waiting(updates: State<'_, Updates>) -> Option<UpdateView> {
 /// Chaya itself; downloads running are paused and carry on after, as after any restart.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, updates: State<'_, Updates>) -> Result<(), String> {
-    let update = updates.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let update = crate::lock(&updates.0).take();
     let Some(update) = update else { return Err("There is no update waiting.".into()) };
     update
         .download_and_install(|_, _| {}, || {})
