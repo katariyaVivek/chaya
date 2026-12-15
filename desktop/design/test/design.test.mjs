@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { nextEnabled, edgeEnabled, typeAhead } from '../chaya-picker.js';
+import { nextEnabled, edgeEnabled, typeAhead, Picker } from '../chaya-picker.js';
 import {
   springEasing,
   PRESS_SPRING,
@@ -343,4 +343,361 @@ test('scrollbars and the drop-down are drawn from tokens in both themes', () => 
   assert.match(componentsCss, /::-webkit-scrollbar-button \{ display: none/);
   assert.match(componentsCss, /\.picker__list \{[^}]*background: linear-gradient\(var\(--surface\), var\(--surface\)\), var\(--bg\)/,
     'the list is solid: glass alone is unreadable over the page in Night');
+});
+
+/**
+ * Minimal DOM stand-in for testing Picker in plain Node: elements, attributes, classList,
+ * popover open/close with toggle events, <select> value/selectedIndex, and MutationObserver.
+ */
+function withFakeDom(fn) {
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    HTMLSelectElement: globalThis.HTMLSelectElement,
+    MutationObserver: globalThis.MutationObserver,
+    CSS: globalThis.CSS,
+  };
+
+  class FakeClassList {
+    constructor(el) { this.el = el; this.set = new Set(); }
+    add(...names) { for (const n of names) if (n) this.set.add(n); }
+    toggle(name, force) {
+      if (force === undefined) force = !this.set.has(name);
+      if (force) this.set.add(name); else this.set.delete(name);
+      return force;
+    }
+    contains(name) { return this.set.has(name); }
+    [Symbol.iterator]() { return this.set[Symbol.iterator](); }
+  }
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = new Map();
+      this.children = [];
+      this.parent = null;
+      this.dataset = {};
+      this.style = {};
+      this.classList = new FakeClassList(this);
+      this.listeners = new Map();
+      this.textContent = '';
+      this.disabled = false;
+      this.hidden = false;
+      this.popoverOpen = false;
+      this.scrollTop = 0;
+      this.scrollHeight = 160;
+      this.clientHeight = 160;
+      this.offsetTop = 0;
+      this.offsetHeight = 32;
+      this.offsetWidth = 180;
+    }
+    get id() { return this.attrs.get('id') ?? ''; }
+    set id(v) { this.attrs.set('id', String(v)); }
+    get className() { return [...this.classList].join(' '); }
+    set className(v) {
+      this.classList.set.clear();
+      for (const c of String(v).split(/\s+/).filter(Boolean)) this.classList.set.add(c);
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === 'string') this.textContent += n;
+        else if (n) { n.parent = this; this.children.push(n); }
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    replaceWith(node) {
+      if (this.parent) {
+        const i = this.parent.children.indexOf(this);
+        if (i >= 0) this.parent.children[i] = node;
+        node.parent = this.parent;
+      }
+    }
+    insertAdjacentHTML() {}
+    getBoundingClientRect() { return { left: 20, top: 80, bottom: 116, width: 180, height: 36 }; }
+    matches(sel) { return sel === ':popover-open' ? this.popoverOpen : false; }
+    showPopover() {
+      if (this.popoverOpen) return;
+      this.popoverOpen = true;
+      this.dispatchEvent({ type: 'toggle', newState: 'open' });
+    }
+    hidePopover() {
+      if (!this.popoverOpen) return;
+      this.popoverOpen = false;
+      this.dispatchEvent({ type: 'toggle', newState: 'closed' });
+    }
+    addEventListener(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(listener);
+    }
+    removeEventListener(type, listener) {
+      this.listeners.get(type)?.delete(listener);
+    }
+    dispatchEvent(event) {
+      for (const listener of [...(this.listeners.get(event.type) ?? [])]) listener(event);
+      return true;
+    }
+  }
+
+  class FakeHTMLSelectElement extends FakeElement {
+    constructor() {
+      super('select');
+      this._options = [];
+      this._selectedIndex = 0;
+    }
+    get options() { return this._options; }
+    get selectedIndex() { return this._selectedIndex; }
+    set selectedIndex(v) { this._selectedIndex = Number(v); }
+    get value() { return this._options[this._selectedIndex]?.value ?? ''; }
+    set value(v) {
+      const i = this._options.findIndex((o) => o.value === v);
+      if (i >= 0) this._selectedIndex = i;
+    }
+  }
+
+  const observers = [];
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe(target) { this.target = target; }
+    trigger() { this.cb([]); }
+  }
+
+  const winListeners = new Map();
+  const labels = new Map();
+  const fakeWindow = {
+    innerHeight: 800,
+    innerWidth: 1200,
+    addEventListener(type, listener) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) {
+      winListeners.get(type)?.delete(listener);
+    },
+    dispatchEvent(event) {
+      for (const listener of [...(winListeners.get(event.type) ?? [])]) listener(event);
+    },
+  };
+
+  globalThis.window = fakeWindow;
+  globalThis.HTMLSelectElement = FakeHTMLSelectElement;
+  globalThis.MutationObserver = FakeMutationObserver;
+  globalThis.CSS = { escape: (s) => s };
+  globalThis.document = {
+    createElement: (tag) => (tag === 'select' ? new FakeHTMLSelectElement() : new FakeElement(tag)),
+    querySelector: (sel) => {
+      const m = sel.match(/^label\[for="(.+)"\]$/);
+      return m ? labels.get(m[1]) ?? null : null;
+    },
+    addEventListener() {},
+  };
+
+  const makeSelect = ({ id, options = [], selectedIndex = 0, labelText, ariaLabel, ariaLabelledby } = {}) => {
+    const select = new FakeHTMLSelectElement();
+    if (id) select.id = id;
+    select.className = 'select';
+    select._options = options.map((o) => ({
+      value: o.value ?? o.label,
+      label: o.label,
+      text: o.label,
+      disabled: Boolean(o.disabled),
+      hidden: Boolean(o.hidden),
+    }));
+    select._selectedIndex = selectedIndex;
+    if (labelText && id) {
+      const label = new FakeElement('label');
+      label.htmlFor = id;
+      label.textContent = labelText;
+      labels.set(id, label);
+    }
+    if (ariaLabel) select.setAttribute('aria-label', ariaLabel);
+    if (ariaLabelledby) select.setAttribute('aria-labelledby', ariaLabelledby);
+    return select;
+  };
+
+  const key = (k, mods = {}) => {
+    const ev = {
+      type: 'keydown',
+      key: k,
+      altKey: Boolean(mods.altKey),
+      ctrlKey: Boolean(mods.ctrlKey),
+      metaKey: Boolean(mods.metaKey),
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.stopped = true; },
+    };
+    return ev;
+  };
+
+  try {
+    fn({ makeSelect, key, window: fakeWindow, labels, observers });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+}
+
+test('Picker sets WAI-ARIA combobox role, controls, expanded state, and preserves all three naming patterns', () => {
+  withFakeDom(({ makeSelect, labels }) => {
+    // Pattern 1: <label for="..."> (ARIA16)
+    const s1 = makeSelect({
+      id: 'ai-service',
+      labelText: 'Service',
+      options: [{ label: 'None' }, { label: 'OpenAI' }],
+    });
+    const p1 = new Picker(s1);
+    assert.equal(p1.button.getAttribute('role'), 'combobox');
+    assert.equal(p1.button.getAttribute('aria-haspopup'), 'listbox');
+    assert.equal(p1.button.getAttribute('aria-expanded'), 'false');
+    assert.equal(p1.button.getAttribute('aria-controls'), 'ai-service-list');
+    assert.equal(p1.button.getAttribute('aria-activedescendant'), null);
+    assert.equal(labels.get('ai-service').htmlFor, 'ai-service-picker');
+    assert.equal(p1.button.getAttribute('aria-labelledby'), 'ai-service-label ai-service-value');
+    assert.equal(p1.list.getAttribute('aria-labelledby'), 'ai-service-label');
+
+    // Pattern 2: aria-labelledby on <select> (ARIA16)
+    const s2 = makeSelect({
+      id: 'player-translate-to',
+      ariaLabelledby: 'player-translate-label',
+      options: [{ label: 'Spanish' }, { label: 'French' }],
+    });
+    const p2 = new Picker(s2);
+    assert.equal(p2.button.getAttribute('role'), 'combobox');
+    assert.equal(p2.button.getAttribute('aria-labelledby'), 'player-translate-label player-translate-to-value');
+    assert.equal(p2.list.getAttribute('aria-labelledby'), 'player-translate-label');
+    assert.equal(p2.button.getAttribute('aria-label'), null);
+
+    // Pattern 3: aria-label on <select> (ARIA14)
+    const s3 = makeSelect({
+      id: 'player-find-count',
+      ariaLabel: 'How many',
+      options: [{ label: '3 highlights' }, { label: '5 highlights' }],
+    });
+    const p3 = new Picker(s3);
+    assert.equal(p3.button.getAttribute('role'), 'combobox');
+    assert.equal(p3.button.getAttribute('aria-label'), 'How many');
+    assert.equal(p3.list.getAttribute('aria-label'), 'How many');
+    assert.equal(p3.button.getAttribute('aria-labelledby'), null);
+  });
+});
+
+test('Picker manages aria-activedescendant across open, keyboard navigation, Alt+Arrow keys, and close', () => {
+  withFakeDom(({ makeSelect, key, window }) => {
+    const select = makeSelect({
+      id: 'ai-service',
+      labelText: 'Service',
+      options: [
+        { label: 'None' },
+        { label: 'OpenAI', disabled: true },
+        { label: 'Anthropic' },
+        { label: 'Gemini' },
+      ],
+      selectedIndex: 0,
+    });
+    const picker = new Picker(select);
+
+    // Calling light() while closed never sets aria-activedescendant.
+    picker.light(2, false);
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
+
+    // Alt+ArrowDown opens the combobox and sets aria-expanded + aria-activedescendant.
+    const altDown = key('ArrowDown', { altKey: true });
+    picker.button.dispatchEvent(altDown);
+    assert.equal(altDown.defaultPrevented, true);
+    assert.equal(picker.isOpen(), true);
+    assert.equal(picker.button.getAttribute('aria-expanded'), 'true');
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-0');
+
+    // ArrowDown skips disabled OpenAI (index 1) and lands on Anthropic (index 2).
+    window.dispatchEvent(key('ArrowDown'));
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-2');
+
+    // End / PageDown jump to last enabled option (Gemini, index 3).
+    window.dispatchEvent(key('End'));
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-3');
+
+    // Home / PageUp jump back to first enabled option (None, index 0).
+    window.dispatchEvent(key('Home'));
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-0');
+
+    // ArrowDown to Anthropic (index 2), then Alt+ArrowUp selects it and closes.
+    window.dispatchEvent(key('ArrowDown'));
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-2');
+    const changes = [];
+    select.addEventListener('change', () => changes.push(select.selectedIndex));
+    const altUp = key('ArrowUp', { altKey: true });
+    window.dispatchEvent(altUp);
+    assert.equal(altUp.defaultPrevented, true);
+    assert.equal(picker.isOpen(), false);
+    assert.equal(picker.button.getAttribute('aria-expanded'), 'false');
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
+    assert.equal(select.selectedIndex, 2);
+    assert.deepEqual(changes, [2]);
+
+    // Escape closes and clears aria-activedescendant.
+    picker.open();
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'ai-service-list-2');
+    window.dispatchEvent(key('Escape'));
+    assert.equal(picker.isOpen(), false);
+    assert.equal(picker.button.getAttribute('aria-expanded'), 'false');
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
+
+    // Tab closes without preventing default and clears aria-activedescendant.
+    picker.open();
+    const tab = key('Tab');
+    window.dispatchEvent(tab);
+    assert.equal(tab.defaultPrevented, false);
+    assert.equal(picker.isOpen(), false);
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
+
+    // Alt+ArrowUp when closed is ignored.
+    const closedAltUp = key('ArrowUp', { altKey: true });
+    picker.button.dispatchEvent(closedAltUp);
+    assert.equal(closedAltUp.defaultPrevented, false);
+    assert.equal(picker.isOpen(), false);
+  });
+});
+
+test('Picker clamps or clears aria-activedescendant when options change while open', () => {
+  withFakeDom(({ makeSelect, observers }) => {
+    const select = makeSelect({
+      id: 'speech-language',
+      labelText: 'Language spoken',
+      options: [
+        { label: 'Auto' },
+        { label: 'English' },
+        { label: 'Spanish' },
+      ],
+      selectedIndex: 0,
+    });
+    const picker = new Picker(select);
+    picker.open();
+    picker.light(2, false);
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'speech-language-list-2');
+
+    // Active option becomes disabled while open -> clamps to enabled option, never points to disabled node.
+    select._options[2].disabled = true;
+    observers.at(-1).trigger();
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'speech-language-list-1');
+
+    // List shrinks past active index -> clamps to remaining enabled option.
+    select._options = [{ label: 'Auto' }];
+    observers.at(-1).trigger();
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), 'speech-language-list-0');
+
+    // All options become disabled -> clears aria-activedescendant.
+    select._options[0].disabled = true;
+    observers.at(-1).trigger();
+    assert.equal(picker.active, -1);
+    assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
+  });
 });

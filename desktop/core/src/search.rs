@@ -9,7 +9,7 @@
 //! and before a search looks again at which subtitle files each video has, re-reading only a file whose size or time
 //! changed since (`Index::keep_up`), with each folder listed once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -95,7 +95,7 @@ impl Index {
     /// files that are new, or whose size or time changed, are read. Each folder is listed once. How many files were
     /// read.
     pub fn refresh(&mut self, videos: &[Video]) -> usize {
-        let mut folders: HashMap<PathBuf, Vec<(String, Stamp)>> = HashMap::new();
+        let mut folders: HashMap<PathBuf, HashMap<String, Vec<Stamp>>> = HashMap::new();
         let mut old: HashMap<u64, Indexed> = self.videos.drain(..).map(|i| (i.video.id, i)).collect();
         let mut read = 0;
         for video in videos {
@@ -123,9 +123,13 @@ impl Index {
     pub fn search(&self, query: &str, among: Option<&[u64]>, most: usize) -> Results {
         let words = words_of(query);
         let Some(longest) = words.first() else { return Results::default() };
+        if matches!(among, Some([])) {
+            return Results::default();
+        }
+        let allowed: Option<HashSet<u64>> = among.map(|ids| ids.iter().copied().collect());
         let mut results = Results::default();
         for indexed in &self.videos {
-            if among.is_some_and(|ids| !ids.contains(&indexed.video.id)) {
+            if allowed.as_ref().is_some_and(|ids| !ids.contains(&indexed.video.id)) {
                 continue;
             }
             let mut found: Vec<(&Track, &Line)> = Vec::new();
@@ -162,26 +166,35 @@ impl Index {
     }
 }
 
-/// The files in `folder`, each with its size and time, listed once for every video in it.
-fn list(folder: &Path) -> Vec<(String, Stamp)> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let meta = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            Some((name, (entry.path(), meta.len(), meta.modified().ok())))
-        })
-        .collect()
+/// The subtitle files in `folder`, indexed by video stem, each with its size and time, in a fixed order.
+fn list(folder: &Path) -> HashMap<String, Vec<Stamp>> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return HashMap::new() };
+    let mut by_stem: HashMap<String, Vec<Stamp>> = HashMap::new();
+    for entry in entries.filter_map(Result::ok) {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Some((rest, ext)) = name.rsplit_once('.') else { continue };
+        if !(ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt")) {
+            continue;
+        }
+        let Some(meta) = entry.metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
+        let stamp = (entry.path(), meta.len(), meta.modified().ok());
+        if let Some((prefix, _)) =
+            rest.rsplit_once('.').filter(|(prefix, _)| subtitles::belongs_to(&name, prefix).is_some())
+        {
+            by_stem.entry(prefix.to_string()).or_default().push(stamp.clone());
+        }
+        by_stem.entry(rest.to_string()).or_default().push(stamp);
+    }
+    for files in by_stem.values_mut() {
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    by_stem
 }
 
-/// Of a folder's files, the subtitles that belong to the video at `video` (`subtitles::belongs_to`), in a fixed order.
-fn files_of(video: &Path, listed: &[(String, Stamp)]) -> Vec<Stamp> {
+/// Of a folder's subtitle files, those that belong to the video at `video` (`subtitles::belongs_to`), in a fixed order.
+fn files_of(video: &Path, listed: &HashMap<String, Vec<Stamp>>) -> Vec<Stamp> {
     let Some(stem) = video.file_stem().and_then(|s| s.to_str()) else { return Vec::new() };
-    let mut files: Vec<Stamp> =
-        listed.iter().filter(|(name, _)| subtitles::belongs_to(name, stem).is_some()).map(|(_, s)| s.clone()).collect();
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files
+    listed.get(stem).cloned().unwrap_or_default()
 }
 
 fn read_track(path: &Path, video: &Path) -> Option<Track> {
@@ -502,5 +515,154 @@ mod tests {
         assert_eq!(found.total, 100);
         // Generous, for a debug build on a busy machine; a release build takes a few milliseconds.
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn subtitle_matching_handles_dots_case_tags_and_sort_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotted = dir.path().join("Video.1.2.mp4");
+        let episode = dir.path().join("Episode.mp4");
+        let episode_en = dir.path().join("Episode.en.mp4");
+        let clip_upper = dir.path().join("Clip.mp4");
+        let clip_lower = dir.path().join("clip.mp4");
+        let caps = dir.path().join("Caps.mp4");
+
+        // Stems with dots, including a file matching both `Episode.mp4` and `Episode.en.mp4`.
+        std::fs::write(dir.path().join("Video.1.2.en.srt"), srt(&[(1000, "dotted en")])).unwrap();
+        std::fs::write(dir.path().join("Video.1.2.vtt"), "WEBVTT\n\n00:02.000 --> 00:03.000\ndotted vtt\n").unwrap();
+        std::fs::write(dir.path().join("Episode.en.srt"), srt(&[(1000, "shared episode line")])).unwrap();
+
+        // Case-sensitive stems.
+        std::fs::write(dir.path().join("Clip.en.srt"), srt(&[(1000, "upper clip line")])).unwrap();
+        std::fs::write(dir.path().join("clip.fr.srt"), srt(&[(1000, "lower clip line")])).unwrap();
+
+        // Case-insensitive extensions, normalized tags, and rejected tags.
+        std::fs::write(dir.path().join("Caps.SRT"), srt(&[(1000, "caps base")])).unwrap();
+        std::fs::write(dir.path().join("Caps.EN.SRT"), srt(&[(2000, "caps en")])).unwrap();
+        std::fs::write(dir.path().join("Caps.pt_BR.VTT"), "WEBVTT\n\n00:03.000 --> 00:04.000\ncaps ptbr\n").unwrap();
+        std::fs::write(dir.path().join("Caps.en-orig.srt"), srt(&[(4000, "rejected orig")])).unwrap();
+        std::fs::write(dir.path().join("Caps.not a language.srt"), srt(&[(5000, "rejected tag")])).unwrap();
+        std::fs::write(dir.path().join("Caps.en.txt"), "not a subtitle file").unwrap();
+
+        let videos = [
+            video(1, &dotted),
+            video(2, &episode),
+            video(3, &episode_en),
+            video(4, &clip_upper),
+            video(5, &clip_lower),
+            video(6, &caps),
+        ];
+        let mut index = Index::default();
+        assert_eq!(index.refresh(&videos), 9);
+
+        // Video.1.2.mp4 matches both .en.srt and .vtt in sorted path order.
+        let dotted_found = index.search("dotted", Some(&[1]), MOST);
+        assert_eq!(texts(&dotted_found), [(1, 1000, "dotted en"), (1, 2000, "dotted vtt")]);
+        let dotted_langs: Vec<Option<&str>> = dotted_found.hits.iter().map(|h| h.language.as_deref()).collect();
+        assert_eq!(dotted_langs, [Some("en"), None]);
+
+        // Episode.en.srt matches Episode.mp4 with language Some("en") and Episode.en.mp4 with language None.
+        let shared = index.search("shared", None, MOST);
+        assert_eq!(texts(&shared), [(2, 1000, "shared episode line"), (3, 1000, "shared episode line")]);
+        let shared_langs: Vec<Option<&str>> = shared.hits.iter().map(|h| h.language.as_deref()).collect();
+        assert_eq!(shared_langs, [Some("en"), None]);
+
+        // Case-sensitive stems stay separate.
+        let upper = index.search("clip", Some(&[4]), MOST);
+        assert_eq!(texts(&upper), [(4, 1000, "upper clip line")]);
+        assert_eq!(upper.hits[0].language.as_deref(), Some("en"));
+        let lower = index.search("clip", Some(&[5]), MOST);
+        assert_eq!(texts(&lower), [(5, 1000, "lower clip line")]);
+        assert_eq!(lower.hits[0].language.as_deref(), Some("fr"));
+
+        // Case-insensitive extensions, normalized tags, rejected tags excluded, deterministic path sort order.
+        let caps_found = index.search("caps", Some(&[6]), MOST);
+        assert_eq!(texts(&caps_found), [(6, 1000, "caps base"), (6, 2000, "caps en"), (6, 3000, "caps ptbr")]);
+        let caps_langs: Vec<Option<&str>> = caps_found.hits.iter().map(|h| h.language.as_deref()).collect();
+        assert_eq!(caps_langs, [None, Some("en"), Some("pt-BR")]);
+        assert_eq!(index.search("rejected", None, MOST).total, 0);
+
+        let caps_files: Vec<&str> =
+            index.videos[5].files.iter().map(|(p, _, _)| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(caps_files, ["Caps.EN.SRT", "Caps.SRT", "Caps.pt_BR.VTT"]);
+    }
+
+    #[test]
+    fn among_filtering_handles_none_empty_duplicates_and_subsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos: Vec<Video> = [40u64, 10, 30, 20]
+            .into_iter()
+            .map(|id| {
+                let path = dir.path().join(format!("Item {id}.mp4"));
+                std::fs::write(dir.path().join(format!("Item {id}.en.srt")), srt(&[(1000, &format!("beacon {id}"))]))
+                    .unwrap();
+                video(id, &path)
+            })
+            .collect();
+        let mut index = Index::default();
+        assert_eq!(index.refresh(&videos), 4);
+
+        let all = index.search("beacon", None, MOST);
+        assert_eq!(all.total, 4);
+        assert_eq!(all.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [40, 10, 30, 20]);
+
+        assert_eq!(index.search("beacon", Some(&[]), MOST), Results::default());
+
+        let subset_with_dups = index.search("beacon", Some(&[20, 40, 20, 999, 40]), MOST);
+        assert_eq!(subset_with_dups.total, 2);
+        assert_eq!(subset_with_dups.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [40, 20]);
+
+        let single = index.search("beacon", Some(&[30]), MOST);
+        assert_eq!(single.total, 1);
+        assert_eq!(single.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [30]);
+    }
+
+    #[test]
+    fn large_folder_refresh_and_filtered_search_benchmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut videos = Vec::with_capacity(1000);
+        for id in 0..1000u64 {
+            let path = dir.path().join(format!("Video {id:04}.mp4"));
+            std::fs::write(&path, b"").unwrap();
+            std::fs::write(
+                dir.path().join(format!("Video {id:04}.en.srt")),
+                srt(&[(1000, &format!("Line for video {id:04} with marker"))]),
+            )
+            .unwrap();
+            if id < 500 {
+                std::fs::write(dir.path().join(format!("Video {id:04}.jpg")), b"").unwrap();
+            }
+            videos.push(video(id, &path));
+        }
+
+        let mut index = Index::default();
+        assert_eq!(index.refresh(&videos), 1000);
+
+        let refresh_iters = 5;
+        let refresh_start = Instant::now();
+        for _ in 0..refresh_iters {
+            assert_eq!(index.refresh(&videos), 0);
+        }
+        let refresh_total = refresh_start.elapsed();
+
+        let among: Vec<u64> = (0..1000u64).step_by(2).collect();
+        assert_eq!(among.len(), 500);
+        let search_iters = 50;
+        let search_start = Instant::now();
+        for _ in 0..search_iters {
+            let results = index.search("marker", Some(&among), MOST);
+            assert_eq!(results.total, 500);
+        }
+        let search_total = search_start.elapsed();
+
+        eprintln!(
+            "benchmark (1000 videos, 2500 files, 500 among): refresh={:?}/call ({:?} x{}), search={:?}/call ({:?} x{})",
+            refresh_total / refresh_iters,
+            refresh_total,
+            refresh_iters,
+            search_total / search_iters,
+            search_total,
+            search_iters,
+        );
     }
 }
