@@ -795,13 +795,18 @@ async fn when_a_week_has_passed_every_list_is_fetched_and_the_fresh_copies_repla
 
     let asked = server.requests();
     assert_eq!(asked.len(), 2);
-    assert!(asked[0].starts_with("get /ads.txt ") && asked[1].starts_with("get /trackers.txt "));
+    assert!(asked.iter().any(|r| r.starts_with("get /ads.txt ")));
+    assert!(asked.iter().any(|r| r.starts_with("get /trackers.txt ")));
     assert!(asked.iter().all(|r| !r.contains("\ncookie:")), "nothing about the person is sent");
+    assert!(asked.iter().all(|r| r.contains("\ncache-control: no-cache")), "fresh copies bypass caches");
     assert!(lists_block(&lists, "https://fresh-ads.example/a.js"));
     assert!(!lists_block(&lists, "https://bundled-ads.example/a.js"));
     assert_eq!(lists.last_updated(), Some(NOW));
     let names: Vec<_> = std::fs::read_dir(&f.fetched).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(names.iter().all(|n| !n.to_string_lossy().ends_with(".download")), "{names:?}");
+    assert!(
+        names.iter().all(|n| !n.to_string_lossy().ends_with(".download") && !n.to_string_lossy().ends_with(".joined")),
+        "{names:?}"
+    );
 
     // Within the week nothing is fetched.
     assert!(!lists.update_if_due(&client(), NOW + 6 * DAY).await);
@@ -1384,6 +1389,135 @@ fn a_list_is_known_by_its_header_and_its_length() {
     assert!(looks_like_list(b"\xef\xbb\xbf![Adblock Plus 2.0]\n||a.example^\n", 1));
     assert!(!looks_like_list(b"<html>Captive portal</html>\n||a.example^\n", 1));
     assert!(!looks_like_list(b"[Adblock Plus 2.0]\n", 1));
+}
+
+#[test]
+fn only_a_plain_name_beside_the_list_is_included() {
+    use super::lists::include_of;
+    assert_eq!(include_of("!#include filters-2024.txt"), Some("filters-2024.txt"));
+    assert_eq!(include_of("  !#include ubo-link-shorteners.txt  "), Some("ubo-link-shorteners.txt"));
+    assert_eq!(include_of("!#include ../badware.txt"), None);
+    assert_eq!(include_of("!#include https://evil.example/list.txt"), None);
+    assert_eq!(include_of("!#include sub/list.txt"), None);
+    assert_eq!(include_of("! #include filters.txt"), None);
+}
+
+#[tokio::test]
+async fn a_sub_list_that_cannot_be_fetched_keeps_the_lists_in_use_and_leaves_no_temp_files() {
+    let f = fixture();
+    let server = TestServer::with_files(
+        vec![
+            ("/ads.txt".into(), list(&["||fresh-ads.example^"])),
+            ("/trackers.txt".into(), list(&["||fresh-trackers.example^"])),
+            (
+                "/ublock/filters.txt".into(),
+                b"! Title: uBlock filters\n||main.example^\n!#include missing.txt\n||after.example^\n".to_vec(),
+            ),
+        ],
+        Behaviour::default(),
+    );
+    let lists = Lists::new(
+        f.bundled.clone(),
+        f.fetched.clone(),
+        vec![
+            Source {
+                file_name: "ads.txt".into(),
+                url: server.url("/ads.txt"),
+                bundled: true,
+                min_rules: MIN_RULES,
+                trusted: false,
+            },
+            Source {
+                file_name: "trackers.txt".into(),
+                url: server.url("/trackers.txt"),
+                bundled: true,
+                min_rules: MIN_RULES,
+                trusted: false,
+            },
+            Source {
+                file_name: "ublock.txt".into(),
+                url: server.url("/ublock/filters.txt"),
+                bundled: false,
+                min_rules: 2,
+                trusted: true,
+            },
+        ],
+    );
+
+    assert!(!lists.update_if_due(&client(), NOW).await);
+    assert!(lists_block(&lists, "https://bundled-ads.example/a.js"));
+    assert!(!lists_block(&lists, "https://fresh-ads.example/a.js"));
+    assert!(!lists_block(&lists, "https://main.example/a.js"));
+    assert_eq!(lists.last_updated(), None);
+    let names: Vec<_> =
+        std::fs::read_dir(&f.fetched).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".download") && !n.ends_with(".joined")), "{names:?}");
+}
+
+#[tokio::test]
+async fn ten_sources_and_their_sub_lists_are_fetched_concurrently_within_the_concurrency_cap() {
+    let f = fixture();
+    let mut files = Vec::new();
+    for i in 0..10 {
+        let body = if i < 6 {
+            format!("! Title: Source {i}\n||source-{i}.example^\n!#include sub-{i}.txt\n||after-{i}.example^\n")
+        } else {
+            format!("! Title: Source {i}\n||source-{i}.example^\n||extra-{i}.example^\n")
+        };
+        files.push((format!("/lists/source-{i}.txt"), body.into_bytes()));
+        if i < 6 {
+            let sub = format!("! Title: Sub {i}\n||sub-{i}.example^\n!#include nested-{i}.txt\n");
+            files.push((format!("/lists/sub-{i}.txt"), sub.into_bytes()));
+        }
+    }
+    let server = TestServer::with_files(
+        files,
+        Behaviour { response_delay: std::time::Duration::from_millis(100), ..Behaviour::default() },
+    );
+    let sources: Vec<Source> = (0..10)
+        .map(|i| Source {
+            file_name: format!("source-{i}.txt"),
+            url: server.url(&format!("/lists/source-{i}.txt")),
+            bundled: false,
+            min_rules: 2,
+            trusted: false,
+        })
+        .collect();
+    let lists = Lists::new(f.bundled.clone(), f.fetched.clone(), sources);
+
+    let started = std::time::Instant::now();
+    assert!(lists.update_if_due(&client(), NOW).await);
+    let elapsed = started.elapsed();
+
+    // 16 requests at 100 ms each would take >= 1600 ms sequentially; with 6 permits it completes in ~3 waves.
+    assert!(
+        elapsed < std::time::Duration::from_millis(1_000),
+        "expected concurrent fetch to finish well under sequential time, took {elapsed:?}"
+    );
+    let peak = server.max_in_flight();
+    assert!(peak > 1, "expected concurrent in-flight requests, saw max {peak}");
+    assert!(
+        peak <= lists::MAX_CONCURRENCY,
+        "in-flight requests ({peak}) must not exceed MAX_CONCURRENCY ({})",
+        lists::MAX_CONCURRENCY
+    );
+    let asked = server.requests();
+    assert_eq!(asked.len(), 16);
+    assert!(asked.iter().all(|r| !r.contains("\ncookie:")), "no Cookie header sent");
+    assert!(asked.iter().all(|r| r.contains("\ncache-control: no-cache")), "Cache-Control: no-cache preserved");
+
+    let engine = lists.build_engine(public_suffix_site).unwrap();
+    let page = engine.page("https://news.example/");
+    for i in 0..10 {
+        assert!(engine.should_block(&format!("https://source-{i}.example/a.js"), SCRIPT, &page), "source-{i}");
+        if i < 6 {
+            assert!(engine.should_block(&format!("https://sub-{i}.example/a.js"), SCRIPT, &page), "sub-{i}");
+            assert!(engine.should_block(&format!("https://after-{i}.example/a.js"), SCRIPT, &page), "after-{i}");
+        }
+    }
+    let names: Vec<_> =
+        std::fs::read_dir(&f.fetched).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(names.iter().all(|n| !n.ends_with(".download") && !n.ends_with(".joined")), "{names:?}");
 }
 
 #[test]

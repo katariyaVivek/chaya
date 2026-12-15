@@ -6,14 +6,28 @@ import com.chaya.app.adblock.engine.DomainResolver
 import com.chaya.app.adblock.engine.FilterEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.Collections
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /**
  * The ad lists Chaya blocks with: EasyList (ads) and EasyPrivacy (trackers), uBlock Origin's own lists beside them
@@ -94,14 +108,23 @@ class FilterLists(
         dir.mkdirs()
         // Every list is fetched before any is replaced: a list from this week beside one from last week could
         // disagree about their exceptions.
-        val fetched = ArrayList<Pair<Source, File>>()
-        try {
-            for (source in sources) fetched += source to fetch(source)
+        val created = Collections.synchronizedList(ArrayList<File>())
+        val fetched = try {
+            val semaphore = Semaphore(MAX_CONCURRENCY)
+            coroutineScope {
+                sources.map { source ->
+                    async {
+                        val temp = fetch(source, semaphore)
+                        created += temp
+                        source to temp
+                    }
+                }.awaitAll()
+            }
         } catch (e: CancellationException) {
-            fetched.forEach { it.second.delete() }
+            created.forEach { it.delete() }
             throw e
         } catch (e: Exception) {
-            fetched.forEach { it.second.delete() }
+            created.forEach { it.delete() }
             return@withContext false
         }
         val saved = fetched.all { (source, temp) -> temp.renameTo(File(dir, source.fileName)) }
@@ -111,24 +134,31 @@ class FilterLists(
     }
 
     /** Fetches [source] with the sub-lists it includes, into one file beside where it will be kept. */
-    private fun fetch(source: Source): File {
+    private suspend fun fetch(source: Source, semaphore: Semaphore): File {
         val temp = File(dir, source.fileName + ".download")
-        val parts = ArrayList<File>()
+        val parts = Collections.synchronizedList(ArrayList<File>())
         try {
-            download(source.url, temp)
+            download(source.url, temp, semaphore)
             if (!looksLikeList(temp, source.minRules)) throw IOException("${source.fileName} is not an ad list")
             val names = temp.bufferedReader().useLines { lines -> lines.mapNotNull(::includeOf).distinct().toList() }
             if (names.isEmpty()) return temp
             if (names.size > MAX_INCLUDES) throw IOException("${source.fileName} includes too many lists")
             val base = source.url.toHttpUrlOrNull() ?: throw IOException("${source.url} is not an address")
-            val fetched = names.associateWith { name ->
+            val resolved = names.map { name ->
                 // A name with no folder in it resolves beside the list, on its own server, as uBlock Origin resolves it.
                 val url = base.resolve(name)?.takeIf { it.host == base.host } ?: throw IOException("$name is elsewhere")
-                File(dir, "${source.fileName}.$name.download").also { part ->
-                    parts += part
-                    download(url.toString(), part)
-                    if (!looksLikeList(part, minRules = 1)) throw IOException("$name is not an ad list")
-                }
+                name to url.toString()
+            }
+            val fetched = coroutineScope {
+                resolved.map { (name, url) ->
+                    async {
+                        val part = File(dir, "${source.fileName}.$name.download")
+                        parts += part
+                        download(url, part, semaphore)
+                        if (!looksLikeList(part, minRules = 1)) throw IOException("$name is not an ad list")
+                        name to part
+                    }
+                }.awaitAll().toMap()
             }
             val joined = File(dir, source.fileName + ".joined")
             parts += joined
@@ -158,12 +188,36 @@ class FilterLists(
         }
     }
 
-    private fun download(url: String, into: File) {
-        val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
-            response.body?.byteStream()?.use { input -> into.outputStream().use { input.copyTo(it) } }
-                ?: throw IOException("Empty response for $url")
+    private suspend fun download(url: String, into: File, semaphore: Semaphore) {
+        semaphore.withPermit {
+            val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+            val call = client.newCall(request)
+            val response = suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response) { _, res, _ -> res.close() }
+                        } else {
+                            response.close()
+                        }
+                    }
+                })
+            }
+            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
+            try {
+                response.use { res ->
+                    if (!res.isSuccessful) throw IOException("HTTP ${res.code} for $url")
+                    res.body?.byteStream()?.use { input -> into.outputStream().use { input.copyTo(it) } }
+                        ?: throw IOException("Empty response for $url")
+                }
+            } finally {
+                handle?.dispose()
+            }
         }
     }
 
@@ -174,6 +228,9 @@ class FilterLists(
 
         /** How the copies on the phone were fetched: 2 once uBlock's lists come with their sub-lists. */
         const val FORMAT = 2
+
+        /** Most filter list and sub-list requests kept in flight at once during an update. */
+        internal const val MAX_CONCURRENCY = 6
 
         /** More sub-lists than this in one list means something other than uBlock Origin's lists. */
         private const val MAX_INCLUDES = 32
@@ -227,6 +284,7 @@ class FilterLists(
         }
 
         private fun defaultClient() = OkHttpClient.Builder()
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = MAX_CONCURRENCY })
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
