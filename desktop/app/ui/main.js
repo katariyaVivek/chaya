@@ -35,7 +35,7 @@ import { onePanel } from './panels.js';
 import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown } from './shell.js';
+import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
@@ -2934,12 +2934,7 @@ function showTabs(view) {
  *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
 function drawTabs() {
   const view = tabsNow;
-  const focused = tabList.contains(document.activeElement)
-    ? {
-        id: document.activeElement.closest('.tab')?.dataset.id,
-        close: document.activeElement.classList.contains('tab__close'),
-      }
-    : null;
+  const focused = stripFocus(document, tabList);
   placeBrowse.hidden = view.tabs.length === 0;
   showStrip();
   const tabs = view.tabs.map((tab) => {
