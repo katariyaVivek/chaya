@@ -108,7 +108,7 @@ class MediaViewerNavigationTest {
 
     private val files = object : LibraryFiles {
         override suspend fun frameFor(task: DownloadTask): File? = null
-        override suspend fun zipItems(task: DownloadTask) = zipEntries
+        override suspend fun zipItems(task: DownloadTask) = Result.success(zipEntries)
         override suspend fun zipFile(task: DownloadTask, item: ZipItem) = File(dir, item.name).apply { writeText(item.name) }
         override fun forget(task: DownloadTask) = Unit
     }
