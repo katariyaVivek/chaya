@@ -1,6 +1,6 @@
 package com.chaya.app.diagnostics
 
-import android.net.Uri
+import androidx.core.net.toUri
 
 /**
  * Privacy-scrubbed diagnostics events for the on-device log. Raw URLs never
@@ -58,7 +58,7 @@ sealed class ChayaEvent {
         fun scrubbed(rawUrl: String?): String? {
             if (rawUrl.isNullOrBlank()) return null
             return try {
-                val uri = Uri.parse(rawUrl)
+                val uri = rawUrl.toUri()
                 uri.buildUpon().clearQuery().fragment(null).build().toString()
             } catch (_: Exception) {
                 rawUrl.substringBefore('?').substringBefore('#')

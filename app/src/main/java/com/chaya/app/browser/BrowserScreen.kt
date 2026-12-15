@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnAttach
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -257,7 +258,7 @@ fun BrowserScreen(
     fun dismissOnboardingHint() {
         showOnboardingHint = false
         context.getSharedPreferences("chaya_prefs", android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean("onboarding_seen", true).apply()
+            .edit { putBoolean("onboarding_seen", true) }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -674,8 +675,8 @@ fun BrowserScreen(
             text.isEmpty() -> scope.launch {
                 snackbarHostState.showSnackbar("Your clipboard is empty", duration = SnackbarDuration.Short)
             }
-            // A link to one video on YouTube, Instagram, TikTok, X or Pinterest opens its download sheet straight away.
-            viewModel.openLink(text) -> Unit
+            // A link to a video or supported site opens its download sheet; non-media http(s) links fall back to the browser.
+            viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = false) -> Unit
             text.startsWith("http://") || text.startsWith("https://") -> navigateToUrl(text)
             else -> urlInput = text
         }
@@ -761,7 +762,7 @@ fun BrowserScreen(
                 openNewTab(null)
                 showMessage("Nothing is copied yet. Type or paste a link here")
             }
-            viewModel.openLink(text) -> Unit
+            viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = true) -> Unit
             text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text)
             else -> {
                 openNewTab(null)
@@ -889,7 +890,7 @@ fun BrowserScreen(
 
     /** Saves [url]: a video site's link opens its sheet, as a pasted one does; anything else downloads as a file. */
     fun downloadAddress(url: String) {
-        if (viewModel.openLink(url)) return
+        if (viewModel.openLink(url, allowOther = false)) return
         val page = viewModel.uiState.value.url.takeIf { it.isNotEmpty() }
         requestPermissionAndDownload(DetectedMedia(url = url, pageUrl = page, mimeType = null, source = DetectionSource.DOM))
     }
@@ -927,8 +928,15 @@ fun BrowserScreen(
     LaunchedEffect(sharedText) {
         val text = sharedText ?: return@LaunchedEffect
         SharedLinks.consume(text)
-        if (!viewModel.openLink(text)) {
-            showMessage("Chaya can save videos from YouTube, Instagram, TikTok, X and Pinterest links.")
+        if (!viewModel.openLink(text, allowOther = true, fallbackToBrowser = false)) {
+            showMessage("No web link was found in what you shared.")
+        }
+    }
+
+    // When an address-bar paste or new-tab submit returns unsupported, load it as a normal webpage.
+    LaunchedEffect(viewModel) {
+        viewModel.fallbackNavigation.collect { nav ->
+            if (nav.inNewTab) openNewTab(nav.url) else navigateToUrl(nav.url)
         }
     }
 
@@ -1000,7 +1008,9 @@ fun BrowserScreen(
                                 // On a new tab the field is where a link is pasted to save it, as with Home's Paste a link:
                                 // a link to a video, post or account opens its sheet; anything else, an address or words, loads.
                                 onGo = {
-                                    if (!(uiState.homeVisible && viewModel.openLink(urlInput))) navigateToUrl(urlInput)
+                                    if (!(uiState.homeVisible && viewModel.openLink(urlInput, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = false))) {
+                                        navigateToUrl(urlInput)
+                                    }
                                 },
                                 onPaste = { pasteFromClipboard() },
                                 onReload = {
@@ -1151,6 +1161,10 @@ fun BrowserScreen(
                         },
                         onRetry = { viewModel.retryLink() },
                         onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
+                        onOpenWebpage = { url ->
+                            viewModel.dismissLinkSheet()
+                            navigateToUrl(url)
+                        },
                         onSavePost = { indices ->
                             viewModel.downloadPost(indices) { count ->
                                 showMessage(if (count == 1) "Saving 1 item" else "Saving $count items")

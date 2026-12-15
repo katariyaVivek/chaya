@@ -18,7 +18,7 @@ mod update;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chaya_core::chapters::Chapter;
@@ -39,6 +39,11 @@ use chaya_core::{serve, video};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_opener::OpenerExt;
+
+/// Locks `mutex`, recovering the inner value if a thread panicked while holding it.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the address bar holds: a video or post, an account, another page, or words.
 #[tauri::command]
@@ -115,16 +120,16 @@ impl Lookups {
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let _turn = lock(&turn);
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
             if matches!(answer, Answer::Reuse) {
-                if let Some(media) = answers.lock().unwrap_or_else(PoisonError::into_inner).get(&url, Instant::now()) {
+                if let Some(media) = lock(&answers).get(&url, Instant::now()) {
                     return Ok(media);
                 }
             }
             let media = look(&engine)?;
             if !matches!(answer, Answer::Refresh) {
-                answers.lock().unwrap_or_else(PoisonError::into_inner).put(&url, media.clone(), Instant::now());
+                lock(&answers).put(&url, media.clone(), Instant::now());
             }
             Ok(media)
         })
@@ -148,7 +153,7 @@ async fn look_up(
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
 ) -> Result<Lookup, ()> {
-    let Some(link) = links::match_media(&url) else {
+    let Some(link) = links::match_any_media(&url) else {
         return Ok(Lookup::failed(FailureKind::Unsupported));
     };
     let use_sign_in = use_sign_in.unwrap_or(false);
@@ -209,7 +214,7 @@ async fn download(
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<TaskView>, String> {
-    let link = links::match_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
+    let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
     let media = lookups.media(link.url.clone(), false).await.map_err(|f| f.kind.message().to_string())?;
     save_media_with_pipeline(&media, &choice, &link.url, subtitle_plan, &downloads, &videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
@@ -467,15 +472,27 @@ fn resume_download(id: u64, downloads: State<'_, Downloads>) {
 
 /// What Chaya kept about a download (`video`) goes with it: its number may be given to another download.
 #[tauri::command]
-fn cancel_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn cancel_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.cancel(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 #[tauri::command]
-fn remove_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn remove_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.remove(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 /// Tries a failed download again. The sites' addresses expire, so the link is looked up again first for a
@@ -489,7 +506,7 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
     let lookups = app.state::<Lookups>();
     let media = match task.lookup_from()? {
         LookupFrom::Link { sign_in } => {
-            let link = links::match_media(&task.page_url)?;
+            let link = links::match_any_media(&task.page_url)?;
             if sign_in {
                 let file = sign_in_for_lookup(&app, link.platform).await?;
                 lookups.signed_in_answer(link.url, file, Answer::Refresh).await
@@ -761,4 +778,30 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_acquires_unpoisoned_mutex() {
+        let mutex = Mutex::new(1);
+        *lock(&mutex) = 2;
+        assert_eq!(*lock(&mutex), 2);
+    }
+
+    #[test]
+    fn lock_recovers_poisoned_mutex() {
+        let mutex = Arc::new(Mutex::new(1));
+        let poisoned = mutex.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = poisoned.lock().unwrap();
+            *guard = 42;
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock(&mutex), 42);
+    }
 }

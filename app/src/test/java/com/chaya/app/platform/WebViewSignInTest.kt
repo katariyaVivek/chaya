@@ -91,6 +91,8 @@ class WebViewSignInTest {
         assertTrue(signIn().isSignedIn(Platform.INSTAGRAM))
         assertFalse("visitor cookies are not a sign-in", signIn().isSignedIn(Platform.YOUTUBE))
         assertFalse(signIn().isSignedIn(Platform.TIKTOK))
+        assertFalse("generic Other domains never export cookies", signIn().isSignedIn(Platform.OTHER))
+        assertNull("generic Other domains never export cookies", signIn().cookieFile(Platform.OTHER))
     }
 
     @Test

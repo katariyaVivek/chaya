@@ -371,7 +371,9 @@ class ChayaDatabaseMigrationTest {
         assertTrue(looked.copy(error = DownloadError.RefusedAgain).canTryAgain)
         // Other final errors stay final, and other failures keep their button either way.
         assertFalse(looked.copy(error = DownloadError.HttpStatus(404)).canTryAgain)
-        assertFalse(looked.copy(error = DownloadError.StorageFull).canTryAgain)
+        assertFalse(looked.copy(error = DownloadError.UnsupportedFormat).canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.StorageFull).canTryAgain)
+        assertTrue(plain.copy(error = DownloadError.StorageFull).canTryAgain)
         assertTrue(plain.copy(error = DownloadError.Network(RuntimeException("x"))).canTryAgain)
     }
 

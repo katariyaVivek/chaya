@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chaya_core::ai::Endpoint;
@@ -23,7 +23,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{watch, Notify};
 
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// How often a model's fetch tells the window how far it has got.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -70,10 +70,6 @@ pub struct JobView {
     pub seconds: Option<u64>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Speaking {
     /// Chaya's speech folder, with the ffmpeg and whisper.cpp of `engine_dir`.
     pub fn new(folder: std::path::PathBuf, engine_dir: &Path, client: Client) -> Speaking {
@@ -82,6 +78,11 @@ impl Speaking {
             _ => None,
         };
         Speaking { speech: Speech::in_folder(folder), tools, client, jobs: Mutex::default(), wake: Notify::new() }
+    }
+
+    /// Removes any saved speech work folder for download `id`.
+    pub fn forget(&self, id: u64) {
+        self.speech.forget(id);
     }
 
     /// Asks for download `id`'s subtitles to be made, after any already asked for.

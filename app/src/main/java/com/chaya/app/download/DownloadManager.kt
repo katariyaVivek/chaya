@@ -448,18 +448,16 @@ class DownloadManager(
 
         scope.launch {
             val t = find(id) ?: return@launch
+            if (!checkStorageForResume(t)) return@launch
             val (ua, ck) = sessionHeaders(t.url)
 
             if (t.isArchive) {
-                if (!checkStorageForResume(t)) return@launch
                 archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
                 runArchive(id)
             } else if (isStream(t.url, t.mimeType)) {
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
                 obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, t.pageUrl)
-            } else if (!checkStorageForResume(t)) {
-                return@launch
             } else if (t.hasOwnRequest) {
                 // Tried again after a failure: the address may have expired, so look the link up first.
                 resumeEngineTask(t, lookUpFirst = t0.state == DownloadState.FAILED)
@@ -578,7 +576,7 @@ class DownloadManager(
                 }
             }
             t.exportedUri?.let { u ->
-                runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }
+                runCatching { context.contentResolver.delete(u.toUri(), null, null) }
             }
         }
         speedSamples.remove(id)
@@ -619,7 +617,7 @@ class DownloadManager(
         val sd = obtainStreamDownloader()
         return StreamPlayback(
             factory = sd.playbackDataSourceFactory(userAgent(), t.pageUrl, url = t.url),
-            uri = Uri.parse(t.url),
+            uri = t.url.toUri(),
             mimeType = t.mimeType
         )
     }
@@ -1702,8 +1700,9 @@ class DownloadManager(
 
     /**
      * Refuses a brand-new download when the device is already too full to
-     * plausibly hold it. Fails the task immediately with StorageFull (no
-     * retry affordance) instead of starting a transfer doomed to die mid-way.
+     * plausibly hold it. Fails the task immediately with StorageFull so the
+     * user can free space and try again, instead of starting a transfer doomed
+     * to die mid-way.
      */
     private suspend fun checkStorageForNewDownload(id: Long, media: DetectedMedia): Boolean {
         if (freeBytes(saveDir) >= MIN_FREE_BYTES_TO_START) return true

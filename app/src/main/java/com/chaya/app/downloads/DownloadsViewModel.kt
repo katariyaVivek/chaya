@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chaya.app.ChayaApplication
@@ -47,7 +48,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     val grid: StateFlow<Boolean> = _grid.asStateFlow()
 
     fun setGrid(on: Boolean) {
-        prefs.edit().putBoolean(KEY_GRID, on).apply()
+        prefs.edit { putBoolean(KEY_GRID, on) }
         _grid.value = on
     }
 

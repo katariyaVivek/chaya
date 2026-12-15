@@ -205,7 +205,7 @@ impl Told {
     /// The page asked for a new window at `url`, on a click when `user`.
     #[cfg(any(windows, test))]
     pub fn window(&self, url: &str, user: bool) {
-        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut windows = crate::lock(&self.windows);
         windows.retain(|(_, _, at)| at.elapsed() < Self::KEEP);
         windows.push_back((as_tauri_writes(url), user, std::time::Instant::now()));
         while windows.len() > 16 {
@@ -215,7 +215,7 @@ impl Told {
 
     /// Whether a click started the window at `url`, once; None when the webview did not say.
     pub fn clicked(&self, url: &str) -> Option<bool> {
-        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let mut windows = crate::lock(&self.windows);
         let at = windows.iter().rposition(|(u, _, at)| u == url && at.elapsed() < Self::KEEP)?;
         windows.remove(at).map(|(_, user, _)| user)
     }
@@ -225,24 +225,23 @@ impl Told {
     pub fn navigation(&self, stopped: Option<&str>) {
         let stopped = stopped.map(as_tauri_writes);
         if let Some(stopped) = &stopped {
-            *self.document.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((stopped.clone(), std::time::Instant::now()));
+            *crate::lock(&self.document) = Some((stopped.clone(), std::time::Instant::now()));
         }
-        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = stopped;
+        *crate::lock(&self.stopped) = stopped;
     }
 
     /// Whether Chaya's guard stopped the navigation to `url` that Tauri's own callback is asked about; told once.
     /// wry's handler sets a navigation's fate from that callback's answer alone, and may run after Chaya's, so
     /// without this the callback would let go what the guard stopped.
     pub fn stopped(&self, url: &str) -> bool {
-        self.stopped.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|stopped| stopped == url)
+        crate::lock(&self.stopped).take().is_some_and(|stopped| stopped == url)
     }
 
     /// Whether the page's webview asks for the document at `url` of a navigation the guard stopped moments ago, all
     /// the same: answered with nothing (204), which keeps the page shown, it never reaches the address. Once.
     #[cfg(any(windows, test))]
     pub fn refuses_document(&self, url: &str) -> bool {
-        let mut document = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        let mut document = crate::lock(&self.document);
         let url = as_tauri_writes(url);
         if document.as_ref().is_some_and(|(stopped, at)| *stopped == url && at.elapsed() < Self::KEEP) {
             *document = None;

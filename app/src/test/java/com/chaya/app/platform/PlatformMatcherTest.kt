@@ -97,4 +97,29 @@ class PlatformMatcherTest {
         assertEquals("video", PlatformMatcher.match("https://www.youtube.com/watch?v=dQw4w9WgXcQ")!!.lookingFor)
         assertEquals("pin", PlatformMatcher.match("https://www.pinterest.com/pin/123/")!!.lookingFor)
     }
+
+    @Test
+    fun `matchAny recognizes other yt-dlp sites with normalized hostnames`() {
+        val cases = listOf(
+            "https://vimeo.com/123456789" to "vimeo.com",
+            "https://www.twitch.tv/videos/123456789" to "twitch.tv",
+            "https://www.reddit.com/r/videos/comments/abc/title/" to "reddit.com",
+            "https://soundcloud.com/artist/track" to "soundcloud.com",
+            "https://www.bilibili.com/video/BV1xx411c7mD" to "bilibili.com",
+        )
+        for ((url, expectedHost) in cases) {
+            val match = PlatformMatcher.matchAny(url)
+            assertEquals("platform of $url", Platform.OTHER, match?.platform)
+            assertEquals("host of $url", expectedHost, match?.host)
+            assertEquals("siteName of $url", expectedHost, match?.siteName)
+            assertEquals("url of $url", url, match?.url)
+            // Passive five-site matcher stays null for non-five-site URLs.
+            assertNull("match() should stay null for $url", PlatformMatcher.match(url))
+        }
+        // Known-site non-media pages still return null.
+        assertNull(PlatformMatcher.matchAny("https://www.youtube.com/@creator"))
+        assertNull(PlatformMatcher.matchAny("https://x.com/home"))
+        assertNull(PlatformMatcher.matchAny("not-a-url"))
+        assertNull(PlatformMatcher.matchAny("ftp://vimeo.com/123"))
+    }
 }

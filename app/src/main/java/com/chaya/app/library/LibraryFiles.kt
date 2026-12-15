@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.core.graphics.scale
 import java.io.File
+import java.io.FileNotFoundException
 
 /** The files the library shows that are not downloads themselves: video frames and files taken out of ZIPs. */
 interface LibraryFiles {
@@ -22,8 +23,8 @@ interface LibraryFiles {
      */
     suspend fun largeFrameFor(task: DownloadTask): File? = frameFor(task)
 
-    /** What a finished ZIP holds. */
-    suspend fun zipItems(task: DownloadTask): List<ZipItem>
+    /** What a finished ZIP holds, or why it could not be read. */
+    suspend fun zipItems(task: DownloadTask): Result<List<ZipItem>>
 
     /** One file of a ZIP, taken out to view, share or save. */
     suspend fun zipFile(task: DownloadTask, item: ZipItem): File?
@@ -90,9 +91,10 @@ class CachedLibraryFiles(context: Context) : LibraryFiles {
         }
     }
 
-    override suspend fun zipItems(task: DownloadTask): List<ZipItem> = withContext(Dispatchers.IO) {
-        val zip = task.filePath?.let(::File)?.takeIf { it.isFile } ?: return@withContext emptyList()
-        runCatching { ZipContents.list(zip) }.getOrDefault(emptyList())
+    override suspend fun zipItems(task: DownloadTask): Result<List<ZipItem>> = withContext(Dispatchers.IO) {
+        val zip = task.filePath?.let(::File)?.takeIf { it.isFile }
+            ?: return@withContext Result.failure(FileNotFoundException("This ZIP file isn't on this phone anymore."))
+        runCatching { ZipContents.list(zip) }
     }
 
     override suspend fun zipFile(task: DownloadTask, item: ZipItem): File? = withContext(Dispatchers.IO) {

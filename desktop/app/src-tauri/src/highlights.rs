@@ -2,7 +2,7 @@
 //! Highlights tab, in the subtitles shown; kept in the video's file (`videos/ID.json`) for the next time it opens.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaya_core::ai::{AiError, Settings};
@@ -42,11 +42,11 @@ pub async fn find_highlights(
     let source = source.ok_or("These subtitles aren't next to the video any more.")?;
 
     let (tx, stop) = watch::channel(false);
-    app.state::<Finding>().0.lock().unwrap_or_else(PoisonError::into_inner).insert(id, tx);
+    crate::lock(&app.state::<Finding>().0).insert(id, tx);
     let language = language.trim().chars().take(60).collect::<String>();
     let video = highlights::Video { title: &task.title, lines: &source.lines, language: &language };
     let found = highlights::find(&endpoint, model.trim(), &video, count, &stop).await;
-    app.state::<Finding>().0.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    crate::lock(&app.state::<Finding>().0).remove(&id);
     let named = if service.id == "custom" { "The service" } else { service.name };
     let items = found.map_err(|error| error.message(named))?;
     if items.is_empty() {
@@ -61,7 +61,7 @@ pub async fn find_highlights(
 /// Stops finding download `id`'s highlights.
 #[tauri::command]
 pub fn stop_highlights(id: u64, finding: State<'_, Finding>) {
-    if let Some(stop) = finding.0.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
+    if let Some(stop) = crate::lock(&finding.0).get(&id) {
         let _ = stop.send(true);
     }
 }

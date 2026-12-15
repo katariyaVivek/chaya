@@ -186,7 +186,7 @@ pub struct TabsView {
 }
 
 fn tabs(app: &AppHandle) -> MutexGuard<'_, TabsInner> {
-    app.state::<Tabs>().inner().0.lock().unwrap_or_else(|e| e.into_inner())
+    crate::lock(&app.state::<Tabs>().inner().0)
 }
 
 /// A tab's webview's label.
@@ -302,7 +302,7 @@ pub async fn ask(page: &Webview, call: String) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx = Mutex::new(Some(tx));
     page.eval_with_callback(call, move |answer| {
-        if let Some(tx) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(tx) = crate::lock(&tx).take() {
             let _ = tx.send(answer);
         }
     })
@@ -605,13 +605,13 @@ pub fn go_home(app: AppHandle) {
 
 /// Reads the browser's user agent from the window's own content, once: the page's could be told anything.
 async fn learn_agent(app: AppHandle) {
-    if app.state::<Agent>().0.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if crate::lock(&app.state::<Agent>().0).is_some() {
         return;
     }
     let Some(window) = app.get_webview("main") else { return };
     let agent = ask(&window, "navigator.userAgent".into()).await;
     if let Some(agent) = agent.filter(|a| (1..=512).contains(&a.len()) && session::is_header_safe(a)) {
-        *app.state::<Agent>().0.lock().unwrap_or_else(|e| e.into_inner()) = Some(agent);
+        *crate::lock(&app.state::<Agent>().0) = Some(agent);
     }
 }
 
@@ -670,7 +670,7 @@ pub fn session_headers(app: &AppHandle, url: &str) -> Vec<(String, String)> {
     if let Some(cookies) = session::cookie_header(&browser_cookies(app, &url)) {
         headers.push(("Cookie".to_string(), cookies));
     }
-    if let Some(agent) = app.state::<Agent>().0.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some(agent) = crate::lock(&app.state::<Agent>().0).clone() {
         headers.push(("User-Agent".to_string(), agent));
     }
     headers

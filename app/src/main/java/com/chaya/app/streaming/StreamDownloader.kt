@@ -1,8 +1,8 @@
 package com.chaya.app.streaming
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
+import androidx.core.net.toUri
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -198,7 +198,7 @@ class StreamDownloader(
             downloadManager.setStopReason(contentId, Download.STOP_REASON_NONE)
             return
         }
-        val builder = DownloadRequest.Builder(contentId, Uri.parse(url))
+        val builder = DownloadRequest.Builder(contentId, url.toUri())
         StreamMime.forMedia3(mimeType)?.let { builder.setMimeType(it) }
         if (!streamKeys.isNullOrEmpty()) builder.setStreamKeys(streamKeys)
         downloadManager.addDownload(builder.build())
