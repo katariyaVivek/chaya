@@ -152,7 +152,7 @@ async fn look_up(
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
 ) -> Result<Lookup, ()> {
-    let Some(link) = links::match_media(&url) else {
+    let Some(link) = links::match_any_media(&url) else {
         return Ok(Lookup::failed(FailureKind::Unsupported));
     };
     let use_sign_in = use_sign_in.unwrap_or(false);
@@ -212,7 +212,7 @@ async fn download(
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<TaskView>, String> {
-    let link = links::match_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
+    let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
     let media = lookups.media(link.url.clone(), false).await.map_err(|f| f.kind.message().to_string())?;
     save_media(&media, &choice, &link.url, &downloads, &videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
@@ -477,7 +477,7 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
     let lookups = app.state::<Lookups>();
     let media = match task.lookup_from()? {
         LookupFrom::Link { sign_in } => {
-            let link = links::match_media(&task.page_url)?;
+            let link = links::match_any_media(&task.page_url)?;
             if sign_in {
                 let file = sign_in_for_lookup(&app, link.platform).await?;
                 lookups.signed_in_answer(link.url, file, Answer::Refresh).await

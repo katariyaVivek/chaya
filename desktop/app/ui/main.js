@@ -258,13 +258,26 @@ function hostOf(url) {
   }
 }
 
-/** A video or post is looked up; anything else (a page, an account, words to search for) opens in the page. */
-function show(link, text) {
+/** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
+function show(link, text, { fallbackToPage = true } = {}) {
   if (link.kind === 'media' || link.kind === 'account') {
     if (link.kind === 'media') lookUp(link);
     else showAccount(link);
     // While a page is open the card is in the panel beside it, opened since the person asked for it.
     if (browsing) openMedia(true);
+  } else if (link.kind === 'web') {
+    const generic = {
+      kind: 'media',
+      platform: 'other',
+      id: link.url,
+      url: link.url,
+      site: hostOf(link.url),
+      lookingFor: 'video',
+    };
+    lookUp(generic, false, { fallbackToPage });
+    // When triggered explicitly without fallback (e.g. Ctrl+Alt+D Show), open the panel right away;
+    // otherwise wait until media is found so pasting a normal webpage while browsing doesn't flash the panel.
+    if (browsing && !fallbackToPage) openMedia(true);
   } else openPage(text);
 }
 
@@ -334,16 +347,19 @@ function forget() {
 const RETRYABLE = new Set(['network', 'engine', 'unknown', 'bot_check']);
 
 /** Looks a link to a video or post up, and shows what it can be saved as. */
-function lookUp(link, useSignIn = false) {
+function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {
   return showLookup({
     title: `${link.site} ${link.lookingFor}`,
     meta: link.url,
+    url: link.url,
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
     ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn }),
     save: (choice) => tauri.core.invoke('download', { url: link.url, choice }),
     again: () => lookUp(link),
     site: link.site,
+    fallbackToPage,
+    openWebpage: () => openPage(link.url, true),
     // Only when the person taps it: some sites limit accounts that download a lot.
     withSignIn: () => lookUp(link, true),
     // The site asks for its sign-in on its own page; once signed in there, that page is looked up again.
@@ -372,13 +388,21 @@ async function showLookup(lookup) {
     answer = { kind: 'failed', reason: 'engine', message: "The video finder couldn't start. Try again in a moment." };
   }
   if (ask !== looking) return;
-  if (answer.kind === 'found') showFound(card, lookup, answer);
-  else showFailed(card, lookup, answer);
+  if (answer.kind === 'found') {
+    showFound(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  } else if (answer.reason === 'unsupported' && lookup.fallbackToPage && lookup.url) {
+    forget();
+    openPage(lookup.url);
+  } else {
+    showFailed(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  }
 }
 
 function showFound(card, lookup, found) {
   card.querySelector('.card__title').textContent = found.title;
-  card.querySelector('.card__meta').textContent = found.author ?? '';
+  card.querySelector('.card__meta').textContent = [found.author, lookup.site].filter(Boolean).join(' · ');
   const length = card.querySelector('.poster__length');
   length.textContent = found.duration ?? '';
   length.hidden = !found.duration;
@@ -460,6 +484,7 @@ function showFailed(card, lookup, failed) {
   if (RETRYABLE.has(failed.reason)) actions.append(pill('Try again', () => lookup.again()));
   if (failed.signIn === 'use' && lookup.withSignIn) {
     actions.append(pill('Use my sign-in', () => lookup.withSignIn(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `This uses the ${lookup.site} account you're signed in to in Chaya's browser. Some sites limit accounts ` +
         'that download a lot, so it is only done when you ask.',
@@ -469,12 +494,14 @@ function showFailed(card, lookup, failed) {
   }
   if (failed.signIn === 'signInFirst' && lookup.signInFirst) {
     actions.append(pill(`Sign in to ${lookup.site}`, () => lookup.signInFirst(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `Sign in to ${lookup.site} in Chaya's browser. Once you're signed in, this link is looked up there again.`,
       'card__note',
     ));
     return;
   }
+  if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
   if (actions.childElementCount) state.append(actions);
 }
 
@@ -2802,7 +2829,7 @@ tauri?.event.listen('copied-link', ({ payload }) => {
     case 'show':
       // As if pasted: the card says what the site wants, or offers the choices.
       address.value = payload.url;
-      recognise();
+      recognise({ fallbackToPage: false });
       break;
   }
 });
@@ -3707,7 +3734,7 @@ document.getElementById('shield-close').addEventListener('click', () => openShie
 // ── Reading the address bar ─────────────────────────────────────────────────────────────────
 
 let asked = 0;
-async function recognise() {
+async function recognise({ fallbackToPage = true } = {}) {
   const text = address.value.trim();
   if (!text) {
     forget();
@@ -3716,7 +3743,7 @@ async function recognise() {
   const ask = ++asked;
   try {
     const link = await tauri.core.invoke('recognise_link', { text });
-    if (ask === asked) show(link, text);
+    if (ask === asked) show(link, text, { fallbackToPage });
   } catch (error) {
     console.error('recognise_link failed', error);
   }
