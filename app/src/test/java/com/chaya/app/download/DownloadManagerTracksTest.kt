@@ -84,6 +84,7 @@ class DownloadManagerTracksTest {
         assertEquals("${done.filePath}.video", join.picture.path)
         assertEquals("${done.filePath}.audio", join.sound.path)
         assertEquals("${done.filePath}.joining", join.output.path)
+        assertEquals(JoinContainer.MP4, join.container)
         val saved = File(done.filePath!!)
         assertEquals("joined ${VIDEO.size} + ${AUDIO.size}", saved.readText())
 
@@ -96,6 +97,27 @@ class DownloadManagerTracksTest {
         assertEquals("Me at the zoo (240p).mp4", done.fileName)
         assertEquals("Me at the zoo", done.title)
         assertEquals(240, done.qualityHeight)
+    }
+
+    @Test
+    fun `a WebM split task asks the merger for a WebM container`() = runBlocking {
+        downloader.autoComplete = { call -> if (call.url.endsWith("/video")) VIDEO else AUDIO }
+        manager.restore()
+
+        manager.startDownload(
+            request().copy(
+                fileName = "Clip (2160p).webm",
+                mimeType = "video/webm",
+                qualityHeight = 2160,
+            ),
+        )
+        val done = awaitTask { it.state == DownloadState.COMPLETED }
+
+        val join = merger.calls.single()
+        assertEquals(JoinContainer.WEBM, join.container)
+        assertEquals("Clip (2160p).webm", done.fileName)
+        assertEquals("video/webm", done.mimeType)
+        assertTrue(File(done.filePath!!).exists())
     }
 
     @Test
@@ -524,7 +546,7 @@ private class ScriptedDownloader : MediaDownloader {
 /** Stands in for the real muxer: records what it was asked to join and writes a recognisable result. */
 private class ScriptedMerger : MediaMerger {
 
-    class Call(val picture: File, val sound: File, val output: File)
+    class Call(val picture: File, val sound: File, val output: File, val container: JoinContainer)
 
     val calls = CopyOnWriteArrayList<Call>()
     var failWith: Exception? = null
@@ -533,8 +555,8 @@ private class ScriptedMerger : MediaMerger {
     /** Joins that have ended, however they ended. */
     val ended = java.util.concurrent.atomic.AtomicInteger()
 
-    override fun merge(picture: File, sound: File, output: File) {
-        calls += Call(picture, sound, output)
+    override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
+        calls += Call(picture, sound, output, container)
         try {
             hold?.await(10, java.util.concurrent.TimeUnit.SECONDS)
             failWith?.let { throw it }
