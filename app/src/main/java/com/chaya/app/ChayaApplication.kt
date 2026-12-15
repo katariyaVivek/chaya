@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -230,9 +231,13 @@ class ChayaApplication : Application() {
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
         )
-        // Restore persisted downloads from Room, then resume any unfinished post-download subtitle pipelines.
+        // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
+        // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).
         appScope.launch {
             downloadManager.restore()
+            downloadManager.downloads.first { tasks ->
+                tasks.any { it.subtitlePipeline?.isInFlight == true }
+            }
             subtitlePipelineCoordinator.start()
         }
     }

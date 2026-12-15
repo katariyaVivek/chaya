@@ -139,7 +139,12 @@ impl Translating {
                 }
                 Err((_, message)) => {
                     translating.show(&app, TranslateView { state: "failed", message: Some(message.clone()), ..base });
-                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, wanted.id, "failed", Some(message));
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(
+                        &app,
+                        wanted.id,
+                        "failed",
+                        Some(message),
+                    );
                 }
             }
         }

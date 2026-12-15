@@ -122,6 +122,7 @@ class SubtitlePipelineCoordinator(
 
     /** Retries a failed or stopped subtitle pipeline for download [id]. */
     fun retry(id: Long) {
+        start()
         stoppedByUser.remove(id)
         updatePipeline(id) { it.copy(stage = SubtitlePipelineStage.PENDING, error = null) }
         downloads.value.firstOrNull { it.id == id }?.let { task ->

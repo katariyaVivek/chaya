@@ -179,23 +179,30 @@ private fun Found(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        FoundHeader(state)
-        Qualities(choices, picked, onPick = { picked = it })
-        if (!choice.isAudioOnly) {
-            SubtitlesSection(
-                makeSubtitles = makeSubtitles,
-                onMakeSubtitlesChange = { makeSubtitles = it },
-                targetLanguage = targetLanguage,
-                quickLanguages = quickLanguages,
-                onSelectLanguage = { targetLanguage = it },
-                onOpenMore = { moreLanguagesOpen = true },
-                aiConfigured = aiConfigured,
-                onOpenAiModel = onOpenAiModel,
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FoundHeader(state)
+            Qualities(choices, picked, onPick = { picked = it })
+            if (!choice.isAudioOnly) {
+                SubtitlesSection(
+                    makeSubtitles = makeSubtitles,
+                    onMakeSubtitlesChange = { makeSubtitles = it },
+                    targetLanguage = targetLanguage,
+                    quickLanguages = quickLanguages,
+                    onSelectLanguage = { targetLanguage = it },
+                    onOpenMore = { moreLanguagesOpen = true },
+                    aiConfigured = aiConfigured,
+                    onOpenAiModel = onOpenAiModel,
+                )
+            }
         }
         Button(
             onClick = {

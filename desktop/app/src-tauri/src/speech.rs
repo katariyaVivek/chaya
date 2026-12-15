@@ -163,7 +163,10 @@ impl Speaking {
                 }
                 Err(error) => {
                     let message = error.message();
-                    speaking.show(&app, JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() });
+                    speaking.show(
+                        &app,
+                        JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() },
+                    );
                     app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "failed", Some(message));
                 }
             }
