@@ -36,10 +36,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -179,12 +177,11 @@ fun TabGrid(
                     )
                     Box {
                         var menuOpen by remember { mutableStateOf(false) }
-                        FilledTonalIconButton(
+                        TouchTargetCircleButton(
                             onClick = { menuOpen = true },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            ),
-                            modifier = Modifier.size(44.dp),
+                            visualSize = 44.dp,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                         ) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More tab actions")
                         }
@@ -331,7 +328,7 @@ private fun TabCard(tab: TabSummary, shown: Boolean, picturesVersion: Int, onOpe
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = onClose, modifier = Modifier.size(MinTouchTarget)) {
                 Icon(Icons.Default.Close, contentDescription = "Close $title", tint = content, modifier = Modifier.size(18.dp))
             }
         }
