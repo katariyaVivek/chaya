@@ -4,6 +4,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,6 +21,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
 import com.chaya.app.subtitles.Clip
+import com.chaya.app.subtitles.Clips
 import com.chaya.app.subtitles.SubtitleLine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,6 +81,87 @@ class ClipViewsTest {
     }
 
     @Test
+    fun `ClipTimeline exposes stateDescription and custom accessibility actions that trim via Clips moveEdge and seek`() {
+        var edited by mutableStateOf(Clip(1, "Key moment", 10_000L, 20_000L))
+        val seeks = mutableListOf<Long>()
+        val durationMs = 60_000L
+        val edges = listOf(10_000L, 20_000L)
+
+        composeRule.setContent {
+            ClipTimeline(
+                window = Clips.window(edited, durationMs),
+                clip = edited,
+                atMsProvider = { 12_000L },
+                peaks = null,
+                frames = emptyList(),
+                onEdge = { start, ms -> edited = Clips.moveEdge(edited, start, ms, edges, durationMs) },
+                onSeek = { seeks += it },
+            )
+        }
+
+        fun invokeAction(label: String) {
+            val actions = composeRule.onNodeWithContentDescription("Clip timeline")
+                .fetchSemanticsNode()
+                .config[SemanticsActions.CustomActions]
+            val action = actions.firstOrNull { it.label == label }
+            assertTrue("Missing custom action '$label' in ${actions.map { it.label }}", action != null)
+            composeRule.runOnIdle { assertTrue(action!!.action()) }
+            composeRule.waitForIdle()
+        }
+
+        composeRule.onNodeWithContentDescription("Clip timeline")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, clipFacts(10_000L, 20_000L)))
+
+        invokeAction("Move start earlier")
+        assertEquals(8_000L, edited.start)
+        assertEquals(20_000L, edited.end)
+
+        invokeAction("Move start later")
+        assertEquals(10_000L, edited.start)
+
+        invokeAction("Move end later")
+        assertEquals(22_000L, edited.end)
+
+        invokeAction("Move end earlier")
+        assertEquals(20_000L, edited.end)
+
+        invokeAction("Seek to clip start")
+        assertEquals(listOf(10_000L), seeks)
+    }
+
+    @Test
+    fun `a trim from an accessibility action saves the clip at once`() {
+        val clip = Clip(1, "Key moment", 10_000L, 20_000L)
+        val saved = mutableListOf<Clip>()
+        composeRule.setContent {
+            ClipEditor(
+                clip = clip,
+                durationMs = 60_000L,
+                atMs = 12_000L,
+                edges = emptyList<Long>() to emptyList(),
+                videoId = 1,
+                file = null,
+                onPlay = {},
+                onSeek = {},
+                onChange = { saved += it },
+                onDelete = {},
+                onDismiss = {},
+            )
+        }
+        val action = composeRule.onNodeWithContentDescription("Clip timeline")
+            .fetchSemanticsNode()
+            .config[SemanticsActions.CustomActions]
+            .first { it.label == "Move end later" }
+        composeRule.runOnIdle { assertTrue(action.action()) }
+        composeRule.waitForIdle()
+
+        // Saved without the sheet being closed, and without waiting for anything else to flush it
+        assertEquals(1, saved.size)
+        assertTrue(saved.single().end > clip.end)
+        assertEquals(clip.start, saved.single().start)
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w800dp-h360dp-land")
     fun `in landscape at large font scale, the clip editor scrolls to Save clip`() {
         val exported = mutableListOf<Pair<ExportKind, Int?>>()
@@ -92,10 +178,10 @@ class ClipViewsTest {
                     file = null,
                     onPlay = {},
                     onSeek = {},
-                    onSave = {},
+                    onChange = {},
                     onDelete = {},
                     onDismiss = {},
-                    extra = {
+                    extra = { _, _ ->
                         ExportPanel(
                             hasSubtitles = true,
                             state = Exporting.Idle,

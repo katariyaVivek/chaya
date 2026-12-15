@@ -13,11 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -26,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,8 +45,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -56,12 +60,12 @@ import com.chaya.app.subtitles.Clip
 import com.chaya.app.subtitles.Clips
 import com.chaya.app.subtitles.PeakMeter
 import com.chaya.app.ui.theme.NightContainer
-import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
@@ -146,7 +150,8 @@ fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit)
 /**
  * A clip on its timeline: the part of the video around it, its frames along the top and its sound's loudness under
  * them, the clip lit between two handles that are dragged to trim it (snapping to the lines and chapters), and where
- * the video is. Its name, *Play*, *Save* and *Delete* under it; [extra] adds what a later step offers (export).
+ * the video is. Name and trim edits save automatically; *Play* and *Delete* sit under the timeline, and [extra] adds
+ * export controls with a callback to flush pending edits before exporting.
  */
 @Composable
 fun ClipEditor(
@@ -158,12 +163,27 @@ fun ClipEditor(
     file: Uri?,
     onPlay: (Clip) -> Unit,
     onSeek: (Long) -> Unit,
-    onSave: (Clip) -> Unit,
+    onChange: (Clip) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
-    extra: @Composable (Clip) -> Unit = {},
+    onEdit: () -> Unit = {},
+    extra: @Composable (clip: Clip, flush: () -> Unit) -> Unit = { _, _ -> },
 ) {
     var edited by remember(clip.id) { mutableStateOf(clip) }
+    var persisted by remember(clip.id) { mutableStateOf(clip) }
+    val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnEdit by rememberUpdatedState(onEdit)
+    fun flush() {
+        if (edited != persisted) {
+            persisted = edited
+            currentOnChange(edited)
+        }
+    }
+    LaunchedEffect(clip.id, edited.name) {
+        if (edited.name == persisted.name) return@LaunchedEffect
+        delay(NAME_SAVE_DEBOUNCE_MS)
+        flush()
+    }
     val window = remember(clip.id, durationMs) { Clips.window(clip, durationMs) }
     val context = LocalContext.current
     val peaks by produceState<ByteArray?>(null, videoId, file) {
@@ -175,11 +195,28 @@ fun ClipEditor(
         val times = (0 until FRAMES).map { window.first + (window.last - window.first) * (2 * it + 1) / (2 * FRAMES) }
         value = withContext(Dispatchers.IO) { times.map { ClipMedia.frameAt(context, uri, it, frameHeight)?.asImageBitmap() } }
     }
-    PlayerSheet(onDismiss = onDismiss) {
-        Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")
+    PlayerSheet(
+        onDismiss = {
+            flush()
+            onDismiss()
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")
+            Text("Saved", color = NightMuted, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium))
+        }
         TextField(
             value = edited.name,
-            onValueChange = { edited = edited.copy(name = it) },
+            onValueChange = {
+                if (it != edited.name) {
+                    edited = edited.copy(name = it)
+                    currentOnEdit()
+                }
+            },
             singleLine = true,
             textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
             shape = RoundedCornerShape(14.dp),
@@ -198,18 +235,23 @@ fun ClipEditor(
             atMsProvider = atMsProvider,
             peaks = peaks,
             frames = frames,
-            onEdge = { start, ms -> edited = Clips.moveEdge(edited, start, ms, if (start) edges.first else edges.second, durationMs) },
+            onEdge = { start, ms ->
+                val next = Clips.moveEdge(edited, start, ms, if (start) edges.first else edges.second, durationMs)
+                if (next != edited) {
+                    edited = next
+                    currentOnEdit()
+                }
+            },
+            onEdgeDone = ::flush,
             onSeek = onSeek,
         )
         Text("Drag an edge to trim it; it settles on the nearest line.", color = NightMuted, style = TextStyle(fontSize = 13.sp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = { onSave(edited) }, shape = CircleShape, color = NightInk) {
-                Text("Save", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
-            }
-            TextButton(onClick = { onPlay(edited) }) { Text("Play", color = NightInk) }
+            TextButton(onClick = { flush(); onPlay(edited) }) { Text("Play", color = NightInk) }
             TextButton(onClick = onDelete) { Text("Delete", color = NightMuted) }
         }
-        extra(edited)
+        HorizontalDivider(color = NightOutlineVariant)
+        extra(edited, ::flush)
     }
 }
 
@@ -223,10 +265,11 @@ fun ClipEditor(
     file: Uri?,
     onPlay: (Clip) -> Unit,
     onSeek: (Long) -> Unit,
-    onSave: (Clip) -> Unit,
+    onChange: (Clip) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
-    extra: @Composable (Clip) -> Unit = {},
+    onEdit: () -> Unit = {},
+    extra: @Composable (clip: Clip, flush: () -> Unit) -> Unit = { _, _ -> },
 ) = ClipEditor(
     clip = clip,
     durationMs = durationMs,
@@ -236,13 +279,16 @@ fun ClipEditor(
     file = file,
     onPlay = onPlay,
     onSeek = onSeek,
-    onSave = onSave,
+    onChange = onChange,
     onDelete = onDelete,
     onDismiss = onDismiss,
+    onEdit = onEdit,
     extra = extra,
 )
 
 private const val FRAMES = 6
+private const val NAME_SAVE_DEBOUNCE_MS = 350L
+private const val TRIM_STEP_MS = 2_000L
 
 /** The timeline itself (see [ClipEditor]). */
 @Composable
@@ -255,21 +301,44 @@ fun ClipTimeline(
     onEdge: (start: Boolean, ms: Long) -> Unit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    onEdgeDone: () -> Unit = {},
 ) {
     val span = (window.last - window.first).coerceAtLeast(1)
     val current by rememberUpdatedState(clip)
+    val currentOnEdge by rememberUpdatedState(onEdge)
+    val currentOnEdgeDone by rememberUpdatedState(onEdgeDone)
     val handleReach = with(LocalDensity.current) { 28.dp.toPx() }
+    // A trim from an accessibility action is finished at once, like a drag that has ended
+    fun trim(start: Boolean, ms: Long): Boolean {
+        currentOnEdge(start, ms)
+        currentOnEdgeDone()
+        return true
+    }
     Box(
         modifier
             .fillMaxWidth()
             .height(96.dp)
             .clip(RoundedCornerShape(12.dp))
-            .semantics { contentDescription = "Clip timeline" }
+            .semantics {
+                contentDescription = "Clip timeline"
+                stateDescription = clipFacts(clip.start, clip.end)
+                customActions = listOf(
+                    CustomAccessibilityAction("Move start earlier") { trim(true, maxOf(0L, current.start - TRIM_STEP_MS)) },
+                    CustomAccessibilityAction("Move start later") { trim(true, current.start + TRIM_STEP_MS) },
+                    CustomAccessibilityAction("Move end earlier") { trim(false, current.end - TRIM_STEP_MS) },
+                    CustomAccessibilityAction("Move end later") { trim(false, current.end + TRIM_STEP_MS) },
+                    CustomAccessibilityAction("Seek to clip start") {
+                        onSeek(current.start)
+                        true
+                    },
+                )
+            }
             .pointerInput(window) {
                 detectTapGestures { offset -> onSeek(window.first + (offset.x / size.width * span).toLong()) }
             }
             .pointerInput(window) {
                 var dragging: Boolean? = null
+                var moved = false
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val x = { ms: Long -> (ms - window.first).toFloat() / span * size.width }
@@ -280,13 +349,23 @@ fun ClipTimeline(
                             toStart <= toEnd -> true
                             else -> false
                         }
+                        moved = false
                     },
-                    onDragEnd = { dragging = null },
-                    onDragCancel = { dragging = null },
+                    onDragEnd = {
+                        if (moved) currentOnEdgeDone()
+                        dragging = null
+                        moved = false
+                    },
+                    onDragCancel = {
+                        if (moved) currentOnEdgeDone()
+                        dragging = null
+                        moved = false
+                    },
                 ) { change, _ ->
                     val start = dragging ?: return@detectHorizontalDragGestures
                     change.consume()
-                    onEdge(start, window.first + (change.position.x.coerceIn(0f, size.width.toFloat()) / size.width * span).toLong())
+                    moved = true
+                    currentOnEdge(start, window.first + (change.position.x.coerceIn(0f, size.width.toFloat()) / size.width * span).toLong())
                 }
             },
     ) {
@@ -349,6 +428,7 @@ fun ClipTimeline(
     onEdge: (start: Boolean, ms: Long) -> Unit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    onEdgeDone: () -> Unit = {},
 ) = ClipTimeline(
     window = window,
     clip = clip,
@@ -358,4 +438,5 @@ fun ClipTimeline(
     onEdge = onEdge,
     onSeek = onSeek,
     modifier = modifier,
+    onEdgeDone = onEdgeDone,
 )

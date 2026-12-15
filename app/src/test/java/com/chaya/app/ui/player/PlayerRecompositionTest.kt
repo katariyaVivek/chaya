@@ -203,10 +203,10 @@ class PlayerRecompositionTest {
                 file = null,
                 onPlay = {},
                 onSeek = {},
-                onSave = {},
+                onChange = {},
                 onDelete = {},
                 onDismiss = {},
-                extra = { SideEffect { clipEditorCompositions++ } },
+                extra = { _, _ -> SideEffect { clipEditorCompositions++ } },
             )
         }
 
