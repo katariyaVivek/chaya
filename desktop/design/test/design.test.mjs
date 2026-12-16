@@ -491,8 +491,16 @@ function withFakeDom(fn) {
     removeEventListener(type, listener) {
       this.listeners.get(type)?.delete(listener);
     }
+    // As a browser does: the window's capture listeners first, then the element's own, then the window's
+    // bubbling ones, stopping wherever a listener stops the event.
     dispatchEvent(event) {
-      for (const listener of [...(this.listeners.get(event.type) ?? [])]) listener(event);
+      if (event.target === undefined) event.target = this;
+      const phases = [windowListeners(event.type, true), [...(this.listeners.get(event.type) ?? [])],
+        windowListeners(event.type, false)];
+      for (const listener of phases.flat()) {
+        if (event.stopped) break;
+        listener(event);
+      }
       return true;
     }
   }
@@ -520,20 +528,24 @@ function withFakeDom(fn) {
     trigger() { this.cb([]); }
   }
 
+  // listener -> whether it listens in the capture phase, per event type
   const winListeners = new Map();
+  const windowListeners = (type, capture) =>
+    [...(winListeners.get(type) ?? new Map())].filter(([, c]) => c === capture).map(([listener]) => listener);
   const labels = new Map();
   const fakeWindow = {
     innerHeight: 800,
     innerWidth: 1200,
-    addEventListener(type, listener) {
-      if (!winListeners.has(type)) winListeners.set(type, new Set());
-      winListeners.get(type).add(listener);
+    addEventListener(type, listener, capture = false) {
+      if (!winListeners.has(type)) winListeners.set(type, new Map());
+      winListeners.get(type).set(listener, Boolean(capture));
     },
     removeEventListener(type, listener) {
       winListeners.get(type)?.delete(listener);
     },
     dispatchEvent(event) {
-      for (const listener of [...(winListeners.get(event.type) ?? [])]) listener(event);
+      if (event.target === undefined) event.target = fakeWindow;
+      for (const listener of [...(winListeners.get(event.type) ?? new Map()).keys()]) listener(event);
     },
   };
 
@@ -576,6 +588,7 @@ function withFakeDom(fn) {
   const key = (k, mods = {}) => {
     const ev = {
       type: 'keydown',
+      target: undefined,
       key: k,
       altKey: Boolean(mods.altKey),
       ctrlKey: Boolean(mods.ctrlKey),
@@ -716,6 +729,35 @@ test('Picker manages aria-activedescendant across open, keyboard navigation, Alt
     picker.button.dispatchEvent(closedAltUp);
     assert.equal(closedAltUp.defaultPrevented, false);
     assert.equal(picker.isOpen(), false);
+  });
+});
+
+test('Picker handles each key on its closed button once', () => {
+  withFakeDom(({ makeSelect, key }) => {
+    const select = makeSelect({
+      id: 'ai-service',
+      labelText: 'Service',
+      options: [{ label: 'None' }, { label: 'Anthropic' }, { label: 'Gemini' }],
+    });
+    const picker = new Picker(select);
+    let handled = 0;
+    const keyClosed = picker.keyClosed.bind(picker);
+    picker.keyClosed = (e) => {
+      handled += 1;
+      keyClosed(e);
+    };
+
+    // A key the picker does not take goes on to the page, and is seen once on the way.
+    const unclaimed = key('x');
+    picker.button.dispatchEvent(unclaimed);
+    assert.equal(handled, 1);
+    assert.equal(unclaimed.stopped, false);
+    assert.equal(picker.isOpen(), false);
+
+    const down = key('ArrowDown');
+    picker.button.dispatchEvent(down);
+    assert.equal(handled, 2);
+    assert.equal(picker.isOpen(), true);
   });
 });
 

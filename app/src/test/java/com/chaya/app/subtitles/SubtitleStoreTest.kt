@@ -95,6 +95,24 @@ class SubtitleStoreTest {
     }
 
     @Test
+    fun `an authorization goes only to the video's own origin, as on Windows`() {
+        val headers = mapOf(
+            "Cookie" to "SID=1",
+            "authorization" to "Bearer token",
+            "Proxy-Authorization" to "Basic abc",
+            "User-Agent" to "Chaya",
+        )
+        val file = "https://media.example/v.mp4"
+        assertEquals(headers, SubtitleStore.headersFor("https://media.example/en.vtt", file, headers))
+        val withoutSignIn = mapOf("User-Agent" to "Chaya")
+        // Another host, the same host over plain HTTP, the same host on another port
+        assertEquals(withoutSignIn, SubtitleStore.headersFor("https://subs.example/en.vtt", file, headers))
+        assertEquals(withoutSignIn, SubtitleStore.headersFor("http://media.example/en.vtt", file, headers))
+        assertEquals(withoutSignIn, SubtitleStore.headersFor("https://media.example:8443/en.vtt", file, headers))
+        assertEquals(withoutSignIn, SubtitleStore.headersFor("not a url", file, headers))
+    }
+
+    @Test
     fun `chapters are kept beside the subtitles, need two to be kept, and go when the download does`() {
         val chapters = listOf(Chapter(0, 30_000, "Intro"), Chapter(30_000, 90_000, "The answer"))
 

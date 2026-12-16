@@ -705,29 +705,42 @@ mod tests {
         samples[runs / 2]
     }
 
+    /// The fastest of `runs`: other tests share the machine, and the fastest run is the one they slowed least.
+    fn fastest_duration(runs: usize, mut f: impl FnMut()) -> std::time::Duration {
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                f();
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    }
+
     #[test]
     fn timeline_scales_subquadratically_on_long_tracks() {
+        // Ten times the lines: O(N log N) takes about 13 times as long, O(N^2) 100 times. A 5x step left
+        // 6x against 25x, and other tests running alongside once stretched a sound build to 16x.
         let small = nested_track(1_000);
-        let large = nested_track(5_000);
-        let t_small = median_duration(5, || {
+        let large = nested_track(10_000);
+        let t_small = fastest_duration(5, || {
             let spans = std::hint::black_box(timeline(&small));
             assert_eq!(spans.len(), 1_999);
         });
-        let t_large = median_duration(5, || {
+        let t_large = fastest_duration(5, || {
             let spans = std::hint::black_box(timeline(&large));
-            assert_eq!(spans.len(), 9_999);
+            assert_eq!(spans.len(), 19_999);
         });
         // Generous upper bound that holds even in unoptimized debug builds on slow CI runners.
         assert!(
-            t_large < std::time::Duration::from_millis(500),
-            "5,000-line nested timeline took {t_large:?} (expected < 500ms)"
+            t_large < std::time::Duration::from_secs(1),
+            "10,000-line nested timeline took {t_large:?} (expected < 1s)"
         );
-        // O(N log N) ratio for 5x input is ~6.2x; O(N^2) is ~25x.
         let floor_ns = 100_000.0_f64;
         let ratio = t_large.as_nanos() as f64 / (t_small.as_nanos() as f64).max(floor_ns);
         assert!(
-            ratio < 15.0,
-            "scaling ratio 5000/1000 was {ratio:.2}x (t1000={t_small:?}, t5000={t_large:?}); expected sub-quadratic"
+            ratio < 45.0,
+            "scaling ratio 10000/1000 was {ratio:.2}x (t1000={t_small:?}, t10000={t_large:?}); expected sub-quadratic"
         );
     }
 

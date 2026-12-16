@@ -25,14 +25,15 @@ import java.io.File
 
 /**
  * Route host for [PictureViewer]: resolves standalone pictures, multi-file posts, or pictures inside a ZIP
- * from [tasks] and [files]. Pops immediately if [taskId] is missing or deleted.
+ * from [tasks] and [files]. Pops immediately if [taskId] is missing or deleted. [tasks] is null until the stored
+ * downloads are loaded: a viewer brought back after Android closed the app waits for them rather than closing.
  */
 @Composable
 internal fun PictureViewerRoute(
     taskId: Long,
     mode: PictureViewerMode,
     startIndex: Int,
-    tasks: List<DownloadTask>,
+    tasks: List<DownloadTask>?,
     files: LibraryFiles?,
     onClose: () -> Unit,
     onPlay: (Long) -> Unit,
@@ -48,6 +49,10 @@ internal fun PictureViewerRoute(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
+    if (tasks == null) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+        return
+    }
     if (mode == PictureViewerMode.ZIP) {
         val zipTask = tasks.firstOrNull { it.id == taskId }
         if (zipTask == null) {
@@ -151,12 +156,13 @@ internal fun PictureViewerRoute(
 
 /**
  * Route host for [ZipView]: resolves the ZIP task from [tasks], lists its entries, and routes picture taps
- * to [onOpenPicture] so Back returns to [ZipView]. Pops immediately if [taskId] is missing or deleted.
+ * to [onOpenPicture] so Back returns to [ZipView]. Pops immediately if [taskId] is missing or deleted; [tasks] is
+ * null until the stored downloads are loaded, and the viewer waits for them, as [PictureViewerRoute] does.
  */
 @Composable
 internal fun ZipViewerRoute(
     taskId: Long,
-    tasks: List<DownloadTask>,
+    tasks: List<DownloadTask>?,
     files: LibraryFiles?,
     onClose: () -> Unit,
     onOpenPicture: (Long, Int) -> Unit,
@@ -164,6 +170,10 @@ internal fun ZipViewerRoute(
     onShareFile: (File, String, (String) -> Unit) -> Unit,
     onSaveFile: (File, String, String, (String) -> Unit) -> Unit,
 ) {
+    if (tasks == null) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+        return
+    }
     val zipTask = tasks.firstOrNull { it.id == taskId }
     if (zipTask == null) {
         LaunchedEffect(Unit) { onClose() }

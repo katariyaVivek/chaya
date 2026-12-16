@@ -60,7 +60,8 @@ class MediaViewerNavigationTest {
     private val postKey = "https://www.instagram.com/p/abc/\nSunset"
 
     private lateinit var nav: NavHostController
-    private lateinit var tasksState: MutableState<List<DownloadTask>>
+    /** Null until the stored downloads are loaded, as the app's are after Android closed it. */
+    private lateinit var tasksState: MutableState<List<DownloadTask>?>
     private val events = mutableListOf<String>()
 
     @After
@@ -113,12 +114,17 @@ class MediaViewerNavigationTest {
         override fun forget(task: DownloadTask) = Unit
     }
 
-    private fun start(startDestination: String = Screen.Home.route, startInGrid: Boolean = false) {
+    private fun start(
+        startDestination: String = Screen.Home.route,
+        startInGrid: Boolean = false,
+        loaded: List<DownloadTask>? = allTasks,
+    ) {
         events.clear()
-        tasksState = mutableStateOf(allTasks)
+        tasksState = mutableStateOf(loaded)
         composeRule.setContent {
             nav = rememberNavController()
-            val tasks = tasksState.value
+            val stored = tasksState.value
+            val tasks = stored.orEmpty()
             NavHost(navController = nav, startDestination = startDestination) {
                 composable(Screen.Home.route) {
                     HomeContent(
@@ -167,7 +173,7 @@ class MediaViewerNavigationTest {
                         taskId = entry.arguments?.getLong(Screen.VIEWER_TASK_ID) ?: -1L,
                         mode = PictureViewerMode.fromArg(entry.arguments?.getString(Screen.VIEWER_MODE)),
                         startIndex = entry.arguments?.getInt(Screen.VIEWER_INDEX) ?: 0,
-                        tasks = tasks,
+                        tasks = stored,
                         files = files,
                         onClose = { nav.popBackStack() },
                         onPlay = { id -> nav.navigate(Screen.playerRoute(id)) },
@@ -183,7 +189,7 @@ class MediaViewerNavigationTest {
                 ) { entry ->
                     ZipViewerRoute(
                         taskId = entry.arguments?.getLong(Screen.VIEWER_TASK_ID) ?: -1L,
-                        tasks = tasks,
+                        tasks = stored,
                         files = files,
                         onClose = { nav.popBackStack() },
                         onOpenPicture = { zipId, index -> nav.navigate(Screen.zipPictureRoute(zipId, index)) },
@@ -307,6 +313,33 @@ class MediaViewerNavigationTest {
         composeRule.waitForIdle()
         assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
         composeRule.onNodeWithText("3 of 3").assertExists()
+    }
+
+    @Test
+    fun `a viewer opened before the stored downloads are loaded waits for them instead of closing`() {
+        // As after Android closed the app with a viewer open: its route comes back before the downloads do
+        start(Screen.Home.route, loaded = null)
+
+        composeRule.runOnIdle { nav.navigate(Screen.pictureViewerRoute(cat.id)) }
+        composeRule.waitForIdle()
+        assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
+
+        tasksState.value = allTasks
+        composeRule.waitForIdle()
+        assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
+        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("Cat")
+
+        composeRule.runOnIdle {
+            nav.popBackStack()
+            tasksState.value = null
+            nav.navigate(Screen.zipViewerRoute(zip.id))
+        }
+        composeRule.waitForIdle()
+        assertEquals(Screen.ZipViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
+        tasksState.value = allTasks
+        composeRule.waitForIdle()
+        assertEquals(Screen.ZipViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
+        composeRule.onNodeWithContentDescription("a.jpg").assertExists()
     }
 
     @Test

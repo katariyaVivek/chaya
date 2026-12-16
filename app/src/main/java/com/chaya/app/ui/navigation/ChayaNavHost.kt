@@ -4,10 +4,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -27,13 +32,13 @@ import com.chaya.app.downloads.DownloadsViewModel
 import com.chaya.app.history.BookmarksScreen
 import com.chaya.app.history.HistoryScreen
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.home.HomeScreen
+import com.chaya.app.home.Place
+import com.chaya.app.home.PlaceStep
 import com.chaya.app.library.PictureViewerRoute
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.ZipViewerRoute
 import com.chaya.app.library.openTargetOf
-import com.chaya.app.home.HomeScreen
-import com.chaya.app.home.Place
-import com.chaya.app.home.PlaceStep
 import com.chaya.app.settings.SettingsScreen
 import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
@@ -172,12 +177,19 @@ fun ChayaNavHost(navController: NavHostController) {
         ) { backStackEntry ->
             val taskId = backStackEntry.arguments?.getLong(Screen.PLAYER_ARGS) ?: -1L
             val at = backStackEntry.arguments?.getLong(Screen.PLAYER_AT)?.takeIf { it >= 0 }
-            PlayerScreen(
-                taskId = taskId,
-                startAtMs = at,
-                onNavigateBack = { navController.popBackStack() },
-                onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
-            )
+            // The player looks its video up once, so it waits for the stored downloads: brought back after Android
+            // closed the app, it would otherwise find none and close.
+            val restored by app.downloadManager.restored.collectAsState()
+            if (!restored) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+            } else {
+                PlayerScreen(
+                    taskId = taskId,
+                    startAtMs = at,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
+                )
+            }
         }
         composable(
             route = Screen.PictureViewer.route,
@@ -198,11 +210,12 @@ fun ChayaNavHost(navController: NavHostController) {
             val index = backStackEntry.arguments?.getInt(Screen.VIEWER_INDEX) ?: 0
             val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
             val tasks by app.downloadManager.downloads.collectAsState()
+            val restored by app.downloadManager.restored.collectAsState()
             PictureViewerRoute(
                 taskId = taskId,
                 mode = mode,
                 startIndex = index,
-                tasks = tasks,
+                tasks = tasks.takeIf { restored },
                 files = app.libraryFiles,
                 onClose = { navController.popBackStack() },
                 onPlay = { id -> navController.navigate(Screen.playerRoute(id)) },
@@ -221,9 +234,10 @@ fun ChayaNavHost(navController: NavHostController) {
             val taskId = backStackEntry.arguments?.getLong(Screen.VIEWER_TASK_ID) ?: -1L
             val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
             val tasks by app.downloadManager.downloads.collectAsState()
+            val restored by app.downloadManager.restored.collectAsState()
             ZipViewerRoute(
                 taskId = taskId,
-                tasks = tasks,
+                tasks = tasks.takeIf { restored },
                 files = app.libraryFiles,
                 onClose = { navController.popBackStack() },
                 onOpenPicture = { zipId, index -> navController.navigate(Screen.zipPictureRoute(zipId, index)) },
