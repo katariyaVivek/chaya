@@ -37,8 +37,10 @@ const MAX_KEY_BYTES: usize = 16;
 /// Maximum bytes buffered in memory for an HLS playlist.
 const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
 
-/// Maximum bytes buffered in memory for one stream piece.
-const MAX_SEGMENT_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum bytes buffered in memory for one stream piece. A piece is a few seconds of video; 4K at 80 Mbit/s in
+/// 10-second pieces is 100 MB, so this leaves room for real streams while a server that never stops sending is
+/// still cut off.
+const MAX_SEGMENT_BYTES: usize = 256 * 1024 * 1024;
 
 /// One thing to fetch and write, in order: a piece of the stream, or the initialization section that comes
 /// before pieces of fragmented MP4.
@@ -431,36 +433,51 @@ async fn fetch_bytes_once(
     if !matches!(status, 200 | 206) {
         return Err(DownloadError::Http(status));
     }
-    if let (200, Some((start, length))) = (status, range) {
-        if start.checked_add(length).is_none_or(|end| end > max_bytes as u64) {
-            return Err(DownloadError::UnreadableStream);
+    // A server that ignored the range sends the whole file: only the piece's own bytes are kept, so memory holds
+    // no more than the piece however far into the file it is, and reading stops at its end.
+    let wanted = match (status, range) {
+        (200, Some((start, length))) => {
+            let end = start.checked_add(length).ok_or(DownloadError::UnreadableStream)?;
+            Some((start, end))
         }
-    }
-    if response.content_length().is_some_and(|len| len > max_bytes as u64) {
-        return Err(DownloadError::UnreadableStream);
-    }
+        _ => {
+            if response.content_length().is_some_and(|len| len > max_bytes as u64) {
+                return Err(DownloadError::UnreadableStream);
+            }
+            None
+        }
+    };
     let at = response.url().clone();
     let mut body = Vec::new();
+    let mut position = 0u64;
     let mut chunks = response.bytes_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|_| DownloadError::Network)?;
-        if body.len().saturating_add(chunk.len()) > max_bytes {
+        let kept = match wanted {
+            Some((start, end)) => {
+                let from = start.saturating_sub(position).min(chunk.len() as u64) as usize;
+                let to = end.saturating_sub(position).min(chunk.len() as u64) as usize;
+                position += chunk.len() as u64;
+                &chunk[from..to.max(from)]
+            }
+            None => &chunk[..],
+        };
+        if body.len().saturating_add(kept.len()) > max_bytes {
             return Err(DownloadError::UnreadableStream);
         }
-        body.extend_from_slice(&chunk);
-        *received += chunk.len() as u64;
+        body.extend_from_slice(kept);
+        *received += kept.len() as u64;
         if let Some(arrived) = arrived {
-            arrived.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            arrived.fetch_add(kept.len() as u64, Ordering::Relaxed);
+        }
+        if wanted.is_some_and(|(_, end)| position >= end) {
+            break;
         }
     }
-    // A server that ignored the range sent the whole file: the piece is cut out of it.
-    if let (200, Some((start, length))) = (status, range) {
-        let end = start
-            .checked_add(length)
-            .and_then(|end| usize::try_from(end).ok())
-            .ok_or(DownloadError::UnreadableStream)?;
-        let start = usize::try_from(start).map_err(|_| DownloadError::UnreadableStream)?;
-        body = body.get(start..end).ok_or(DownloadError::Incomplete)?.to_vec();
+    if let Some((start, end)) = wanted {
+        if (body.len() as u64) < end - start {
+            return Err(DownloadError::Incomplete);
+        }
     }
     Ok((at, body))
 }
@@ -1022,15 +1039,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_full_file_200_fallback_whose_range_end_exceeds_segment_cap_is_rejected() {
+    async fn a_piece_past_the_cap_in_a_file_whose_server_ignores_ranges_is_cut_out_of_it() {
+        // The piece starts past the cap: only its own bytes are kept, not the file up to it.
+        let max = 1024;
+        let file: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         let server = TestServer::with_files(
-            vec![("/main.mp4".into(), vec![0u8; 64])],
+            vec![("/main.mp4".into(), file.clone())],
             Behaviour { ignore_range: true, ..Behaviour::default() },
         );
         let url = Url::parse(&server.url("/main.mp4")).unwrap();
-        let range = Some((MAX_SEGMENT_BYTES as u64, 32));
+        let arrived = AtomicU64::new(0);
 
-        let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, range, MAX_SEGMENT_BYTES, None).await;
+        let (_, body) =
+            fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((3000, 500)), max, Some(&arrived)).await.unwrap();
+
+        assert_eq!(body, file[3000..3500]);
+        assert_eq!(arrived.load(Ordering::Relaxed), 500, "progress counts the piece, not the bytes skipped");
+    }
+
+    #[tokio::test]
+    async fn a_piece_the_whole_file_does_not_reach_is_incomplete() {
+        let server = TestServer::with_files(
+            vec![("/main.mp4".into(), vec![7u8; 64])],
+            Behaviour { ignore_range: true, ..Behaviour::default() },
+        );
+        let url = Url::parse(&server.url("/main.mp4")).unwrap();
+
+        let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((32, 64)), 1024, None).await;
+
+        assert_eq!(result, Err(DownloadError::Incomplete));
+    }
+
+    #[tokio::test]
+    async fn a_range_longer_than_the_cap_is_refused_before_asking() {
+        let server = TestServer::with_files(vec![("/main.mp4".into(), vec![0u8; 64])], Behaviour::default());
+        let url = Url::parse(&server.url("/main.mp4")).unwrap();
+
+        let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((0, 2048)), 1024, None).await;
 
         assert_eq!(result, Err(DownloadError::UnreadableStream));
     }
