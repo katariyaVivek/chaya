@@ -119,7 +119,7 @@ class DownloadManager(
     internal suspend fun drainBackgroundWork(settleMillis: Long = 500) {
         withTimeoutOrNull(settleMillis) {
             while (true) {
-                val active = backgroundJob.children.filter { it.isActive && it != networkJob }.toList()
+                val active = backgroundJob.children.filter { it.isActive && it != networkJob && it != stallWatch }.toList()
                 if (active.isEmpty()) break
                 active.joinAll()
             }
@@ -138,6 +138,11 @@ class DownloadManager(
     )
 
     private val speedSamples = ConcurrentHashMap<Long, SpeedSample>()
+
+    /** Drops a speed to zero once no bytes have come for a while; runs only while some download has a speed. */
+    @Volatile
+    private var stallWatch: Job? = null
+    private val stallLock = Any()
 
     private var streamDownloader: StreamDownloader? = null
     private var networkJob: Job? = null
@@ -1782,7 +1787,52 @@ class DownloadManager(
                 }
             }
         }
+        watchForStalls()
         return updated?.smoothedBytesPerSecond ?: 0L
+    }
+
+    /**
+     * A speed changes only when bytes arrive, so a transfer that stalls (a dead connection, a server that stopped
+     * sending) would go on showing its last speed, and a time left that never comes. This clears it instead.
+     */
+    private fun watchForStalls() = synchronized(stallLock) {
+        if (stallWatch?.isActive == true) return@synchronized
+        stallWatch = scope.launch {
+            while (true) {
+                delay(STALL_CHECK_MS)
+                dropStalledSpeeds()
+                synchronized(stallLock) {
+                    if (speedSamples.isEmpty()) {
+                        stallWatch = null
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dropStalledSpeeds() {
+        val now = nowMillis()
+        val stalled = speedSamples.keys.filter { id ->
+            var dropped = false
+            speedSamples.computeIfPresent(id) { _, sample ->
+                if (sample.smoothedBytesPerSecond > 0L && now - sample.timeMillis >= STALL_MILLIS) {
+                    dropped = true
+                    sample.copy(smoothedBytesPerSecond = 0L)
+                } else {
+                    sample
+                }
+            }
+            dropped
+        }.toSet()
+        if (stalled.isEmpty()) return
+        _downloads.update { list ->
+            list.map {
+                // Unless bytes came in the meantime and measured a speed again
+                val stillStalled = it.id in stalled && speedSamples[it.id]?.smoothedBytesPerSecond == 0L
+                if (stillStalled && it.bytesPerSecond != 0L) it.copy(bytesPerSecond = 0L) else it
+            }
+        }
     }
 
     private fun isTransferStep(step: DownloadStep?): Boolean = when (step) {
@@ -2072,6 +2122,12 @@ class DownloadManager(
 
         /** Exponential moving average weight for newly measured transfer rate. */
         private const val SPEED_EMA_ALPHA = 0.3
+
+        /** With no bytes for this long, a download shows no speed rather than its last one. */
+        private const val STALL_MILLIS = 3_000L
+
+        /** How often a stall is looked for. */
+        private const val STALL_CHECK_MS = 500L
 
         /** Media container extensions a URL may carry; anything else (php, m3u8, …) is ignored. */
         private val FILE_EXTENSIONS = setOf(

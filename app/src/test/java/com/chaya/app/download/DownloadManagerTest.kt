@@ -608,6 +608,35 @@ class DownloadManagerTest {
     }
 
     @Test
+    fun `a transfer that stops getting bytes stops showing its last speed`() = runBlocking {
+        var now = 1_000L
+        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        clocked.restore()
+
+        clocked.startDownload(media())
+        val call = awaitStart(1L)
+        call.onProgress(0L, 10_000_000L)
+        now += 500L
+        call.onProgress(1_000_000L, 10_000_000L)
+        assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Not yet a stall: the speed stands
+        now += 2_000L
+        delay(1_200)
+        assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
+
+        // Three seconds with no bytes: no speed, so no time left either
+        now += 1_000L
+        assertTrue(awaitUntil { clocked.downloads.value.single().bytesPerSecond == 0L })
+        assertEquals(DownloadState.DOWNLOADING, clocked.downloads.value.single().state)
+
+        // Bytes again: a speed again, from the stalled stretch's average rather than the old figure
+        now += 1_000L
+        call.onProgress(5_000_000L, 10_000_000L)
+        assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
+    }
+
+    @Test
     fun `resuming a paused download resets the speed baseline and clears speed while paused`() = runBlocking {
         var now = 1_000L
         val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
