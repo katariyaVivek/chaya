@@ -118,3 +118,20 @@ def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_kee
     assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
     with pytest.raises(RuntimeError):
         verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')
+
+
+def test_desktop_format_checks_all_workspace_crates(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: False)
+    for check in verify.checks_for('desktop', [], False):
+        check()
+
+    assert recorded['desktop-format'] == (['cargo', 'fmt', '--all', '--check'], verify.ROOT / 'desktop')
+    desktop_workflow = (ROOT / '.github' / 'workflows' / 'desktop.yml').read_text()
+    assert 'cargo fmt --all --check' in desktop_workflow

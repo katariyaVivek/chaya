@@ -128,7 +128,7 @@ jobs:
 
       - name: Format
         working-directory: desktop
-        run: cargo fmt -p chaya-core --check
+        run: cargo fmt --all --check
 
       - name: Lint
         working-directory: desktop
