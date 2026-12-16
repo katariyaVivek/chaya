@@ -31,6 +31,14 @@ your computer or phone. Or straight from the releases:
   [Releases](https://github.com/katariyaVivek/chaya/releases/latest); allow installs from unknown apps when asked.
   (`app-release-x86_64.apk` beside it is for emulators and Intel Chromebooks.)
 
+Every release includes a `SHA256SUMS.txt` file and a GitHub build provenance attestation so you can verify a download
+before installing:
+
+- **Windows (PowerShell):** compare `Get-FileHash Chaya-Windows-VERSION-setup.exe -Algorithm SHA256` against
+  `SHA256SUMS.txt`, or run `gh attestation verify Chaya-Windows-VERSION-setup.exe --repo katariyaVivek/chaya`.
+- **Android:** run `sha256sum -c --ignore-missing SHA256SUMS.txt`, or
+  `gh attestation verify app-release.apk --repo katariyaVivek/chaya`.
+
 ---
 
 ## Chaya for Windows

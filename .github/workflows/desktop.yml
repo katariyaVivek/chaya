@@ -487,6 +487,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency:
       group: desktop-release
       cancel-in-progress: false
@@ -512,6 +514,9 @@ jobs:
           name="Chaya-Windows-$version-setup.exe"
           cp "$setup" "$name"
           cp "$setup.sig" "$name.sig"
+          sha256sum "$name" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "INSTALLER_NAME=$name" >> "$GITHUB_ENV"
           notes_file="docs/releases/windows-$version.md"
           if [ ! -f "$notes_file" ]; then
             notes_file=$(mktemp)
@@ -525,6 +530,9 @@ jobs:
             echo "installs for you alone (no administrator needed), and an earlier Chaya is updated in place: your"
             echo "downloads, settings and sign-ins stay. From now on Chaya offers its own updates in its settings."
             echo
+            echo "**Verify:** compare \`Get-FileHash $name -Algorithm SHA256\` with \`SHA256SUMS.txt\`, or verify"
+            echo "build provenance with \`gh attestation verify $name --repo $GITHUB_REPOSITORY\`."
+            echo
             echo "**Code signing policy:** https://github.com/$GITHUB_REPOSITORY#code-signing-policy"
           } > release-notes.md
           # The release may already exist: GitHub's website makes a tag only by publishing a release with it, and a
@@ -532,10 +540,10 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" --draft=false --prerelease=false --latest=false \
               --title "Chaya for Windows $version" --notes-file release-notes.md
-            gh release upload "$tag" "$name" --clobber
+            gh release upload "$tag" "$name" SHA256SUMS.txt --clobber
           else
             gh release create "$tag" --latest=false --verify-tag --title "Chaya for Windows $version" \
-              --notes-file release-notes.md "$name"
+              --notes-file release-notes.md "$name" SHA256SUMS.txt
           fi
           # The repository's "latest" stays the phone's newest release, even if the website made this one latest.
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest \
@@ -566,3 +574,10 @@ jobs:
             gh release create windows-latest --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" --notes "$about"
           fi
           gh release upload windows-latest latest.json --clobber
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.INSTALLER_NAME }}
+            SHA256SUMS.txt
