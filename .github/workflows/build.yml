@@ -141,7 +141,7 @@ jobs:
       # Android Lint over the app's code, resources and manifest. A finding not listed in
       # app/lint-baseline.xml fails the build, a warning as much as an error.
       - name: Android Lint
-        if: needs.changes.outputs.main_code == 'true'
+        if: needs.changes.outputs.main_code == 'true' || startsWith(github.ref, 'refs/tags/v')
         run: gradle lintDebug --stacktrace
 
       - name: Upload lint report
@@ -168,6 +168,7 @@ jobs:
   # -alias chaya -keyalg RSA -keysize 2048 -validity 10000, then store the
   # base64 of the keystore file in KEYSTORE_BASE64.
   release:
+    needs: [build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     concurrency:
@@ -207,9 +208,6 @@ jobs:
           # pull requests otherwise.
           notes="docs/releases/android-$version.md"
           if [ -f "$notes" ]; then echo "NOTES=$notes" >> "$GITHUB_ENV"; fi
-
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --stacktrace
 
       - name: Decode keystore
         env:
