@@ -369,14 +369,18 @@ def cache_kb():
     return int(match.group(1)) if match else out.strip()[:60]
 
 
+def saved_line():
+    """The Library's line for the saved download: "Saved · 1.4 MB · 184p · 10.0.2.2", with "re-encoded to fit MP4"
+    after it when the stream could not be copied as it was."""
+    nodes, _ = ui_dump()
+    return next((text for text in visible_texts(nodes) if text.startswith("Saved · ")), None)
+
+
 def saved_kb():
     if not READS_FILES:
-        # "Saved · 970.1 KB · 184p · 10.0.2.2" on the Downloads screen.
-        nodes, _ = ui_dump()
-        for text in visible_texts(nodes):
-            match = re.search(r"Saved · ([\d.]+) (KB|MB|GB)", text)
-            if match:
-                return int(float(match.group(1)) * {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[match.group(2)])
+        match = re.search(r"Saved · ([\d.]+) (KB|MB|GB)", saved_line() or "")
+        if match:
+            return int(float(match.group(1)) * {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[match.group(2)])
         return "no saved size on the screen"
     out = sh(f"run-as {PKG} du -sk files/downloads 2>&1")
     match = re.match(r"\s*(\d+)", out)
@@ -463,13 +467,16 @@ def scenario_hls():
     tap_when("hls: open the Library", 20, text="Library")
     monitor_download("hls", 300)
     # A wrong stream key once pulled in the 720p rendition as well, and the download still "finished", so check
-    # the size too: under halfway to the next rendition up, which is well over twice the 184p pieces. The saved MP4
-    # drops the pieces' packaging and may be re-encoded to fit MP4, so it can come out well under them (970 KB of
-    # 1,687 in one run); a quarter of them still rules out an empty or cut-off file. The cache is emptied once saved.
+    # the size too: under halfway to the next rendition up, which is well over twice the 184p pieces. Copied into
+    # an MP4 without the pieces' packaging, it comes out a little under them (1,596 KB of 1,687 by ffmpeg); half of
+    # them rules out an empty or cut-off file. The cache is emptied once saved.
+    line = saved_line() or ""
+    record("hls: H.264 and AAC are copied into the MP4, not re-encoded", bool(line) and "re-encoded" not in line,
+           line[:120] or "no saved line on the screen")
     saved = saved_kb()
     low, next_up = hls_kb["184p"], hls_kb["360p"]
     record("hls: saved as an MP4 of only the chosen rendition",
-           isinstance(saved, int) and low // 4 < saved < (low + next_up) // 2,
+           isinstance(saved, int) and low // 2 < saved < (low + next_up) // 2,
            f"{saved} KB saved; the 184p pieces are {low} KB, 360p {next_up} KB")
     if READS_FILES:
         size = cache_kb()
@@ -529,12 +536,17 @@ def make_fixture():
 
 def make_stream(out):
     """An HLS stream in HLS_RENDITIONS, with a master playlist, as a streaming site serves one. Noise keeps each
-    rendition near its bitrate, so their sizes differ as a real stream's do and the saved size tells them apart."""
+    rendition near its bitrate, so their sizes differ as a real stream's do and the saved size tells them apart.
+
+    Every rendition has square pixels, as web streams do. Scaled to 328x184 without setsar, ffmpeg gave the 184p one
+    pixels of 368:369 to keep 16:9 exact, and Media3's Transformer re-encodes any video whose pixels are not square
+    (its MP4 writer records only square ones), so the step tested a slow re-encode instead of the copy almost every
+    stream gets."""
     out.mkdir(parents=True, exist_ok=True)
     seconds = 40
     count = len(HLS_RENDITIONS)
     split = f"[0:v]split={count}" + "".join(f"[s{i}]" for i in range(count)) + ";" + ";".join(
-        f"[s{i}]scale={size.replace('x', ':')}[v{i}]" for i, (_, size, _) in enumerate(HLS_RENDITIONS))
+        f"[s{i}]scale={size.replace('x', ':')},setsar=1[v{i}]" for i, (_, size, _) in enumerate(HLS_RENDITIONS))
     cmd = ["ffmpeg", "-y", "-loglevel", "error",
            "-f", "lavfi", "-i", f"testsrc2=duration={seconds}:size=1280x720:rate=10,noise=alls=30:allf=t",
            "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-filter_complex", split]
