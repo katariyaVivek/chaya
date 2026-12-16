@@ -107,10 +107,9 @@ export class Picker {
 
     this.follow();
     this.button.addEventListener('click', () => (this.isOpen() ? this.close() : this.open()));
-    // Closed-state keys on window capture too, so a document-capture listener (like the player's) does not swallow
-    // them before they reach the combobox button.
+    // Closed-state keys on window capture, so a document-capture listener (like the player's) does not swallow them
+    // before they reach the combobox button. Only there: a listener on the button as well ran each key twice.
     window.addEventListener('keydown', (e) => e.target === this.button && this.keyClosed(e), true);
-    this.button.addEventListener('keydown', (e) => this.keyClosed(e));
     this.list.addEventListener('pointermove', (e) => {
       const item = e.target.closest('[role="option"]');
       if (item && item.getAttribute('aria-disabled') !== 'true') this.light(Number(item.dataset.index), false);
