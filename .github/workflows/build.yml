@@ -120,7 +120,7 @@ jobs:
       # Android Lint over the app's code, resources and manifest. A finding not listed in
       # app/lint-baseline.xml fails the build, a warning as much as an error.
       - name: Android Lint
-        if: needs.changes.outputs.main_code == 'true'
+        if: needs.changes.outputs.main_code == 'true' || startsWith(github.ref, 'refs/tags/v')
         run: gradle lintDebug --stacktrace
 
       - name: Upload lint report
@@ -147,6 +147,7 @@ jobs:
   # -alias chaya -keyalg RSA -keysize 2048 -validity 10000, then store the
   # base64 of the keystore file in KEYSTORE_BASE64.
   release:
+    needs: [build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -191,9 +192,6 @@ jobs:
             exit 1
           fi
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/chaya-release.keystore"
-
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --stacktrace
 
       # One APK per processor type, so a phone downloads only its own (app/build.gradle.kts, chaya.abis): an APK with
       # both is about 43 MB larger. app-release.apk is the phones' (arm64); app-release-x86_64.apk is for emulators
