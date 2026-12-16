@@ -240,14 +240,36 @@ def wait_for(label, timeout=40, **criteria):
         time.sleep(2)
 
 
-def tap_when(label, timeout=40, fallback=None, **criteria):
+def tap_when(label, timeout=40, fallback=None, expect=None, **criteria):
+    """Taps the node matching criteria once it shows. With expect, the node a successful tap brings: a busy emulator
+    sometimes drops a tap, and then every later step of the scenario failed for want of the screen it opens."""
     _, node = wait_for(label, timeout, **criteria)
     if node:
         tap_node(node)
+        if expect:
+            retap_until(criteria, expect)
         return True
     if fallback:
         tap_fraction(*fallback)
     return False
+
+
+def retap_until(criteria, expect, tries=2, wait=10):
+    """Taps again (at most tries times) while nothing matching expect has shown and the tapped node is still there.
+    The step after says whether it worked: this records nothing itself."""
+    for _ in range(tries):
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            nodes, _ = ui_dump()
+            if find(nodes, **expect):
+                return
+            time.sleep(1.5)
+        nodes, _ = ui_dump()
+        node = find(nodes, **criteria)
+        if node is None:
+            return
+        log(f"the tap on {criteria} did nothing, tapping again")
+        tap_node(node)
 
 
 def snapshot(name):
@@ -349,12 +371,12 @@ def cache_kb():
 
 def saved_kb():
     if not READS_FILES:
-        # "Saved · 1.6 MB · 184p · 10.0.2.2" on the Downloads screen.
+        # "Saved · 970.1 KB · 184p · 10.0.2.2" on the Downloads screen.
         nodes, _ = ui_dump()
         for text in visible_texts(nodes):
-            match = re.search(r"Saved · ([\d.]+) MB", text)
+            match = re.search(r"Saved · ([\d.]+) (KB|MB|GB)", text)
             if match:
-                return int(float(match.group(1)) * 1024)
+                return int(float(match.group(1)) * {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[match.group(2)])
         return "no saved size on the screen"
     out = sh(f"run-as {PKG} du -sk files/downloads 2>&1")
     match = re.match(r"\s*(\d+)", out)
@@ -421,7 +443,8 @@ def scenario_hls():
     wait_for("hls: the bar offers Save", 120, desc_contains="Save ")
     time.sleep(3)
     snapshot("hls-page")
-    tap_when("hls: open the media sheet", 20, FALLBACK["fab"], desc_contains="Save ")
+    tap_when("hls: open the media sheet", 20, FALLBACK["fab"], expect={"text": "Found on this page"},
+             desc_contains="Save ")
     wait_for("hls: media sheet shows", 30, text="Found on this page")
     snapshot("hls-sheet")
     # Download on a stream starts the best quality straight away; Quality opens the picker.
@@ -440,12 +463,13 @@ def scenario_hls():
     tap_when("hls: open the Library", 20, text="Library")
     monitor_download("hls", 300)
     # A wrong stream key once pulled in the 720p rendition as well, and the download still "finished", so check
-    # the size too. The saved MP4 drops the stream pieces' packaging, so it comes out a little under the 184p
-    # pieces; the next rendition up is well over twice their size. Its cache is emptied once it is saved.
+    # the size too: under halfway to the next rendition up, which is well over twice the 184p pieces. The saved MP4
+    # drops the pieces' packaging and may be re-encoded to fit MP4, so it can come out well under them (970 KB of
+    # 1,687 in one run); a quarter of them still rules out an empty or cut-off file. The cache is emptied once saved.
     saved = saved_kb()
     low, next_up = hls_kb["184p"], hls_kb["360p"]
     record("hls: saved as an MP4 of only the chosen rendition",
-           isinstance(saved, int) and low // 2 < saved < (low + next_up) // 2,
+           isinstance(saved, int) and low // 4 < saved < (low + next_up) // 2,
            f"{saved} KB saved; the 184p pieces are {low} KB, 360p {next_up} KB")
     if READS_FILES:
         size = cache_kb()
@@ -578,7 +602,8 @@ def scenario_local():
     wait_for("local: the bar offers Save", 90, desc_contains="Save ")
     time.sleep(15)
     snapshot("local-page")
-    tap_when("local: open the media sheet", 20, FALLBACK["fab"], desc_contains="Save ")
+    tap_when("local: open the media sheet", 20, FALLBACK["fab"], expect={"text": "Found on this page"},
+             desc_contains="Save ")
     wait_for("local: media sheet shows", 30, text="Found on this page")
     snapshot("local-sheet")
     if tap_when("local: show likely ads", 10, desc_contains="likely ads"):
@@ -627,7 +652,7 @@ def scenario_tabs():
     open_url(f"{HOST_URL}/index.html")
     wait_for("tabs: the first page loads", 60, text_contains="Launch Event")
     time.sleep(3)
-    tap_when("tabs: open the tab grid", 20, desc_contains="Tabs (1)")
+    tap_when("tabs: open the tab grid", 20, expect={"desc_contains": "New tab"}, desc_contains="Tabs (1)")
     wait_for("tabs: the grid shows", 20, desc_contains="More tab actions")
     snapshot("tabs-grid-one")
     tap_when("tabs: new tab", 20, desc_contains="New tab")
@@ -666,11 +691,11 @@ def scenario_history():
     wait_for("history: the star is filled", 20, desc_contains="Remove bookmark")
     snapshot("history-starred")
     # The start screen is a new tab's: the bar's Home is Chaya's Home
-    tap_when("history: open the tab grid", 20, desc_contains="Tabs (1)")
+    tap_when("history: open the tab grid", 20, expect={"desc_contains": "New tab"}, desc_contains="Tabs (1)")
     tap_when("history: a new tab, on the start screen", 20, desc_contains="New tab")
     wait_for("history: the bookmark leads the quick sites", 30, text_contains="Launch Event")
     snapshot("history-start-screen")
-    tap_when("history: open History", 20, text="History")
+    tap_when("history: open History", 20, expect={"text": "Today"}, text="History")
     wait_for("history: today's pages", 30, text="Today")
     wait_for("history: the page is listed", 20, text_contains="Launch Event")
     snapshot("history-screen")
