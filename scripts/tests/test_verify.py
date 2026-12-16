@@ -28,8 +28,9 @@ spec.loader.exec_module(verify)
     ('desktop/design/chaya-mark.js', {'desktop'}),
     ('docs/ROADMAP.md', set()),
     ('README.md', set()),
-    ('.github/workflows/desktop.yml', {'desktop'}),
-    ('.github/workflows/engine.yml', {'android', 'engine'}),
+    ('.github/workflows/build.yml', {'android', 'kit'}),
+    ('.github/workflows/desktop.yml', {'desktop', 'kit'}),
+    ('.github/workflows/engine.yml', {'android', 'engine', 'kit'}),
     ('scripts/verify.py', {'android', 'kit'}),
     ('.githooks/pre-commit', {'android', 'kit'}),
     ('.githooks/pre-push', {'android', 'kit'}),
@@ -50,6 +51,40 @@ def test_lint_runs_only_for_the_paths_ci_lints():
     assert not verify.lints_android(['scripts/verify.py'])
 
 
+def _workflow_event_paths(workflow: Path, event: str) -> list[str]:
+    """Return the paths list under on.<event>.paths in a GitHub Actions workflow file."""
+    in_on = False
+    in_event = False
+    in_paths = False
+    paths: list[str] = []
+    for line in workflow.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            in_on = stripped == 'on:'
+            in_event = False
+            in_paths = False
+            continue
+        if not in_on:
+            continue
+        if indent == 2:
+            in_event = stripped == f'{event}:'
+            in_paths = False
+            continue
+        if not in_event:
+            continue
+        if indent == 4:
+            in_paths = stripped == 'paths:'
+            continue
+        if in_paths and indent >= 6:
+            match = re.match(r"-\s+'([^']+)'|-\s+\"([^\"]+)\"|-\s+(\S+)", stripped)
+            if match:
+                paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
 def test_the_rules_match_the_ones_written_in_ci():
     """The path lists here are copies of CI's: a change to either that the other misses fails this test."""
     workflows = ROOT / '.github' / 'workflows'
@@ -63,6 +98,14 @@ def test_the_rules_match_the_ones_written_in_ci():
             if path.startswith('.github/workflows/') and not path.endswith(name):
                 continue
             assert any(item.rstrip('*').rstrip('/') == path.rstrip('/') for item in listed), f'{path} not in {name}'
+    desktop_pr_paths = _workflow_event_paths(workflows / 'desktop.yml', 'pull_request')
+    desktop_push_paths = _workflow_event_paths(workflows / 'desktop.yml', 'push')
+    assert 'app/build.gradle.kts' in desktop_pr_paths
+    assert 'app/build.gradle.kts' in desktop_push_paths
+
+    site_pr_paths = _workflow_event_paths(workflows / 'site.yml', 'pull_request')
+    site_push_paths = _workflow_event_paths(workflows / 'site.yml', 'push')
+    assert site_pr_paths and site_pr_paths == site_push_paths
 
 
 def test_junit_reports_are_counted_and_failing_classes_named(tmp_path):
@@ -180,6 +223,171 @@ def test_main_runs_setup_git_hooks_unless_no_setup(tmp_path, monkeypatch):
     calls.clear()
     assert verify.main(['--no-setup', '--only', 'kit']) == 0
     assert calls == []
+
+
+def _strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    for index, char in enumerate(line):
+        if char == "'" and not in_double:
+            in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
+        elif char == '#' and not in_single and not in_double:
+            return line[:index]
+    return line
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1].strip()
+    return value
+
+
+def parse_top_level_permissions(text: str) -> dict[str, str] | None:
+    """Reads the top-level YAML `permissions` block from a workflow file using the standard library only.
+
+    Returns a `{scope: level}` mapping (empty dict for `permissions: {}`), or None if no top-level `permissions`
+    block is declared. Scalar shorthands such as `read-all` or `write-all` are returned under the key `'*'`.
+    """
+    lines = text.splitlines()
+    found: dict[str, str] | None = None
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        stripped = _strip_yaml_comment(raw).rstrip()
+        if re.match(r'^permissions\s*:', stripped):
+            rest = stripped.split(':', 1)[1].strip()
+            if rest:
+                if rest.startswith('{') and rest.endswith('}'):
+                    found = {}
+                    inner = rest[1:-1].strip()
+                    if inner:
+                        for entry in inner.split(','):
+                            if ':' not in entry:
+                                raise ValueError(f'malformed inline permissions entry: {entry!r}')
+                            scope, level = entry.split(':', 1)
+                            found[_unquote(scope)] = _unquote(level)
+                else:
+                    found = {'*': _unquote(rest)}
+                index += 1
+                continue
+
+            entries: dict[str, str] = {}
+            index += 1
+            while index < len(lines):
+                body_raw = lines[index]
+                body = _strip_yaml_comment(body_raw).rstrip()
+                if not body.strip():
+                    index += 1
+                    continue
+                if not body_raw[0].isspace():
+                    break
+                if ':' not in body:
+                    raise ValueError(f'malformed permissions line: {body_raw!r}')
+                scope, level = body.split(':', 1)
+                entries[_unquote(scope)] = _unquote(level)
+                index += 1
+            found = entries if entries else None
+            continue
+        index += 1
+    return found
+
+
+def assert_read_only_top_level_permissions(text: str, name: str = 'workflow') -> None:
+    permissions = parse_top_level_permissions(text)
+    assert permissions is not None, f'{name} must declare a top-level permissions block'
+    write_scopes = [
+        f'{scope}: {level}'
+        for scope, level in permissions.items()
+        if level.lower() in ('write', 'write-all')
+    ]
+    assert not write_scopes, f'{name} grants top-level write permissions: {", ".join(write_scopes)}'
+
+
+def test_every_workflow_declares_read_only_top_level_permissions():
+    workflows = sorted((ROOT / '.github' / 'workflows').glob('*.yml'))
+    assert workflows, 'no GitHub Actions workflow files found'
+    for workflow in workflows:
+        assert_read_only_top_level_permissions(workflow.read_text(encoding='utf-8'), workflow.name)
+
+
+def test_workflow_permissions_guard_rejects_missing_or_write_top_level_permissions():
+    missing_top_level = (
+        'name: Example\n'
+        'on: [push]\n'
+        'jobs:\n'
+        '  release:\n'
+        '    runs-on: ubuntu-latest\n'
+        '    permissions:\n'
+        '      contents: write\n'
+        '    steps: []\n'
+    )
+    with pytest.raises(AssertionError, match='top-level permissions'):
+        assert_read_only_top_level_permissions(missing_top_level, 'missing.yml')
+
+    block_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions:\n'
+        '  contents: write\n'
+        'jobs:\n'
+        '  build:\n'
+        '    runs-on: ubuntu-latest\n'
+    )
+    with pytest.raises(AssertionError, match='contents: write'):
+        assert_read_only_top_level_permissions(block_write, 'block-write.yml')
+
+    inline_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions: { contents: read, packages: write }\n'
+        'jobs: {}\n'
+    )
+    with pytest.raises(AssertionError, match='packages: write'):
+        assert_read_only_top_level_permissions(inline_write, 'inline-write.yml')
+
+    write_all = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions: write-all\n'
+        'jobs: {}\n'
+    )
+    with pytest.raises(AssertionError, match='write-all'):
+        assert_read_only_top_level_permissions(write_all, 'write-all.yml')
+
+    valid_with_job_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions:\n'
+        '  contents: read # never grant write at top level\n'
+        'jobs:\n'
+        '  release:\n'
+        '    runs-on: ubuntu-latest\n'
+        '    permissions:\n'
+        '      contents: write\n'
+    )
+    assert_read_only_top_level_permissions(valid_with_job_write, 'valid.yml')
+    assert_read_only_top_level_permissions('permissions: { contents: read }\njobs: {}\n', 'inline-valid.yml')
+    assert_read_only_top_level_permissions('permissions: {}\njobs: {}\n', 'empty-valid.yml')
+
+
+def test_desktop_format_checks_all_workspace_crates(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: False)
+    for check in verify.checks_for('desktop', [], False):
+        check()
+
+    assert recorded['desktop-format'] == (['cargo', 'fmt', '--all', '--check'], verify.ROOT / 'desktop')
+    desktop_workflow = (ROOT / '.github' / 'workflows' / 'desktop.yml').read_text()
+    assert 'cargo fmt --all --check' in desktop_workflow
 
 
 def _build_workflow_filter_step() -> tuple[dict[str, str], str]:

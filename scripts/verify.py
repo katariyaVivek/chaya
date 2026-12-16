@@ -54,7 +54,7 @@ ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
 DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
            '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
-KIT = ('scripts/', '.githooks/', '.github/workflows/verify.yml')
+KIT = ('scripts/', '.githooks/', '.github/workflows/')
 AREAS = ('android', 'engine', 'desktop', 'kit')
 
 
@@ -409,7 +409,7 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                                                       'desktop/engine'], reader=pytest_counts),
             lambda: plain_check('desktop-model-pins', [py, 'desktop/engine/check_models.py']),
-            lambda: plain_check('desktop-format', ['cargo', 'fmt', '-p', 'chaya-core', '--check'], desktop),
+            lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
                                                  '-D', 'warnings'], desktop),
             lambda: plain_check('desktop-tests', ['cargo', 'test', '-p', 'chaya-core'], desktop, cargo_counts),

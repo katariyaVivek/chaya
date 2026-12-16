@@ -25,11 +25,15 @@ on:
       - 'desktop/**'
       - 'app/src/main/python/**'
       - 'app/src/main/assets/adblock/**'
+      - 'app/build.gradle.kts'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ffmpeg:
@@ -128,7 +132,7 @@ jobs:
 
       - name: Format
         working-directory: desktop
-        run: cargo fmt -p chaya-core --check
+        run: cargo fmt --all --check
 
       - name: Lint
         working-directory: desktop
@@ -397,12 +401,12 @@ jobs:
 
   # The newest build of main at one address that never changes, for the owner to install or update from without
   # digging through runs or unzipping: the `windows-preview` pre-release, its installer replaced after every merge
-  # that changes the Windows app, once the tour has seen the app start.
+  # that changes the Windows app, once the core tests pass and the tour has seen the app start.
   # https://github.com/<owner>/<repo>/releases/download/windows-preview/Chaya-Windows-preview-setup.exe
   # A pre-release is never the repository's "latest", so the phone's releases (v* tags) are untouched.
   preview:
     name: Windows preview
-    needs: [windows, tour]
+    needs: [core, windows, tour]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
@@ -433,11 +437,12 @@ jobs:
           fi
           gh release upload windows-preview Chaya-Windows-preview-setup.exe --clobber
 
-  # A pull request's own installer, once the tour has seen it start: on the fixed `windows-test` prerelease, replaced by
-  # the next pull request's build, so a change can be tried before it is merged (and without waiting for main's build).
+  # A pull request's own installer, once the core tests pass and the tour has seen it start: on the fixed `windows-test`
+  # prerelease, replaced by the next pull request's build, so a change can be tried before it is merged (and without
+  # waiting for main's build).
   test-build:
     name: Windows test build
-    needs: [windows, tour]
+    needs: [core, windows, tour]
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
@@ -471,17 +476,20 @@ jobs:
           fi
           gh release upload windows-test Chaya-Windows-test-setup.exe --clobber
 
-  # A release of Chaya for Windows, from a windows-v* tag, once the tour has seen the app start: the installer on
-  # its own release page (never the repository's "latest", which stays the phone's), with its notes from
+  # A release of Chaya for Windows, from a windows-v* tag, once the core tests pass and the tour has seen the app start:
+  # the installer on its own release page (never the repository's "latest", which stays the phone's), with its notes from
   # docs/releases/windows-VERSION.md when there are any; and `latest.json` on the fixed `windows-latest` release,
   # which every copy of Chaya for Windows reads at most once a day to offer the update (update.rs).
   release:
     name: Windows release
-    needs: [windows, tour]
+    needs: [core, windows, tour]
     if: startsWith(github.ref, 'refs/tags/windows-v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
