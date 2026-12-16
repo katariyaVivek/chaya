@@ -25,6 +25,7 @@ on:
       - 'desktop/**'
       - 'app/src/main/python/**'
       - 'app/src/main/assets/adblock/**'
+      - 'app/build.gradle.kts'
   workflow_dispatch:
 
 concurrency:
