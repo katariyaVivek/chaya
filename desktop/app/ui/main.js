@@ -33,6 +33,7 @@ import { enhanceSelects } from './design/chaya-picker.js';
 import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
+import { deleteWords } from './subtitle-files.js';
 import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
@@ -2257,12 +2258,69 @@ function showSubtitles(track) {
   showTiming();
   showPick();
   showSecond();
+  showDelete();
   showMaking();
   showTranslate();
   showHighlights();
   showClips();
   followLine();
 }
+
+// ── Deleting a language ──
+//
+// The language shown, deleted from next to the video (a Spanish original no longer wanted once it is translated into
+// English); asked first. A file the person made next to their own video stays (`delete_subtitles` says so).
+
+const playerDelete = document.getElementById('player-delete');
+const playerDeleteAsk = document.getElementById('player-delete-ask');
+
+function showDelete() {
+  const { tracks, shown } = playing;
+  document.getElementById('player-delete-box').hidden = !shown;
+  playerDeleteAsk.hidden = true;
+  playerDelete.hidden = false;
+  if (!shown) return;
+  const words = deleteWords(
+    shown.language,
+    tracks.filter((t) => t !== shown).map((t) => t.language),
+    languageName,
+  );
+  playerDelete.textContent = words.button;
+  document.getElementById('player-delete-note').textContent = words.ask;
+}
+
+playerDelete.addEventListener('click', () => {
+  playerDelete.hidden = true;
+  playerDeleteAsk.hidden = false;
+  document.getElementById('player-delete-no').focus();
+});
+
+document.getElementById('player-delete-no').addEventListener('click', () => {
+  playerDeleteAsk.hidden = true;
+  playerDelete.hidden = false;
+  playerDelete.focus();
+});
+
+document.getElementById('player-delete-yes').addEventListener('click', async () => {
+  const id = playing?.id;
+  const language = playing?.shown?.language ?? null;
+  if (id == null) return;
+  let refused = null;
+  const tracks = await tauri.core.invoke('delete_subtitles', { id, language }).catch((e) => {
+    refused = String(e);
+    return null;
+  });
+  if (playing?.id !== id) return;
+  if (refused) {
+    document.getElementById('player-delete-note').textContent = refused;
+    return;
+  }
+  // What was shown second is shown on its own now, when there is one
+  const next = playing.second?.language;
+  playing.tracks = tracks;
+  showSubtitles(tracks.find((t) => t.language === next) ?? tracks[0] ?? null);
+  if (playing.shown) remember('chaya.player.subtitles', playing.shown.language ?? '');
+});
 
 // ── Two languages at once ──
 //

@@ -383,6 +383,28 @@ fn video_subtitles(id: u64, downloads: State<'_, Downloads>) -> Vec<Track> {
     downloads.manager.get(id).map(|task| subtitles::tracks_for(&task.path)).unwrap_or_default()
 }
 
+/// Deletes saved video `id`'s subtitles in `language` (None: the file that names no language), as the person asked in
+/// the Subtitles tab; a file they made next to their own video stays. The tracks left.
+#[tauri::command]
+fn delete_subtitles(
+    id: u64,
+    language: Option<String>,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+) -> Result<Vec<Track>, String> {
+    let task = downloads.manager.get(id).ok_or("This video isn't saved any more.")?;
+    let own = task.is_own();
+    let done = subtitles::delete_language(&task.path, language.as_deref(), |path| videos.may_delete(id, path, own))
+        .map_err(|_| "Chaya couldn't delete those subtitles. Is the file open in another program?".to_string())?;
+    let _ = videos.deleted_subtitles(id, language.as_deref(), &done.deleted);
+    if done.deleted.is_empty() && !done.left.is_empty() {
+        return Err(
+            "Those subtitles are your own file, so Chaya leaves them. Delete the file yourself to remove them.".into(),
+        );
+    }
+    Ok(subtitles::tracks_for(&task.path))
+}
+
 /// Everything the player needs from `videos/{id}.json` when a video opens, from one compact metadata read.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -726,6 +748,7 @@ pub fn run() {
             translate::translator,
             translate::video_translations,
             translate::use_translation,
+            delete_subtitles,
             highlights::find_highlights,
             highlights::stop_highlights,
             highlights::video_highlights,

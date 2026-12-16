@@ -581,6 +581,38 @@ impl Videos {
         Ok(())
     }
 
+    /// Whether Chaya may delete the subtitle file at `path` next to download `id`: anything next to a download (Chaya
+    /// saved what is there), and next to the person's own video (`own`) only a file Chaya wrote itself.
+    pub fn may_delete(&self, id: u64, path: &std::path::Path, own: bool) -> bool {
+        if !own {
+            return true;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        name.is_some_and(|name| self.load_metadata(id).written.contains(&name))
+    }
+
+    /// Notes that the subtitles in `language` next to download `id` were deleted (`files`): Chaya no longer wrote
+    /// them, so a file the person puts there later is theirs, and no translation into that language is the one next to
+    /// the video any more. The translations themselves stay, to be used again.
+    pub fn deleted_subtitles(&self, id: u64, language: Option<&str>, files: &[PathBuf]) -> std::io::Result<()> {
+        let names: Vec<String> =
+            files.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+        if !names.is_empty() {
+            self.change_meta(id, |meta| meta.written.retain(|n| !names.contains(n)))?;
+        }
+        let Some(language) = language else { return Ok(()) };
+        let locks = self.locks_for(id);
+        let _tr = locks.translations.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut translations = self.load_translations(id);
+        if !translations.iter().any(|t| t.to == language && t.in_file) {
+            return Ok(());
+        }
+        for translation in translations.iter_mut().filter(|t| t.to == language) {
+            translation.in_file = false;
+        }
+        self.write_translations_sidecar(id, &translations)
+    }
+
     /// Where download `id`'s sound peaks (`sound::peaks`) are kept.
     pub fn peaks(&self, id: u64) -> PathBuf {
         self.folder.join(format!("{id}.peaks"))
@@ -891,6 +923,38 @@ mod tests {
         assert!(videos.may_write(9, &ours, true), "one Chaya wrote, written again");
         assert_eq!(videos.load(9).written, ["Meeting.fr.srt"]);
         assert!(!videos.may_write(10, &ours, true), "another video's record is its own");
+    }
+
+    #[test]
+    fn only_subtitles_chaya_wrote_next_to_the_persons_own_video_are_deleted_and_the_record_follows() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = Videos::in_folder(dir.path().join("videos"));
+        let theirs = dir.path().join("Meeting.en.srt");
+        let ours = dir.path().join("Meeting.es.srt");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::write(&ours, "made by Chaya").unwrap();
+        videos.wrote(9, &ours).unwrap();
+        assert!(!videos.may_delete(9, &theirs, true), "the person's own file");
+        assert!(videos.may_delete(9, &ours, true), "one Chaya wrote");
+        assert!(videos.may_delete(9, &theirs, false), "next to a download, Chaya saved what is there");
+
+        let translation = |to: &str, in_file| Translation {
+            from: Some("en".into()),
+            to: to.into(),
+            model: "Groq · llama".into(),
+            made: 1,
+            lines: vec![Some("Hola".into())],
+            in_file,
+        };
+        videos.translated(9, &translation("es", true)).unwrap();
+        videos.translated(9, &translation("fr", true)).unwrap();
+        std::fs::remove_file(&ours).unwrap();
+        videos.deleted_subtitles(9, Some("es"), std::slice::from_ref(&ours)).unwrap();
+        assert!(videos.load(9).written.is_empty());
+        assert!(!videos.may_delete(9, &ours, true), "a file put there later is the person's");
+        let kept = videos.load_translations(9);
+        assert_eq!(kept.len(), 2, "the translations stay, to be used again");
+        assert_eq!(kept.iter().map(|t| (t.to.as_str(), t.in_file)).collect::<Vec<_>>(), [("es", false), ("fr", true)]);
     }
 
     #[test]

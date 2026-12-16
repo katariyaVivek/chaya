@@ -314,7 +314,10 @@ faster than APKs ship, so the app fetches newer releases itself.
   keeps every line in step by its number. `TranslationJobs` runs one per video in the app's scope and reports
   `Translating` (one value: `Idle`, `Running`, `Failed`); `TranslationStore` keeps a version for each language and
   model in `12.translations.json`, written after every batch, and which is shown. The player's `TranslateSheet` starts,
-  stops and chooses; `SubtitleOverlay` and `Transcript` draw the version shown under the original.
+  stops and chooses; `Transcript` draws the version shown under the original, and `VideoTranslations.captions` puts it
+  under the original or in its place (`TranslationPlace`) for `SubtitleOverlay` and a clip's export.
+  `keepOnlyTranslation` makes a whole version the subtitles (`SubtitleStore.replace`), deleting the original and its
+  word timings.
 
 - **Highlights** (`subtitles/Highlights.kt`, a port of `chaya-core`'s `highlights`; `HighlightJobs.kt`): ranges of
   lines the model picks, checked and timed by their lines, kept in `12.highlights.json`. The player's `HighlightsSheet`

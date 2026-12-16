@@ -373,6 +373,33 @@ pub fn belongs_to(name: &str, stem: &str) -> Option<Option<String>> {
     Some(Some(file_language(tag).filter(|l| l.len() == tag.len())?))
 }
 
+/// What deleting a language's subtitles did: the files deleted, and those left because Chaya may not delete them (the
+/// person's own).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Deleted {
+    pub deleted: Vec<PathBuf>,
+    pub left: Vec<PathBuf>,
+}
+
+/// Deletes the subtitles in `language` (None: "Clip.srt", which names none) next to the video at `video`: each of its
+/// files `allowed` lets go, and no other language's or video's. Stops at the first that can't be deleted.
+pub fn delete_language(
+    video: &Path,
+    language: Option<&str>,
+    allowed: impl Fn(&Path) -> bool,
+) -> std::io::Result<Deleted> {
+    let mut done = Deleted::default();
+    for found in files_for(video).into_iter().filter(|f| f.language.as_deref() == language) {
+        if allowed(&found.path) {
+            std::fs::remove_file(&found.path)?;
+            done.deleted.push(found.path);
+        } else {
+            done.left.push(found.path);
+        }
+    }
+    Ok(done)
+}
+
 /// One language's subtitles for a video, as the player gets them: the lines, and which shows when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Track {
@@ -400,6 +427,28 @@ mod tests {
 
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn deleting_a_language_deletes_only_its_files_and_leaves_those_it_may_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("Clip.mp4");
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHola\n";
+        for name in ["Clip.es.srt", "Clip.es.vtt", "Clip.en.srt", "Clip.srt", "Clip (1).es.srt", "Other.es.srt"] {
+            std::fs::write(dir.path().join(name), srt).unwrap();
+        }
+        let done = delete_language(&video, Some("es"), |p| !p.ends_with("Clip.es.vtt")).unwrap();
+        assert_eq!(done.deleted, [dir.path().join("Clip.es.srt")]);
+        assert_eq!(done.left, [dir.path().join("Clip.es.vtt")], "the one it may not delete stays");
+        let mut left: Vec<_> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["Clip (1).es.srt", "Clip.en.srt", "Clip.es.vtt", "Clip.srt", "Other.es.srt"]);
+        assert_eq!(tracks_for(&video).len(), 3);
+
+        let unnamed = delete_language(&video, None, |_| true).unwrap();
+        assert_eq!(unnamed.deleted, [dir.path().join("Clip.srt")], "None is the file that names no language");
+        assert_eq!(delete_language(&video, Some("fr"), |_| true).unwrap(), Deleted::default());
     }
 
     #[test]
