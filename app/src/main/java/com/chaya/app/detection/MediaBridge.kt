@@ -205,7 +205,7 @@ class MediaBridge(
         val mime = when (kind) {
             "hls" -> "application/vnd.apple.mpegurl"
             "dash" -> "application/dash+xml"
-            else -> type?.takeIf { it.startsWith("video/") || it.startsWith("audio/") } ?: mimeTypeForTag(tagName)
+            else -> type?.takeIf { it.startsWith("video/") || it.startsWith("audio/") } ?: mimeTypeFor(tagName, url)
         }
         if (activeSession.get() !== session) return
         callbacks.get().onMediaDetected(
@@ -257,7 +257,7 @@ class MediaBridge(
 
         val mime = typeAttr?.trim()?.takeIf { it.isNotEmpty() }
             ?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
-            ?: mimeTypeForTag(tagName)
+            ?: mimeTypeFor(tagName, url)
 
         if (activeSession.get() !== session) return
 
@@ -310,8 +310,16 @@ class MediaBridge(
         }
     }
 
-    /** Supplies conservative MIME hints for plain video and audio tags lacking a type attribute. */
-    private fun mimeTypeForTag(tagName: String?): String? {
+    /**
+     * Supplies MIME hints for video and audio tags lacking a type attribute. A player given a stream's playlist as its
+     * source (`<video src="….m3u8">`, as sites do where the browser plays HLS itself) is that stream's type: called
+     * "video/mp4", its qualities were read as one plain file's, and there were none.
+     */
+    private fun mimeTypeFor(tagName: String?, url: String): String? {
+        when (MediaUrlClassifier.extensionOf(url)) {
+            "m3u8" -> return "application/vnd.apple.mpegurl"
+            "mpd" -> return "application/dash+xml"
+        }
         return when (tagName?.uppercase(Locale.ROOT)) {
             "VIDEO" -> "video/mp4"
             "AUDIO" -> "audio/mpeg"
