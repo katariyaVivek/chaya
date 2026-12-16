@@ -2433,7 +2433,8 @@ function showSecond() {
       );
       const choice = (label, options, key) => {
         const seg = document.createElement('div');
-        seg.className = 'seg';
+        // Wraps: Sans, Serif, Display and Mono on one row are wider than the panel in the narrowest window.
+        seg.className = 'seg seg--wrap';
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', `${languageName(t.language)}: ${label}`);
         seg.append(

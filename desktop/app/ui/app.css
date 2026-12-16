@@ -277,6 +277,9 @@ body.browsing:has(.player:not([hidden]), .viewer:not([hidden])) { --sheet-top: v
   bottom: 0;
   z-index: 10;
   display: grid;
+  /* One column, never wider than the sheet: an auto column grew to fit a row that would not wrap, and every group
+     ran past the sheet's right edge, cut off ("Same as Windows", "Delete") */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-1);
   box-sizing: border-box;
@@ -395,7 +398,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 }
 .field::placeholder { color: var(--muted); }
 .field:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.settings__ai, .ai__part { display: grid; gap: var(--space-1); }
+/* Copied links spaced as AI model is: its label "At" sat flush against the row above it */
+.settings__ai, .settings__copied, #copied-quality-box, .ai__part { display: grid; gap: var(--space-1); }
 .ai__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); }
 #ai-note:empty { display: none; }
 #ai-note { color: var(--text); }
@@ -800,7 +804,9 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   padding: 0 var(--space-2) var(--space-2);
 }
 /* The picture, and under it the clip being trimmed */
-.player__main { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-1); min-height: 0; }
+/* One column, the width the body gives it: an auto column grew to fit the controls in a narrow window, and the
+   video, its controls and its title ran under the panel beside it */
+.player__main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-1); min-height: 0; }
 .player__stage {
   position: relative;
   display: grid;
@@ -994,6 +1000,9 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 /* The panel beside the video: tabs, one shown at a time */
 .player__panel {
   display: grid;
+  /* One column, never wider than the panel: its auto column grew to fit the tabs in the narrowest window, and the
+     whole panel ran past the window's right edge */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
   gap: var(--space-1);
   min-height: 0;
@@ -1023,6 +1032,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .tabs__tab {
   position: relative;
   height: var(--space-4);
+  /* Not the button's own 6px: at the panel's narrowest (280px) the four names fit only with less */
+  padding: 0 var(--space-half);
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -1035,6 +1046,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .tabs__tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .tabpanel {
   display: grid;
+  /* One column, never wider than the panel (as the side sheet's) */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-1);
   min-height: 0;
@@ -1177,6 +1190,15 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player:not(.player--full) :is(.controls__text, .controls__speed) { height: 36px; padding: 0 12px; background: var(--wash-strong); font-weight: 600; }
 .player:not(.player--full) .controls__btn[aria-pressed="false"] { opacity: 1; background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 .player--full #player-clip-button { display: none; }
+/* A narrow window has no room for the bar's one row (about 490px; the video's column is 360px in the smallest
+   window), and its last buttons ran under the panel: the time and the seek bar take a row of their own, above */
+@media (max-width: 900px) {
+  .player:not(.player--full) .controls { flex-wrap: wrap; row-gap: var(--space-half); }
+  .player:not(.player--full) .controls__time { order: -2; margin-left: var(--space-1); }
+  .player:not(.player--full) .controls__seek { order: -1; }
+  .player:not(.player--full) .controls::after { content: ''; order: 0; flex-basis: 100%; }
+  .player:not(.player--full) :is(.player__speed) { margin-left: auto; }
+}
 /* The track in the window's own colours: played in ink, highlights in Stage's amber, chapters cut through */
 .player:not(.player--full) .controls__seek::before { background: var(--wash-strong); }
 .player:not(.player--full) .controls__buffered { background: var(--wash-strong); }
@@ -1503,7 +1525,7 @@ body.showing-downloads .found { display: none !important; }
 .player__second { display: block; margin-top: 2px; color: var(--muted); }
 /* The Subtitles tab's parts, and a language's colours as swatches */
 .tabpanel__part { display: grid; gap: var(--space-1); }
-.styles__lang { display: grid; gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-md); background: var(--wash); }
+.styles__lang { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-md); background: var(--wash); }
 .styles__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .swatch {
   width: 24px;
