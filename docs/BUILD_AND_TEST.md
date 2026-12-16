@@ -75,6 +75,7 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 | `desktop.yml` | PRs touching `desktop/`, pushes to `main`, or `windows-v*` tags | Chaya for Windows: `chaya-core` tests, packaging tests, format/clippy checks, and window tests (`node --test`) on Linux, plus lint, tests and the NSIS installer on Windows (`chaya-windows-installer`) and the Windows tour. Publishing (`windows-test` on PRs, `windows-preview` on `main`, and `windows-v*` releases) waits for all three (`core`, `windows`, and `tour`) to pass |
 | `desktop-design.yml` | PRs touching `desktop/design/` | the desktop design system's tests (`npm test`) |
 | `verify.yml` | PRs touching `scripts/` or a workflow | the verification kit's own tests (`scripts/tests`), including that its path rules still match the workflows' |
+| `site.yml` | PRs and pushes to `main` touching `site/`, `docs/media/`, `docs/releases/`, `docs/brand/chaya-icon.svg` or `desktop/design/` marks/fonts, plus releases | runs `npm test` and `site/build.sh` (locally: `cd site && npm test && npm run build`), then on `main` and releases stamps the newest releases and publishes to GitHub Pages |
 
 ## Chaya for Windows
 

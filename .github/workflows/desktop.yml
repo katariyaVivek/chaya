@@ -25,11 +25,12 @@ on:
       - 'desktop/**'
       - 'app/src/main/python/**'
       - 'app/src/main/assets/adblock/**'
+      - 'app/build.gradle.kts'
   workflow_dispatch:
 
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ffmpeg:
@@ -483,6 +484,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
