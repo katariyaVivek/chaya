@@ -5,7 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.assertCountEquals
@@ -34,6 +38,38 @@ class BrowserChromeTest {
     val composeRule = createComposeRule()
 
     // ---- address bar ---- //
+
+    @Test
+    fun `after Go the field takes no focus back until it is touched, so the keyboard stays down`() {
+        var went = 0
+        composeRule.setContent {
+            var input by remember { mutableStateOf("") }
+            AddressBar(
+                url = "",
+                homeVisible = true,
+                input = input,
+                onInputChange = { input = it },
+                onGo = { went++ },
+                onPaste = {},
+                onReload = {},
+            )
+        }
+        val field = composeRule.onNode(hasSetTextAction())
+        field.performClick()
+        field.assertIsFocused()
+        field.performTextInput("example.com")
+        field.performImeAction()
+        assertEquals(1, went)
+        field.assertIsNotFocused()
+
+        // What the window regaining focus did while the page loaded: focus handed to the first field there is
+        field.performSemanticsAction(SemanticsActions.RequestFocus)
+        field.assertIsNotFocused()
+
+        // The person's own tap still focuses it
+        field.performClick()
+        field.assertIsFocused()
+    }
 
     @Test
     fun `start screen address bar offers paste while empty`() {
