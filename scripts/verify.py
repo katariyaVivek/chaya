@@ -393,7 +393,7 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                                                       'desktop/engine'], reader=pytest_counts),
             lambda: plain_check('desktop-model-pins', [py, 'desktop/engine/check_models.py']),
-            lambda: plain_check('desktop-format', ['cargo', 'fmt', '-p', 'chaya-core', '--check'], desktop),
+            lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
                                                  '-D', 'warnings'], desktop),
             lambda: plain_check('desktop-tests', ['cargo', 'test', '-p', 'chaya-core'], desktop, cargo_counts),
