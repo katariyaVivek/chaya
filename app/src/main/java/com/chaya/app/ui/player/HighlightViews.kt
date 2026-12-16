@@ -117,7 +117,7 @@ fun HighlightsSheet(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(spanOf(highlight), color = NightMuted, style = TextStyle(fontSize = 12.sp), modifier = Modifier.weight(1f))
                             if (onRemove != null) {
-                                IconButton(onClick = { onRemove(highlight) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { onRemove(highlight) }) {
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Remove the highlight ${highlight.title}",
