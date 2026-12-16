@@ -14,7 +14,7 @@ on:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Detect what changed without extra API calls: compare the PR merge-base
@@ -168,6 +168,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: android-release
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
