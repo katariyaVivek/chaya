@@ -80,7 +80,7 @@ DESKTOP = (
     '.github/workflows/desktop.yml',
     '.github/workflows/desktop-design.yml',
 )
-KIT = ('scripts/', '.github/workflows/verify.yml')
+KIT = ('scripts/', '.github/workflows/')
 LINT = ('**.py', '**.js', '**.mjs', '**.cjs', '**.sh', '.github/workflows/*.yml', 'ruff.toml', 'biome.json')
 AREAS = ('android', 'engine', 'desktop', 'kit', 'lint')
 
@@ -609,7 +609,7 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
                 reader=pytest_counts,
             ),
             lambda: plain_check('desktop-model-pins', [py, 'desktop/engine/check_models.py']),
-            lambda: plain_check('desktop-format', ['cargo', 'fmt', '-p', 'chaya-core', '--check'], desktop),
+            lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check(
                 'desktop-lint',
                 ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--', '-D', 'warnings'],
