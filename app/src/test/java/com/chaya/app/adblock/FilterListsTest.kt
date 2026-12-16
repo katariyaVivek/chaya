@@ -20,7 +20,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.system.measureTimeMillis
 
 /** The lists shipped in the app, and the weekly fetch of fresh ones, against a local server. */
 @RunWith(RobolectricTestRunner::class)
@@ -392,12 +391,10 @@ class FilterListsTest {
             sources = sources,
         )
 
-        val elapsedMs = measureTimeMillis {
-            assertTrue(lists.updateIfDue())
-        }
+        assertTrue(lists.updateIfDue())
 
-        // 16 requests at 100 ms each would take >= 1600 ms sequentially; with 6 permits it completes in ~3 waves.
-        assertTrue("expected concurrent fetch to finish well under sequential time, took ${elapsedMs}ms", elapsedMs < 1_000L)
+        // Concurrency is read from the server, which counts requests it holds at once (each for 100 ms): a wall-clock
+        // limit on the whole update failed on slow CI runners while proving nothing more.
         assertTrue("expected concurrent in-flight requests, saw max ${maxInFlight.get()}", maxInFlight.get() > 1)
         assertTrue(
             "in-flight requests (${maxInFlight.get()}) must not exceed MAX_CONCURRENCY (${FilterLists.MAX_CONCURRENCY})",
