@@ -131,6 +131,14 @@ class DownloadManager(
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
     val downloads: StateFlow<List<DownloadTask>> = _downloads.asStateFlow()
 
+    private val _restored = MutableStateFlow(false)
+
+    /**
+     * Whether [downloads] holds what was stored, not yet the empty list it starts as. A screen opened on a download
+     * by id (one brought back after Android closed the app) waits for it before it decides that download is gone.
+     */
+    val restored: StateFlow<Boolean> = _restored.asStateFlow()
+
     private data class SpeedSample(
         val bytes: Long,
         val timeMillis: Long,
@@ -177,6 +185,7 @@ class DownloadManager(
         _downloads.value = tasks
         idCounter.set(dao.getMaxId())
         ready.complete(Unit)
+        _restored.value = true
         scope.launch(Dispatchers.IO) { reattachMissingFiles() }
 
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }

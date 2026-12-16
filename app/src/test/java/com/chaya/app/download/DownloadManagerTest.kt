@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -568,6 +569,14 @@ class DownloadManagerTest {
             delay(20)
         }
         throw AssertionError("downloader never recorded a start for task $taskId; starts=${downloader.starts}")
+    }
+
+    @Test
+    fun `restored says when the stored downloads are loaded, not before`() = runBlocking {
+        val fresh = DownloadManager(context, dao, downloader).also { extraManagers += it }
+        assertFalse(fresh.restored.value)
+        fresh.restore()
+        assertTrue(fresh.restored.value)
     }
 
     // ---- live transfer speed ---- //
