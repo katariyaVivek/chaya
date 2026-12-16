@@ -111,8 +111,14 @@ export class Words {
     this.words = [];
     let em = false;
     text.split(/( +|\n)/).forEach((w) => {
-      if (w === '\n') return this.box.append(document.createElement('br'));
-      if (/^ +$/.test(w) || w === '') return w && this.box.append(document.createTextNode(' '));
+      if (w === '\n') {
+        this.box.append(document.createElement('br'));
+        return;
+      }
+      if (/^ +$/.test(w) || w === '') {
+        if (w) this.box.append(document.createTextNode(' '));
+        return;
+      }
       const s = document.createElement('span');
       const starts = w.startsWith('*'), ends = w.endsWith('*');
       const word = w.replace(/\*/g, '');

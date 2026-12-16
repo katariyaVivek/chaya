@@ -36,14 +36,21 @@ function load(rules, { href = 'https://www.example.com/watch?v=1', top = true, a
     location: { href, hostname: new URL(href).hostname },
     innerWidth: 1280, innerHeight: 800,
     getComputedStyle: (el) => el.computed,
-    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    addEventListener: (type, fn) => {
+      if (!listeners[type]) listeners[type] = [];
+      listeners[type].push(fn);
+    },
   });
   context.window = context;
   context.top = top ? context : {};
   vm.runInContext(script, context);
-  const click = (node) => (listeners.click || []).forEach((fn) => fn({
-    isTrusted: true, target: node, composedPath: () => [node], preventDefault() {}, stopImmediatePropagation() {},
-  }));
+  const click = (node) => {
+    for (const fn of listeners.click || []) {
+      fn({
+        isTrusted: true, target: node, composedPath: () => [node], preventDefault() {}, stopImmediatePropagation() {},
+      });
+    }
+  };
   return { context, asked, click, run: (code) => vm.runInContext(code, context) };
 }
 

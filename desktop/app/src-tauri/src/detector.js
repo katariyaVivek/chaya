@@ -26,7 +26,7 @@
   var told = [];
 
   function absolute(u) {
-    try { return new URL(u, location.href).href; } catch (e) { return null; }
+    try { return new URL(u, location.href).href; } catch (_e) { return null; }
   }
 
   function isHttp(u) {
@@ -39,7 +39,7 @@
       if (/\.m3u8$/.test(p)) return 'hls';
       if (/\.mpd$/.test(p)) return 'dash';
       if (/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|ogg|oga|opus|wav|flac)$/.test(p)) return 'file';
-    } catch (e) {}
+    } catch (_e) {}
     return null;
   }
 
@@ -94,7 +94,7 @@
     try {
       var p = reader.cancel();
       if (p && p.catch) p.catch(function () {});
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   function readBoundedText(response, maxBytes) {
@@ -260,7 +260,7 @@
   }
 
   function tell(item) {
-    try { window.top.postMessage({ chaya: NONCE, item: item }, '*'); } catch (e) {}
+    try { window.top.postMessage({ chaya: NONCE, item: item }, '*'); } catch (_e) {}
   }
 
   window.addEventListener('message', function (event) {
@@ -271,7 +271,7 @@
       if (typeof it.url !== 'string' || it.url.length > 4096 || !isHttp(it.url)) return;
       var frame = typeof it.frame === 'string' && isHttp(it.frame) ? it.frame : '';
       // The frame's word for where it is must agree with where the browser says the message came from.
-      try { if (frame && new URL(frame).origin !== event.origin) frame = ''; } catch (e) { frame = ''; }
+      try { if (frame && new URL(frame).origin !== event.origin) frame = ''; } catch (_e) { frame = ''; }
       keep({ url: it.url, how: String(it.how || '').slice(0, 20), kind: String(it.kind || '').slice(0, 10),
         type: String(it.type || '').slice(0, 100), frame: frame });
     } else if (!isTop && d.ask && event.source === window.parent) {
@@ -282,7 +282,7 @@
 
   function askFrames() {
     for (var f = 0; f < window.frames.length; f++) {
-      try { window.frames[f].postMessage({ chaya: NONCE, ask: 1 }, '*'); } catch (e) {}
+      try { window.frames[f].postMessage({ chaya: NONCE, ask: 1 }, '*'); } catch (_e) {}
     }
   }
 
@@ -366,7 +366,7 @@
         new MutationObserver(handleMutations).observe(root, {
           childList: true, subtree: true, attributes: true, attributeFilter: ['src']
         });
-      } catch (e) {}
+      } catch (_e) {}
     }
   }
 
@@ -414,11 +414,11 @@
       scanTimer = null;
       var roots = drainPendingRoots();
       for (var i = 0; i < roots.length; i++) {
-        try { scanSubtree(roots[i]); } catch (e) {}
+        try { scanSubtree(roots[i]); } catch (_e) {}
       }
       if (metaPending) {
         metaPending = false;
-        try { if (isTop) scanMeta(); } catch (e) {}
+        try { if (isTop) scanMeta(); } catch (_e) {}
       }
     }, 300);
   }
@@ -460,7 +460,7 @@
         childList: true, subtree: true, attributes: true, attributeFilter: ['src']
       });
     }
-    try { initialWalk(document); } catch (e) {}
+    try { initialWalk(document); } catch (_e) {}
   }
   if (document.documentElement) watch();
   if (document.readyState === 'loading' || !document.documentElement) {
@@ -484,7 +484,7 @@
         if (kind) report(entry.name, 'resource', kind, '');
       });
     }).observe({ type: 'resource', buffered: true });
-  } catch (e) {}
+  } catch (_e) {}
 
   function reportPlaylist(url, how, type, textPromise) {
     sawManifest = true;
@@ -495,9 +495,9 @@
 
   if (window.fetch) {
     var originalFetch = window.fetch;
-    window.fetch = function (input, init) {
+    window.fetch = function (input, _init) {
       var requestUrl = null;
-      try { requestUrl = absolute((input && input.url) ? input.url : String(input)); } catch (e) {}
+      try { requestUrl = absolute((input && input.url) ? input.url : String(input)); } catch (_e) {}
       var byName = requestUrl && extensionKind(requestUrl);
       if (byName && byName !== 'hls') report(requestUrl, 'fetch', byName, '');
       var result = originalFetch.apply(this, arguments);
@@ -518,7 +518,7 @@
                 report(url, 'fetch', sniffed.kind, '');
               }, function () {});
             }
-          } catch (e) {}
+          } catch (_e) {}
         }, function () {});
       }
       return result;
@@ -527,8 +527,8 @@
 
   if (window.XMLHttpRequest) {
     var originalOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      try { this.__chayaUrl = absolute(url); } catch (e) {}
+    XMLHttpRequest.prototype.open = function (_method, url) {
+      try { this.__chayaUrl = absolute(url); } catch (_e) {}
       return originalOpen.apply(this, arguments);
     };
     var originalSend = XMLHttpRequest.prototype.send;
@@ -553,7 +553,7 @@
             }
             if (kind === 'hls' && readable && isImagePlaylist(xhr.responseText)) return;
             if (kind) report(url, 'xhr', kind, type);
-          } catch (e) {}
+          } catch (_e) {}
         };
         xhr.addEventListener('loadend', onLoadEnd);
       }
@@ -608,7 +608,7 @@
           if (p.isConnected === false) continue;
           connected.push(p);
           if (shown.length < 16) {
-            try { if (p.isConnected) shown.push(playerMeta(p)); } catch (e) {}
+            try { if (p.isConnected) shown.push(playerMeta(p)); } catch (_e) {}
           }
         }
         players = connected;

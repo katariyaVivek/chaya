@@ -21,11 +21,13 @@ pictures.
 `--sites` swaps the internet's addresses for others (a local test site, when trying the tour off Windows). `--seed`
 puts two saved videos in place before the app starts (`fixtures/`: a 30-second clip with its English subtitles, and
 the JFK sample whisper.cpp ships, with none but with three chapters, as a site would have named them; and their
-entries in the Downloads list), for the player's step, for making subtitles on the PC, and for the chapters. It writes into the person's own Downloads folder and Chaya's own
+entries in the Downloads list), for the player's step, for making subtitles on the PC, and for the chapters.
+It writes into the person's own Downloads folder and Chaya's own
 data folder, so only on a machine kept for the tour (CI's).
 """
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -54,14 +56,17 @@ SITES = {
 # the open side sheet's top is the page frame's, and the page ends at its edge (page_to_sheet 0, never below); a page's
 # notice is inside the address field; Settings is in the title bar.
 LAYOUT = (
-    "const r = (s) => { const e = document.querySelector(s); if (!e || e.hidden || !e.getClientRects().length) return null;"
+    "const r = (s) => { const e = document.querySelector(s); "
+    "if (!e || e.hidden || !e.getClientRects().length) return null;"
     " const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); };"
-    " const sheet = ['settings-panel', 'shield-panel', 'media-panel'].map((id) => document.getElementById(id)).find((e) => !e.hidden);"
+    " const sheet = ['settings-panel', 'shield-panel', 'media-panel']"
+    ".map((id) => document.getElementById(id)).find((e) => !e.hidden);"
     " const placed = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
     " return { tab: r('#tabstrip .tab'), back: r('#page-back'), bar: r('.urlbar'), frame: r('.page-frame'),"
     " settings: r('#settings-button'), sheet: sheet ? r('#' + sheet.id) : null,"
     " notice_in_field: !!document.querySelector('.urlbar__field > #page-notice:not([hidden])'),"
-    " page_to_sheet: sheet && placed.length === 4 ? Math.round(sheet.getBoundingClientRect().left - placed[0] - placed[2]) : null }"
+    " page_to_sheet: sheet && placed.length === 4 "
+    "? Math.round(sheet.getBoundingClientRect().left - placed[0] - placed[2]) : null }"
 )
 
 
@@ -69,9 +74,10 @@ def screenshot(path):
     """The whole screen, as the person would see it."""
     try:
         from PIL import ImageGrab
+
         ImageGrab.grab(all_screens=True).save(path)
         return
-    except Exception:
+    except (ImportError, OSError):
         pass
     # Off Windows, without Pillow's screen grab.
     subprocess.run(['import', '-window', 'root', str(path)], check=True)
@@ -117,48 +123,61 @@ class DevToolsWindow:
 
         if os.name == 'nt':
             # The runner's own console stays open on the desktop; out of the pictures with it.
-            subprocess.run(['powershell', '-NoProfile', '-Command', '(New-Object -ComObject Shell.Application).MinimizeAll()'])
+            subprocess.run(
+                ['powershell', '-NoProfile', '-Command', '(New-Object -ComObject Shell.Application).MinimizeAll()']
+            )
             time.sleep(1)
         env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={self.PORT}')
-        self.log = open(out / 'app.log', 'w', encoding='utf-8')
-        self.process = subprocess.Popen([app], env=env, stdout=self.log, stderr=subprocess.STDOUT)
-        target, targets = None, []
-        for _ in range(45):
-            if self.process.poll() is not None:
-                break
-            try:
-                with urllib.request.urlopen(f'http://127.0.0.1:{self.PORT}/json/list', timeout=2) as answer:
-                    targets = json.load(answer)
-                # The window's own content; the browser's page, when one is open, is another target.
-                target = next((t for t in targets if t.get('type') == 'page' and 'tauri.localhost' in t.get('url', '')), None)
-                if target:
+        self._stack = contextlib.ExitStack()
+        self.log = self._stack.enter_context((out / 'app.log').open('w', encoding='utf-8'))
+        try:
+            self.process = subprocess.Popen([app], env=env, stdout=self.log, stderr=subprocess.STDOUT)
+            target, targets = None, []
+            for _ in range(45):
+                if self.process.poll() is not None:
                     break
-            except OSError:
-                pass
-            time.sleep(1)
-        if not target:
-            self.why_not(out, targets)
-            self.process.kill()
-            raise RuntimeError('The app never opened its DevTools port; see app.log, processes.txt and no-port.png.')
-        self.socket = websocket.create_connection(target['webSocketDebuggerUrl'], timeout=30, suppress_origin=True)
-        self.next_id = 0
+                try:
+                    with urllib.request.urlopen(f'http://127.0.0.1:{self.PORT}/json/list', timeout=2) as answer:
+                        targets = json.load(answer)
+                    # The window's own content; the browser's page, when one is open, is another target.
+                    target = next(
+                        (t for t in targets if t.get('type') == 'page' and 'tauri.localhost' in t.get('url', '')), None
+                    )
+                    if target:
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            if not target:
+                self.why_not(out, targets)
+                self.process.kill()
+                raise RuntimeError(
+                    'The app never opened its DevTools port; see app.log, processes.txt and no-port.png.'
+                )
+            self.socket = websocket.create_connection(target['webSocketDebuggerUrl'], timeout=30, suppress_origin=True)
+            self.next_id = 0
+        except BaseException:
+            self._stack.close()
+            raise
 
     def why_not(self, out, targets):
         """What there is to see when the port never opens: the app, the browser processes it started and their
         command lines, the screen."""
-        lines = [f'app: {"still running" if self.process.poll() is None else f"ended with {self.process.returncode}"}',
-                 f'targets: {json.dumps(targets)}']
+        lines = [
+            f'app: {"still running" if self.process.poll() is None else f"ended with {self.process.returncode}"}',
+            f'targets: {json.dumps(targets)}',
+        ]
         if os.name == 'nt':
-            query = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'chaya|msedgewebview2' } | "
-                     "ForEach-Object { \"$($_.ProcessId) $($_.Name) $($_.CommandLine)\" }")
+            query = (
+                "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'chaya|msedgewebview2' } | "
+                "ForEach-Object { \"$($_.ProcessId) $($_.Name) $($_.CommandLine)\" }"
+            )
             done = subprocess.run(['powershell', '-NoProfile', '-Command', query], capture_output=True, text=True)
             lines.append(done.stdout + done.stderr)
         (out / 'processes.txt').write_text('\n'.join(lines), encoding='utf-8')
         print('\n'.join(lines)[:4000], flush=True)
-        try:
+        with contextlib.suppress(Exception):
             screenshot(out / 'no-port.png')
-        except Exception:
-            pass
 
     def send(self, method, params, socket=None):
         """Sends one DevTools command (to the window, unless another target's `socket` is given); its result."""
@@ -185,7 +204,9 @@ class DevToolsWindow:
 
         with urllib.request.urlopen(f'http://127.0.0.1:{self.PORT}/json/list', timeout=2) as answer:
             targets = json.load(answer)
-        target = next((t for t in targets if t.get('type') == 'page' and 'tauri.localhost' not in t.get('url', '')), None)
+        target = next(
+            (t for t in targets if t.get('type') == 'page' and 'tauri.localhost' not in t.get('url', '')), None
+        )
         if not target:
             return None
         socket = websocket.create_connection(target['webSocketDebuggerUrl'], timeout=10, suppress_origin=True)
@@ -204,7 +225,7 @@ class DevToolsWindow:
             self.socket.close()
         finally:
             self.process.kill()
-            self.log.close()
+            self._stack.close()
 
 
 class Tour:
@@ -223,10 +244,8 @@ class Tour:
     def failed(self, name, error):
         self.steps.append({'step': name, 'failed': str(error).splitlines()[0][:300]})
         print(f'{name}: failed: {error}', flush=True)
-        try:
+        with contextlib.suppress(Exception):
             self.shot(f'{name}-failed')
-        except Exception:
-            pass
 
     def js(self, script, gesture=False):
         if gesture and isinstance(self.window, DevToolsWindow):
@@ -235,12 +254,17 @@ class Tour:
 
     def press_in_player(self, key):
         """A key pressed in the player, as the keyboard sends it there."""
-        self.js("document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
-                f" {{key: {json.dumps(key)}, bubbles: true, cancelable: true}})); return 1")
+        self.js(
+            "document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
+            f" {{key: {json.dumps(key)}, bubbles: true, cancelable: true}})); return 1"
+        )
 
     def click(self, selector, index=0):
         """Clicks what `selector` finds (the `index`th); false when there is nothing there."""
-        return self.js(f"const e = document.querySelectorAll({json.dumps(selector)})[{index}]; if (!e) return false; e.click(); return true;")
+        return self.js(
+            f"const e = document.querySelectorAll({json.dumps(selector)})[{index}]; "
+            "if (!e) return false; e.click(); return true;"
+        )
 
     def wait(self, condition, seconds, every=0.5):
         """Waits until `condition()` is truthy; returns its last value."""
@@ -249,7 +273,7 @@ class Tour:
         while time.time() < end:
             try:
                 value = condition()
-            except Exception:
+            except Exception:  # noqa: BLE001 - polling retries until condition succeeds or times out
                 value = None
             if value:
                 return value
@@ -305,8 +329,9 @@ def data_folder():
 def seed_tabs(url):
     """A tab kept from a last run, as the app keeps them (`tabs.json`): shown in the strip, its page not made until it
     is clicked."""
-    (data_folder() / 'tabs.json').write_text(json.dumps([{'url': url, 'title': 'Kept from the last run'}]),
-                                             encoding='utf-8')
+    (data_folder() / 'tabs.json').write_text(
+        json.dumps([{'url': url, 'title': 'Kept from the last run'}]), encoding='utf-8'
+    )
 
 
 def seed_saved_video(clip, beside):
@@ -321,9 +346,16 @@ def seed_saved_video(clip, beside):
     listed = json.loads(store.read_text(encoding='utf-8')) if store.exists() else []
     task = json.loads((FIXTURES / 'saved-video.json').read_text(encoding='utf-8'))
     size = video.stat().st_size
-    task.update(id=max([t['id'] for t in listed] + [0]) + 1, title=clip, path=str(video), done=size, total=size,
-                added=int(time.time()) - 60, ended=int(time.time()) - 60)
-    store.write_text(json.dumps(listed + [task]), encoding='utf-8')
+    task.update(
+        id=max([t['id'] for t in listed] + [0]) + 1,
+        title=clip,
+        path=str(video),
+        done=size,
+        total=size,
+        added=int(time.time()) - 60,
+        ended=int(time.time()) - 60,
+    )
+    store.write_text(json.dumps([*listed, task]), encoding='utf-8')
     return task['id']
 
 
@@ -336,24 +368,36 @@ def watch(tour, id):
     tour.js(f"document.querySelector('{row}').click(); return 1", gesture=True)
     tour.wait(lambda: not tour.js("return document.getElementById('player').hidden"), 10)
     playing = tour.wait(lambda: tour.js(f"return {video}.currentTime > 1.5"), 20)
-    caption = tour.wait(lambda: tour.js("const c = document.getElementById('player-caption');"
-                                        " return c.hidden ? '' : c.textContent"), 10)
+    caption = tour.wait(
+        lambda: tour.js("const c = document.getElementById('player-caption'); return c.hidden ? '' : c.textContent"), 10
+    )
     lines = tour.js("return [...document.querySelectorAll('#player-lines .player__line')].map(l => l.innerText)")
-    tour.shot('player', playing=bool(playing), caption=caption, lines=len(lines or []),
-              subtitles=tour.js("return document.getElementById('player-subtitles').innerText"),
-              error=tour.js(f"return {video}.error ? {video}.error.message || String({video}.error.code) : ''"))
+    tour.shot(
+        'player',
+        playing=bool(playing),
+        caption=caption,
+        lines=len(lines or []),
+        subtitles=tour.js("return document.getElementById('player-subtitles').innerText"),
+        error=tour.js(f"return {video}.error ? {video}.error.message || String({video}.error.code) : ''"),
+    )
 
     # The line at 9 seconds, clicked: the video plays from there, the line marked as the one on show.
     tour.js("document.querySelectorAll('#player-lines .player__line')[2].click(); return 1", gesture=True)
     sought = tour.wait(lambda: tour.js(f"const t = {video}.currentTime; return t >= 9 && t < 13 ? t : 0"), 10)
     time.sleep(1)
-    tour.shot('player-line-clicked', at=sought, current=tour.js(
-        "return document.querySelector('#player-lines [aria-current=\"true\"]')?.innerText ?? ''"),
-        caption=tour.js("return document.getElementById('player-caption').textContent"))
+    tour.shot(
+        'player-line-clicked',
+        at=sought,
+        current=tour.js("return document.querySelector('#player-lines [aria-current=\"true\"]')?.innerText ?? ''"),
+        caption=tour.js("return document.getElementById('player-caption').textContent"),
+    )
 
     tour.press_in_player('f')
     time.sleep(1)
-    tour.shot('player-full-window', full=tour.js("return document.getElementById('player').classList.contains('player--full')"))
+    tour.shot(
+        'player-full-window',
+        full=tour.js("return document.getElementById('player').classList.contains('player--full')"),
+    )
     tour.press_in_player('Escape')
     tour.press_in_player('Escape')
     closed = tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
@@ -361,8 +405,9 @@ def watch(tour, id):
     # Opened again, it starts where it stopped, and says so.
     time.sleep(1)
     tour.js(f"document.querySelector('{row}').click(); return 1", gesture=True)
-    resumed = tour.wait(lambda: tour.js("const r = document.getElementById('player-resumed');"
-                                        " return r.hidden ? '' : r.innerText"), 15)
+    resumed = tour.wait(
+        lambda: tour.js("const r = document.getElementById('player-resumed'); return r.hidden ? '' : r.innerText"), 15
+    )
     at = tour.js(f"return {video}.currentTime")
     tour.shot('player-resumed', closed=bool(closed), resumed=resumed, at=at)
     tour.press_in_player('Escape')
@@ -370,36 +415,57 @@ def watch(tour, id):
 
 
 def make_subtitles(tour, id):
-    """Subtitles made on the PC: Tiny picked in Settings › Speech recognition (fetched from Hugging Face the first
+    """Subtitles made on the PC: Tiny picked in Settings > Speech recognition (fetched from Hugging Face the first
     time), then Make subtitles on a saved speech with none. What whisper.cpp heard is listed beside the video."""
     tour.click('#settings-button')
     available = tour.wait(lambda: not tour.js("return document.getElementById('settings-speech').hidden"), 10)
-    tour.js("[...document.querySelectorAll('#speech-models .model__pick')].find(b => b.innerText.startsWith('Tiny'))"
-            "?.click(); return 1")
+    tour.js(
+        "[...document.querySelectorAll('#speech-models .model__pick')].find(b => b.innerText.startsWith('Tiny'))"
+        "?.click(); return 1"
+    )
     time.sleep(0.5)
-    tour.shot('speech-settings', available=bool(available), models=tour.js(
-        "return [...document.querySelectorAll('#speech-models .model')].map(m => m.innerText.replace(/\\n/g, ' | '))"))
+    tour.shot(
+        'speech-settings',
+        available=bool(available),
+        models=tour.js(
+            "return [...document.querySelectorAll('#speech-models .model')]"
+            ".map(m => m.innerText.replace(/\\n/g, ' | '))"
+        ),
+    )
     tour.click('#settings-button')
 
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{id}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{id}\"] .row__title').click(); return 1", gesture=True
+    )
     # No subtitles yet: the transcript's one action is to make them.
-    tour.wait(lambda: tour.js("return !document.getElementById('player-none').hidden"
-                              " && !document.getElementById('player-make-first').hidden"), 15)
+    tour.wait(
+        lambda: tour.js(
+            "return !document.getElementById('player-none').hidden"
+            " && !document.getElementById('player-make-first').hidden"
+        ),
+        15,
+    )
     tour.shot('no-subtitles-yet', transcript=tour.js("return document.getElementById('panel-transcript').innerText"))
     tour.click('#player-make-first')
     making = "const m = document.getElementById('player-making'); return m.hidden ? '' : m.innerText"
     tour.wait(lambda: 'Fetching' in (tour.js(making) or '') or 'Making' in (tour.js(making) or ''), 30)
     tour.shot('making-subtitles', making=tour.js(making))
     # Made (its lines listed; the note goes after a few seconds), or failed (the note offers Try again).
-    finished = "return document.querySelectorAll('#player-lines .player__line').length > 0" \
-               " || (document.getElementById('player-making').innerText || '').includes('Try again')"
+    finished = (
+        "return document.querySelectorAll('#player-lines .player__line').length > 0"
+        " || (document.getElementById('player-making').innerText || '').includes('Try again')"
+    )
     tour.wait(lambda: tour.js(finished), 300, every=2)
     lines = tour.js("return [...document.querySelectorAll('#player-lines .player__line')].map(l => l.innerText)")
     heard = ' '.join(lines or []).lower()
-    tour.shot('subtitles-made', making=tour.js(making), lines=lines,
-              ask_not='ask not what your country can do for you' in heard,
-              head=tour.js("return document.getElementById('player-lines-head').textContent"),
-              subtitles=tour.js("return document.getElementById('player-subtitles').innerText"))
+    tour.shot(
+        'subtitles-made',
+        making=tour.js(making),
+        lines=lines,
+        ask_not='ask not what your country can do for you' in heard,
+        head=tour.js("return document.getElementById('player-lines-head').textContent"),
+        subtitles=tour.js("return document.getElementById('player-subtitles').innerText"),
+    )
     tour.press_in_player('Escape')
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
@@ -411,11 +477,18 @@ def restored_tab(tour):
     tabs = tour.js("return [...document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())")
     tour.click('#tabstrip .tab .tab__title', 0)
     time.sleep(3)
-    tour.js("window.__answered = null; window.__TAURI__.core.invoke('list_tabs')"
-            ".then(v => (window.__answered = v)); return 1")
+    tour.js(
+        "window.__answered = null; window.__TAURI__.core.invoke('list_tabs')"
+        ".then(v => (window.__answered = v)); return 1"
+    )
     answered = tour.wait(lambda: tour.js("return window.__answered"), 20)
-    tour.shot('restored-tab', tabs=tabs, answers=bool(answered), shown=(answered or {}).get('active'),
-              address=tour.js("return document.getElementById('address').value"))
+    tour.shot(
+        'restored-tab',
+        tabs=tabs,
+        answers=bool(answered),
+        shown=(answered or {}).get('active'),
+        address=tour.js("return document.getElementById('address').value"),
+    )
     tour.click('#place-home')
     time.sleep(1)
 
@@ -439,7 +512,9 @@ def poster_steps(tour):
         video.muted = true; video.preload = 'auto'; video.crossOrigin = 'anonymous';
         const step = (event) => new Promise((ok, no) => {
           video.addEventListener(event, ok, { once: true });
-          video.addEventListener('error', () => no(`error ${video.error?.code}: ${video.error?.message}`), { once: true });
+          video.addEventListener(
+            'error', () => no(`error ${video.error?.code}: ${video.error?.message}`), { once: true },
+          );
           setTimeout(() => no(`no ${event} in 15 s`), 15000);
         });
         try {
@@ -462,7 +537,7 @@ def poster_steps(tour):
 
 
 class StandInService:
-    """An OpenAI-compatible service on this machine, for Settings › AI model's Test: it lists one model, answers
+    """An OpenAI-compatible service on this machine, for Settings > AI model's Test: it lists one model, answers
     every question with the JSON Test asks for, and keeps the keys it was sent."""
 
     def __init__(self):
@@ -492,14 +567,34 @@ class StandInService:
                 asked = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
                 question = (asked.get('messages') or [{}])[-1].get('content', '')
                 if 'best highlights' in question:
-                    reply = json.dumps({'highlights': [
-                        {'from': 1, 'to': 2, 'title': 'Into the park', 'reason': 'Where the walk begins.', 'score': 8},
-                        {'from': 6, 'to': 7, 'title': 'The end of the walk', 'reason': 'A quiet close.', 'score': 7},
-                    ]})
+                    reply = json.dumps(
+                        {
+                            'highlights': [
+                                {
+                                    'from': 1,
+                                    'to': 2,
+                                    'title': 'Into the park',
+                                    'reason': 'Where the walk begins.',
+                                    'score': 8,
+                                },
+                                {
+                                    'from': 6,
+                                    'to': 7,
+                                    'title': 'The end of the walk',
+                                    'reason': 'A quiet close.',
+                                    'score': 7,
+                                },
+                            ]
+                        }
+                    )
                 elif 'Translate these lines' in question:
                     # Each line asked for, by its number: "12: text" becomes {"n": 12, "text": "FR text"}.
                     wanted = question.split('and no others:\n', 1)[1].splitlines()
-                    lines = [{'n': int(l.split(':', 1)[0]), 'text': 'FR ' + l.split(':', 1)[1].strip()} for l in wanted if ':' in l]
+                    lines = [
+                        {'n': int(line.split(':', 1)[0]), 'text': 'FR ' + line.split(':', 1)[1].strip()}
+                        for line in wanted
+                        if ':' in line
+                    ]
                     reply = json.dumps({'lines': lines})
                 else:
                     reply = '{"ok": true, "word": "Chaya"}'
@@ -511,8 +606,9 @@ class StandInService:
 
 
 def ai_model(tour, clip):
-    """Settings › AI model with a service on this machine: its address, a key (kept by Windows Credential Manager),
-    a model from its list, and Test. The service must get the key; ai.json must not hold it. The key is removed after."""
+    """Settings > AI model with a service on this machine: its address, a key (kept by Windows Credential Manager),
+    a model from its list, and Test. The service must get the key; ai.json must not hold it.
+    The key is removed after."""
     service = StandInService()
     key = 'chaya-tour-key-123'
     tour.click('#settings-button')
@@ -523,9 +619,16 @@ def ai_model(tour, clip):
     time.sleep(0.8)
     tour.js(set_field.format(json.dumps('ai-address'), json.dumps(service.address)))
     time.sleep(0.8)
-    tour.js(f"document.getElementById('ai-key').value = {json.dumps(key)}; document.getElementById('ai-key-save').click(); return 1")
-    tour.wait(lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''), 10)
-    listed = tour.wait(lambda: tour.js("return [...document.getElementById('ai-models').options].map(o => o.value)"), 10)
+    tour.js(
+        f"document.getElementById('ai-key').value = {json.dumps(key)}; "
+        "document.getElementById('ai-key-save').click(); return 1"
+    )
+    tour.wait(
+        lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''), 10
+    )
+    listed = tour.wait(
+        lambda: tour.js("return [...document.getElementById('ai-models').options].map(o => o.value)"), 10
+    )
     tour.js(set_field.format(json.dumps('ai-model'), json.dumps('stand-in-model')))
     time.sleep(0.5)
     tour.click('#ai-test')
@@ -535,48 +638,64 @@ def ai_model(tour, clip):
     tour.js("document.getElementById('settings-ai').scrollIntoView(); return 1")
     kept = (Path(os.environ['APPDATA']) / 'com.chaya.desktop' / 'ai.json') if os.name == 'nt' else None
     in_file = kept.read_text(encoding='utf-8') if kept and kept.exists() else ''
-    tour.shot('ai-model', note=note, models=listed, key_note=tour.js("return document.getElementById('ai-key-note').innerText"),
-              key_sent=service.keys.count(f'Bearer {key}'), asked=len(service.keys),
-              key_in_ai_json=key in in_file, ai_json=in_file.replace('\n', ' '))
+    tour.shot(
+        'ai-model',
+        note=note,
+        models=listed,
+        key_note=tour.js("return document.getElementById('ai-key-note').innerText"),
+        key_sent=service.keys.count(f'Bearer {key}'),
+        asked=len(service.keys),
+        key_in_ai_json=key in in_file,
+        ai_json=in_file.replace('\n', ' '),
+    )
     # The service's drop-down is Chaya's own (chaya-picker.js): its button shows the choice, and its list opens over
     # the panel, solid and in the theme's colours, the choice checked.
     tour.click('#ai-service-picker')
     time.sleep(0.5)
-    tour.shot('ai-service-list', button=tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''"),
-              open=tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"),
-              choices=tour.js("return [...document.querySelectorAll('#ai-service-list .picker__option')].map(o => o.textContent)"),
-              checked=tour.js("return document.querySelector('#ai-service-list [aria-selected=\"true\"]')?.textContent ?? ''"),
-              colours=tour.js("const l = document.getElementById('ai-service-list'); const c = getComputedStyle(l);"
-                              " return c ? [c.backgroundColor, getComputedStyle(l.firstElementChild ?? l).color] : []"))
+    tour.shot(
+        'ai-service-list',
+        button=tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''"),
+        open=tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"),
+        choices=tour.js(
+            "return [...document.querySelectorAll('#ai-service-list .picker__option')].map(o => o.textContent)"
+        ),
+        checked=tour.js(
+            "return document.querySelector('#ai-service-list [aria-selected=\"true\"]')?.textContent ?? ''"
+        ),
+        colours=tour.js(
+            "const l = document.getElementById('ai-service-list'); const c = getComputedStyle(l);"
+            " return c ? [c.backgroundColor, getComputedStyle(l.firstElementChild ?? l).color] : []"
+        ),
+    )
     tour.js("document.getElementById('ai-service-list')?.hidePopover(); return 1")
     tour.click('#settings-button')
     time.sleep(0.5)
     try:
         translate(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('translated', e)
     try:
         find_highlights(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('highlights', e)
     try:
         make_clips(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('clips', e)
     try:
         export_clips(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('exported', e)
         tour.press_in_player('Escape')
         tour.press_in_player('Escape')
         tour.press_in_player('Escape')
     try:
         export_options(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('export-options', e)
     try:
         fix_subtitles(tour, clip)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('subtitles-fixed', e)
         tour.press_in_player('Escape')
         tour.press_in_player('Escape')
@@ -596,28 +715,44 @@ def ai_model(tour, clip):
 def translate(tour, clip):
     """The clip's English subtitles translated into French by the stand-in service: listed beside the English, shown,
     and saved next to the video."""
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('player').hidden"), 10)
     tour.click('#tab-subtitles')
     tour.wait(lambda: not tour.js("return document.getElementById('player-translate-box').hidden"), 15)
-    tour.js("const s = document.getElementById('player-translate-to'); s.value = 'fr'; s.dispatchEvent(new Event('change')); return 1")
+    tour.js(
+        "const s = document.getElementById('player-translate-to'); s.value = 'fr'; "
+        "s.dispatchEvent(new Event('change')); return 1"
+    )
     tour.click('#player-translate')
     shown = "return document.getElementById('player-subtitles').innerText"
     tour.wait(lambda: 'French' in (tour.js(shown) or ''), 60)
     time.sleep(1)
     srt = Path.home() / 'Downloads' / f'{CLIP}.fr.srt'
-    tour.shot('translated', card=tour.js("return document.getElementById('player-translating-text').textContent"),
-              subtitles=tour.js(shown), head=tour.js("return document.getElementById('player-lines-head').textContent"),
-              first=tour.js("return document.querySelector('#player-lines .player__line')?.innerText"),
-              file=srt.exists(), file_start=srt.read_text(encoding='utf-8')[:80] if srt.exists() else '')
+    tour.shot(
+        'translated',
+        card=tour.js("return document.getElementById('player-translating-text').textContent"),
+        subtitles=tour.js(shown),
+        head=tour.js("return document.getElementById('player-lines-head').textContent"),
+        first=tour.js("return document.querySelector('#player-lines .player__line')?.innerText"),
+        file=srt.exists(),
+        file_start=srt.read_text(encoding='utf-8')[:80] if srt.exists() else '',
+    )
     # Both at once: the original with its translation, at a moment with a line.
-    tour.js("[...document.querySelectorAll('#player-second button')].find(b => b.textContent === 'English')?.click(); return 1")
+    tour.js(
+        "[...document.querySelectorAll('#player-second button')]"
+        ".find(b => b.textContent === 'English')?.click(); return 1"
+    )
     tour.js("const v = document.getElementById('player-video'); v.pause(); v.currentTime = 2; return 1")
     time.sleep(1.5)
-    tour.shot('two-languages', top=tour.js("return document.getElementById('player-caption-top').textContent"),
-              under=tour.js("return document.getElementById('player-caption-under').textContent"),
-              versions=tour.js("return document.getElementById('player-versions').innerText"),
-              styles=tour.js("return document.querySelectorAll('#player-styles .styles__lang').length"))
+    tour.shot(
+        'two-languages',
+        top=tour.js("return document.getElementById('player-caption-top').textContent"),
+        under=tour.js("return document.getElementById('player-caption-under').textContent"),
+        versions=tour.js("return document.getElementById('player-versions').innerText"),
+        styles=tour.js("return document.querySelectorAll('#player-styles .styles__lang').length"),
+    )
     tour.press_in_player('Escape')
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
@@ -625,19 +760,27 @@ def translate(tour, clip):
 def find_highlights(tour, clip):
     """The clip's highlights found by the stand-in service: listed with their times, marked on the seek bar, and the
     second played from its start when clicked."""
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('player').hidden"), 10)
     tour.click('#tab-highlights')
     tour.wait(lambda: not tour.js("return document.getElementById('player-find-row').hidden"), 15)
     tour.click('#player-find')
-    found = "return [...document.querySelectorAll('#player-highlights .highlight')].map(h => h.innerText.replace(/\\n/g, ' | '))"
+    found = (
+        "return [...document.querySelectorAll('#player-highlights .highlight')]"
+        ".map(h => h.innerText.replace(/\\n/g, ' | '))"
+    )
     tour.wait(lambda: tour.js(found), 30)
     tour.js("document.querySelectorAll('#player-highlights .highlight')[1]?.click(); return 1")
     time.sleep(1.5)
-    tour.shot('highlights', found=tour.js(found),
-              head=tour.js("return document.getElementById('player-highlights-head').textContent"),
-              marks=tour.js("return document.querySelectorAll('#player-marks .controls__mark').length"),
-              playing_from=tour.js("return Math.round(document.getElementById('player-video').currentTime)"))
+    tour.shot(
+        'highlights',
+        found=tour.js(found),
+        head=tour.js("return document.getElementById('player-highlights-head').textContent"),
+        marks=tour.js("return document.querySelectorAll('#player-marks .controls__mark').length"),
+        playing_from=tour.js("return Math.round(document.getElementById('player-video').currentTime)"),
+    )
     tour.press_in_player('Escape')
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
@@ -647,57 +790,87 @@ def make_clips(tour, clip):
     dragged on the timeline near line 5's end, where it snaps; its start moved a line with the arrow key; renamed; the
     timeline's picture track filled with frames and its sound read by the engine's ffmpeg (kept as videos/ID.peaks);
     the highlights added to the clips; all kept in the video's file."""
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('player').hidden"), 10)
     tour.click('#tab-transcript')
     tour.wait(lambda: tour.js("return document.querySelectorAll('#player-lines .player__line').length"), 15)
     tour.click('#player-lines .player__line', 1)
-    tour.js("document.querySelectorAll('#player-lines .player__line')[3].dispatchEvent("
-            "new MouseEvent('click', {bubbles: true, cancelable: true, shiftKey: true})); return 1")
+    tour.js(
+        "document.querySelectorAll('#player-lines .player__line')[3].dispatchEvent("
+        "new MouseEvent('click', {bubbles: true, cancelable: true, shiftKey: true})); return 1"
+    )
     chosen = tour.js("return document.getElementById('player-pick-text').textContent")
-    tour.js("document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
-            " {key: 'b', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+    tour.js(
+        "document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
+        " {key: 'b', ctrlKey: true, bubbles: true, cancelable: true})); return 1"
+    )
     tour.wait(lambda: not tour.js("return document.getElementById('cut').hidden"), 10)
     made = tour.js("return document.getElementById('cut-times').textContent")
     # The end edge dragged to 19.3 s, 0.7 s short of line 5's end: it lets go at 20 s.
     tour.js("""
-        const edge = document.getElementById('cut-end'), region = document.getElementById('cut-region').getBoundingClientRect();
+        const edge = document.getElementById('cut-end');
+        const region = document.getElementById('cut-region').getBoundingClientRect();
         const [start, end] = [5000, 16000], x = region.right + (19300 - end) * region.width / (end - start);
         const r = edge.getBoundingClientRect(), y = r.top + r.height / 2;
-        const send = (type, clientX) => edge.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 7, clientX, clientY: y}));
-        send('pointerdown', r.left + r.width / 2); send('pointermove', (r.left + x) / 2); send('pointermove', x); send('pointerup', x);
+        const send = (type, clientX) => edge.dispatchEvent(
+          new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 7, clientX, clientY: y}),
+        );
+        send('pointerdown', r.left + r.width / 2); send('pointermove', (r.left + x) / 2);
+        send('pointermove', x); send('pointerup', x);
         return 1""")
     time.sleep(1)
     dragged = tour.js("return document.getElementById('cut-times').textContent")
-    tour.js("const e = document.getElementById('cut-start'); e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',"
-            " {key: 'ArrowLeft', bubbles: true, cancelable: true})); return 1")
+    tour.js(
+        "const e = document.getElementById('cut-start'); e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',"
+        " {key: 'ArrowLeft', bubbles: true, cancelable: true})); return 1"
+    )
     time.sleep(1)
     nudged = tour.js("return document.getElementById('cut-times').textContent")
-    tour.js("const n = document.getElementById('cut-name'); n.value = 'Counting the walk'; n.dispatchEvent(new Event('change')); return 1")
+    tour.js(
+        "const n = document.getElementById('cut-name'); n.value = 'Counting the walk'; "
+        "n.dispatchEvent(new Event('change')); return 1"
+    )
     time.sleep(1)
     # The timeline's picture track: the share of it covered by frames (opaque), not the empty slots' tint.
-    framed = ("const c = document.getElementById('cut-pictures'); if (!c.width) return 0;"
-              " const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;"
-              " for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return Math.round(100 * n / (d.length / 4))")
+    framed = (
+        "const c = document.getElementById('cut-pictures'); if (!c.width) return 0;"
+        " const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;"
+        " for (let i = 3; i < d.length; i += 4) if (d[i] === 255) n++; return Math.round(100 * n / (d.length / 4))"
+    )
     tour.wait(lambda: (tour.js(framed) or 0) > 60, 20)
     peaks = data_folder() / 'videos' / f'{clip}.peaks'
     tour.wait(peaks.exists, 20)
-    tour.shot('clip-made', chosen=chosen, made=made, dragged=dragged, nudged=nudged,
-              lines_on_timeline=tour.js("return document.querySelectorAll('#cut-lines .cut__line').length"),
-              picture_framed_percent=tour.js(framed), peaks=peaks.stat().st_size if peaks.exists() else 0,
-              sound_note=tour.js("const n = document.getElementById('cut-sound-note'); return n.hidden ? '' : n.textContent"),
-              ruler=tour.js("return [...document.querySelectorAll('#cut-ruler .cut__tick')].map(t => t.textContent)"))
+    tour.shot(
+        'clip-made',
+        chosen=chosen,
+        made=made,
+        dragged=dragged,
+        nudged=nudged,
+        lines_on_timeline=tour.js("return document.querySelectorAll('#cut-lines .cut__line').length"),
+        picture_framed_percent=tour.js(framed),
+        peaks=peaks.stat().st_size if peaks.exists() else 0,
+        sound_note=tour.js("const n = document.getElementById('cut-sound-note'); return n.hidden ? '' : n.textContent"),
+        ruler=tour.js("return [...document.querySelectorAll('#cut-ruler .cut__tick')].map(t => t.textContent)"),
+    )
     tour.click('#tab-highlights')
     time.sleep(0.5)
     tour.click('#player-highlights-all')
     time.sleep(1)
     tour.click('#tab-clips')
     time.sleep(0.5)
-    listed = tour.js("return [...document.querySelectorAll('#player-clips .highlight')].map(h => h.innerText.replace(/\\n/g, ' | '))")
+    listed = tour.js(
+        "return [...document.querySelectorAll('#player-clips .highlight')].map(h => h.innerText.replace(/\\n/g, ' | '))"
+    )
     kept = data_folder() / 'videos' / f'{clip}.json'
     in_file = json.loads(kept.read_text(encoding='utf-8')).get('clips', []) if kept.exists() else []
-    tour.shot('clips', listed=listed, head=tour.js("return document.getElementById('player-clips-head').textContent"),
-              kept=[f"{c['name']} {c['start']}-{c['end']}" for c in in_file])
+    tour.shot(
+        'clips',
+        listed=listed,
+        head=tour.js("return document.getElementById('player-clips-head').textContent"),
+        kept=[f"{c['name']} {c['start']}-{c['end']}" for c in in_file],
+    )
     tour.press_in_player('Escape')
     tour.press_in_player('Escape')
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
@@ -705,8 +878,11 @@ def make_clips(tour, clip):
 
 def exports_now(tour):
     """Every export of this run, as the app has them (`exports_status`)."""
-    tour.js("window.__tourExports = null; window.__TAURI__.core.invoke('exports_status')"
-            ".then(jobs => window.__tourExports = {jobs}, e => window.__tourExports = {jobs: [], error: String(e)}); return 1")
+    tour.js(
+        "window.__tourExports = null; window.__TAURI__.core.invoke('exports_status')"
+        ".then(jobs => window.__tourExports = {jobs}, "
+        "e => window.__tourExports = {jobs: [], error: String(e)}); return 1"
+    )
     answer = tour.wait(lambda: tour.js("return window.__tourExports"), 10, every=0.2)
     return (answer or {}).get('jobs', [])
 
@@ -715,17 +891,25 @@ def export_from_dialog(tour, choose, seconds=120):
     """Ctrl+E in the player, `choose` (selectors clicked in turn, those not there passed by), Export, and the jobs it
     made once each has ended (or `seconds` have gone): the dialog's words, any error it gave, and those jobs."""
     before = {job['job'] for job in exports_now(tour)}
-    tour.js("document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
-            " {key: 'e', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+    tour.js(
+        "document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
+        " {key: 'e', ctrlKey: true, bubbles: true, cancelable: true})); return 1"
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('export').hidden"), 10)
     for selector in choose:
         tour.click(selector)
         time.sleep(0.3)
-    dialog = tour.js("return [...document.querySelectorAll('#export .export__form > :not([hidden]), #export-where, #export-go')]"
-                     ".map(e => e.innerText.replace(/\\n/g, ' ')).join(' / ')")
+    dialog = tour.js(
+        "return [...document.querySelectorAll('#export .export__form > :not([hidden]), #export-where, #export-go')]"
+        ".map(e => e.innerText.replace(/\\n/g, ' ')).join(' / ')"
+    )
     tour.click('#export-go')
-    tour.wait(lambda: tour.js("return document.getElementById('export').hidden"
-                              " || !document.getElementById('export-error').hidden"), 15)
+    tour.wait(
+        lambda: tour.js(
+            "return document.getElementById('export').hidden || !document.getElementById('export-error').hidden"
+        ),
+        15,
+    )
     error = tour.js("const e = document.getElementById('export-error'); return e.hidden ? '' : e.textContent")
     if error:
         tour.press_in_player('Escape')
@@ -745,7 +929,9 @@ def export_clips(tour, clip):
     subtitles as an SRT file timed from 0:00; then all of them as one editor project, for Final Cut Pro (FCPXML) and
     for Premiere Pro (xmeml, with its captions)."""
     downloads = Path.home() / 'Downloads'
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('player').hidden"), 10)
     tour.click('#tab-clips')
     tour.wait(lambda: tour.js("return !document.getElementById('player-export').hidden"), 15)
@@ -757,47 +943,102 @@ def export_clips(tour, clip):
         for job in jobs:
             path = Path(job['path']) if job.get('path') else None
             there = bool(path and path.exists())
-            seen.append({'name': path.name if path else None, 'next_to_video': bool(path and path.parent == downloads),
-                         'exists': there, 'bytes': path.stat().st_size if there else 0,
-                         **({'start': path.read_text(encoding='utf-8-sig')[:read]} if read and there else {})})
+            seen.append(
+                {
+                    'name': path.name if path else None,
+                    'next_to_video': bool(path and path.parent == downloads),
+                    'exists': there,
+                    'bytes': path.stat().st_size if there else 0,
+                    **({'start': path.read_text(encoding='utf-8-sig')[:read]} if read and there else {}),
+                }
+            )
         return seen
 
     toasts = "return [...document.querySelectorAll('#toasts .toast')].map(t => t.innerText.replace(/\\n+/g, ' | '))"
-    dialog, error, jobs = export_from_dialog(tour, [
-        '[data-pick="clips:all"]', '#export-as [data-save-as="video"]', '[data-pick="subtitles:one"]',
-        '[data-pick="look:outline"]', '#export-quality [data-quality="p720"]'])
-    tour.shot('exported', dialog=dialog, error=error, notices=tour.js(toasts),
-              jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'encoder', 'message', 'percent')} for job in jobs],
-              files=files([job for job in jobs if job['state'] == 'done']))
+    dialog, error, jobs = export_from_dialog(
+        tour,
+        [
+            '[data-pick="clips:all"]',
+            '#export-as [data-save-as="video"]',
+            '[data-pick="subtitles:one"]',
+            '[data-pick="look:outline"]',
+            '#export-quality [data-quality="p720"]',
+        ],
+    )
+    tour.shot(
+        'exported',
+        dialog=dialog,
+        error=error,
+        notices=tour.js(toasts),
+        jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'encoder', 'message', 'percent')} for job in jobs],
+        files=files([job for job in jobs if job['state'] == 'done']),
+    )
 
     # One clip's subtitles: the first clip chosen on the timeline, and SRT.
     tour.click('#player-clips .highlight')
     time.sleep(0.5)
-    dialog, error, jobs = export_from_dialog(tour, ['[data-pick="clips:chosen"]', '#export-as [data-save-as="srt"]'], 60)
-    tour.shot('exported-srt', dialog=dialog, error=error, notices=tour.js(toasts),
-              jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
-              files=files([job for job in jobs if job['state'] == 'done'], read=120))
+    dialog, error, jobs = export_from_dialog(
+        tour, ['[data-pick="clips:chosen"]', '#export-as [data-save-as="srt"]'], 60
+    )
+    tour.shot(
+        'exported-srt',
+        dialog=dialog,
+        error=error,
+        notices=tour.js(toasts),
+        jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
+        files=files([job for job in jobs if job['state'] == 'done'], read=120),
+    )
 
     # All the clips as one editor project for Final Cut Pro or DaVinci Resolve, the subtitles shown as titles: one
     # FCPXML file next to the video, which it names by its file:/// address.
-    dialog, error, jobs = export_from_dialog(tour, [
-        '[data-pick="clips:all"]', '#export-as [data-save-as="fcpxml"]', '#export-editor [data-editor="fcpxml"]',
-        '[data-pick="subtitles:one"]'], 60)
-    tour.shot('exported-project', dialog=dialog, error=error, notices=tour.js(toasts),
-              jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
-              files=files([job for job in jobs if job['state'] == 'done'], read=600))
+    dialog, error, jobs = export_from_dialog(
+        tour,
+        [
+            '[data-pick="clips:all"]',
+            '#export-as [data-save-as="fcpxml"]',
+            '#export-editor [data-editor="fcpxml"]',
+            '[data-pick="subtitles:one"]',
+        ],
+        60,
+    )
+    tour.shot(
+        'exported-project',
+        dialog=dialog,
+        error=error,
+        notices=tour.js(toasts),
+        jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
+        files=files([job for job in jobs if job['state'] == 'done'], read=600),
+    )
 
     # The same for Premiere Pro: Final Cut 7's XML, and the subtitles beside it as an SRT timed to the sequence.
-    dialog, error, jobs = export_from_dialog(tour, [
-        '[data-pick="clips:all"]', '#export-as [data-save-as="fcpxml"]', '#export-editor [data-editor="xmeml"]',
-        '[data-pick="subtitles:one"]'], 60)
+    dialog, error, jobs = export_from_dialog(
+        tour,
+        [
+            '[data-pick="clips:all"]',
+            '#export-as [data-save-as="fcpxml"]',
+            '#export-editor [data-editor="xmeml"]',
+            '[data-pick="subtitles:one"]',
+        ],
+        60,
+    )
     done = [job for job in jobs if job['state'] == 'done']
     captions = [Path(job['path']).with_suffix('.srt') for job in done if job.get('path')]
-    tour.shot('exported-premiere', dialog=dialog, error=error, notices=tour.js(toasts),
-              jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
-              files=files(done, read=600),
-              captions=[{'name': c.name, 'exists': c.exists(),
-                         'start': c.read_text(encoding='utf-8-sig')[:160] if c.exists() else ''} for c in captions])
+    tour.shot(
+        'exported-premiere',
+        dialog=dialog,
+        error=error,
+        notices=tour.js(toasts),
+        jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
+        files=files(done, read=600),
+        captions=[
+            {
+                'name': c.name,
+                'exists': c.exists(),
+                'start': c.read_text(encoding='utf-8-sig')[:160] if c.exists() else '',
+            }
+            for c in captions
+        ],
+    )
     tour.press_in_player('Escape')
     tour.press_in_player('Escape')
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
@@ -812,34 +1053,67 @@ def own_video(tour):
     video = folder / 'Our meeting.mp4'
     video.write_bytes((FIXTURES / f'{SPEECH}.mp4').read_bytes())
     before = (video.stat().st_size, video.stat().st_mtime)
-    row = "[...document.querySelectorAll('#download-list .row')].find(r => r.querySelector('.row__title').textContent === 'Our meeting.mp4')"
-    tour.js("window.__TAURI__.event.emit('tauri://drag-drop', { paths: [" + json.dumps(str(video)) + "], position: { x: 400, y: 400 } });"
-            " return 1", gesture=True)
+    row = (
+        "[...document.querySelectorAll('#download-list .row')]"
+        ".find(r => r.querySelector('.row__title').textContent === 'Our meeting.mp4')"
+    )
+    tour.js(
+        "window.__TAURI__.event.emit('tauri://drag-drop', { paths: ["
+        + json.dumps(str(video))
+        + "], position: { x: 400, y: 400 } });"
+        " return 1",
+        gesture=True,
+    )
     via = 'drop event'
     if not tour.wait(lambda: tour.js(f"return !!{row}"), 8):
         via = 'add_own_videos'
         tour.js("window.__TAURI__.core.invoke('add_own_videos', { paths: [" + json.dumps(str(video)) + "] }); return 1")
-    listed = tour.wait(lambda: tour.js(f"const r = {row}; return r ? r.dataset.id + ' ' + r.querySelector('.row__meta').textContent : ''"), 10)
+    listed = tour.wait(
+        lambda: tour.js(
+            f"const r = {row}; return r ? r.dataset.id + ' ' + r.querySelector('.row__meta').textContent : ''"
+        ),
+        10,
+    )
     # One file dropped opens in the player; added by the command alone, it is opened from the list.
     if tour.js("return document.getElementById('player').hidden") and listed:
         tour.js(f"{row}.querySelector('.row__title').click(); return 1", gesture=True)
     opened = tour.wait(lambda: not tour.js("return document.getElementById('player').hidden"), 10)
     playing = tour.wait(lambda: tour.js("return document.getElementById('player-video').currentTime > 1"), 15)
-    tour.shot('own-video', via=via, listed=listed, opened=bool(opened), playing=bool(playing),
-              title=tour.js("return document.getElementById('player-title').textContent"),
-              note=tour.js("return document.querySelector('#own-note span')?.textContent ?? ''"))
+    tour.shot(
+        'own-video',
+        via=via,
+        listed=listed,
+        opened=bool(opened),
+        playing=bool(playing),
+        title=tour.js("return document.getElementById('player-title').textContent"),
+        note=tour.js("return document.querySelector('#own-note span')?.textContent ?? ''"),
+    )
     tour.js("document.getElementById('player-close').click(); return 1")
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
-    # Off the list: the row goes, the file stays as it was. A notice says so with Undo, and it is done once that is over.
+    # Off the list: the row goes, the file stays as it was. A notice says so with Undo,
+    # and it is done once that is over.
     label = tour.js(f"return {row}?.querySelector('.row__close').title ?? ''")
     tour.js(f"{row}?.querySelector('.row__close').click(); return 1")
-    undo = tour.wait(lambda: tour.js("return [...document.querySelectorAll('.toast')].map(t => t.innerText.replace(/\\n/g, ' '))"
-                                     ".find(t => t.includes('Undo')) ?? ''"), 3)
+    undo = tour.wait(
+        lambda: tour.js(
+            "return [...document.querySelectorAll('.toast')].map(t => t.innerText.replace(/\\n/g, ' '))"
+            ".find(t => t.includes('Undo')) ?? ''"
+        ),
+        3,
+    )
     gone = tour.wait(lambda: tour.js(f"return !{row}"), 12)
     after = (video.stat().st_size, video.stat().st_mtime) if video.exists() else None
-    tour.steps.append({'step': 'own-video-removed', 'remove_label': label, 'undo_notice': undo, 'row_gone': bool(gone),
-                       'file_kept': after == before, 'others_in_folder': sorted(p.name for p in folder.iterdir())})
+    tour.steps.append(
+        {
+            'step': 'own-video-removed',
+            'remove_label': label,
+            'undo_notice': undo,
+            'row_gone': bool(gone),
+            'file_kept': after == before,
+            'others_in_folder': sorted(p.name for p in folder.iterdir()),
+        }
+    )
     print(f'own video removed: row gone {bool(gone)}, file kept {after == before}', flush=True)
 
 
@@ -847,15 +1121,22 @@ def chapters(tour, id):
     """A saved video's chapters (seeded on the JFK sample): the seek bar broken where each begins, the one playing named
     after the time, Ctrl+→ to the next and Ctrl+← back, their lane on the timeline in the Clips tab, and Add chapters to
     clips making a clip of each."""
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{id}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{id}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: not tour.js("return document.getElementById('player').hidden"), 10)
     tour.wait(lambda: tour.js("return document.querySelectorAll('#player-chapters .controls__divider').length"), 10)
     tour.js("const v = document.getElementById('player-video'); v.pause(); v.currentTime = 1; return 1")
     time.sleep(0.5)
-    label = "return document.getElementById('player-chapter').hidden ? '' : document.getElementById('player-chapter').textContent"
+    label = (
+        "return document.getElementById('player-chapter').hidden "
+        "? '' : document.getElementById('player-chapter').textContent"
+    )
     first = tour.js(label)
-    ctrl = ("document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
-            " {{key: '{}', ctrlKey: true, bubbles: true, cancelable: true}})); return 1")
+    ctrl = (
+        "document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
+        " {{key: '{}', ctrlKey: true, bubbles: true, cancelable: true}})); return 1"
+    )
     tour.js(ctrl.format('ArrowRight'))
     time.sleep(0.5)
     after_next = (tour.js("return document.getElementById('player-video').currentTime"), tour.js(label))
@@ -866,15 +1147,27 @@ def chapters(tour, id):
     tour.click('#tab-clips')
     tour.wait(lambda: tour.js("return !document.getElementById('cut-chapters').hidden"), 10)
     lane = tour.js("return [...document.querySelectorAll('#cut-chapters .cut__chapter')].map(b => b.textContent)")
-    tour.shot('chapters', dividers=tour.js("return [...document.querySelectorAll('#player-chapters .controls__divider')]"
-                                           ".map(d => d.style.left)"),
-              first=first, next=after_next, back=after_back, lane=lane)
+    tour.shot(
+        'chapters',
+        dividers=tour.js(
+            "return [...document.querySelectorAll('#player-chapters .controls__divider')].map(d => d.style.left)"
+        ),
+        first=first,
+        next=after_next,
+        back=after_back,
+        lane=lane,
+    )
     tour.click('#player-chapter-clips')
     tour.wait(lambda: tour.js("return document.querySelectorAll('#player-clips .highlight').length >= 3"), 10)
-    clips = tour.js("return [...document.querySelectorAll('#player-clips .highlight')].map(b => b.innerText.replace(/\\n/g, ' | '))")
+    clips = tour.js(
+        "return [...document.querySelectorAll('#player-clips .highlight')].map(b => b.innerText.replace(/\\n/g, ' | '))"
+    )
     kept = json.loads((data_folder() / 'videos' / f'{id}.json').read_text(encoding='utf-8'))
     tour.steps.append({'step': 'chapters-to-clips', 'clips': clips, 'chapters_kept': len(kept.get('chapters', []))})
-    print(f'chapters to clips: {json.dumps(clips, ensure_ascii=False)}, chapters kept {len(kept.get("chapters", []))}', flush=True)
+    print(
+        f'chapters to clips: {json.dumps(clips, ensure_ascii=False)}, chapters kept {len(kept.get("chapters", []))}',
+        flush=True,
+    )
     tour.click('#tab-transcript')
     tour.press_in_player('Escape')
     tour.press_in_player('Escape')
@@ -883,13 +1176,18 @@ def chapters(tour, id):
 
 def copy_text(text):
     """Puts `text` on Windows' clipboard, as copying it would."""
-    subprocess.run(['powershell', '-NoProfile', '-Command', 'Set-Clipboard -Value $env:CHAYA_COPIED'],
-                   env={**os.environ, 'CHAYA_COPIED': text}, check=True, timeout=30)
+    subprocess.run(
+        ['powershell', '-NoProfile', '-Command', 'Set-Clipboard -Value $env:CHAYA_COPIED'],
+        env={**os.environ, 'CHAYA_COPIED': text},
+        check=True,
+        timeout=30,
+    )
 
 
 def press_copied_key():
     """Ctrl+Alt+D, pressed on the keyboard: Windows hands it to whichever app registered it."""
     import ctypes
+
     user32 = ctypes.windll.user32
     for key in (0x11, 0x12, 0x44):  # Ctrl, Alt, D
         user32.keybd_event(key, 0, 0, 0)
@@ -898,7 +1196,7 @@ def press_copied_key():
 
 
 def copied_links(tour, sites):
-    """Settings › Copied links turned on, at 720p at most; then the key pressed three times: with words copied (nothing
+    """Settings > Copied links turned on, at 720p at most; then the key pressed three times: with words copied (nothing
     to save), with the pin's link (saved: a row in the list, the notice says so) and with the YouTube video's (the
     runner's lookup meets YouTube's bot check, so the link is shown as if pasted, its card offering the sign-in). The
     pin's download is cancelled, and the setting turned off, so the steps after see the list as it was."""
@@ -908,7 +1206,9 @@ def copied_links(tour, sites):
     tour.wait(lambda: tour.js("return !document.getElementById('copied-quality-box').hidden"), 5)
     tour.click('#settings-copied [data-wanted="upTo720"]')
     time.sleep(0.5)
-    setting = tour.js("return [...document.querySelectorAll('#settings-copied [aria-pressed=\"true\"]')].map(b => b.textContent)")
+    setting = tour.js(
+        "return [...document.querySelectorAll('#settings-copied [aria-pressed=\"true\"]')].map(b => b.textContent)"
+    )
     problem = tour.js("const n = document.getElementById('copied-note'); return n.hidden ? '' : n.textContent")
     tour.js("document.getElementById('settings-copied').scrollIntoView(); return 1")
     tour.shot('copied-links-setting', setting=setting, problem=problem)
@@ -925,7 +1225,11 @@ def copied_links(tour, sites):
     press_copied_key()
     saving = tour.wait(lambda: [t for t in tour.js(toasts) or [] if t.startswith('Saving')], 120)
     added = tour.wait(lambda: [r for r in tour.js(rows) or [] if r not in before], 20) or []
-    row = tour.js(f"return document.querySelector('#download-list .row[data-id=\"{added[0]}\"]')?.innerText ?? ''") if added else ''
+    row = (
+        tour.js(f"return document.querySelector('#download-list .row[data-id=\"{added[0]}\"]')?.innerText ?? ''")
+        if added
+        else ''
+    )
     # Each press's notice takes the place of the last one's (notices.js): `shown` holds only the Saving one.
     tour.shot('copied-link-saved', nothing=nothing, saving=saving, row=row, shown=tour.js(toasts))
     for id in added:
@@ -940,32 +1244,58 @@ def copied_links(tour, sites):
     tour.click('#settings-button')
     tour.click('#settings-copied [data-copied="false"]')
     tour.click('#settings-button')
-    tour.js("document.getElementById('result').replaceChildren(); document.getElementById('address').value = ''; return 1")
+    tour.js(
+        "document.getElementById('result').replaceChildren(); document.getElementById('address').value = ''; return 1"
+    )
 
 
 def search_lines(tour, clip):
     """Ctrl+F (which opens the Library), then "walk": the tour clip's lines that say it, marked, below the titles; the
     last ("The end of the walk.", at 25 s) clicked opens the clip in the player there."""
-    tour.js("if (document.body.classList.contains('browsing')) document.getElementById('place-home').click();"
-            " document.getElementById('address').blur(); return 1")
+    tour.js(
+        "if (document.body.classList.contains('browsing')) document.getElementById('place-home').click();"
+        " document.getElementById('address').blur(); return 1"
+    )
     time.sleep(0.5)
     tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'f', ctrlKey: true, bubbles: true})); return 1")
     focused = tour.js("return document.activeElement?.id")
-    tour.js("const f = document.getElementById('downloads-find'); f.value = 'walk'; f.dispatchEvent(new Event('input')); return 1")
+    tour.js(
+        "const f = document.getElementById('downloads-find'); f.value = 'walk'; "
+        "f.dispatchEvent(new Event('input')); return 1"
+    )
     group = f".lines__video[data-id=\"{clip}\"]"
     found = tour.wait(lambda: tour.js(f"return document.querySelectorAll('{group} .lines__line').length"), 10)
-    lines = tour.js(f"return [...document.querySelectorAll('{group} .lines__line')].map(l => l.dataset.start + ' ' +"
-                    " [...l.querySelectorAll('mark')].map(m => m.textContent).join(','))")
-    tour.shot('search-lines', ctrl_f_focus=focused, found=found, lines=lines,
-              summary=tour.js("return document.querySelector('.lines__summary').textContent"))
+    lines = tour.js(
+        f"return [...document.querySelectorAll('{group} .lines__line')].map(l => l.dataset.start + ' ' +"
+        " [...l.querySelectorAll('mark')].map(m => m.textContent).join(','))"
+    )
+    tour.shot(
+        'search-lines',
+        ctrl_f_focus=focused,
+        found=found,
+        lines=lines,
+        summary=tour.js("return document.querySelector('.lines__summary').textContent"),
+    )
     tour.js(f"document.querySelector('{group} .lines__line[data-start=\"25000\"]').click(); return 1", gesture=True)
     tour.wait(lambda: not tour.js("return document.getElementById('player').hidden"), 10)
-    at = tour.wait(lambda: tour.js("const t = document.getElementById('player-video').currentTime; return t >= 25 && t < 30 ? t : 0"), 15)
-    tour.shot('search-line-opened', at=at, title=tour.js("return document.getElementById('player-title').textContent"),
-              current=tour.js("return document.querySelector('#player-lines [aria-current=\"true\"]')?.innerText ?? ''"))
+    at = tour.wait(
+        lambda: tour.js(
+            "const t = document.getElementById('player-video').currentTime; return t >= 25 && t < 30 ? t : 0"
+        ),
+        15,
+    )
+    tour.shot(
+        'search-line-opened',
+        at=at,
+        title=tour.js("return document.getElementById('player-title').textContent"),
+        current=tour.js("return document.querySelector('#player-lines [aria-current=\"true\"]')?.innerText ?? ''"),
+    )
     tour.js("document.getElementById('player-close').click(); return 1")
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
-    tour.js("const f = document.getElementById('downloads-find'); f.value = ''; f.dispatchEvent(new Event('input')); return 1")
+    tour.js(
+        "const f = document.getElementById('downloads-find'); f.value = ''; "
+        "f.dispatchEvent(new Event('input')); return 1"
+    )
 
 
 def export_options(tour, clip):
@@ -979,26 +1309,41 @@ def export_options(tour, clip):
         f" const clips = await tauri.core.invoke('video_clips', {{ id: {clip} }});"
         " const one = clips.find((c) => c.name === 'Counting the walk') ?? clips[0];"
         " const style = { color: 'white', font: 'sans', size: 'M' };"
-        " const base = { quality: 'p720', look: 'outline', subtitles: [{ language: 'en', style }], secondOnTop: false };"
-        f" await tauri.core.invoke('export_clips', {{ id: {clip}, clips: [one.id], options: {{ ...base, saveAs: 'gif' }} }});"
-        f" await tauri.core.invoke('export_clips', {{ id: {clip}, clips: [one.id], options: {{ ...base, saveAs: 'video', fit: 10, evenLoudness: true }} }});"
-        f" await tauri.core.invoke('export_clips', {{ id: {clip}, clips: [one.id], options: {{ ...base, saveAs: 'srt', together: true,"
+        " const base = { quality: 'p720', look: 'outline', "
+        "subtitles: [{ language: 'en', style }], secondOnTop: false };"
+        f" await tauri.core.invoke('export_clips', {{ id: {clip}, "
+        "clips: [one.id], options: { ...base, saveAs: 'gif' } });"
+        f" await tauri.core.invoke('export_clips', {{ id: {clip}, "
+        "clips: [one.id], options: { ...base, saveAs: 'video', fit: 10, evenLoudness: true } });"
+        f" await tauri.core.invoke('export_clips', {{ id: {clip}, "
+        "clips: [one.id], options: { ...base, saveAs: 'srt', together: true,"
         " subtitles: [{ language: 'en', style }, { language: 'fr', style }] } });"
         " })().catch((e) => (window.__optionsError = String(e))); return 1"
     )
-    ended = ("const last = new Map(); for (const v of window.__options) last.set(v.job, v);"
-             " const views = [...last.values()]; if (window.__optionsError) return [{state: 'failed', message: window.__optionsError}];"
-             " return views.length === 3 && views.every((v) => ['done', 'failed', 'stopped'].includes(v.state)) ? views : null")
+    ended = (
+        "const last = new Map(); for (const v of window.__options) last.set(v.job, v);"
+        " const views = [...last.values()]; "
+        "if (window.__optionsError) return [{state: 'failed', message: window.__optionsError}];"
+        " return views.length === 3 && views.every((v) => "
+        "['done', 'failed', 'stopped'].includes(v.state)) ? views : null"
+    )
     views = tour.wait(lambda: tour.js(ended), 180) or tour.js("return window.__options") or []
     files = []
     for view in views:
         path = Path(view['path']) if view.get('path') else None
         there = path is not None and path.exists()
         head = path.read_bytes()[:6] if there else b''
-        files.append({'state': view.get('state'), 'encoder': view.get('encoder'), 'message': view.get('message'),
-                      'file': path.name if path else None, 'bytes': path.stat().st_size if there else 0,
-                      'gif': head == b'GIF89a' if path and path.suffix == '.gif' else None,
-                      'srt': path.read_text(encoding='utf-8')[:140] if there and path.suffix == '.srt' else None})
+        files.append(
+            {
+                'state': view.get('state'),
+                'encoder': view.get('encoder'),
+                'message': view.get('message'),
+                'file': path.name if path else None,
+                'bytes': path.stat().st_size if there else 0,
+                'gif': head == b'GIF89a' if path and path.suffix == '.gif' else None,
+                'srt': path.read_text(encoding='utf-8')[:140] if there and path.suffix == '.srt' else None,
+            }
+        )
     tour.steps.append({'step': 'export-options', 'files': files})
     print(f'export options: {json.dumps(files, ensure_ascii=False)}', flush=True)
 
@@ -1009,16 +1354,26 @@ def fix_subtitles(tour, clip):
     in the file next to the video. Undo twice puts the file back exactly as it was, for the steps after."""
     srt = Path.home() / 'Downloads' / f'{CLIP}.en.srt'
     original = srt.read_bytes()
-    tour.js(f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True)
+    tour.js(
+        f"document.querySelector('#download-list .row[data-id=\"{clip}\"] .row__title').click(); return 1", gesture=True
+    )
     tour.wait(lambda: tour.js("return !document.getElementById('player').hidden"), 10)
     tour.click('#tab-transcript')
-    tour.js("[...document.querySelectorAll('#player-subtitles button')].find(b => b.textContent === 'English')?.click(); return 1")
+    tour.js(
+        "[...document.querySelectorAll('#player-subtitles button')]"
+        ".find(b => b.textContent === 'English')?.click(); return 1"
+    )
     tour.wait(lambda: tour.js("return document.querySelectorAll('#player-lines .player__line').length"), 15)
     tour.js("const v = document.getElementById('player-video'); v.pause(); return 1")
-    tour.js("document.querySelectorAll('#player-lines .player__line')[1].dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return 1")
+    tour.js(
+        "document.querySelectorAll('#player-lines .player__line')[1]"
+        ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return 1"
+    )
     tour.wait(lambda: tour.js("return !!document.querySelector('#player-lines .line__edit')"), 5)
-    tour.js("const f = document.querySelector('#player-lines .line__edit'); f.value = 'The numbers count every second.';"
-            " f.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); return 1")
+    tour.js(
+        "const f = document.querySelector('#player-lines .line__edit'); f.value = 'The numbers count every second.';"
+        " f.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})); return 1"
+    )
     tour.wait(lambda: 'every second' in srt.read_text(encoding='utf-8'), 10)
     edited = srt.read_text(encoding='utf-8')
     tour.js("document.getElementById('player-video').currentTime = 6.2; return 1")
@@ -1027,9 +1382,17 @@ def fix_subtitles(tour, clip):
     tour.wait(lambda: '00:00:06,200' in srt.read_text(encoding='utf-8'), 10)
     moved = srt.read_text(encoding='utf-8')
     bar = tour.js("const f = document.getElementById('player-fixed'); return f.hidden ? '' : f.innerText")
-    tour.shot('subtitles-fixed', edited='every second' in edited, moved_start=moved.split('\n')[1] if moved else '',
-              line_2=moved.split('\n\n')[1].replace('\n', ' | ') if moved.count('\n\n') > 1 else '', bar=bar,
-              transcript=tour.js("return [...document.querySelectorAll('#player-lines .player__line')].slice(0, 2).map(b => b.innerText.replace(/\\n/g, ' '))"))
+    tour.shot(
+        'subtitles-fixed',
+        edited='every second' in edited,
+        moved_start=moved.split('\n')[1] if moved else '',
+        line_2=moved.split('\n\n')[1].replace('\n', ' | ') if moved.count('\n\n') > 1 else '',
+        bar=bar,
+        transcript=tour.js(
+            "return [...document.querySelectorAll('#player-lines .player__line')]"
+            ".slice(0, 2).map(b => b.innerText.replace(/\\n/g, ' '))"
+        ),
+    )
     tour.click('#player-fixed-undo')
     time.sleep(1)
     tour.click('#player-fixed-undo')
@@ -1059,36 +1422,36 @@ def run(tour, sites, seeded=None):
         clip, speech = seeded
         try:
             watch(tour, clip)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('player', e)
             tour.js("document.getElementById('player-close').click(); return 1")
         try:
             make_subtitles(tour, speech)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('make-subtitles', e)
             tour.js("document.getElementById('player-close').click(); return 1")
         try:
             chapters(tour, speech)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('chapters', e)
             tour.js("document.getElementById('player-close').click(); return 1")
         try:
             restored_tab(tour)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('restored-tab', e)
         try:
             ai_model(tour, clip)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('ai-model', e)
         # Step 9: a video of the person's own, and the search across every video's lines.
         try:
             own_video(tour)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('own-video', e)
             tour.js("document.getElementById('player-close').click(); return 1")
         try:
             search_lines(tour, clip)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('search-lines', e)
             tour.js("document.getElementById('player-close').click(); return 1")
 
@@ -1097,7 +1460,7 @@ def run(tour, sites, seeded=None):
         tour.type_address(sites['youtube'])
         answer = tour.wait(lambda: looked_up(tour), 120)
         tour.shot('link-looked-up', card=tour.card_text()[:400], choices=answer)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('link-looked-up', e)
 
     # Pick its smallest choice and Save it, then cancel it from the list: the card's button goes back to its pill.
@@ -1109,7 +1472,9 @@ def run(tour, sites, seeded=None):
             tour.click(save)
             tour.wait(lambda: tour.js("return document.querySelectorAll('#download-list .row').length"), 20)
             time.sleep(3)
-            tour.shot('downloading', row=tour.js("return document.querySelector('#download-list .row')?.innerText ?? ''"))
+            tour.shot(
+                'downloading', row=tour.js("return document.querySelector('#download-list .row')?.innerText ?? ''")
+            )
             state = tour.js("return document.querySelector('#download-list .row')?.dataset.state ?? null")
             if state not in ('completed', None):
                 tour.click('#download-list .row .row__close')
@@ -1117,7 +1482,7 @@ def run(tour, sites, seeded=None):
                 time.sleep(7.5)
                 button = tour.js(f"return document.querySelector('{save}')?.dataset.state ?? null")
                 tour.shot('cancelled', button=button)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('download', e)
 
     # A Pinterest pin: looked up by the same engine, a picture or GIF as a post, a video with its qualities.
@@ -1127,14 +1492,14 @@ def run(tour, sites, seeded=None):
         tour.type_address(sites['pin'])
         found = tour.wait(lambda: looked_up(tour), 120)
         tour.shot('pin-looked-up', card=tour.card_text()[:400], found=found)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('pin-looked-up', e)
 
     # Ctrl+Alt+D, turned on in Settings, saves the link just copied, from anywhere in Windows.
     if os.name == 'nt':
         try:
             copied_links(tour, sites)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('copied-links', e)
 
     # A page in the built-in browser: where it sits in the window.
@@ -1143,41 +1508,63 @@ def run(tour, sites, seeded=None):
             tour.type_address(sites[key])
             tour.wait(lambda: tour.js("return document.body.classList.contains('browsing')"), 20)
             time.sleep(wait)
-            found = tour.js("return [...document.querySelectorAll('.found__item')].map(e => e.textContent.replace(/\\s+/g, ' ').trim())")
+            found = tour.js(
+                "return [...document.querySelectorAll('.found__item')]"
+                ".map(e => e.textContent.replace(/\\s+/g, ' ').trim())"
+            )
             shield = tour.js("return document.querySelector('#page-shield')?.getAttribute('aria-label') ?? ''")
             address = tour.js("return document.getElementById('address').value")
             page_top = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)")
             pill = tour.js("const b = document.getElementById('page-media'); return b.hidden ? '' : b.textContent")
             panel_open = "return !document.getElementById('media-panel').hidden"
-            tour.shot(name, address=address, found=found, shield=shield, page_top=page_top, pill=pill, panel=tour.js(panel_open),
-                      layout=tour.js(LAYOUT))
+            tour.shot(
+                name,
+                address=address,
+                found=found,
+                shield=shield,
+                page_top=page_top,
+                pill=pill,
+                panel=tour.js(panel_open),
+                layout=tour.js(LAYOUT),
+            )
             # What the page holds, in "Found on this page" beside it: opened by itself when there was room, else by
             # the bar's pill; then closed.
             if pill:
                 if not tour.js(panel_open):
                     tour.click('#page-media')
                 time.sleep(1)
-                panel_left = tour.js("return Math.round(document.getElementById('media-panel').getBoundingClientRect().left)")
-                tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left,
-                          layout=tour.js(LAYOUT))
+                panel_left = tour.js(
+                    "return Math.round(document.getElementById('media-panel').getBoundingClientRect().left)"
+                )
+                tour.shot(
+                    f'{name}-found',
+                    panel=tour.js("return document.getElementById('media-panel').innerText"),
+                    panel_left=panel_left,
+                    layout=tour.js(LAYOUT),
+                )
                 tour.click('#found-panel-close')
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed(name, e)
 
     # Reload, by its button and by F5: the page loads again (a new time origin), and the window stays as it was.
     if hasattr(tour.window, 'run_in_page'):
         try:
-            loaded = lambda: tour.window.run_in_page('return performance.timeOrigin')
+
+            def loaded():
+                return tour.window.run_in_page('return performance.timeOrigin')
+
             first = loaded()
             tour.click('#page-reload')
             by_button = tour.wait(lambda: (loaded() or first) != first and loaded(), 15)
             tour.window.press('F5', 116)
             by_key = tour.wait(lambda: (loaded() or by_button) != by_button and loaded(), 15)
             still_browsing = tour.js("return document.body.classList.contains('browsing')")
-            tour.steps.append({'step': 'reload', 'button': bool(by_button), 'f5': bool(by_key), 'window kept': still_browsing})
+            tour.steps.append(
+                {'step': 'reload', 'button': bool(by_button), 'f5': bool(by_key), 'window kept': still_browsing}
+            )
             print(f"reload: button {bool(by_button)}, F5 {bool(by_key)}, window kept {still_browsing}", flush=True)
             time.sleep(4)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('reload', e)
 
         # A page's fullscreen (as a video's own button asks for it) takes the whole screen, and leaving gives the
@@ -1193,7 +1580,7 @@ def run(tour, sites, seeded=None):
             time.sleep(1.5)
             page_top = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)")
             tour.shot('fullscreen-left', left=bool(left), page_top=page_top)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
             tour.failed('page-fullscreen', e)
 
     # The Library in the page's place: a place, lit in the sidebar, not a tab (the strip and the bar, Browse's, aren't
@@ -1202,15 +1589,22 @@ def run(tour, sites, seeded=None):
         tour.click('#place-library')
         time.sleep(1)
         # The Library is the same over a page as over Home: the page's bar is Browse's, not shown here.
-        tour.shot('downloads-over-page',
-                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
-                  bar_hidden=tour.js("return !document.querySelector('.urlbar').getClientRects().length"),
-                  place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
+        tour.shot(
+            'downloads-over-page',
+            strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+            bar_hidden=tour.js("return !document.querySelector('.urlbar').getClientRects().length"),
+            place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"),
+        )
         # Ctrl+L goes to the address, leaving the Library for the page it was over.
-        tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+        tour.js(
+            "document.dispatchEvent(new KeyboardEvent('keydown', "
+            "{key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1"
+        )
         time.sleep(1)
-        ctrl_l = tour.js("return { library: document.body.classList.contains('showing-downloads'),"
-                         " address: document.activeElement === document.getElementById('address') }")
+        ctrl_l = tour.js(
+            "return { library: document.body.classList.contains('showing-downloads'),"
+            " address: document.activeElement === document.getElementById('address') }"
+        )
         tour.js("document.activeElement?.blur(); return 1")
         tour.steps.append({'step': 'ctrl-l-from-downloads', **ctrl_l})
         print(f'ctrl+l from downloads: {ctrl_l}', flush=True)
@@ -1222,7 +1616,7 @@ def run(tour, sites, seeded=None):
         back = not tour.js("return document.body.classList.contains('showing-downloads')")
         tour.steps.append({'step': 'back-from-downloads', 'to the page': back})
         print(f'back from downloads: to the page {back}', flush=True)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('back-from-downloads', e)
 
     # The ad blocker's panel, on the news page.
@@ -1234,11 +1628,16 @@ def run(tour, sites, seeded=None):
         covered = tour.js(
             "const p = (document.getElementById('page').dataset.placed ?? '').split(' ').map(Number);"
             " const r = document.getElementById('shield-panel').getBoundingClientRect();"
-            " return p.length === 4 ? Math.max(0, Math.round(p[0] + p[2] - r.left)) : null")
-        tour.shot('shield', panel=tour.js("return document.getElementById('shield-panel').innerText"), page_over_panel=covered,
-                  layout=tour.js(LAYOUT))
+            " return p.length === 4 ? Math.max(0, Math.round(p[0] + p[2] - r.left)) : null"
+        )
+        tour.shot(
+            'shield',
+            panel=tour.js("return document.getElementById('shield-panel').innerText"),
+            page_over_panel=covered,
+            layout=tour.js(LAYOUT),
+        )
         tour.click('#page-shield')
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('shield', e)
 
     # Night, then back to the theme Windows has.
@@ -1249,7 +1648,7 @@ def run(tour, sites, seeded=None):
         tour.shot('night', layout=tour.js(LAYOUT))
         tour.click('[data-theme-choice="system"]')
         tour.click('#settings-button')
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('night', e)
 
     # Tabs: Home is a new tab's start, an address typed there opens a second tab, and the strip switches between them.
@@ -1260,18 +1659,31 @@ def run(tour, sites, seeded=None):
         tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 2, 20)
         time.sleep(4)
         tabs = tour.js("return [...document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())")
-        tour.shot('tabs', tabs=tabs, address=tour.js("return document.getElementById('address').value"),
-                  page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
+        tour.shot(
+            'tabs',
+            tabs=tabs,
+            address=tour.js("return document.getElementById('address').value"),
+            page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"),
+        )
         tour.click('#tabstrip .tab .tab__title', 0)
         time.sleep(2)
         first = tour.js("return document.getElementById('address').value")
-        tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'w', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
+        tour.js(
+            "document.dispatchEvent(new KeyboardEvent('keydown', "
+            "{key: 'w', ctrlKey: true, bubbles: true, cancelable: true})); return 1"
+        )
         time.sleep(1.5)
         left = tour.js("return document.querySelectorAll('#tabstrip .tab').length")
-        tour.steps.append({'step': 'tab-switch-and-close', 'first tab': first, 'tabs left': left,
-                           'strip shown': not tour.js("return document.getElementById('tabstrip').hidden")})
+        tour.steps.append(
+            {
+                'step': 'tab-switch-and-close',
+                'first tab': first,
+                'tabs left': left,
+                'strip shown': not tour.js("return document.getElementById('tabstrip').hidden"),
+            }
+        )
         print(f'tabs: switched to {first}, {left} left', flush=True)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('tabs', e)
 
     # The title bar is Chaya's: its maximize button maximizes the window, and restores it.
@@ -1279,12 +1691,15 @@ def run(tour, sites, seeded=None):
         tour.click('#caption-max')
         tour.wait(lambda: tour.js("return document.body.classList.contains('maximized')"), 10)
         time.sleep(1.5)
-        tour.shot('maximized', label=tour.js("return document.getElementById('caption-max').getAttribute('aria-label')"),
-                  page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
+        tour.shot(
+            'maximized',
+            label=tour.js("return document.getElementById('caption-max').getAttribute('aria-label')"),
+            page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"),
+        )
         tour.click('#caption-max')
         tour.wait(lambda: not tour.js("return document.body.classList.contains('maximized')"), 10)
         tour.steps.append({'step': 'restored', 'restored': True})
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('maximize', e)
 
     # Home, from the sidebar (the one Home): the window's own content again, the tab still open behind it, under
@@ -1292,21 +1707,32 @@ def run(tour, sites, seeded=None):
     try:
         tour.click('#place-home')
         time.sleep(1)
-        tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"),
-                  strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
-                  browse_offered=not tour.js("return document.getElementById('place-browse').hidden"))
-    except Exception as e:
+        tour.shot(
+            'closed',
+            downloads=tour.js("return document.getElementById('download-list').innerText"),
+            strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
+            browse_offered=not tour.js("return document.getElementById('place-browse').hidden"),
+        )
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('closed', e)
 
     # The Library (Stage): everything saved, its sources in the sidebar; Home lists only what is under way. Then
     # narrowed, as the phone's library is: by a kind chip, then by words in the name.
     try:
-        home_rows = tour.js("return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length")
+        home_rows = tour.js(
+            "return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length"
+        )
         tour.click('#place-library')
         time.sleep(1)
-        tour.shot('library', home_rows=home_rows,
-                  title=tour.js("return document.getElementById('downloads-title').textContent"),
-                  sources=tour.js("return [...document.querySelectorAll('#side-sources .side__source')].map(b => b.innerText.replace(/\\n/g, ' '))"))
+        tour.shot(
+            'library',
+            home_rows=home_rows,
+            title=tour.js("return document.getElementById('downloads-title').textContent"),
+            sources=tour.js(
+                "return [...document.querySelectorAll('#side-sources .side__source')]"
+                ".map(b => b.innerText.replace(/\\n/g, ' '))"
+            ),
+        )
         shown = "return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length"
         chips = tour.js("return [...document.querySelectorAll('#downloads-narrow .chip')].map(c => c.textContent)")
         everything = tour.js(shown)
@@ -1315,15 +1741,19 @@ def run(tour, sites, seeded=None):
             time.sleep(0.5)
             tour.shot('downloads-narrowed', chips=chips, chosen=chips[0], shown=tour.js(shown), of=everything)
             tour.click('#downloads-narrow .chip[aria-pressed="true"]')
-        words = tour.js("return document.querySelector('#download-list .row__title')?.textContent.split(/[ .]/)[0] ?? ''")
+        words = tour.js(
+            "return document.querySelector('#download-list .row__title')?.textContent.split(/[ .]/)[0] ?? ''"
+        )
         if words and not tour.js("return document.getElementById('downloads-find-field').hidden"):
-            tour.js(f"const f = document.getElementById('downloads-find'); f.value = {json.dumps(words)};"
-                    " f.dispatchEvent(new Event('input')); return 1")
+            tour.js(
+                f"const f = document.getElementById('downloads-find'); f.value = {json.dumps(words)};"
+                " f.dispatchEvent(new Event('input')); return 1"
+            )
             time.sleep(0.5)
             tour.steps.append({'step': 'downloads-found', 'words': words, 'shown': tour.js(shown), 'of': everything})
             print(f'downloads found by "{words}": {tour.js(shown)} of {everything}', flush=True)
             tour.click('#narrow-clear')
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('downloads-narrowed', e)
 
     # The grid, as the phone's library: what was saved as tiles, a picture or a post opening in the viewer.
@@ -1332,26 +1762,44 @@ def run(tour, sites, seeded=None):
             tour.click('#downloads-view [data-view="grid"]')
             tour.wait(lambda: tour.js("return document.querySelectorAll('#download-grid .tile').length"), 10)
             time.sleep(1.5)
-            tiles = tour.js("return [...document.querySelectorAll('#download-grid .tile')].map(t => t.getAttribute('aria-label'))")
-            pictures = tour.js("return [...document.querySelectorAll('#download-grid .tile img')].filter(i => i.naturalWidth > 0).length")
+            tiles = tour.js(
+                "return [...document.querySelectorAll('#download-grid .tile')].map(t => t.getAttribute('aria-label'))"
+            )
+            pictures = tour.js(
+                "return [...document.querySelectorAll('#download-grid .tile img')]"
+                ".filter(i => i.naturalWidth > 0).length"
+            )
             # The saved videos' posters, which the window makes from them (a canvas over a chaya-file video).
-            posters = tour.js("return [...document.querySelectorAll('#download-grid .tile img')]"
-                              ".filter(i => i.src.includes('poster-') && i.naturalWidth > 0).length")
-            tour.shot('downloads-grid', tiles=tiles, pictures_shown=pictures, posters=posters,
-                      poster_steps=poster_steps(tour))
-            opens = tour.js("const t = [...document.querySelectorAll('#download-grid .tile')]"
-                            ".find(t => t.querySelector('img[src*=\"chaya-file\"]') || t.querySelector('.tile__badge--count'));"
-                            " if (!t) return false; t.click(); return true;")
+            posters = tour.js(
+                "return [...document.querySelectorAll('#download-grid .tile img')]"
+                ".filter(i => i.src.includes('poster-') && i.naturalWidth > 0).length"
+            )
+            tour.shot(
+                'downloads-grid', tiles=tiles, pictures_shown=pictures, posters=posters, poster_steps=poster_steps(tour)
+            )
+            opens = tour.js(
+                "const t = [...document.querySelectorAll('#download-grid .tile')]"
+                ".find(t => t.querySelector('img[src*=\"chaya-file\"]') || t.querySelector('.tile__badge--count'));"
+                " if (!t) return false; t.click(); return true;"
+            )
             if opens:
                 tour.wait(lambda: not tour.js("return document.getElementById('viewer').hidden"), 5)
                 time.sleep(1)
-                tour.shot('viewer', title=tour.js("return document.getElementById('viewer-title').textContent"),
-                          count=tour.js("return document.getElementById('viewer-count').textContent"))
-                tour.js("document.getElementById('viewer').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return 1")
+                tour.shot(
+                    'viewer',
+                    title=tour.js("return document.getElementById('viewer-title').textContent"),
+                    count=tour.js("return document.getElementById('viewer-count').textContent"),
+                )
+                tour.js(
+                    "document.getElementById('viewer').dispatchEvent("
+                    "new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return 1"
+                )
                 time.sleep(0.5)
-                tour.steps.append({'step': 'viewer-closed', 'closed': tour.js("return document.getElementById('viewer').hidden")})
+                tour.steps.append(
+                    {'step': 'viewer-closed', 'closed': tour.js("return document.getElementById('viewer').hidden")}
+                )
             tour.click('#downloads-view [data-view="list"]')
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         tour.failed('downloads-grid', e)
 
 
@@ -1359,11 +1807,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--app', required=True, help='the installed Chaya program')
     parser.add_argument('--out', required=True, help='where the pictures go')
-    parser.add_argument('--via', choices=('devtools', 'webdriver'), default='devtools' if os.name == 'nt' else 'webdriver')
+    parser.add_argument(
+        '--via', choices=('devtools', 'webdriver'), default='devtools' if os.name == 'nt' else 'webdriver'
+    )
     parser.add_argument('--driver', default='http://127.0.0.1:4444', help='tauri-driver, for --via webdriver')
     parser.add_argument('--sites', help='a JSON file of addresses to use instead of the internet\'s')
-    parser.add_argument('--seed', action='store_true',
-                        help='put saved videos, and a tab kept from a last run, in place first')
+    parser.add_argument(
+        '--seed', action='store_true', help='put saved videos, and a tab kept from a last run, in place first'
+    )
     args = parser.parse_args()
 
     # Windows' console and files default to its code page, which has no room for a page's '·' or 'é'.
@@ -1380,7 +1831,7 @@ def main():
         seed_tabs(sites['page'])
     try:
         window = DevToolsWindow(args.app, out) if args.via == 'devtools' else WebDriverWindow(args.app, args.driver)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - tour step failure is recorded so later steps still run
         print(f'The app could not be started: {e}', file=sys.stderr)
         return 1
 
@@ -1389,10 +1840,8 @@ def main():
         run(tour, sites, seeded)
     finally:
         (out / 'steps.json').write_text(json.dumps(tour.steps, indent=2, ensure_ascii=False), encoding='utf-8')
-        try:
+        with contextlib.suppress(Exception):
             window.close()
-        except Exception:
-            pass
     return 0
 
 

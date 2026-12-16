@@ -19,7 +19,7 @@ function matchesCompound(el, compound) {
   const re = /([.#]?)([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|(\*)/g;
   let m;
   let consumed = 0;
-  while ((m = re.exec(compound))) {
+  for (m = re.exec(compound); m; m = re.exec(compound)) {
     consumed += m[0].length;
     if (m[5]) continue;
     if (m[3]) {
@@ -40,7 +40,7 @@ function matches(el, selector, scope) {
   const walk = (node, i) => {
     const part = parts[i];
     if (part === ':scope') return node === scope;
-    if (!node || node.nodeType !== 1 || !matchesCompound(node, part)) return false;
+    if (node?.nodeType !== 1 || !matchesCompound(node, part)) return false;
     if (i === 0) return true;
     if (parts[i - 1] === '>') return walk(node.parentElement, i - 2) || (parts[i - 2] === ':scope' && node.parentElement === scope);
     for (let up = node.parentElement; up; up = up.parentElement) if (walk(up, i - 1)) return true;
@@ -71,7 +71,10 @@ class Element {
       getPropertyValue: (name) => style[name]?.value ?? '',
       priorityOf: (name) => style[name]?.priority ?? '',
     };
-    for (const child of children) typeof child === 'string' ? (this.ownText += child) : this.appendChild(child);
+    for (const child of children) {
+      if (typeof child === 'string') this.ownText += child;
+      else this.appendChild(child);
+    }
   }
   get parentNode() { return this.parentElement; }
   get id() { return this.attrs.id || ''; }

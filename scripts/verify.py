@@ -12,19 +12,22 @@ It exits 0 when every check passed (a flaky one, which failed and then passed on
 named), 1 when any failed, 2 when a check could not run here. Each check's full output is in build/verify/<check>.log,
 and the summary in build/verify/summary.json, for people and for agents.
 
-The areas follow CI's own path rules (.github/workflows/build.yml, engine.yml, desktop.yml), so a change that passes
-here runs the same checks there. Standard library only, so it runs before anything is installed.
+The areas follow CI's own path rules (.github/workflows/build.yml, engine.yml, desktop.yml, lint.yml), so a change
+that passes here runs the same checks there. Standard library only, so it runs before anything is installed.
 """
+
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ElementTree
@@ -36,11 +39,22 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build' / 'verify'
 CACHE = Path(os.environ.get('CHAYA_VERIFY_CACHE', Path.home() / '.cache' / 'chaya-verify'))
 VENV = CACHE / 'venv'
+LINT_BIN = CACHE / 'bin'
+RUFF_VERSION = '0.17.7'
+BIOME_VERSION = '2.6.11'
+SHELLCHECK_VERSION = '0.12.0'
+ACTIONLINT_VERSION = '1.7.12'
 GRADLE = ['gradle', '--max-workers=2', '--console=plain']
 SDK_PACKAGES = ['platform-tools', 'platforms;android-36', 'build-tools;36.0.0']
 # What the Windows app's build needs on Linux to compile (Tauri on WebKitGTK).
-LINUX_APP_PACKAGES = ['libwebkit2gtk-4.1-dev', 'libgtk-3-dev', 'librsvg2-dev', 'libayatana-appindicator3-dev',
-                      'libsoup-3.0-dev', 'pkg-config']
+LINUX_APP_PACKAGES = [
+    'libwebkit2gtk-4.1-dev',
+    'libgtk-3-dev',
+    'librsvg2-dev',
+    'libayatana-appindicator3-dev',
+    'libsoup-3.0-dev',
+    'pkg-config',
+]
 
 # ---------------------------------------------------------------------------------------------------------------- #
 # Which areas a change touches: CI's path rules, written once here
@@ -49,13 +63,41 @@ LINUX_APP_PACKAGES = ['libwebkit2gtk-4.1-dev', 'libgtk-3-dev', 'librsvg2-dev', '
 # build.yml: everything but Chaya for Windows, the docs and top-level Markdown builds the phone.
 NOT_ANDROID = re.compile(r'^(desktop/|docs/|\.github/workflows/desktop[^/]*\.yml$|[^/]+\.md$)')
 # build.yml: only these make the build run Android Lint.
-ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.gradle.kts', 'settings.gradle.kts',
-                     'gradle.properties')
+ANDROID_MAIN_CODE = (
+    'app/src/main/',
+    'app/build.gradle.kts',
+    'gradle/',
+    'build.gradle.kts',
+    'settings.gradle.kts',
+    'gradle.properties',
+)
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
-DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
-           '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
+DESKTOP = (
+    'desktop/',
+    'app/src/main/python/',
+    'app/src/main/assets/adblock/',
+    'app/build.gradle.kts',
+    '.github/workflows/desktop.yml',
+    '.github/workflows/desktop-design.yml',
+)
 KIT = ('scripts/', '.github/workflows/verify.yml')
-AREAS = ('android', 'engine', 'desktop', 'kit')
+LINT = ('**.py', '**.js', '**.mjs', '**.cjs', '**.sh', '.github/workflows/*.yml', 'ruff.toml', 'biome.json')
+AREAS = ('android', 'engine', 'desktop', 'kit', 'lint')
+
+
+def matches_lint(path: str) -> bool:
+    """Whether [path] matches any of CI's lint.yml path patterns."""
+    for pattern in LINT:
+        if pattern.startswith('**.'):
+            if path.endswith(pattern[2:]):
+                return True
+        elif pattern.endswith('/*.yml'):
+            prefix = pattern[: -len('*.yml')]
+            if path.startswith(prefix) and path.endswith('.yml') and '/' not in path[len(prefix) :]:
+                return True
+        elif path == pattern:
+            return True
+    return False
 
 
 def areas_for(paths: list[str]) -> dict[str, str]:
@@ -74,6 +116,8 @@ def areas_for(paths: list[str]) -> dict[str, str]:
             note('desktop', path)
         if path.startswith(KIT):
             note('kit', path)
+        if matches_lint(path):
+            note('lint', path)
     return {area: f'changed: {found[area]}' for area in AREAS if area in found}
 
 
@@ -85,6 +129,7 @@ def lints_android(paths: list[str]) -> bool:
 def changed_paths(base: str) -> list[str]:
     """Paths changed since [base]: what is committed on this branch, staged, unstaged, and new files git does not
     ignore."""
+
     def lines(*args: str) -> list[str]:
         answer = subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True)
         return answer.stdout.split() if answer.returncode == 0 else []
@@ -98,6 +143,7 @@ def changed_paths(base: str) -> list[str]:
 # ---------------------------------------------------------------------------------------------------------------- #
 # Reading results
 # ---------------------------------------------------------------------------------------------------------------- #
+
 
 @dataclass
 class Counts:
@@ -179,6 +225,7 @@ def engine_pins() -> list[str]:
 # Setting up: each step looks first and does only what is missing, so running it again costs nothing
 # ---------------------------------------------------------------------------------------------------------------- #
 
+
 def say(text: str) -> None:
     print(text, flush=True)
 
@@ -217,7 +264,9 @@ def setup_android() -> str:
         manager = sdk / 'cmdline-tools' / 'latest' / 'bin' / 'sdkmanager'
         if not manager.exists():
             say('  fetching the Android command-line tools')
-            listing = urllib.request.urlopen('https://dl.google.com/android/repository/repository2-3.xml', timeout=60).read()
+            listing = urllib.request.urlopen(
+                'https://dl.google.com/android/repository/repository2-3.xml', timeout=60
+            ).read()
             name = newest_command_line_tools(listing.decode('utf-8', 'replace'))
             archive = CACHE / name
             CACHE.mkdir(parents=True, exist_ok=True)
@@ -236,8 +285,9 @@ def setup_android() -> str:
             shutil.rmtree(unpacked, ignore_errors=True)
             archive.unlink()
         say('  installing ' + ', '.join(SDK_PACKAGES))
-        subprocess.run([str(manager), f'--sdk_root={sdk}', '--licenses'], input='y\n' * 20, text=True,
-                       capture_output=True)
+        subprocess.run(
+            [str(manager), f'--sdk_root={sdk}', '--licenses'], input='y\n' * 20, text=True, capture_output=True
+        )
         installed = run_quiet([str(manager), f'--sdk_root={sdk}', *SDK_PACKAGES])
         if installed.returncode != 0:
             raise RuntimeError('sdkmanager failed: ' + installed.stderr[-500:])
@@ -253,6 +303,143 @@ def venv_python() -> Path:
     return VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
 
+def venv_tool(name: str) -> Path:
+    return VENV / (f'Scripts/{name}.exe' if os.name == 'nt' else f'bin/{name}')
+
+
+def cached_lint_tool(name: str) -> Path:
+    return LINT_BIN / (f'{name}.exe' if os.name == 'nt' else name)
+
+
+def resolve_lint_tool(name: str) -> str:
+    """Path to a pinned lint binary (venv for ruff, CACHE/bin for native tools), falling back to PATH."""
+    if name == 'ruff':
+        candidate = venv_tool('ruff')
+        if candidate.exists():
+            return str(candidate)
+    else:
+        candidate = cached_lint_tool(name)
+        if candidate.exists():
+            return str(candidate)
+    return shutil.which(name) or name
+
+
+def _host_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in ('x86_64', 'amd64'):
+        return 'x86_64'
+    if machine in ('aarch64', 'arm64'):
+        return 'arm64'
+    return machine
+
+
+def _download_lint_binary(name: str, version: str) -> str:
+    target = cached_lint_tool(name)
+    stamp = LINT_BIN / f'{name}.version'
+    if target.exists() and stamp.exists() and stamp.read_text().strip() == version:
+        return f'{name} {version} ready'
+
+    arch = _host_arch()
+    system = sys.platform
+    LINT_BIN.mkdir(parents=True, exist_ok=True)
+    archive = LINT_BIN / f'.{name}.download'
+    try:
+        if name == 'biome':
+            asset = {
+                ('linux', 'x86_64'): 'biome-linux-x64',
+                ('linux', 'arm64'): 'biome-linux-arm64',
+                ('darwin', 'x86_64'): 'biome-darwin-x64',
+                ('darwin', 'arm64'): 'biome-darwin-arm64',
+                ('win32', 'x86_64'): 'biome-win32-x64.exe',
+            }.get((system, arch))
+            if not asset:
+                return f'{name}: no prebuilt binary for {system}/{arch}'
+            url = f'https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%40{version}/{asset}'
+            urllib.request.urlretrieve(url, archive)
+            archive.chmod(0o755)
+            archive.replace(target)
+        elif name == 'shellcheck':
+            asset = {
+                ('linux', 'x86_64'): f'shellcheck-v{version}.linux.x86_64.tar.xz',
+                ('linux', 'arm64'): f'shellcheck-v{version}.linux.aarch64.tar.xz',
+                ('darwin', 'x86_64'): f'shellcheck-v{version}.darwin.x86_64.tar.xz',
+                ('darwin', 'arm64'): f'shellcheck-v{version}.darwin.aarch64.tar.xz',
+                ('win32', 'x86_64'): f'shellcheck-v{version}.zip',
+            }.get((system, arch))
+            if not asset:
+                return f'{name}: no prebuilt binary for {system}/{arch}'
+            url = f'https://github.com/koalaman/shellcheck/releases/download/v{version}/{asset}'
+            urllib.request.urlretrieve(url, archive)
+            if asset.endswith('.zip'):
+                with zipfile.ZipFile(archive) as zf, zf.open('shellcheck.exe') as src:
+                    target.write_bytes(src.read())
+            else:
+                with tarfile.open(archive, 'r:xz') as tf:
+                    member = tf.extractfile(f'shellcheck-v{version}/shellcheck')
+                    if member is None:
+                        raise RuntimeError(f'shellcheck binary missing from {asset}')
+                    target.write_bytes(member.read())
+                target.chmod(0o755)
+        elif name == 'actionlint':
+            asset = {
+                ('linux', 'x86_64'): f'actionlint_{version}_linux_amd64.tar.gz',
+                ('linux', 'arm64'): f'actionlint_{version}_linux_arm64.tar.gz',
+                ('darwin', 'x86_64'): f'actionlint_{version}_darwin_amd64.tar.gz',
+                ('darwin', 'arm64'): f'actionlint_{version}_darwin_arm64.tar.gz',
+                ('win32', 'x86_64'): f'actionlint_{version}_windows_amd64.zip',
+            }.get((system, arch))
+            if not asset:
+                return f'{name}: no prebuilt binary for {system}/{arch}'
+            url = f'https://github.com/rhysd/actionlint/releases/download/v{version}/{asset}'
+            urllib.request.urlretrieve(url, archive)
+            if asset.endswith('.zip'):
+                with zipfile.ZipFile(archive) as zf, zf.open('actionlint.exe') as src:
+                    target.write_bytes(src.read())
+            else:
+                with tarfile.open(archive, 'r:gz') as tf:
+                    member = tf.extractfile('actionlint')
+                    if member is None:
+                        raise RuntimeError(f'actionlint binary missing from {asset}')
+                    target.write_bytes(member.read())
+                target.chmod(0o755)
+        else:
+            raise ValueError(name)
+        stamp.write_text(version)
+        return f'{name} {version} installed'
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def setup_lint() -> str:
+    """Installs pinned ruff in VENV and pinned biome, shellcheck and actionlint in CACHE/bin."""
+    notes = []
+    ruff_stamp = VENV / 'ruff.version'
+    if venv_tool('ruff').exists() and ruff_stamp.exists() and ruff_stamp.read_text().strip() == RUFF_VERSION:
+        notes.append(f'ruff {RUFF_VERSION} ready')
+    else:
+        try:
+            if not venv_python().exists():
+                subprocess.run([sys.executable, '-m', 'venv', str(VENV)], check=True)
+            say(f'  installing ruff=={RUFF_VERSION}')
+            installed = run_quiet([str(venv_python()), '-m', 'pip', 'install', '--quiet', f'ruff=={RUFF_VERSION}'])
+            if installed.returncode != 0:
+                raise RuntimeError('pip failed: ' + installed.stderr[-300:])
+            ruff_stamp.write_text(RUFF_VERSION)
+            notes.append(f'ruff {RUFF_VERSION} installed')
+        except Exception as error:  # noqa: BLE001 - report offline/setup failure and let the check try PATH
+            notes.append(f'ruff setup failed ({error})')
+    for tool, version in (
+        ('biome', BIOME_VERSION),
+        ('shellcheck', SHELLCHECK_VERSION),
+        ('actionlint', ACTIONLINT_VERSION),
+    ):
+        try:
+            notes.append(_download_lint_binary(tool, version))
+        except Exception as error:  # noqa: BLE001 - report offline/setup failure and let the check try PATH
+            notes.append(f'{tool} setup failed ({error})')
+    return '; '.join(notes)
+
+
 def setup_python() -> str:
     """A virtual environment with pytest and the engine's pinned packages, made again when the pins change."""
     pins = engine_pins()
@@ -261,8 +448,8 @@ def setup_python() -> str:
     if venv_python().exists() and stamp.exists() and stamp.read_text() == wanted:
         return 'Python packages ready'
     say('  installing pytest and ' + ', '.join(pins))
-    shutil.rmtree(VENV, ignore_errors=True)
-    subprocess.run([sys.executable, '-m', 'venv', str(VENV)], check=True)
+    if not venv_python().exists():
+        subprocess.run([sys.executable, '-m', 'venv', str(VENV)], check=True)
     installed = run_quiet([str(venv_python()), '-m', 'pip', 'install', '--quiet', 'pytest', *pins])
     if installed.returncode != 0:
         raise RuntimeError('pip failed: ' + installed.stderr[-500:])
@@ -283,26 +470,40 @@ def setup_desktop() -> str:
         elif os.geteuid() == 0 and shutil.which('apt-get'):
             say('  installing the Linux libraries the app compiles against')
             run_quiet(['apt-get', 'update', '-qq'])
-            installed = run_quiet(['apt-get', 'install', '-y', '-qq', *LINUX_APP_PACKAGES],
-                                  env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'})
-            notes.append('Linux libraries for the app installed' if installed.returncode == 0
-                         else 'apt-get could not install the Linux libraries')
+            installed = run_quiet(
+                ['apt-get', 'install', '-y', '-qq', *LINUX_APP_PACKAGES],
+                env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'},
+            )
+            notes.append(
+                'Linux libraries for the app installed'
+                if installed.returncode == 0
+                else 'apt-get could not install the Linux libraries'
+            )
         else:
             notes.append('Linux libraries for the app missing (needs root and apt-get)')
     return '; '.join(notes)
 
 
 def linux_app_libraries() -> bool:
-    return bool(shutil.which('pkg-config')) and run_quiet(
-        ['pkg-config', '--exists', 'webkit2gtk-4.1', 'gtk+-3.0']).returncode == 0
+    return (
+        bool(shutil.which('pkg-config'))
+        and run_quiet(['pkg-config', '--exists', 'webkit2gtk-4.1', 'gtk+-3.0']).returncode == 0
+    )
 
 
-SETUP = {'android': setup_android, 'engine': setup_python, 'desktop': setup_desktop, 'kit': setup_python}
+SETUP = {
+    'android': setup_android,
+    'engine': setup_python,
+    'desktop': setup_desktop,
+    'kit': setup_python,
+    'lint': setup_lint,
+}
 
 
 # ---------------------------------------------------------------------------------------------------------------- #
 # The checks
 # ---------------------------------------------------------------------------------------------------------------- #
+
 
 @dataclass
 class Result:
@@ -353,8 +554,14 @@ def android_unit_tests() -> Result:
     again = [arg for name in counts.failing for arg in ('--tests', name)]
     code_again, _, more = execute('android-unit-tests-again', [*GRADLE, 'testDebugUnitTest', *again])
     if code_again == 0:
-        return Result('android-unit-tests', 'flaky', seconds + more, str(counts),
-                      'failed, then passed when run again: ' + ', '.join(counts.failing), log)
+        return Result(
+            'android-unit-tests',
+            'flaky',
+            seconds + more,
+            str(counts),
+            'failed, then passed when run again: ' + ', '.join(counts.failing),
+            log,
+        )
     still = junit_counts(reports).failing or counts.failing
     return Result('android-unit-tests', 'failed', seconds + more, str(counts), 'failing: ' + ', '.join(still), log)
 
@@ -378,29 +585,49 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
     """The checks of [area], each a function returning a Result, in CI's order."""
     py = str(venv_python())
     if area == 'android':
-        checks = [android_unit_tests,
-                  lambda: plain_check('android-scriptlets', ['node', '--test', *sorted(
-                      str(p) for p in (ROOT / 'app/src/test/js').glob('*.test.mjs'))], reader=node_counts)]
+        checks = [
+            android_unit_tests,
+            lambda: plain_check(
+                'android-scriptlets',
+                ['node', '--test', *sorted(str(p) for p in (ROOT / 'app/src/test/js').glob('*.test.mjs'))],
+                reader=node_counts,
+            ),
+        ]
         if everything or lints_android(paths):
             checks.append(lambda: plain_check('android-lint', [*GRADLE, 'lintDebug']))
         return checks
     if area == 'engine':
-        return [lambda: plain_check('engine-tests', [py, '-m', 'pytest', 'app/src/test/python', '-q'],
-                                    reader=pytest_counts)]
+        return [
+            lambda: plain_check('engine-tests', [py, '-m', 'pytest', 'app/src/test/python', '-q'], reader=pytest_counts)
+        ]
     if area == 'desktop':
         desktop = ROOT / 'desktop'
         checks = [
-            lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-                                                      'desktop/engine'], reader=pytest_counts),
+            lambda: plain_check(
+                'desktop-packaging',
+                [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'desktop/engine'],
+                reader=pytest_counts,
+            ),
             lambda: plain_check('desktop-model-pins', [py, 'desktop/engine/check_models.py']),
             lambda: plain_check('desktop-format', ['cargo', 'fmt', '-p', 'chaya-core', '--check'], desktop),
-            lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
-                                                 '-D', 'warnings'], desktop),
+            lambda: plain_check(
+                'desktop-lint',
+                ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--', '-D', 'warnings'],
+                desktop,
+            ),
             lambda: plain_check('desktop-tests', ['cargo', 'test', '-p', 'chaya-core'], desktop, cargo_counts),
-            lambda: plain_check('desktop-window-tests', ['node', '--test', *sorted(
-                str(p) for p in (desktop / 'app/test').glob('*.test.mjs'))], desktop / 'app', node_counts),
-            lambda: plain_check('desktop-design-tests', ['node', '--test', *sorted(
-                str(p) for p in (desktop / 'design/test').glob('*.test.mjs'))], desktop / 'design', node_counts),
+            lambda: plain_check(
+                'desktop-window-tests',
+                ['node', '--test', *sorted(str(p) for p in (desktop / 'app/test').glob('*.test.mjs'))],
+                desktop / 'app',
+                node_counts,
+            ),
+            lambda: plain_check(
+                'desktop-design-tests',
+                ['node', '--test', *sorted(str(p) for p in (desktop / 'design/test').glob('*.test.mjs'))],
+                desktop / 'design',
+                node_counts,
+            ),
         ]
 
         def app_compiles() -> Result:
@@ -408,17 +635,47 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             if not sys.platform.startswith('linux'):
                 return Result('desktop-app-compiles', 'skipped', note='Linux only; CI builds it on Windows')
             if not linux_app_libraries():
-                return Result('desktop-app-compiles', 'could not run',
-                              note='the Linux libraries are missing; run with --setup')
-            return with_app_placeholders(lambda: plain_check(
-                'desktop-app-compiles', ['cargo', 'clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
-                desktop))
+                return Result(
+                    'desktop-app-compiles', 'could not run', note='the Linux libraries are missing; run with --setup'
+                )
+            return with_app_placeholders(
+                lambda: plain_check(
+                    'desktop-app-compiles',
+                    ['cargo', 'clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+                    desktop,
+                )
+            )
+
         checks.append(app_compiles)
         return checks
     if area == 'kit':
-        return [lambda: plain_check('kit-tests', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-                                                  'scripts/tests'], reader=pytest_counts)]
+        return [
+            lambda: plain_check(
+                'kit-tests', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'scripts/tests'], reader=pytest_counts
+            )
+        ]
+    if area == 'lint':
+        ruff = resolve_lint_tool('ruff')
+        biome = resolve_lint_tool('biome')
+        shellcheck = resolve_lint_tool('shellcheck')
+        actionlint = resolve_lint_tool('actionlint')
+        lint_env = {'PATH': f'{LINT_BIN}{os.pathsep}{os.environ.get("PATH", "")}'} if LINT_BIN.exists() else None
+        return [
+            lambda: plain_check('lint-ruff-check', [ruff, 'check', '.']),
+            lambda: plain_check('lint-ruff-format', [ruff, 'format', '--check', '.']),
+            lambda: plain_check('lint-biome', [biome, 'lint', '--error-on-warnings', '--diagnostic-level=warn', '.']),
+            lambda: plain_check('lint-shellcheck', [shellcheck, '--severity=warning', *shell_scripts()]),
+            lambda: plain_check('lint-actionlint', [actionlint], env=lint_env),
+        ]
     raise ValueError(area)
+
+
+def shell_scripts() -> list[str]:
+    """All tracked (and new non-ignored) shell scripts in the repository."""
+    listed = run_quiet(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '*.sh'], cwd=ROOT)
+    if listed.returncode == 0:
+        return sorted({line for line in listed.stdout.splitlines() if line})
+    return sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob('*.sh'))
 
 
 # ---------------------------------------------------------------------------------------------------------------- #
@@ -477,8 +734,9 @@ def main(argv: list[str] | None = None) -> int:
             line = f'  {MARK[result.status]} {result.name:24} {result.seconds:6.0f}s  {result.counts}'
             say(line.rstrip() + (f'\n         {result.note}' if result.note else ''))
 
-    (OUT / 'summary.json').write_text(json.dumps(
-        {'base': args.base, 'areas': areas, 'results': [asdict(r) for r in results]}, indent=2))
+    (OUT / 'summary.json').write_text(
+        json.dumps({'base': args.base, 'areas': areas, 'results': [asdict(r) for r in results]}, indent=2)
+    )
     failed = [r.name for r in results if r.status == 'failed']
     unable = [r.name for r in results if r.status == 'could not run']
     flaky = [r.name for r in results if r.status == 'flaky']

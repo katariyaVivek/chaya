@@ -29,7 +29,8 @@ One command runs, for what a change touches, the checks CI runs, setting up firs
 the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles against) and giving one answer:
 
 ```sh
-python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit
+python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit, lint
+python3 scripts/verify.py --only lint # static linters: Ruff, Biome, ShellCheck, actionlint
 python3 scripts/verify.py --list     # which areas, and why; runs nothing
 python3 scripts/verify.py --all      # every area
 python3 scripts/verify.py --setup    # only set up (a cloud environment's setup script runs this)
@@ -48,6 +49,10 @@ gradle testDebugUnitTest                      # JVM + Robolectric (no device)
 gradle testDebugUnitTest --tests 'com.chaya.app.download.*'
 python -m pytest app/src/test/python          # the yt-dlp engine; needs the pinned yt-dlp (see engine.yml)
 gradle connectedDebugAndroidTest              # on a connected device or emulator
+ruff check . && ruff format --check .         # Python lint & formatting (config in ruff.toml)
+biome lint --error-on-warnings --diagnostic-level=warn . # JavaScript lint (config in biome.json)
+shellcheck --severity=warning $(git ls-files '*.sh')     # Shell scripts
+actionlint                                    # GitHub Actions workflows
 ```
 
 What each suite covers is in [`ARCHITECTURE.md`](ARCHITECTURE.md#tests).
@@ -75,6 +80,7 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 | `desktop.yml` | PRs touching `desktop/` | Chaya for Windows: `chaya-core` tests and the window's clip rules (`node --test`) on Linux, then lint, tests and the NSIS installer on Windows, uploaded as `chaya-windows-installer`; once the tour has seen it start, a PR's installer is also published on the `windows-test` prerelease (`Chaya-Windows-test-setup.exe`), replaced by the next PR's, to try a change before it is merged |
 | `desktop-design.yml` | PRs touching `desktop/design/` | the desktop design system's tests (`npm test`) |
 | `verify.yml` | PRs touching `scripts/` or a workflow | the verification kit's own tests (`scripts/tests`), including that its path rules still match the workflows' |
+| `lint.yml` | PRs and pushes to `main` touching Python, JS, shell, workflow, or lint config files | strict static linting with pinned native binaries: Ruff (`check` + `format --check`), Biome (`--error-on-warnings`), ShellCheck (`--severity=warning`), and `actionlint` |
 
 ## Chaya for Windows
 

@@ -2,13 +2,13 @@
 
 gallery-dl's lookup is replaced by a stand-in extractor, so nothing here touches the network.
 """
+
 import json
 
 import pytest
-from gallery_dl.extractor.message import Message
-
 from chaya_engine import extract as engine
 from chaya_engine import posts
+from gallery_dl.extractor.message import Message
 
 
 class FakeExtractor:
@@ -25,13 +25,29 @@ class FakeExtractor:
             yield Message.Url, url, {**self._meta, **extra}
 
 
-CAROUSEL = FakeExtractor('instagram', [
-    ('https://scontent.cdninstagram.com/one.jpg', {'extension': 'jpg', 'width': 1080, 'height': 1350}),
-    ('https://scontent.cdninstagram.com/two.mp4', {'extension': 'mp4', 'width': 720, 'height': 1280,
-                                                   '_http_headers': {'Referer': 'https://www.instagram.com/'}}),
-    ('https://scontent.cdninstagram.com/three.webp', {'extension': 'webp'}),
-], meta={'category': 'instagram', 'post_shortcode': 'Cabc123', 'username': 'someone',
-         'description': 'Sunset at the lake\nsecond line #tags', 'post_url': 'https://www.instagram.com/p/Cabc123/'})
+CAROUSEL = FakeExtractor(
+    'instagram',
+    [
+        ('https://scontent.cdninstagram.com/one.jpg', {'extension': 'jpg', 'width': 1080, 'height': 1350}),
+        (
+            'https://scontent.cdninstagram.com/two.mp4',
+            {
+                'extension': 'mp4',
+                'width': 720,
+                'height': 1280,
+                '_http_headers': {'Referer': 'https://www.instagram.com/'},
+            },
+        ),
+        ('https://scontent.cdninstagram.com/three.webp', {'extension': 'webp'}),
+    ],
+    meta={
+        'category': 'instagram',
+        'post_shortcode': 'Cabc123',
+        'username': 'someone',
+        'description': 'Sunset at the lake\nsecond line #tags',
+        'post_url': 'https://www.instagram.com/p/Cabc123/',
+    },
+)
 
 
 def test_every_item_of_a_post_is_listed_in_order(tmp_path):
@@ -57,9 +73,16 @@ def test_a_post_is_described_by_its_caption_author_and_first_picture(tmp_path):
 
 
 def test_a_tweet_is_titled_by_its_text_not_a_picture_alt_text(tmp_path):
-    tweet = FakeExtractor('twitter', [('https://pbs.twimg.com/media/a.jpg?name=orig', {
-        'extension': 'jpg', 'description': 'alt text for the picture'})],
-        meta={'category': 'twitter', 'tweet_id': 42, 'content': 'Look at this', 'author': {'name': 'handle'}})
+    tweet = FakeExtractor(
+        'twitter',
+        [
+            (
+                'https://pbs.twimg.com/media/a.jpg?name=orig',
+                {'extension': 'jpg', 'description': 'alt text for the picture'},
+            )
+        ],
+        meta={'category': 'twitter', 'tweet_id': 42, 'content': 'Look at this', 'author': {'name': 'handle'}},
+    )
     meta, items = posts.items_of('https://x.com/handle/status/42', str(tmp_path), find=lambda url: tweet)
 
     described = posts.describe(meta, items)
@@ -80,10 +103,13 @@ def test_a_long_caption_is_cut_to_one_short_line():
 
 
 def test_a_video_only_handed_to_yt_dlp_falls_back_to_its_plain_address(tmp_path):
-    post = FakeExtractor('instagram', [
-        ('ytdl:https://www.instagram.com/p/X/1.mp4', {'extension': 'mp4', '_fallback': ('https://cdn/x.mp4',)}),
-        ('ytdl:https://www.instagram.com/p/X/2.mp4', {'extension': 'mp4'}),
-    ])
+    post = FakeExtractor(
+        'instagram',
+        [
+            ('ytdl:https://www.instagram.com/p/X/1.mp4', {'extension': 'mp4', '_fallback': ('https://cdn/x.mp4',)}),
+            ('ytdl:https://www.instagram.com/p/X/2.mp4', {'extension': 'mp4'}),
+        ],
+    )
     _, items = posts.items_of('https://www.instagram.com/p/X/', str(tmp_path), find=lambda url: post)
 
     assert [item['url'] for item in items] == ['https://cdn/x.mp4']
@@ -199,6 +225,7 @@ def test_a_carousel_yt_dlp_saw_as_videos_is_listed_whole(tmp_path, monkeypatch):
 
 # region an Instagram post as yt-dlp read it without a sign-in
 
+
 def _image(url, width, height):
     return {'url': url, 'width': width, 'height': height}
 
@@ -208,14 +235,21 @@ INSTAGRAM_CAROUSEL = {
     'caption': {'text': 'Sunset at the pier\nsecond line'},
     'user': {'username': 'pier_photos'},
     'carousel_media': [
-        {'image_versions2': {'candidates': [
-            _image('https://scontent.cdninstagram.com/v/t51/1_n.jpg?stp=dst-jpg_s320x320', 320, 400),
-            _image('https://scontent.cdninstagram.com/v/t51/1_n.jpg?stp=dst-jpg_e35', 1080, 1350),
-        ]}},
-        {'video_versions': [
-            {'url': 'https://scontent.cdninstagram.com/o1/v/t16/clip_480.mp4', 'width': 480, 'height': 600},
-            {'url': 'https://scontent.cdninstagram.com/o1/v/t16/clip_720.mp4', 'width': 720, 'height': 900},
-        ], 'image_versions2': {'candidates': [_image('https://scontent.cdninstagram.com/cover.jpg', 720, 900)]}},
+        {
+            'image_versions2': {
+                'candidates': [
+                    _image('https://scontent.cdninstagram.com/v/t51/1_n.jpg?stp=dst-jpg_s320x320', 320, 400),
+                    _image('https://scontent.cdninstagram.com/v/t51/1_n.jpg?stp=dst-jpg_e35', 1080, 1350),
+                ]
+            }
+        },
+        {
+            'video_versions': [
+                {'url': 'https://scontent.cdninstagram.com/o1/v/t16/clip_480.mp4', 'width': 480, 'height': 600},
+                {'url': 'https://scontent.cdninstagram.com/o1/v/t16/clip_720.mp4', 'width': 720, 'height': 900},
+            ],
+            'image_versions2': {'candidates': [_image('https://scontent.cdninstagram.com/cover.jpg', 720, 900)]},
+        },
         {'image_versions2': {'candidates': [_image('https://scontent.cdninstagram.com/v/t51/3_n.webp', 1080, 1080)]}},
     ],
 }
@@ -224,8 +258,11 @@ INSTAGRAM_CAROUSEL = {
 def test_an_instagram_carousel_gives_every_picture_and_video_in_order_at_full_size():
     meta, items = posts.instagram_post(INSTAGRAM_CAROUSEL)
 
-    assert [(i['kind'], i['ext'], i['width']) for i in items] == [('image', 'jpg', 1080), ('video', 'mp4', 720),
-                                                                 ('image', 'webp', 1080)]
+    assert [(i['kind'], i['ext'], i['width']) for i in items] == [
+        ('image', 'jpg', 1080),
+        ('video', 'mp4', 720),
+        ('image', 'webp', 1080),
+    ]
     assert items[0]['url'].endswith('dst-jpg_e35')
     assert items[1]['url'].endswith('clip_720.mp4')
     described = posts.describe(meta, items)
@@ -238,14 +275,16 @@ def test_an_instagram_carousel_gives_every_picture_and_video_in_order_at_full_si
 
 
 def test_a_single_instagram_picture_is_one_item():
-    _, items = posts.instagram_post({'code': 'X', 'image_versions2': {'candidates': [
-        _image('https://scontent.cdninstagram.com/a.jpg', 640, 640)]}})
+    _, items = posts.instagram_post(
+        {'code': 'X', 'image_versions2': {'candidates': [_image('https://scontent.cdninstagram.com/a.jpg', 640, 640)]}}
+    )
 
     assert [(i['kind'], i['url']) for i in items] == [('image', 'https://scontent.cdninstagram.com/a.jpg')]
 
 
 def test_something_that_is_not_a_post_gives_nothing():
     assert posts.instagram_post(None) == ({}, [])
+
 
 # endregion
 
@@ -274,31 +313,47 @@ class FakePinExtractor(FakeExtractor):
             if ext == 'm3u8':
                 # gallery-dl hands a stream to yt-dlp
                 url, ext = 'ytdl:' + url, 'mp4'
-            yield Message.Url, url, {**self._meta, 'extension': ext, 'width': chosen.get('width'),
-                                     'height': chosen.get('height')}
+            yield (
+                Message.Url,
+                url,
+                {**self._meta, 'extension': ext, 'width': chosen.get('width'), 'height': chosen.get('height')},
+            )
 
 
-PIN = {'category': 'pinterest', 'id': '1084663891475263837', 'title': '', 'grid_title': 'Kitchen gadgets',
-       'description': 'A longer description', 'pinner': {'username': 'saver'},
-       'native_creator': {'username': 'maker'}}
+PIN = {
+    'category': 'pinterest',
+    'id': '1084663891475263837',
+    'title': '',
+    'grid_title': 'Kitchen gadgets',
+    'description': 'A longer description',
+    'pinner': {'username': 'saver'},
+    'native_creator': {'username': 'maker'},
+}
 
-STORY_VIDEO = {'video_list': {
-    'V_HLSV4': {'url': 'https://v1.pinimg.com/videos/hls/ab.m3u8', 'width': 720, 'height': 1280},
-    'V_EXP4': {'url': 'https://v1.pinimg.com/videos/expMp4/ab_t4.mp4', 'width': 540, 'height': 960},
-    'V_EXP7': {'url': 'https://v1.pinimg.com/videos/expMp4/ab_t7.mp4', 'width': 1080, 'height': 1920},
-}}
+STORY_VIDEO = {
+    'video_list': {
+        'V_HLSV4': {'url': 'https://v1.pinimg.com/videos/hls/ab.m3u8', 'width': 720, 'height': 1280},
+        'V_EXP4': {'url': 'https://v1.pinimg.com/videos/expMp4/ab_t4.mp4', 'width': 540, 'height': 960},
+        'V_EXP7': {'url': 'https://v1.pinimg.com/videos/expMp4/ab_t7.mp4', 'width': 1080, 'height': 1920},
+    }
+}
 
 
 def test_a_story_pin_gives_its_pictures_and_videos_but_not_its_text_or_music(tmp_path):
-    story = FakePinExtractor([
-        ('https://i.pinimg.com/originals/aa/bb/cc/page1.jpg', {'extension': 'jpg', 'width': 1000, 'height': 1500}),
-        ('text:Step two: stir', {'extension': 'txt'}),
-        ('https://v1.pinimg.com/audio/song.m4a', {'extension': 'm4a'}),
-        ('https://i.pinimg.com/originals/aa/bb/cc/page3.gif', {'extension': 'gif'}),
-    ], meta=PIN, videos=[STORY_VIDEO])
+    story = FakePinExtractor(
+        [
+            ('https://i.pinimg.com/originals/aa/bb/cc/page1.jpg', {'extension': 'jpg', 'width': 1000, 'height': 1500}),
+            ('text:Step two: stir', {'extension': 'txt'}),
+            ('https://v1.pinimg.com/audio/song.m4a', {'extension': 'm4a'}),
+            ('https://i.pinimg.com/originals/aa/bb/cc/page3.gif', {'extension': 'gif'}),
+        ],
+        meta=PIN,
+        videos=[STORY_VIDEO],
+    )
 
-    _, items = posts.items_of('https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path),
-                              find=lambda url: story)
+    _, items = posts.items_of(
+        'https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path), find=lambda url: story
+    )
 
     assert [(item['kind'], item['ext']) for item in items] == [('image', 'jpg'), ('image', 'gif'), ('video', 'mp4')]
 
@@ -324,8 +379,9 @@ def test_a_pin_video_without_an_mp4_keeps_gallery_dls_choice(tmp_path):
 
 def test_a_pin_is_described_by_its_title_and_maker(tmp_path):
     pin = FakePinExtractor([('https://i.pinimg.com/originals/a.jpg', {'extension': 'jpg'})], meta=PIN)
-    meta, items = posts.items_of('https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path),
-                                 find=lambda url: pin)
+    meta, items = posts.items_of(
+        'https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path), find=lambda url: pin
+    )
 
     described = posts.describe(meta, items)
 
@@ -343,6 +399,7 @@ def test_a_pin_without_a_title_is_named_by_its_description():
 
 class FakeShortLink:
     """gallery-dl's pin.it extractor: it only names the address the short link leads to."""
+
     category = 'pinterest'
 
     def __init__(self, target):
@@ -354,8 +411,10 @@ class FakeShortLink:
 
 def test_a_pin_it_short_link_is_followed_to_its_pin(tmp_path):
     pin = FakePinExtractor([('https://i.pinimg.com/originals/a.jpg', {'extension': 'jpg'})], meta=PIN)
-    found = {'https://pin.it/abc': FakeShortLink('https://www.pinterest.com/pin/1084663891475263837/'),
-             'https://www.pinterest.com/pin/1084663891475263837/': pin}
+    found = {
+        'https://pin.it/abc': FakeShortLink('https://www.pinterest.com/pin/1084663891475263837/'),
+        'https://www.pinterest.com/pin/1084663891475263837/': pin,
+    }
 
     _, items = posts.items_of('https://pin.it/abc', str(tmp_path), find=found.get)
 
@@ -379,17 +438,37 @@ def test_gallery_dls_own_pinterest_extractor_lists_a_story_pin_the_way_the_engin
     from gallery_dl import extractor as gdl_extractor
 
     def image(name):
-        return {'type': 'story_pin_image_block', 'image_signature': name,
-                'image': {'images': {'originals': {'url': f'https://i.pinimg.com/originals/{name}.jpg',
-                                                   'width': 1000, 'height': 1500}}}}
+        return {
+            'type': 'story_pin_image_block',
+            'image_signature': name,
+            'image': {
+                'images': {
+                    'originals': {'url': f'https://i.pinimg.com/originals/{name}.jpg', 'width': 1000, 'height': 1500}
+                }
+            },
+        }
 
-    story_pin = {**PIN, 'story_pin_data': {'id': 's', 'pages': [
-        {'id': 'p1', 'blocks': [image('one')]},
-        {'id': 'p2', 'blocks': [{'type': 'story_pin_video_block', 'video': {'id': 'v', **STORY_VIDEO}}]},
-        {'id': 'p3', 'blocks': [{'type': 'story_pin_paragraph_block', 'text': 'Step three', 'id': 't'}]},
-        {'id': 'p4', 'blocks': [image('four'), {'type': 'story_pin_music_block',
-                                                'audio': {'id': 'm', 'audio_url': 'https://v1.pinimg.com/a.m4a'}}]},
-    ]}}
+    story_pin = {
+        **PIN,
+        'story_pin_data': {
+            'id': 's',
+            'pages': [
+                {'id': 'p1', 'blocks': [image('one')]},
+                {'id': 'p2', 'blocks': [{'type': 'story_pin_video_block', 'video': {'id': 'v', **STORY_VIDEO}}]},
+                {'id': 'p3', 'blocks': [{'type': 'story_pin_paragraph_block', 'text': 'Step three', 'id': 't'}]},
+                {
+                    'id': 'p4',
+                    'blocks': [
+                        image('four'),
+                        {
+                            'type': 'story_pin_music_block',
+                            'audio': {'id': 'm', 'audio_url': 'https://v1.pinimg.com/a.m4a'},
+                        },
+                    ],
+                },
+            ],
+        },
+    }
 
     def find(url):
         found = gdl_extractor.find(url)
@@ -403,25 +482,35 @@ def test_gallery_dls_own_pinterest_extractor_lists_a_story_pin_the_way_the_engin
     assert [item['kind'] for item in items] == ['image', 'video', 'image']
 
 
-@pytest.mark.parametrize('url', [
-    'https://www.pinterest.com/pin/1/', 'https://pinterest.co.uk/pin/1/', 'https://de.pinterest.com/pin/1/',
-    'https://www.pinterest.com.au/pin/1/', 'https://pin.it/abc',
-])
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://www.pinterest.com/pin/1/',
+        'https://pinterest.co.uk/pin/1/',
+        'https://de.pinterest.com/pin/1/',
+        'https://www.pinterest.com.au/pin/1/',
+        'https://pin.it/abc',
+    ],
+)
 def test_pinterest_addresses_are_recognised(url):
     assert engine._is_pinterest(url)
     assert engine._is_post_site(url)
 
 
-@pytest.mark.parametrize('url', ['https://notpinterest.com/pin/1/', 'https://pinterest.com.evil.example/pin/1/',
-                                 'https://pin.it.example/abc'])
+@pytest.mark.parametrize(
+    'url',
+    ['https://notpinterest.com/pin/1/', 'https://pinterest.com.evil.example/pin/1/', 'https://pin.it.example/abc'],
+)
 def test_lookalikes_are_not_pinterest(url):
     assert not engine._is_pinterest(url)
 
 
 def test_a_pin_of_a_picture_that_yt_dlp_refuses_comes_back_as_items(tmp_path, monkeypatch, ytdlp_fails):
-    ytdlp_fails.message = ('ERROR: [Pinterest] 1: No video formats found!; please report this issue on '
-                           'https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. '
-                           'Confirm you are on the latest version using  yt-dlp -U')
+    ytdlp_fails.message = (
+        'ERROR: [Pinterest] 1: No video formats found!; please report this issue on '
+        'https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. '
+        'Confirm you are on the latest version using  yt-dlp -U'
+    )
     pin = FakePinExtractor([('https://i.pinimg.com/originals/a.jpg', {'extension': 'jpg'})], meta=PIN)
     monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: pin)
 
@@ -449,8 +538,12 @@ def _found_by_yt_dlp(monkeypatch, info):
     monkeypatch.setattr(engine, 'YoutubeDL', Found)
 
 
-PIN_VIDEO = {'id': '1', 'title': 'Origami', 'extractor_key': 'Pinterest',
-             'formats': [{'format_id': 'V_720P', 'url': 'https://v1.pinimg.com/videos/mc/720p/a.mp4'}]}
+PIN_VIDEO = {
+    'id': '1',
+    'title': 'Origami',
+    'extractor_key': 'Pinterest',
+    'formats': [{'format_id': 'V_720P', 'url': 'https://v1.pinimg.com/videos/mc/720p/a.mp4'}],
+}
 
 
 def test_a_video_pin_keeps_the_quality_choice(tmp_path, monkeypatch):
@@ -465,8 +558,9 @@ def test_a_video_pin_keeps_the_quality_choice(tmp_path, monkeypatch):
 
 def test_a_story_pin_yt_dlp_saw_as_one_video_is_listed_whole(tmp_path, monkeypatch):
     _found_by_yt_dlp(monkeypatch, PIN_VIDEO)
-    story = FakePinExtractor([('https://i.pinimg.com/originals/page1.jpg', {'extension': 'jpg'})], meta=PIN,
-                             videos=[STORY_VIDEO])
+    story = FakePinExtractor(
+        [('https://i.pinimg.com/originals/page1.jpg', {'extension': 'jpg'})], meta=PIN, videos=[STORY_VIDEO]
+    )
     monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: story)
 
     media = json.loads(engine.extract('https://www.pinterest.com/pin/1/', str(tmp_path)))['media']
@@ -483,5 +577,6 @@ def test_a_pin_showing_a_video_from_elsewhere_is_that_video(tmp_path, monkeypatc
 
     assert media['extractor_key'] == 'Vimeo'
     assert asked == []
+
 
 # endregion

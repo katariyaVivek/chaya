@@ -17,7 +17,10 @@ function page(rules, extra = {}, href = 'https://www.example.com/watch?v=1') {
     JSON, Promise, Response, Headers, EventTarget, Event, setTimeout, clearTimeout, URL, WeakMap, WeakSet, Proxy, Reflect,
     location: { href, hostname: new URL(href).hostname },
     innerWidth: 400, innerHeight: 800,
-    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    addEventListener: (type, fn) => {
+      if (!listeners[type]) listeners[type] = [];
+      listeners[type].push(fn);
+    },
     ChayaScriptlets: {
       forPage: () => JSON.stringify(rules),
       tap: (target, frameUrl, top) => taps.push({ target, frameUrl, top }),
@@ -30,7 +33,7 @@ function page(rules, extra = {}, href = 'https://www.example.com/watch?v=1') {
   const fire = (type, node, trusted = true) => {
     const event = { isTrusted: trusted, target: node, composedPath: () => [node], prevented: false,
       preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} };
-    (listeners[type] || []).forEach((fn) => fn(event));
+    for (const fn of listeners[type] || []) fn(event);
     return event;
   };
   return { run: (code) => vm.runInContext(code, context), context, taps, fire };
@@ -189,7 +192,7 @@ test('video ads: an ad fetched with fetch() arrives empty; other answers are unt
 function fakeXhr(bodies) {
   return class XMLHttpRequest extends EventTarget {
     constructor() { super(); this.readyState = 0; this.responseType = ''; }
-    open(method, url) { this.url = url; this.readyState = 1; }
+    open(_method, url) { this.url = url; this.readyState = 1; }
     send() { this.readyState = 4; this.body = bodies[this.url] ?? ''; }
     get responseText() { return this.body; }
     get response() { return this.body; }
@@ -278,7 +281,7 @@ test("abort-on-stack-trace reads the calls as uBlock writes them: a needle for i
 
 test('nowebrtc: a page cannot open a WebRTC connection', async () => {
   let made = 0;
-  const p = page([['nowebrtc']], { RTCPeerConnection: function () { made++; } });
+  const p = page([['nowebrtc']], { RTCPeerConnection: class { constructor() { made++; } } });
   p.run('var pc = new RTCPeerConnection({}); pc.createDataChannel("x"); pc.close();');
   await assert.rejects(p.run('pc.createOffer()'));
   assert.equal(made, 0);
@@ -300,7 +303,7 @@ test('trusted-set-cookie writes any value, and $now$ as the time', () => {
 });
 
 test('remove-cookie removes the cookies it names', () => {
-  let jar = 'popunder=1; session=abc; _pop_seen=2';
+  const jar = 'popunder=1; session=abc; _pop_seen=2';
   const removed = [];
   const document = {
     get cookie() { return jar; },

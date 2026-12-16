@@ -75,7 +75,10 @@ function heroFor(os) {
     const version = document.querySelector(`[data-ver="${os}"]`)?.textContent;
     primary.querySelector('[data-hero="label"]').textContent = `Download for ${os === 'android' ? 'Android' : 'Windows'}`;
     let small = primary.querySelector('small');
-    if (!small) primary.append((small = document.createElement('small')));
+    if (!small) {
+      small = document.createElement('small');
+      primary.append(small);
+    }
     small.textContent = version || '';
   };
   sync();
@@ -88,7 +91,10 @@ function heroFor(os) {
 
 function reveal() {
   const items = $$('[data-reveal]');
-  if (!('IntersectionObserver' in window)) return items.forEach((el) => el.classList.add('is-in'));
+  if (!('IntersectionObserver' in window)) {
+    for (const el of items) el.classList.add('is-in');
+    return;
+  }
   const seen = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
@@ -99,7 +105,7 @@ function reveal() {
     },
     { rootMargin: '0px 0px -8% 0px', threshold: 0.08 },
   );
-  items.forEach((el) => seen.observe(el));
+  for (const el of items) seen.observe(el);
 }
 
 /* ---------- The stage: the window saves a video, then the phone does, and the mark follows each ---------- */

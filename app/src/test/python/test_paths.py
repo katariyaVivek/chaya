@@ -5,7 +5,6 @@ import sys
 import zipfile
 
 import pytest
-
 from chaya_engine import paths
 
 
@@ -33,14 +32,19 @@ def wheel(tmp_path, name, files):
 
 
 def fake_yt_dlp(tmp_path, version, name='yt_dlp-new.whl'):
-    return wheel(tmp_path, name, {
-        'yt_dlp/__init__.py': '',
-        'yt_dlp/version.py': f'__version__ = {version!r}\n',
-    })
+    return wheel(
+        tmp_path,
+        name,
+        {
+            'yt_dlp/__init__.py': '',
+            'yt_dlp/version.py': f'__version__ = {version!r}\n',
+        },
+    )
 
 
 def test_the_files_in_use_are_imported_before_the_copy_in_the_app(tmp_path):
     import yt_dlp.version
+
     bundled = yt_dlp.version.__version__
 
     paths.use([fake_yt_dlp(tmp_path, '2099.1.1')])
@@ -61,6 +65,7 @@ def test_files_go_on_sys_path_first_and_in_the_order_given(tmp_path):
 
 def test_use_forgets_engine_modules_already_imported_but_keeps_itself(tmp_path):
     import chaya_engine.extract  # noqa: F401  (imports the app's yt_dlp)
+
     assert 'yt_dlp' in sys.modules
 
     paths.use([fake_yt_dlp(tmp_path, '2099.1.1')])
@@ -73,6 +78,7 @@ def test_use_forgets_engine_modules_already_imported_but_keeps_itself(tmp_path):
 
 def test_a_set_that_fails_its_check_is_dropped_and_the_copy_in_the_app_comes_back(tmp_path):
     import yt_dlp.version
+
     bundled = yt_dlp.version.__version__
     broken = wheel(tmp_path, 'yt_dlp-broken.whl', {'yt_dlp/__init__.py': 'raise ImportError("broken on purpose")\n'})
 
@@ -86,22 +92,27 @@ def test_a_set_that_fails_its_check_is_dropped_and_the_copy_in_the_app_comes_bac
     assert importlib.import_module('yt_dlp.version').__version__ == bundled
     # The engine itself works again: its status imports yt-dlp, the solver and gallery-dl.
     from chaya_engine import selftest
+
     status = json.loads(selftest.status())
     assert status['yt_dlp'] == bundled
     assert status['files'] == []
 
 
 def test_a_compiled_wheel_imports_without_its_sources_and_keeps_its_other_files(tmp_path):
-    source = wheel(tmp_path, 'yt_dlp_ejs-new.whl', {
-        'yt_dlp_ejs/__init__.py': 'version = "9.9.9"\n',
-        'yt_dlp_ejs/yt/__init__.py': '',
-        'yt_dlp_ejs/yt/solver/__init__.py': (
-            'import importlib.resources\n'
-            'def core():\n'
-            '    return (importlib.resources.files(__name__) / "core.min.js").read_text()\n'
-        ),
-        'yt_dlp_ejs/yt/solver/core.min.js': 'var solver = 1;',
-    })
+    source = wheel(
+        tmp_path,
+        'yt_dlp_ejs-new.whl',
+        {
+            'yt_dlp_ejs/__init__.py': 'version = "9.9.9"\n',
+            'yt_dlp_ejs/yt/__init__.py': '',
+            'yt_dlp_ejs/yt/solver/__init__.py': (
+                'import importlib.resources\n'
+                'def core():\n'
+                '    return (importlib.resources.files(__name__) / "core.min.js").read_text()\n'
+            ),
+            'yt_dlp_ejs/yt/solver/core.min.js': 'var solver = 1;',
+        },
+    )
     compiled = tmp_path / 'yt_dlp_ejs-new.zip'
 
     paths.compile_wheel(str(source), str(compiled))
@@ -119,9 +130,10 @@ def test_a_compiled_wheel_imports_without_its_sources_and_keeps_its_other_files(
 def test_the_real_yt_dlp_wheel_works_once_compiled(tmp_path):
     """Builds a wheel from the installed yt-dlp and yt-dlp-ejs (the pinned ones), compiles both and runs the
     engine's own self-test on them, as EngineSets does with a new set."""
+    from pathlib import Path
+
     import yt_dlp
     import yt_dlp_ejs
-    from pathlib import Path
 
     compiled = []
     for module in (yt_dlp, yt_dlp_ejs):
@@ -137,6 +149,7 @@ def test_the_real_yt_dlp_wheel_works_once_compiled(tmp_path):
 
     paths.use(compiled)
     from chaya_engine import selftest
+
     status = json.loads(selftest.status())
 
     assert status['provider_registered'] is True

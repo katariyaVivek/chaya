@@ -420,7 +420,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          setup=$(ls installer/*.exe | head -n 1)
+          setups=(installer/*.exe)
+          setup="${setups[0]}"
           cp "$setup" Chaya-Windows-preview-setup.exe
           title="Chaya for Windows (preview)"
           notes="The newest Chaya for Windows, built from ${GITHUB_SHA::7} on main on $(date -u '+%Y-%m-%d at %H:%M UTC').
@@ -458,7 +459,8 @@ jobs:
           PR_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          setup=$(ls installer/*.exe | head -n 1)
+          setups=(installer/*.exe)
+          setup="${setups[0]}"
           cp "$setup" Chaya-Windows-test-setup.exe
           title="Chaya for Windows (test build of a pull request)"
           notes="Built from pull request #${PR_NUMBER} (${PR_TITLE}), commit ${PR_SHA::7}, on $(date -u '+%Y-%m-%d at %H:%M UTC').
@@ -500,7 +502,8 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           version="${tag#windows-v}"
-          setup=$(ls installer/*.exe | head -n 1)
+          setups=(installer/*.exe)
+          setup="${setups[0]}"
           name="Chaya-Windows-$version-setup.exe"
           cp "$setup" "$name"
           cp "$setup.sig" "$name.sig"

@@ -6,6 +6,7 @@ result is a JSON string, either {"media": {...}} or {"error": {"kind": ..., "det
 A post with pictures (an Instagram carousel, a tweet of photos, a Pinterest picture or story pin) comes back with
 "items", every picture and video in it, found by gallery-dl (see `posts`), and no "formats".
 """
+
 import json
 import re
 from urllib.parse import urljoin, urlparse
@@ -13,17 +14,41 @@ from urllib.parse import urljoin, urlparse
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.instagram import InstagramIE
 
-from . import jsc_provider  # noqa: F401  (importing registers the embedded JavaScript challenge solver)
-from . import posts
+from . import (
+    jsc_provider,  # noqa: F401  (importing registers the embedded JavaScript challenge solver)
+    posts,
+)
 
 # What the app needs to choose a quality and download it; everything else yt-dlp knows is left behind.
 _FORMAT_FIELDS = (
-    'format_id', 'url', 'ext', 'protocol', 'width', 'height', 'fps', 'vcodec', 'acodec',
-    'tbr', 'abr', 'filesize', 'filesize_approx', 'format_note', 'language', 'language_preference',
-    'dynamic_range', 'http_headers',
+    'format_id',
+    'url',
+    'ext',
+    'protocol',
+    'width',
+    'height',
+    'fps',
+    'vcodec',
+    'acodec',
+    'tbr',
+    'abr',
+    'filesize',
+    'filesize_approx',
+    'format_note',
+    'language',
+    'language_preference',
+    'dynamic_range',
+    'http_headers',
 )
 _INFO_FIELDS = (
-    'id', 'title', 'uploader', 'channel', 'duration', 'webpage_url', 'extractor_key', 'is_live',
+    'id',
+    'title',
+    'uploader',
+    'channel',
+    'duration',
+    'webpage_url',
+    'extractor_key',
+    'is_live',
     'live_status',
 )
 
@@ -67,7 +92,12 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         with YoutubeDL(options) as ydl:
             if instagram:
                 ydl.add_info_extractor(instagram)
-            if not referer and not _is_pinterest(url) and not _is_direct_media(url) and not _has_dedicated_extractor(ydl, url):
+            if (
+                not referer
+                and not _is_pinterest(url)
+                and not _is_direct_media(url)
+                and not _has_dedicated_extractor(ydl, url)
+            ):
                 return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
             info = ydl.sanitize_info(ydl.extract_info(url, download=False))
     except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
@@ -109,9 +139,25 @@ def _has_dedicated_extractor(ydl, url):
 
 
 _DIRECT_MEDIA_EXTENSIONS = (
-    '.mp4', '.m4v', '.webm', '.mkv', '.mov', '.avi', '.flv', '.ts', '.m4s',
-    '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.wav', '.flac',
-    '.m3u8', '.mpd', '.ism',
+    '.mp4',
+    '.m4v',
+    '.webm',
+    '.mkv',
+    '.mov',
+    '.avi',
+    '.flv',
+    '.ts',
+    '.m4s',
+    '.mp3',
+    '.m4a',
+    '.aac',
+    '.ogg',
+    '.opus',
+    '.wav',
+    '.flac',
+    '.m3u8',
+    '.mpd',
+    '.ism',
 )
 
 
@@ -231,7 +277,9 @@ def _chapters(info):
         if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or end <= start:
             continue
         title = chapter.get('title')
-        chapters.append({'start': float(start), 'end': float(end), 'title': title.strip() if isinstance(title, str) else ''})
+        chapters.append(
+            {'start': float(start), 'end': float(end), 'title': title.strip() if isinstance(title, str) else ''}
+        )
     return chapters
 
 
@@ -251,8 +299,15 @@ def _subtitle_tracks(info):
                 continue
             if automatic and not (lang.endswith('-orig') or lang == language):
                 continue
-            best = next((offer for ext in _SUBTITLE_EXTS for offer in offers
-                         if isinstance(offer, dict) and offer.get('ext') == ext and offer.get('url')), None)
+            best = next(
+                (
+                    offer
+                    for ext in _SUBTITLE_EXTS
+                    for offer in offers
+                    if isinstance(offer, dict) and offer.get('ext') == ext and offer.get('url')
+                ),
+                None,
+            )
             if best:
                 tracks.append({'language': lang, 'url': best['url'], 'automatic': automatic})
     return tracks
@@ -300,19 +355,40 @@ def _kind_of(error):
         return 'bot_check'
     if 'private' in text:
         return 'private'
-    if any(word in text for word in (
-            'log in', 'login', 'sign in', 'cookies', 'authentication', 'members-only', 'members only',
-            'join this channel')):
+    if any(
+        word in text
+        for word in (
+            'log in',
+            'login',
+            'sign in',
+            'cookies',
+            'authentication',
+            'members-only',
+            'members only',
+            'join this channel',
+        )
+    ):
         return 'needs_login'
     if any(word in text for word in ('geo', 'not available in your country', 'region')):
         return 'geo'
     if 'unsupported url' in text:
         return 'unsupported'
-    if any(word in text for word in (
-            'not available', 'unavailable', 'removed', 'not found', 'does not exist', '404', 'no video')):
+    if any(
+        word in text
+        for word in ('not available', 'unavailable', 'removed', 'not found', 'does not exist', '404', 'no video')
+    ):
         return 'unavailable'
-    if any(word in text for word in (
-            'timed out', 'timeout', 'unable to download', 'name or service', 'connection',
-            'too many requests', 'ip address is blocked')):
+    if any(
+        word in text
+        for word in (
+            'timed out',
+            'timeout',
+            'unable to download',
+            'name or service',
+            'connection',
+            'too many requests',
+            'ip address is blocked',
+        )
+    ):
         return 'network'
     return 'unknown'

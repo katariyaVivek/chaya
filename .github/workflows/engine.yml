@@ -39,10 +39,10 @@ jobs:
       # The pins live in app/build.gradle.kts (val enginePackages = listOf("name==version", ...)); read them from there.
       - name: Install the packages the app ships, at its pinned versions
         run: |
-          PINS=$(grep -oE '"[A-Za-z0-9._-]+==[^"]+"' app/build.gradle.kts | tr -d '"')
-          echo "Pinned: $PINS"
-          test -n "$PINS"
-          pip install pytest $PINS
+          mapfile -t PINS < <(grep -oE '"[A-Za-z0-9._-]+==[^"]+"' app/build.gradle.kts | tr -d '"')
+          echo "Pinned: ${PINS[*]}"
+          test "${#PINS[@]}" -gt 0
+          pip install pytest "${PINS[@]}"
 
       - name: Run the engine tests
         run: pytest app/src/test/python -q

@@ -3,6 +3,7 @@
 yt-dlp only sees videos: it fails on a post of photos ("There is no video in this post") and keeps only the
 videos of a carousel. When a post has pictures, gallery-dl lists all of it, in the post's order.
 """
+
 import os
 import threading
 from urllib.parse import urlparse
@@ -69,8 +70,11 @@ def _prefer_plain_videos(extractor):
         return
 
     def largest_mp4(video):
-        files = [f for f in (video.get('video_list') or {}).values()
-                 if isinstance(f, dict) and urlparse(f.get('url') or '').path.endswith('.mp4')]
+        files = [
+            f
+            for f in (video.get('video_list') or {}).values()
+            if isinstance(f, dict) and urlparse(f.get('url') or '').path.endswith('.mp4')
+        ]
         return dict(_largest(files)) if files else choose(video)
 
     extractor._extract_video = largest_mp4
@@ -149,7 +153,8 @@ def describe(meta, items):
         'thumbnail': next((item['url'] for item in items if item['kind'] == 'image'), None),
         'webpage_url': meta.get('post_url') or (f'https://www.pinterest.com/pin/{post_id}/' if _pin_id(meta) else None),
         'extractor_key': {'instagram': 'Instagram', 'twitter': 'Twitter', 'pinterest': 'Pinterest'}.get(
-            meta.get('category')),
+            meta.get('category')
+        ),
     }
 
 

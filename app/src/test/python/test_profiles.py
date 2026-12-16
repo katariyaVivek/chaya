@@ -1,11 +1,11 @@
 """Listing an account's posts for a ZIP archive, with a stand-in for gallery-dl's lookup (no network)."""
+
 import datetime
 import json
 
+from chaya_engine import profiles
 from gallery_dl import exception as gdl_exception
 from gallery_dl.extractor.message import Message
-
-from chaya_engine import profiles
 
 
 class FakeExtractor:
@@ -40,8 +40,9 @@ def _list(tmp_path, extractor, cookie_file='cookies.txt', seen=None):
             seen.append(url)
         return extractor
 
-    result = json.loads(profiles.list_profile('instagram', 'someone', str(tmp_path), cookie_file,
-                                              str(out), str(stop), find=find))
+    result = json.loads(
+        profiles.list_profile('instagram', 'someone', str(tmp_path), cookie_file, str(out), str(stop), find=find)
+    )
     return result, out
 
 
@@ -52,7 +53,11 @@ def test_every_file_is_listed_with_a_stable_name_in_the_archive(tmp_path):
     assert result == {'count': 3}
     assert seen == ['https://www.instagram.com/someone/posts/']
     lines = [json.loads(line) for line in out.read_text().splitlines()]
-    assert [line['name'] for line in lines] == ['2024-05-01 Cabc 1.jpg', '2024-05-01 Cabc 2.mp4', '2024-05-01 Cdef 1.jpg']
+    assert [line['name'] for line in lines] == [
+        '2024-05-01 Cabc 1.jpg',
+        '2024-05-01 Cabc 2.mp4',
+        '2024-05-01 Cdef 1.jpg',
+    ]
     assert [line['kind'] for line in lines] == ['image', 'video', 'image']
     assert lines[0]['url'] == 'https://cdn/one.jpg'
 

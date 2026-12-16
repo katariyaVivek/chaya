@@ -3,6 +3,7 @@
 The app runs `python -I run.py <command> ...`. Isolated mode (-I) keeps a Python the person installed, and its
 settings, out of the way; this file then puts packages/ (yt-dlp, gallery-dl, chaya_engine) first on the path.
 """
+
 import os
 import runpy
 import sys

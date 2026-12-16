@@ -8,6 +8,7 @@ Importing this module is what registers the provider; no plugin folder scanning 
 phone (Chaya for Windows) there is no Kotlin to hand the script to, so the provider stands aside and yt-dlp's
 own QuickJS provider runs the program the desktop app ships.
 """
+
 from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
 from yt_dlp.extractor.youtube.jsc.provider import (
     JsChallengeProviderError,

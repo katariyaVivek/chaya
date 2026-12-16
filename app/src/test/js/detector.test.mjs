@@ -126,7 +126,7 @@ function createFakeDom({ href = 'https://stream.example/watch/1', title = 'Watch
     attachShadow(init) {
       const sr = new FakeElement('#shadow-root');
       sr.nodeType = 11;
-      sr.mode = init && init.mode ? init.mode : 'open';
+      sr.mode = init?.mode ? init.mode : 'open';
       sr.host = this;
       sr.isConnected = this.isConnected;
       if (sr.mode === 'open') this.shadowRoot = sr;

@@ -24,7 +24,7 @@
     if (text === '' || text === '*') return /^/;
     var m = /^\/(.+)\/([gimsu]*)$/.exec(text);
     if (m) {
-      try { return new RegExp(m[1], m[2].replace('g', '')); } catch (e) { return null; }
+      try { return new RegExp(m[1], m[2].replace('g', '')); } catch (_e) { return null; }
     }
     return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   }
@@ -50,7 +50,7 @@
   var nativeStringify = JSON.stringify;
 
   /** The value a list names for set-constant: undefined, true, noopFunc, a small number... */
-  function valueOf(text) {
+  function constantValueOf(text) {
     switch (text) {
       case 'undefined': return undefined;
       case 'null': return null;
@@ -87,7 +87,7 @@
     var prop = path.slice(0, dot);
     var rest = path.slice(dot + 1);
     var held;
-    try { held = owner[prop]; } catch (e) { return; }
+    try { held = owner[prop]; } catch (_e) { return; }
     if (isObject(held)) onPath(held, rest, leaf);
     var desc = Object.getOwnPropertyDescriptor(owner, prop);
     if (desc && !desc.configurable) return;
@@ -104,7 +104,7 @@
           if (isObject(v)) onPath(v, rest, leaf);
         },
       });
-    } catch (e) { /* not ours to change */ }
+    } catch (_e) { /* not ours to change */ }
   }
 
   function abortError() { return new ReferenceError('Blocked by Chaya'); }
@@ -117,13 +117,13 @@
   }
 
   function fnText(fn) {
-    try { return typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn); } catch (e) { return ''; }
+    try { return typeof fn === 'function' ? Function.prototype.toString.call(fn) : String(fn); } catch (_e) { return ''; }
   }
 
   /** Runs [work] now and again whenever the page adds elements, until the page is long done. */
   function whilePageGrows(work) {
     if (typeof document === 'undefined') return;
-    var run = function () { try { work(); } catch (e) {} };
+    var run = function () { try { work(); } catch (_e) {} };
     var observe = function () {
       run();
       if (typeof MutationObserver === 'undefined' || !document.documentElement) return;
@@ -192,7 +192,8 @@
     var wanted = [];
     var re = /(\w+):((?:\/(?:[^\/\\]|\\.)*\/[gimsu]*)|\S+)|(\S+)/g;
     var m;
-    while ((m = re.exec(String(text || ''))) !== null) {
+    var rawText = String(text || '');
+    for (m = re.exec(rawText); m !== null; m = re.exec(rawText)) {
       if (m[3] !== undefined) wanted.push(['url', needleOf(m[3])]);
       else wanted.push([m[1], needleOf(m[2])]);
     }
@@ -217,7 +218,7 @@
       else if (input && input.url) { url = input.url; method = input.method || method; }
       else url = String(input);
       if (init && init.method) method = init.method;
-    } catch (e) {}
+    } catch (_e) {}
     return { url: url, method: String(method).toUpperCase() };
   }
 
@@ -228,7 +229,7 @@
   /** set-constant: the property at [path] reads as [value], whatever the page assigns. */
   S['set-constant'] = function (path, raw) {
     if (!path) return;
-    var value = valueOf(raw);
+    var value = constantValueOf(raw);
     if (value === NOT_A_VALUE) return;
     onPath(root, String(path), function (owner, prop) {
       var desc = Object.getOwnPropertyDescriptor(owner, prop);
@@ -240,7 +241,7 @@
           get: function () { return value; },
           set: noop,
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -254,7 +255,7 @@
           get: function () { throw abortError(); },
           set: noop,
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -263,14 +264,14 @@
     if (!path) return;
     onPath(root, String(path), function (owner, prop) {
       var held;
-      try { held = owner[prop]; } catch (e) {}
+      try { held = owner[prop]; } catch (_e) {}
       try {
         Object.defineProperty(owner, prop, {
           configurable: true,
           get: function () { return held; },
           set: function () { throw abortError(); },
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -282,7 +283,7 @@
       var desc = Object.getOwnPropertyDescriptor(owner, prop);
       if (desc && !desc.configurable) return;
       var held;
-      try { held = owner[prop]; } catch (e) {}
+      try { held = owner[prop]; } catch (_e) {}
       var check = function () {
         var text = runningScriptText();
         if (text !== null && wanted.matches(text)) throw abortError();
@@ -293,7 +294,7 @@
           get: function () { check(); return desc && desc.get ? desc.get.call(this) : held; },
           set: function (v) { check(); if (desc && desc.set) desc.set.call(this, v); else held = v; },
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -390,14 +391,14 @@
       return answer.then(function (response) {
         return response.clone().text().then(function (text) {
           var data;
-          try { data = JSON.parse(text); } catch (e) { return response; }
+          try { data = JSON.parse(text); } catch (_e) { return response; }
           var pruned = new Response(JSON.stringify(prune(data, drop, need)), {
             status: response.status, statusText: response.statusText, headers: response.headers,
           });
           try {
             Object.defineProperty(pruned, 'url', { value: response.url });
             Object.defineProperty(pruned, 'type', { value: response.type });
-          } catch (e) {}
+          } catch (_e) {}
           return pruned;
         }, function () { return response; });
       });
@@ -417,7 +418,7 @@
         var cache = null;
         var pruned = function (raw) {
           if (cache !== null) return cache;
-          var data = typeof raw === 'string' ? (function () { try { return JSON.parse(raw); } catch (e) { return null; } })() : raw;
+          var data = typeof raw === 'string' ? (function () { try { return JSON.parse(raw); } catch (_e) { return null; } })() : raw;
           if (data === null) return raw;
           prune(data, drop, need);
           cache = typeof raw === 'string' ? JSON.stringify(data) : data;
@@ -437,7 +438,7 @@
                 return pruned(raw);
               },
             });
-          } catch (e) {}
+          } catch (_e) {}
         });
       }
       return open.apply(this, arguments);
@@ -471,11 +472,11 @@
       var xhr = this;
       var fake = { readyState: 4, status: 200, statusText: 'OK', response: '', responseText: '' };
       Object.keys(fake).forEach(function (k) {
-        try { Object.defineProperty(xhr, k, { configurable: true, value: fake[k] }); } catch (e) {}
+        try { Object.defineProperty(xhr, k, { configurable: true, value: fake[k] }); } catch (_e) {}
       });
       setTimeout(function () {
         ['readystatechange', 'load', 'loadend'].forEach(function (type) {
-          try { xhr.dispatchEvent(new Event(type)); } catch (e) {}
+          try { xhr.dispatchEvent(new Event(type)); } catch (_e) {}
         });
       }, 1);
       return undefined;
@@ -540,7 +541,7 @@
   function asNative(original, replacement) {
     if (typeof Proxy !== 'function' || typeof Reflect === 'undefined') return replacement;
     return new Proxy(original, {
-      apply: function (target, self, args) { return Reflect.apply(replacement, self, args); },
+      apply: function (_target, self, args) { return Reflect.apply(replacement, self, args); },
     });
   }
 
@@ -553,7 +554,7 @@
     xhrOpenHooked = true;
     var open = X.prototype.open;
     X.prototype.open = asNative(open, function (method, url) {
-      try { xhrUrls.set(this, { url: String(url), method: String(method).toUpperCase() }); } catch (e) {}
+      try { xhrUrls.set(this, { url: String(url), method: String(method).toUpperCase() }); } catch (_e) {}
       return open.apply(this, arguments);
     });
   }
@@ -593,12 +594,12 @@
             if (typeof changed === 'string' && changed !== raw) out = changed;
           }
         }
-      } catch (e) { out = null; }
+      } catch (_e) { out = null; }
       done.set(xhr, out);
       return out;
     }
     function parsed(t) {
-      try { return new DOMParser().parseFromString(t, 'text/xml'); } catch (e) { return null; }
+      try { return new DOMParser().parseFromString(t, 'text/xml'); } catch (_e) { return null; }
     }
     try {
       Object.defineProperty(proto, 'responseText', {
@@ -628,7 +629,7 @@
           }),
         });
       }
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   /**
@@ -643,17 +644,17 @@
       var answer = original.apply(this, arguments);
       return answer.then(function (response) {
         var type = '';
-        try { type = response.headers.get('content-type') || ''; } catch (e) {}
+        try { type = response.headers.get('content-type') || ''; } catch (_e) {}
         if (!response || !wanted(request, type, response.url || request.url)) return response;
         return response.clone().text().then(function (body) {
           var changed;
-          try { changed = rewrite(body); } catch (e) { return response; }
+          try { changed = rewrite(body); } catch (_e) { return response; }
           if (typeof changed !== 'string' || changed === body) return response;
           var out = new Response(changed, { status: response.status, statusText: response.statusText, headers: response.headers });
           try {
             Object.defineProperty(out, 'url', { value: response.url });
             Object.defineProperty(out, 'type', { value: response.type });
-          } catch (e) {}
+          } catch (_e) {}
           return out;
         }, function () { return response; });
       });
@@ -665,7 +666,7 @@
     text = text == null ? '' : String(text);
     var m = /^\/(.+)\/([gimsu]*)$/.exec(text);
     if (m) {
-      try { return new RegExp(m[1], m[2]); } catch (e) { return null; }
+      try { return new RegExp(m[1], m[2]); } catch (_e) { return null; }
     }
     if (text === '') return null;
     return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g');
@@ -697,7 +698,7 @@
       else if (rest.charAt(0) === '=') { modify = 'set'; raw = rest.slice(1); }
       else if (rest.slice(0, 2) === '+=') { modify = 'merge'; raw = rest.slice(2); }
       else return null;
-      try { nativeParse(raw); } catch (e) { return null; }
+      try { nativeParse(raw); } catch (_e) { return null; }
     }
     var steps = compiled.steps;
     var replacer;
@@ -720,7 +721,7 @@
           } else if (typeof value.pattern === 'string') {
             replacer = new RegExp(value.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
           }
-        } catch (e) { replacer = null; }
+        } catch (_e) { replacer = null; }
       }
       if (replacer === null) return;
       replacer.lastIndex = 0;
@@ -845,9 +846,9 @@
     var value = m[2];
     var re = m[1] === '=' ? /^\/(.+)\/([a-z]*)$/.exec(value) : null;
     if (re) {
-      try { step.re = new RegExp(re[1], re[2].replace('g', '')); step.op = '='; } catch (e) {}
+      try { step.re = new RegExp(re[1], re[2].replace('g', '')); step.op = '='; } catch (_e) {}
     } else {
-      try { step.rval = nativeParse(value); step.op = m[1] === '=' ? '==' : m[1]; } catch (e) {}
+      try { step.rval = nativeParse(value); step.op = m[1] === '=' ? '==' : m[1]; } catch (_e) {}
     }
     return i + m[1].length + value.length;
   }
@@ -892,7 +893,7 @@
       var owner = jpResolve(holder, pathIn).value;
       var deep = step.mv === JP_DESCENDANTS;
       if (step.k === '*') {
-        jpEach(owner, deep, budget, function (obj, key, path) { out.push(pathIn.concat(path)); });
+        jpEach(owner, deep, budget, function (_obj, _key, path) { out.push(pathIn.concat(path)); });
       } else if (step.k !== undefined) {
         var keys = Array.isArray(step.k) ? step.k : [step.k];
         keys.forEach(function (k) {
@@ -953,9 +954,9 @@
   /** A copy of [obj] changed by [path], or undefined when the path finds nothing in it (obj is left as it was). */
   function editedCopy(path, obj) {
     if (!isObject(obj)) return undefined;
-    try { if (!path.matches(obj)) return undefined; } catch (e) { return undefined; }
+    try { if (!path.matches(obj)) return undefined; } catch (_e) { return undefined; }
     var copy;
-    try { copy = nativeParse(nativeStringify(obj)); } catch (e) { return undefined; }
+    try { copy = nativeParse(nativeStringify(obj)); } catch (_e) { return undefined; }
     if (!isObject(copy)) return undefined;
     var out = path.apply(copy);
     return out ? out.value : undefined;
@@ -965,7 +966,7 @@
   function jsonTextEditor(path) {
     return function (text) {
       var data;
-      try { data = nativeParse(text); } catch (e) { return text; }
+      try { data = nativeParse(text); } catch (_e) { return text; }
       if (!isObject(data)) return text;
       var out = path.apply(data);
       return out ? nativeStringify(out.value) : text;
@@ -978,18 +979,18 @@
     var owner = root;
     for (var i = 0; i < parts.length - 1; i++) {
       if (!isObject(owner)) return;
-      try { owner = owner[parts[i]]; } catch (e) { return; }
+      try { owner = owner[parts[i]]; } catch (_e) { return; }
     }
     var name = parts[parts.length - 1];
     if (!name || !isObject(owner)) return;
     var original;
-    try { original = owner[name]; } catch (e) { return; }
+    try { original = owner[name]; } catch (_e) { return; }
     if (typeof original !== 'function') return;
     try {
       owner[name] = asNative(original, function () {
         return run(original, this, Array.prototype.slice.call(arguments));
       });
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   /** A query a list may use: one that writes values only from uBlock Origin's own lists ([trusted]). */
@@ -1099,7 +1100,7 @@
               return original.call(this, input, copy);
             }
           }
-        } catch (e) {}
+        } catch (_e) {}
         return original.apply(this, arguments);
       });
     };
@@ -1121,7 +1122,7 @@
         try {
           var request = xhrUrls.get(this);
           if (typeof body === 'string' && request && matches(request)) return send.call(this, edit(body));
-        } catch (e) {}
+        } catch (_e) {}
         return send.apply(this, arguments);
       });
     };
@@ -1142,7 +1143,7 @@
     var bridge = bridgeOf();
     if (!bridge || typeof bridge.tap !== 'function' || typeof root.addEventListener !== 'function') return;
     var top = false;
-    try { top = root.top === root; } catch (e) {}
+    try { top = root.top === root; } catch (_e) {}
     var down = null;
 
     function targetOf(e) {
@@ -1159,10 +1160,10 @@
     function hrefOf(a) {
       var h = a.href;
       if (h && typeof h === 'object' && 'baseVal' in h) h = h.baseVal; // an SVG link
-      try { return new URL(String(h), root.location.href).href; } catch (e) { return String(h || ''); }
+      try { return new URL(String(h), root.location.href).href; } catch (_e) { return String(h || ''); }
     }
     function hostOf(url) {
-      try { return new URL(url, root.location.href).hostname; } catch (e) { return ''; }
+      try { return new URL(url, root.location.href).hostname; } catch (_e) { return ''; }
     }
     function transparent(color) {
       if (!color || color === 'transparent') return true;
@@ -1172,7 +1173,7 @@
       return parts.length > 3 && parseFloat(parts[3]) < 0.1;
     }
     /** Shows something: text, a picture, a background. */
-    function visible(el, style) {
+    function visible(_el, style) {
       if (!style) return true;
       if (style.backgroundImage && style.backgroundImage !== 'none') return true;
       if (!transparent(style.backgroundColor)) return true;
@@ -1207,7 +1208,7 @@
       return true;
     }
     function report(target) {
-      try { bridge.tap(String(target || ''), String(root.location.href), top); } catch (e) {}
+      try { bridge.tap(String(target || ''), String(root.location.href), top); } catch (_e) {}
     }
 
     root.addEventListener('pointerdown', function (e) {
@@ -1222,7 +1223,7 @@
       if (!a) { report(''); return; }
       var href = hrefOf(a);
       if (overlay(a, href)) {
-        try { a.style.setProperty('pointer-events', 'none', 'important'); } catch (x) {}
+        try { a.style.setProperty('pointer-events', 'none', 'important'); } catch (_x) {}
         report('');
         return;
       }
@@ -1240,7 +1241,7 @@
       var form = e.target;
       // The attribute, not form.action, which a field named "action" stands in for.
       var action = form && typeof form.getAttribute === 'function' ? form.getAttribute('action') : null;
-      try { report(new URL(action || '', root.location.href).href); } catch (x) { report(String(root.location.href)); }
+      try { report(new URL(action || '', root.location.href).href); } catch (_x) { report(String(root.location.href)); }
     }, true);
   };
 
@@ -1262,7 +1263,7 @@
   function onGlobalFunction(name, wrap) {
     var held = root[name];
     if (typeof held === 'function') {
-      try { root[name] = wrap(held); } catch (e) {}
+      try { root[name] = wrap(held); } catch (_e) {}
       return;
     }
     var desc = Object.getOwnPropertyDescriptor(root, name);
@@ -1272,10 +1273,10 @@
         configurable: true, enumerable: true,
         get: function () { return held; },
         set: function (v) {
-          try { held = typeof v === 'function' ? wrap(v) : v; } catch (e) { held = v; }
+          try { held = typeof v === 'function' ? wrap(v) : v; } catch (_e) { held = v; }
         },
       });
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   function stripKeys(obj, keys) {
@@ -1290,7 +1291,7 @@
    */
   S['chaya-video-ads'] = function () {
     rewriteXhr(function () { return true; }, function (t) { var e = emptiedVideoAd(t); return e === null ? t : e; });
-    rewriteFetch(function (request, type, url) {
+    rewriteFetch(function (_request, type, url) {
       return /xml/i.test(type) || /vast|vmap|\.xml(\?|$)/i.test(String(url || ''));
     }, function (t) { var e = emptiedVideoAd(t); return e === null ? t : e; });
     if (typeof Proxy !== 'function' || typeof Reflect === 'undefined') return;
@@ -1312,7 +1313,7 @@
                 return setup.apply(this, arguments);
               };
             }
-          } catch (e) {}
+          } catch (_e) {}
           return api;
         },
       });
@@ -1326,7 +1327,7 @@
               options.vastOptions.adList = [];
               delete options.vastOptions.vastAdvanced;
             }
-          } catch (e) {}
+          } catch (_e) {}
           return Reflect.apply(target, self, args);
         },
       });
@@ -1342,7 +1343,7 @@
     onGlobalFunction('Plyr', function (plyr) {
       return new Proxy(plyr, {
         construct: function (target, args, newTarget) {
-          try { if (isObject(args[1]) && isObject(args[1].ads)) args[1].ads.enabled = false; } catch (e) {}
+          try { if (isObject(args[1]) && isObject(args[1].ads)) args[1].ads.enabled = false; } catch (_e) {}
           return Reflect.construct(target, args, newTarget);
         },
       });
@@ -1358,7 +1359,7 @@
   S['chaya-youtube'] = function () {
     if (typeof document === 'undefined') return;
     var host = '';
-    try { host = String(root.location.hostname); } catch (e) { return; }
+    try { host = String(root.location.hostname); } catch (_e) { return; }
     if (!/(^|\.)(youtube\.com|youtube-nocookie\.com|youtubekids\.com)$/.test(host)) return;
 
     var AD_PLAYER = '.html5-video-player.ad-showing, .html5-video-player.ad-interrupting';
@@ -1395,19 +1396,19 @@
       var player = document.querySelector(AD_PLAYER);
       if (!player) return;
       var button = player.querySelector(SKIP);
-      if (button) { try { button.click(); } catch (e) {} }
+      if (button) { try { button.click(); } catch (_e) {} }
       var video = player.querySelector('video');
       if (!video) return;
       var length = video.duration;
       if (isFinite(length) && length > 0 && video.currentTime < length - 0.25) {
-        try { video.currentTime = length; } catch (e) {}
+        try { video.currentTime = length; } catch (_e) {}
       }
     }
     // An ad's video starts (its length known) or plays; and now and then, for one that slipped past both.
     ['loadedmetadata', 'playing', 'durationchange'].forEach(function (name) {
-      document.addEventListener(name, function () { try { skipAd(); } catch (e) {} }, true);
+      document.addEventListener(name, function () { try { skipAd(); } catch (_e) {} }, true);
     });
-    setInterval(function () { try { skipAd(); } catch (e) {} }, 500);
+    setInterval(function () { try { skipAd(); } catch (_e) {} }, 500);
   };
 
   // ---- More of the lists' scriptlets -----------------------------------------------------------------------------
@@ -1420,7 +1421,7 @@
    */
   function stackTrace() {
     var raw = '';
-    try { raw = String(new Error().stack); } catch (e) {}
+    try { raw = String(new Error().stack); } catch (_e) {}
     var page = String(root.location && root.location.href || '').split('#')[0];
     var frames = [];
     raw.split(/[\n\r]+/).forEach(function (line) {
@@ -1447,7 +1448,7 @@
       var desc = Object.getOwnPropertyDescriptor(owner, prop);
       if (desc && !desc.configurable) return;
       var held;
-      try { held = owner[prop]; } catch (e) {}
+      try { held = owner[prop]; } catch (_e) {}
       var check = function () {
         if (wanted.matches(stackTrace())) throw abortError();
       };
@@ -1457,7 +1458,7 @@
           get: function () { check(); return desc && desc.get ? desc.get.call(this) : held; },
           set: function (v) { check(); if (desc && desc.set) desc.set.call(this, v); else held = v; },
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -1474,7 +1475,7 @@
       };
       Fake.prototype.createDataChannel = function () { return { close: noop, send: noop, addEventListener: noop }; };
       Fake.prototype.addEventListener = Fake.prototype.removeEventListener = noop;
-      try { Object.defineProperty(root, name, { configurable: true, writable: true, value: Fake }); } catch (e) {}
+      try { Object.defineProperty(root, name, { configurable: true, writable: true, value: Fake }); } catch (_e) {}
     });
   };
 
@@ -1503,7 +1504,7 @@
     var cookie = encodeURIComponent(name) + '=' + encodeURIComponent(value);
     if (path !== 'none') cookie += '; path=' + (path || '/');
     if (maxAgeSeconds) cookie += '; max-age=' + maxAgeSeconds;
-    try { document.cookie = cookie; } catch (e) {}
+    try { document.cookie = cookie; } catch (_e) {}
   }
 
   /** set-cookie: the cookie [name] holds [value] (one of the safe values), as a site that thinks its pop-up was seen. */
@@ -1529,7 +1530,7 @@
         if (!name || !wanted.matches(name)) return;
         var host = root.location.hostname;
         ['', '; domain=' + host, '; domain=.' + host.split('.').slice(-2).join('.')].forEach(function (domain) {
-          try { document.cookie = name + '=; max-age=0; path=/' + domain; } catch (e) {}
+          try { document.cookie = name + '=; max-age=0; path=/' + domain; } catch (_e) {}
         });
       });
     };
@@ -1539,7 +1540,7 @@
 
   function setStorageItem(kind, key, value, trusted) {
     var storage;
-    try { storage = root[kind]; } catch (e) { return; }
+    try { storage = root[kind]; } catch (_e) { return; }
     if (!storage || !key) return;
     var v = trusted ? trustedValue(value) : safeValue(value);
     if (v === null) return;
@@ -1555,7 +1556,7 @@
       }
       var stored = v === 'emptyObj' ? '{}' : v === 'emptyArr' ? '[]' : v === 'undefined' ? 'undefined' : v;
       storage.setItem(key, stored);
-    } catch (e) {}
+    } catch (_e) {}
   }
   S['set-local-storage-item'] = function (key, value) { setStorageItem('localStorage', key, value, false); };
   S['set-session-storage-item'] = function (key, value) { setStorageItem('sessionStorage', key, value, false); };
@@ -1577,7 +1578,7 @@
         if (from === 'text') target = valid(String(a.textContent || '').trim());
         else if (from.charAt(0) === '[' && from.charAt(from.length - 1) === ']') target = valid(String(a.getAttribute(from.slice(1, -1)) || ''));
         else if (from.charAt(0) === '?') {
-          try { target = valid(new URL(a.href, root.location.href).searchParams.get(from.slice(1)) || ''); } catch (e) {}
+          try { target = valid(new URL(a.href, root.location.href).searchParams.get(from.slice(1)) || ''); } catch (_e) {}
         }
         if (target && a.getAttribute('href') !== target) a.setAttribute('href', target);
       }
@@ -1616,7 +1617,7 @@
       return pruneXml(doc, selector) ? new XMLSerializer().serializeToString(doc) : text;
     };
     rewriteXhr(function (request) { return wantUrl.matches(request.url); }, rewrite);
-    rewriteFetch(function (request, type, address) { return wantUrl.matches(address); }, rewrite);
+    rewriteFetch(function (_request, _type, address) { return wantUrl.matches(address); }, rewrite);
   };
 
   /**
@@ -1630,7 +1631,7 @@
     var rewrite = function (text) {
       if (!/^\s*#EXTM3U/.test(text)) return text;
       if (regex && /s/.test(regex[2])) {
-        try { return text.replace(new RegExp(regex[1], regex[2].indexOf('g') >= 0 ? regex[2] : regex[2] + 'g'), ''); } catch (e) { return text; }
+        try { return text.replace(new RegExp(regex[1], regex[2].indexOf('g') >= 0 ? regex[2] : regex[2] + 'g'), ''); } catch (_e) { return text; }
       }
       var wanted = needleOf(pattern);
       var lines = text.split('\n');
@@ -1644,7 +1645,7 @@
       return lines.filter(function (_, k) { return !drop[k]; }).join('\n');
     };
     rewriteXhr(function (request) { return wantUrl.matches(request.url); }, rewrite);
-    rewriteFetch(function (request, type, address) { return wantUrl.matches(address); }, rewrite);
+    rewriteFetch(function (_request, _type, address) { return wantUrl.matches(address); }, rewrite);
   };
 
   /** trusted-replace-xhr-response: XMLHttpRequest answers matching [props] have [pattern] replaced by [replacement]. */
@@ -1669,14 +1670,14 @@
   S['trusted-set-constant'] = function (path, raw) {
     if (!path) return;
     var text = raw == null ? '' : String(raw);
-    var value = valueOf(text);
+    var value = constantValueOf(text);
     if (value === NOT_A_VALUE) {
       if (/^json:/.test(text)) {
-        try { value = JSON.parse(text.slice(5)); } catch (e) { return; }
+        try { value = JSON.parse(text.slice(5)); } catch (_e) { return; }
       } else if (/^'.*'$/.test(text)) {
         value = text.slice(1, -1);
       } else {
-        try { value = JSON.parse(text); } catch (e) { value = text; }
+        try { value = JSON.parse(text); } catch (_e) { value = text; }
       }
     }
     onPath(root, String(path), function (owner, prop) {
@@ -1687,7 +1688,7 @@
           configurable: true, enumerable: desc ? desc.enumerable : true,
           get: function () { return value; }, set: noop,
         });
-      } catch (e) {}
+      } catch (_e) {}
     });
   };
 
@@ -1735,7 +1736,7 @@
       var meta = document.querySelector('meta[http-equiv="refresh" i][content]');
       if (!meta) return;
       var seconds = parseFloat(delay === undefined || delay === '' ? meta.getAttribute('content') : delay) || 0;
-      setTimeout(function () { try { root.stop(); } catch (e) {} }, Math.max(seconds * 1000 - 100, 0));
+      setTimeout(function () { try { root.stop(); } catch (_e) {} }, Math.max(seconds * 1000 - 100, 0));
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', defuse, { once: true });
     else defuse();
@@ -1767,8 +1768,8 @@
   };
 
   function fixed(name, value) {
-    try { delete root[name]; } catch (e) {}
-    try { Object.defineProperty(root, name, { configurable: false, value: value }); } catch (e) {}
+    try { delete root[name]; } catch (_e) {}
+    try { Object.defineProperty(root, name, { configurable: false, value: value }); } catch (_e) {}
   }
 
   /** popads-dummy: PopAds' script finds its pop-under already there and starts no other. */
@@ -1824,14 +1825,14 @@
       var xhr = this;
       var fake = { readyState: 4, status: 200, statusText: 'OK', response: text, responseText: text };
       if (typeof DOMParser === 'function' && /^\s*</.test(text)) {
-        try { fake.responseXML = new DOMParser().parseFromString(text, 'text/xml'); } catch (e) {}
+        try { fake.responseXML = new DOMParser().parseFromString(text, 'text/xml'); } catch (_e) {}
       }
       Object.keys(fake).forEach(function (k) {
-        try { Object.defineProperty(xhr, k, { configurable: true, value: fake[k] }); } catch (e) {}
+        try { Object.defineProperty(xhr, k, { configurable: true, value: fake[k] }); } catch (_e) {}
       });
       setTimeout(function () {
         ['readystatechange', 'load', 'loadend'].forEach(function (type) {
-          try { xhr.dispatchEvent(new Event(type)); } catch (e) {}
+          try { xhr.dispatchEvent(new Event(type)); } catch (_e) {}
         });
       }, 1);
       return undefined;
@@ -1859,7 +1860,7 @@
     var dot = String(method).lastIndexOf('.');
     if (dot < 0) return;
     var owner;
-    try { owner = String(method).slice(0, dot).split('.').reduce(function (o, k) { return o[k]; }, root); } catch (e) { return; }
+    try { owner = String(method).slice(0, dot).split('.').reduce(function (o, k) { return o[k]; }, root); } catch (_e) { return; }
     var name = String(method).slice(dot + 1);
     if (!owner || typeof owner[name] !== 'function') return;
     var original = owner[name];
@@ -1870,7 +1871,7 @@
         try {
           var w = frames[i].contentWindow;
           if (w && w[prop] !== root[prop]) Object.defineProperty(w, prop, { configurable: true, writable: true, value: root[prop] });
-        } catch (e) {}
+        } catch (_e) {}
       }
     };
     owner[name] = function () {
@@ -2039,7 +2040,7 @@
 
   function textNeedle(arg) {
     var m = /^\/(.*)\/([imsu]*)$/.exec(arg);
-    if (m) { try { return new RegExp(m[1], m[2]); } catch (e) { return null; } }
+    if (m) { try { return new RegExp(m[1], m[2]); } catch (_e) { return null; } }
     return { test: function (s) { return String(s).indexOf(arg) !== -1; } };
   }
 
@@ -2048,7 +2049,7 @@
     var quoted = /^"([\s\S]*)"$/.exec(arg) || /^'([\s\S]*)'$/.exec(arg);
     if (quoted) arg = quoted[1];
     var m = /^\/(.*)\/([imsu]*)$/.exec(arg);
-    if (m) { try { return new RegExp(m[1], m[2]); } catch (e) { return null; } }
+    if (m) { try { return new RegExp(m[1], m[2]); } catch (_e) { return null; } }
     return { test: function (s) { return String(s) === arg; } };
   }
 
@@ -2088,7 +2089,7 @@
         var contexts = set;
         for (i = 0; i < contexts.length; i++) {
           var found;
-          try { found = doc.evaluate(arg, contexts[i], null, 7, null); } catch (e) { return []; } // ORDERED_NODE_SNAPSHOT_TYPE
+          try { found = doc.evaluate(arg, contexts[i], null, 7, null); } catch (_e) { return []; } // ORDERED_NODE_SNAPSHOT_TYPE
           for (var j = 0; j < found.snapshotLength; j++) {
             var node = found.snapshotItem(j);
             if (node && node.nodeType === 1) out.push(node);
@@ -2217,7 +2218,7 @@
     var run = function () {
       pending = false;
       for (var r = 0; r < rules.length; r++) {
-        try { applyProcedural(rules[r], selectProcedural(rules[r], document, null)); } catch (e) { /* one rule failing leaves the rest */ }
+        try { applyProcedural(rules[r], selectProcedural(rules[r], document, null)); } catch (_e) { /* one rule failing leaves the rest */ }
       }
     };
     var later = function () {
@@ -2248,17 +2249,17 @@
     return;
   }
   if (root.__chayaScriptlets) return;
-  try { Object.defineProperty(root, '__chayaScriptlets', { value: true }); } catch (e) { return; }
+  try { Object.defineProperty(root, '__chayaScriptlets', { value: true }); } catch (_e) { return; }
   var bridge = bridgeOf();
   if (!bridge || typeof bridge.forPage !== 'function') return;
   var calls;
-  try { calls = JSON.parse(bridge.forPage(String(root.location && root.location.href))); } catch (e) { return; }
+  try { calls = JSON.parse(bridge.forPage(String(root.location && root.location.href))); } catch (_e) { return; }
   if (!Array.isArray(calls)) return;
   for (var i = 0; i < calls.length; i++) {
     var call = calls[i];
     if (!Array.isArray(call)) continue;
     var run = S[call[0]];
     if (typeof run !== 'function') continue;
-    try { run.apply(null, call.slice(1)); } catch (e) { /* one rule failing leaves the rest */ }
+    try { run.apply(null, call.slice(1)); } catch (_e) { /* one rule failing leaves the rest */ }
   }
 })(typeof window !== 'undefined' ? window : globalThis, typeof CHAYA_BRIDGE !== 'undefined' ? CHAYA_BRIDGE : null);

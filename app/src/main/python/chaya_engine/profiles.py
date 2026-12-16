@@ -5,6 +5,7 @@ most, X no timeline at all), so the person can choose to list with their sign-in
 paces its requests to the site; a long profile takes minutes to list. The list is written to a file as it
 grows, one JSON object per line, so the app can show progress and a pause can stop it.
 """
+
 import json
 import os
 import re
@@ -78,7 +79,7 @@ def _error(kind, error):
 
 
 def entry_name(info, ext):
-    """"2024-05-01 Cabc123 2.jpg": the post's date, its id and the file's place in it, safe as a file name."""
+    """ "2024-05-01 Cabc123 2.jpg": the post's date, its id and the file's place in it, safe as a file name."""
     date = info.get('post_date') or info.get('date')
     day = date.strftime('%Y-%m-%d') if hasattr(date, 'strftime') else ''
     post = info.get('post_shortcode') or info.get('tweet_id') or info.get('post_id') or info.get('media_id') or ''

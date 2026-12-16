@@ -1,0 +1,118 @@
+name: Lint
+
+# Static checks for Python (Ruff), JavaScript (Biome), shell scripts (ShellCheck) and workflows (actionlint).
+# Runs native single-binary tools at pinned versions; every warning or error fails the job.
+
+on:
+  pull_request:
+    paths:
+      - '**.py'
+      - '**.js'
+      - '**.mjs'
+      - '**.cjs'
+      - '**.sh'
+      - '.github/workflows/*.yml'
+      - 'ruff.toml'
+      - 'biome.json'
+  push:
+    branches: [ main, master ]
+    paths:
+      - '**.py'
+      - '**.js'
+      - '**.mjs'
+      - '**.cjs'
+      - '**.sh'
+      - '.github/workflows/*.yml'
+      - 'ruff.toml'
+      - 'biome.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUFF_VERSION: '0.17.7'
+  BIOME_VERSION: '2.6.11'
+  SHELLCHECK_VERSION: '0.12.0'
+  ACTIONLINT_VERSION: '1.7.12'
+
+jobs:
+  ruff:
+    name: Ruff (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install Ruff
+        run: python -m pip install --quiet "ruff==${RUFF_VERSION}"
+
+      - name: Lint and check formatting
+        run: |
+          ruff check .
+          ruff format --check .
+
+  biome:
+    name: Biome (JavaScript)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Biome
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%40${BIOME_VERSION}/biome-linux-x64" \
+            -o "$HOME/.local/bin/biome"
+          chmod +x "$HOME/.local/bin/biome"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Lint JavaScript
+        run: biome lint --error-on-warnings --diagnostic-level=warn .
+
+  shellcheck:
+    name: ShellCheck (Shell)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+            | tar -xJ -C "$HOME/.local/bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Lint shell scripts
+        run: |
+          mapfile -t scripts < <(git ls-files '*.sh')
+          shellcheck --severity=warning "${scripts[@]}"
+
+  actionlint:
+    name: actionlint (Workflows)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ShellCheck and actionlint
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
+            | tar -xJ -C "$HOME/.local/bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" actionlint
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Lint workflows
+        run: actionlint

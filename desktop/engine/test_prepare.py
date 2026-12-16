@@ -1,10 +1,10 @@
 """The script that puts the Windows engine together: what it reads, what it refuses, and the folder it leaves."""
+
 import json
 import zipfile
 
-import pytest
-
 import prepare
+import pytest
 
 
 def test_the_engine_uses_the_versions_the_phone_pins():
@@ -57,8 +57,13 @@ def test_the_engine_folder_holds_the_launcher_the_engine_and_what_is_in_it(tmp_p
     assert (engine / 'cli.py').is_file() and (engine / 'extract.py').is_file()
     assert not list(engine.rglob('__pycache__'))
     assert json.loads((out / 'engine.json').read_text()) == {
-        'packages': {'yt-dlp': '2026.8.19'}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-        'whisper_vulkan': None}
+        'packages': {'yt-dlp': '2026.8.19'},
+        'python': None,
+        'quickjs': None,
+        'ffmpeg': None,
+        'whisper': None,
+        'whisper_vulkan': None,
+    }
 
 
 def test_an_engine_prepared_again_starts_from_an_empty_folder(tmp_path, monkeypatch):
@@ -77,8 +82,10 @@ def test_the_ffmpeg_given_goes_in_with_its_licence(tmp_path, monkeypatch):
     built = tmp_path / 'built'
     built.mkdir()
     (built / 'ffmpeg.exe').write_bytes(b'MZ')
-    (built / 'ffmpeg-LICENSE.txt').write_text('ffmpeg (ffmpeg.exe), shipped with Chaya for Windows.\n'
-                                              'FFmpeg n8.1.3, built from https://github.com/FFmpeg/FFmpeg\n')
+    (built / 'ffmpeg-LICENSE.txt').write_text(
+        'ffmpeg (ffmpeg.exe), shipped with Chaya for Windows.\n'
+        'FFmpeg n8.1.3, built from https://github.com/FFmpeg/FFmpeg\n'
+    )
     out = tmp_path / 'engine'
 
     prepare.main(['--host', '--out', str(out), '--ffmpeg', str(built / 'ffmpeg.exe')])
@@ -93,8 +100,10 @@ def test_the_whisper_given_goes_in_with_its_licence(tmp_path, monkeypatch):
     built = tmp_path / 'built'
     built.mkdir()
     (built / 'whisper-cli.exe').write_bytes(b'MZ')
-    (built / 'whisper-LICENSE.txt').write_text('whisper-cli (whisper-cli.exe), shipped with Chaya for Windows.\n'
-                                               'whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n')
+    (built / 'whisper-LICENSE.txt').write_text(
+        'whisper-cli (whisper-cli.exe), shipped with Chaya for Windows.\n'
+        'whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n'
+    )
     out = tmp_path / 'engine'
 
     prepare.main(['--host', '--out', str(out), '--whisper', str(built / 'whisper-cli.exe')])
@@ -109,15 +118,28 @@ def test_the_vulkan_whisper_goes_in_beside_it_with_its_own_licence(tmp_path, mon
     built = tmp_path / 'built'
     built.mkdir()
     (built / 'whisper-cli.exe').write_bytes(b'MZ')
-    (built / 'whisper-LICENSE.txt').write_text('whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n')
+    (built / 'whisper-LICENSE.txt').write_text(
+        'whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n'
+    )
     (built / 'whisper-cli-vulkan.exe').write_bytes(b'MZ vulkan')
-    (built / 'whisper-vulkan-LICENSE.txt').write_text('whisper-cli (whisper-cli-vulkan.exe)\n'
-                                                      'whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n'
-                                                      'With the headers of Khronos\' Vulkan-Headers v1.4.309\n')
+    (built / 'whisper-vulkan-LICENSE.txt').write_text(
+        'whisper-cli (whisper-cli-vulkan.exe)\n'
+        'whisper.cpp v1.9.5, built from https://github.com/ggml-org/whisper.cpp\n'
+        'With the headers of Khronos\' Vulkan-Headers v1.4.309\n'
+    )
     out = tmp_path / 'engine'
 
-    prepare.main(['--host', '--out', str(out), '--whisper', str(built / 'whisper-cli.exe'),
-                  '--whisper-vulkan', str(built / 'whisper-cli-vulkan.exe')])
+    prepare.main(
+        [
+            '--host',
+            '--out',
+            str(out),
+            '--whisper',
+            str(built / 'whisper-cli.exe'),
+            '--whisper-vulkan',
+            str(built / 'whisper-cli-vulkan.exe'),
+        ]
+    )
 
     assert (out / 'whisper-cli-vulkan.exe').read_bytes() == b'MZ vulkan'
     assert (out / 'whisper-cli.exe').read_bytes() == b'MZ'
@@ -143,9 +165,11 @@ def test_an_ffmpeg_without_its_licence_is_refused(tmp_path):
 def test_a_model_pinned_unlike_hugging_faces_list_is_named():
     import check_models
 
-    pins = [{'file': 'ggml-tiny.bin', 'size': 10, 'sha256': 'a' * 64},
-            {'file': 'ggml-small.bin', 'size': 20, 'sha256': 'b' * 64},
-            {'file': 'ggml-gone.bin', 'size': 30, 'sha256': 'c' * 64}]
+    pins = [
+        {'file': 'ggml-tiny.bin', 'size': 10, 'sha256': 'a' * 64},
+        {'file': 'ggml-small.bin', 'size': 20, 'sha256': 'b' * 64},
+        {'file': 'ggml-gone.bin', 'size': 30, 'sha256': 'c' * 64},
+    ]
     found = {'ggml-tiny.bin': (10, 'a' * 64), 'ggml-small.bin': (21, 'd' * 64)}
 
     assert check_models.problems(pins, found) == [

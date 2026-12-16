@@ -7,6 +7,7 @@ yt_dlp. Imported modules cannot be swapped safely while they run, so this happen
 
 Nothing here imports the engine's packages, so it is safe to load first.
 """
+
 import importlib
 import importlib.util
 import marshal
@@ -38,7 +39,7 @@ def drop():
         while path in sys.path:
             sys.path.remove(path)
         sys.path_importer_cache.pop(path, None)
-        zipimport._zip_directory_cache.pop(path, None)  # noqa: SLF001 - a replaced file must be read again
+        zipimport._zip_directory_cache.pop(path, None)
     _active.clear()
     for name in list(sys.modules):
         if _is_engine_module(name):

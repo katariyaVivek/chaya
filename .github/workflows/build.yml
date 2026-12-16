@@ -37,18 +37,17 @@ jobs:
           BASE="${{ github.event.pull_request.base.sha }}"
           if [ -z "$BASE" ]; then BASE="HEAD~1"; fi
           echo "Diff base: $BASE"
-          if git diff --name-only "$BASE" HEAD -- \
+          if [ -n "$(git diff --name-only "$BASE" HEAD -- \
             'app/src/main/**' 'app/build.gradle.kts' 'gradle/**' \
-            'build.gradle.kts' 'settings.gradle.kts' 'gradle.properties' \
-            | grep -q .; then
+            'build.gradle.kts' 'settings.gradle.kts' 'gradle.properties')" ]; then
             echo "main_code=true" >> "$GITHUB_OUTPUT"
           else
             echo "main_code=false" >> "$GITHUB_OUTPUT"
           fi
           # A pull request that changes only Chaya for Windows (desktop/, its workflows) or the docs builds nothing
           # of the phone's: it skips the build below (a skipped job, so it never holds up a merge).
-          if git diff --name-only "$BASE" HEAD \
-            | grep -v -E '^(desktop/|docs/|\.github/workflows/desktop[^/]*\.yml$|[^/]+\.md$)' | grep -q .; then
+          if [ -n "$(git diff --name-only "$BASE" HEAD \
+            | grep -v -E '^(desktop/|docs/|\.github/workflows/desktop[^/]*\.yml$|[^/]+\.md$)' || true)" ]; then
             echo "android=true" >> "$GITHUB_OUTPUT"
           else
             echo "android=false" >> "$GITHUB_OUTPUT"

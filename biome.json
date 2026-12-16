@@ -1,0 +1,72 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "files": {
+    "includes": [
+      "**/*.js",
+      "**/*.mjs",
+      "**/*.cjs",
+      "!**/build",
+      "!**/dist",
+      "!**/target",
+      "!**/node_modules"
+    ]
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUndeclaredVariables": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["app/src/main/assets/**/*.js", "desktop/app/src-tauri/src/*.js"],
+      "javascript": {
+        "globals": ["CHAYA_BRIDGE"]
+      },
+      "linter": {
+        "rules": {
+          "complexity": {
+            "noArguments": "off",
+            "useArrowFunction": "off",
+            "useLiteralKeys": "off",
+            "useOptionalChain": "off"
+          },
+          "correctness": {
+            "noInnerDeclarations": "off"
+          },
+          "style": {
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "noDocumentCookie": "off",
+            "noGlobalIsFinite": "off",
+            "noGlobalIsNan": "off",
+            "noPrototypeBuiltins": "off",
+            "noRedundantUseStrict": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["desktop/app/ui/**/*.js"],
+      "javascript": {
+        "globals": []
+      }
+    },
+    {
+      "includes": ["app/src/test/js/**/*.mjs", "desktop/app/test/**/*.mjs", "desktop/design/test/**/*.mjs", "site/test/**/*.mjs"],
+      "javascript": {
+        "globals": []
+      }
+    },
+    {
+      "includes": ["docs/promo/**/*.cjs"],
+      "javascript": {
+        "globals": []
+      }
+    }
+  ]
+}

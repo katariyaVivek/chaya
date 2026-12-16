@@ -107,7 +107,7 @@ test('the ease used arrives without overshoot', () => {
 });
 
 test('idle blinks rarely and gently: not in its first seconds, never deeper than its depth', () => {
-  const { blinkEvery, blinkFor, blinkDepth } = MARK_MOTION;
+  const { blinkEvery, blinkDepth } = MARK_MOTION;
   for (let s = -1; s < blinkEvery; s += 0.01) assert.equal(blinkK(s), 1, `blinked at ${s}`);
   let lowest = 1;
   let blinking = 0;

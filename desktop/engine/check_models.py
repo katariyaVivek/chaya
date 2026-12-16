@@ -4,6 +4,7 @@ fails the build rather than every person's first fetch.
 
     python desktop/engine/check_models.py
 """
+
 import json
 import sys
 import urllib.request

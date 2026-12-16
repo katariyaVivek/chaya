@@ -13,7 +13,7 @@
     try {
       bridge.onMediaDetectedWithType(capability, url, tagName, typeAttr);
       return true;
-    } catch (e) {
+    } catch (_e) {
       return false;
     }
   }
@@ -26,7 +26,7 @@
     try {
       bridge.onMediaCandidate(capability, url, tagName);
       return true;
-    } catch (e) {
+    } catch (_e) {
       return false;
     }
   }
@@ -36,14 +36,14 @@
   }
 
   function absolute(u) {
-    try { return new URL(u, location.href).href; } catch (e) { return null; }
+    try { return new URL(u, location.href).href; } catch (_e) { return null; }
   }
 
   function looksLikeMedia(u) {
     try {
       var p = new URL(u, location.href).pathname.toLowerCase();
       return /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|avi|wmv|3gp|mp3|m4a|aac|ogg|oga|opus|wav|flac|mka|ts)$/.test(p);
-    } catch (e) { return false; }
+    } catch (_e) { return false; }
   }
 
   // stream pieces are never whole files; mirrors MediaUrlClassifier.isSegment on the native side
@@ -54,7 +54,7 @@
       if (/\.(ts|m4s|cmfv|cmfa|m4f)$/.test(name)) return true;
       return /(^|[-_.])(seg|segment|chunk|frag|fragment)[-_]?\d+/.test(name) ||
         /(^|[-_.])init([-_.]|$)/.test(name);
-    } catch (e) { return false; }
+    } catch (_e) { return false; }
   }
 
   function sendMedia(rawUrl, tagName, typeAttr) {
@@ -187,7 +187,7 @@
         found = null;
         try {
           found = findVideoObject(JSON.parse(text || 'null'), 0);
-        } catch (e) {}
+        } catch (_e) {}
         if (jsonLdEntries) jsonLdEntries.set(script, { len: len, video: found });
       }
       if (found) {
@@ -211,7 +211,7 @@
     var top = (window.innerHeight || 800) * 0.4;
     var best = '', bestEl = null, bestSize = 0, looked = 0, node;
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    while ((node = walker.nextNode()) && looked < 1500) {
+    for (node = walker.nextNode(); node && looked < 1500; node = walker.nextNode()) {
       looked++;
       if (!node.nodeValue || node.nodeValue.trim().length < 2) continue;
       var el = node.parentElement;
@@ -342,7 +342,7 @@
       var player = watchedPlayers[i];
       if (player.isConnected === false) continue;
       connectedPlayers.push(player);
-      try { players.push(playerMeta(player)); } catch (e) {}
+      try { players.push(playerMeta(player)); } catch (_e) {}
     }
     watchedPlayers = connectedPlayers;
     players.sort(function (a, b) { return (b.w * b.h) - (a.w * a.h); });
@@ -378,7 +378,7 @@
       if (json === lastPageMetaJson) return;
       lastPageMetaJson = json;
       bridge.onPageMeta(capability, json);
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   // coalesces bursts of media events and DOM mutations into one report
@@ -469,9 +469,9 @@
               initialWalk(doc);
               observeDocument(doc);
             }
-          } catch (e) {}
+          } catch (_e) {}
         });
-      } catch (e) {}
+      } catch (_e) {}
     }
     try {
       var doc = frame.contentDocument;
@@ -479,7 +479,7 @@
         initialWalk(doc);
         observeDocument(doc);
       }
-    } catch (e) { /* cross-origin */ }
+    } catch (_e) { /* cross-origin */ }
   }
 
   function scanSubtree(root) {
@@ -537,7 +537,7 @@
           attributes: true,
           attributeFilter: ['src']
         });
-      } catch (e) {}
+      } catch (_e) {}
     }
   }
 
@@ -575,7 +575,7 @@
   function flushPendingScan() {
     var roots = drainPendingRoots();
     for (var i = 0; i < roots.length; i++) {
-      try { scanSubtree(roots[i]); } catch (e) {}
+      try { scanSubtree(roots[i]); } catch (_e) {}
     }
   }
 
@@ -721,7 +721,7 @@
         attributes: true,
         attributeFilter: ['src']
       });
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   function observeMutations() {
@@ -739,18 +739,18 @@
     if (typeof d.url !== 'string' || d.url.length > 4096 || !isHttp(d.url)) return;
     var frame = (typeof d.frame === 'string' && d.frame.length <= 4096 && isHttp(d.frame)) ? d.frame : '';
     // the frame's word for where it is must agree with where the browser says the message came from
-    try { if (frame && new URL(frame).origin !== event.origin) frame = ''; } catch (e) { frame = ''; }
+    try { if (frame && new URL(frame).origin !== event.origin) frame = ''; } catch (_e) { frame = ''; }
     try {
       bridge.onFrameMedia(capability, d.url, String(d.tag || '').slice(0, 20), String(d.kind || '').slice(0, 10),
         String(d.type || '').slice(0, 100), frame);
-    } catch (e) {}
+    } catch (_e) {}
   });
 
   // Frames may have found their media before this detector was listening: ask them to tell it again, now and
   // once the page has loaded.
   function askFrames() {
     for (var f = 0; f < window.frames.length; f++) {
-      try { window.frames[f].postMessage({ chayaFrameAsk: 1 }, '*'); } catch (e) {}
+      try { window.frames[f].postMessage({ chayaFrameAsk: 1 }, '*'); } catch (_e) {}
     }
   }
   askFrames();
@@ -760,14 +760,14 @@
   observeMutations();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function () {
-      try { initialWalk(document); } catch (e) {}
+      try { initialWalk(document); } catch (_e) {}
       observeMutations();
     }, { once: true });
   }
 
   // keeps native verification requests within the active document origin
   function isSameOrigin(u) {
-    try { return new URL(u, location.href).origin === location.origin; } catch (e) { return false; }
+    try { return new URL(u, location.href).origin === location.origin; } catch (_e) { return false; }
   }
 
   // filters response metadata so JSON and document fetches never trigger native media checks
@@ -843,7 +843,7 @@
           var method = (init && init.method) || (input && input.method) || 'GET';
           shouldVerify = isSameOrigin(requestUrl) && String(method).toUpperCase() === 'GET';
         }
-      } catch (e) {}
+      } catch (_e) {}
 
       var result = originalFetch.apply(this, arguments);
       if (shouldVerify && result && result.then) {
@@ -854,7 +854,7 @@
                 isMediaContentType(response.headers && response.headers.get('Content-Type'))) {
               captureMediaCandidate(responseUrl, 'fetch');
             }
-          } catch (e) {}
+          } catch (_e) {}
         }, function () {});
       }
       return result;
@@ -876,7 +876,7 @@
           this.__chayaVerifyCandidate = isSameOrigin(requestUrl) &&
             String(method).toUpperCase() === 'GET';
         }
-      } catch (e) {}
+      } catch (_e) {}
       return originalOpen.apply(this, arguments);
     };
 
@@ -894,7 +894,7 @@
                 isMediaContentType(xhr.getResponseHeader('Content-Type'))) {
               captureMediaCandidate(responseUrl, 'xhr');
             }
-          } catch (e) {}
+          } catch (_e) {}
         };
         xhr.addEventListener('loadend', onLoadEnd);
       }

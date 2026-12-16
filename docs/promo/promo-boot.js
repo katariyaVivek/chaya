@@ -2,7 +2,7 @@
 (() => {
   const scene = new URLSearchParams(location.search).get('scene');
   let cfg = {};
-  try { cfg = (parent.__SCENES__ && parent.__SCENES__[scene]) || {}; } catch {}
+  try { cfg = (parent.__SCENES__?.[scene]) || {}; } catch {}
   if (window.__PROMO__) cfg = { ...window.__PROMO__, ...cfg };
   window.__PROMO__ = cfg;
   const store = { 'chaya.appearance': JSON.stringify({ theme: 'night', motion: 'system' }), 'chaya.player.second': 'es', 'chaya.style.es': JSON.stringify({ color: 'yellow' }), ...(cfg.storage || {}) };

@@ -1,6 +1,6 @@
-import { W, H, App, Words, keys, seg, easeOut, easeOut5, easeIn, easeInOut, expoOut, smooth, lerp, clamp, el } from './engine.js';
+import { W, App, Words, keys, seg, easeOut, easeOut5, easeIn, easeInOut, expoOut, smooth, lerp, clamp, el } from './engine.js';
 import { Glow, Ribbons } from './fx.js';
-import { markMarkup, attributesOf, target, lineEnd, REST, MARK } from '/app/design/chaya-mark.js';
+import { markMarkup, attributesOf, target, REST, MARK } from '/app/design/chaya-mark.js';
 
 const MB = 1024 * 1024;
 const CDN = 'https://cdn.promo.test/';
@@ -146,7 +146,7 @@ const paste = {
           { label: 'Sound only', detail: 'M4A · 14 MB', audioOnly: true },
         ], post: null, moreLater: false,
       },
-      onDownload: (a, M) => {
+      onDownload: (_a, M) => {
         const t = { id: 40, title: 'Sintel', choice: '1080p', kind: 'video', site: 'youtube', added: NOW(), ended: null,
           fileName: 'Sintel (1080p).mp4', folder: 'C:\\Users\\You\\Downloads', thumbnail: CDN + 'sintel_09.jpg', group: null,
           state: 'downloading', error: null, retryable: false, done: 0, total: 690 * MB, step: null, archive: null, own: false };
@@ -303,7 +303,6 @@ const browse = {
   frame(lt, ctx) {
     const a = this.app;
     a.show(1);
-    const browsing = !!a.$('#fakepage');
     const pill = a.pt('#page-media');
     const dl = a.$$('#found .dl, #media-panel .dl').find((e) => e.offsetParent);
     const dp = () => (dl ? a.pt(dl) : pill);
@@ -430,7 +429,7 @@ const player = {
     if (lt >= 21.0) vt = 23.0 + (lt - 21.0);
     const busy = seekVideo(a, vt);
     if (ctx.at(0.05)) a.$('#player-video').play();
-    const tap = (el) => el && el.click();
+    const tap = (el) => el?.click();
     const byText = (sel, text) => a.$$(sel).find((e) => e.textContent.trim() === text);
 
     // Subtitles, heard on the PC
@@ -490,7 +489,7 @@ const player = {
     // The camera
     const tr = a.pt('#player-panel', 0.5, 0.35);
     const vid = a.pt('#player-stage', 0.5, 0.5);
-    const mk = [a.$('#player-making'), a.$('#player-make-first')].find((e) => e && e.offsetParent);
+    const mk = [a.$('#player-making'), a.$('#player-make-first')].find((e) => e?.offsetParent);
     const make = () => (mk ? a.pt(mk) : tr);
     const m = make();
     const sb = a.pt('#player-translate', 0.5, 0.5);
@@ -527,7 +526,7 @@ const dragOffset = (lt) => (lt < 22.6 ? 0 : lt > 23.9 ? 1 : easeInOut(seg(lt, 22
 function searchHits() {
   if (!TOS) return { hits: [], total: 0 };
   const hits = [];
-  TOS.en.lines.forEach((l, i) => {
+  TOS.en.lines.forEach((l, _i) => {
     const j = l.text.toLowerCase().indexOf('robot');
     if (j >= 0) hits.push({ id: 1, title: 'Tears of Steel', language: 'en', start: l.start, end: l.end, text: l.text.replace(/\n/g, ' '), marks: [[j, j + 5]] });
   });
@@ -573,7 +572,7 @@ const copied = {
     const KEYS = [['Ctrl', 230], ['Alt', 200], ['D', 140]];
     const gap = 90, total = KEYS.reduce((s, [, w]) => s + w, 0) + gap * 2;
     let x = 960 - total / 2;
-    this.keys = KEYS.map(([k, w], i) => {
+    this.keys = KEYS.map(([k, w], _i) => {
       const e = el('div', 'keycap', layer, `<span>${k}</span>`);
       e.dataset.x = x; e.dataset.w = w;
       x += w + gap;
@@ -611,7 +610,9 @@ const copied = {
         borderColor: `rgb(242 178 90 / ${0.25 + 0.65 * pk})` });
       if (pk > 0) this.glow.pool(x + w / 2, y, 260, pk * 0.55 * o);
     });
-    this.plus.forEach((p) => Object.assign(p.style, { left: +p.dataset.x - 20 + 'px', top: y - 40 + 'px', opacity: inK * outK }));
+    this.plus.forEach((p) => {
+      Object.assign(p.style, { left: +p.dataset.x - 20 + 'px', top: y - 40 + 'px', opacity: inK * outK });
+    });
     const tp = a.toStage(toast);
     this.glow.pool(tp[0], tp[1], 420, 0.5 * Math.sin(Math.PI * seg(lt, 1.6, 3.4)));
     this.cap.draw(lt);

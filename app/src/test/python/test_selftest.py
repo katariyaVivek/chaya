@@ -62,7 +62,9 @@ def test_the_player_benchmark_fetches_the_current_player_and_times_the_solver_on
     def fake_urlopen(url, timeout=None):
         fetched.append(url)
         if url.endswith('iframe_api'):
-            return io.BytesIO(b'var url = "https://www.youtube.com/s/player/a1b2c3d4/www-widgetapi.vflset/www-widgetapi.js";')
+            return io.BytesIO(
+                b'var url = "https://www.youtube.com/s/player/a1b2c3d4/www-widgetapi.vflset/www-widgetapi.js";'
+            )
         return io.BytesIO(b'var player_marker = 7;')
 
     received = []
@@ -98,7 +100,9 @@ def test_the_player_id_is_found_in_the_escaped_address_the_page_really_writes(fa
         fetched.append(url)
         if url.endswith('iframe_api'):
             return io.BytesIO(
-                b"var scriptUrl = 'https:\\/\\/www.youtube.com\\/s\\/player\\/0f1e2d3c\\/www-widgetapi.vflset\\/www-widgetapi.js';")
+                b"var scriptUrl = 'https:\\/\\/www.youtube.com\\/s\\/player\\/0f1e2d3c\\/"
+                b"www-widgetapi.vflset\\/www-widgetapi.js';"
+            )
         return io.BytesIO(b'var player_marker = 7;')
 
     class FakeSolver:

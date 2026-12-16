@@ -110,24 +110,24 @@ fetch "$VERSION" "$COMMIT" "$SOURCE" "$work/src"
 options=(
   --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug
   --enable-small --disable-ffplay --disable-ffprobe --enable-ffmpeg
-  --enable-protocol=file,pipe
+  "--enable-protocol=file,pipe"
   # MP4 and M4A in (mov), WebM in (matroska), and HLS streams' pieces: MPEG-TS, and bare AAC or MP3 sound; and
   # sound saved on its own as Ogg, FLAC or WAV. MP4 out, Matroska for what MP4 cannot hold, and WAV for whisper.cpp.
   # ASS in: the subtitles an exported clip is drawn with.
-  --enable-demuxer=mov,matroska,mpegts,aac,mp3,ogg,flac,wav,ass
-  --enable-muxer=mp4,mov,ipod,matroska,webm,wav,gif
-  --enable-parser=h264,hevc,av1,vp9,aac,opus,mpegaudio,ac3
-  --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe
+  "--enable-demuxer=mov,matroska,mpegts,aac,mp3,ogg,flac,wav,ass"
+  "--enable-muxer=mp4,mov,ipod,matroska,webm,wav,gif"
+  "--enable-parser=h264,hevc,av1,vp9,aac,opus,mpegaudio,ac3"
+  "--enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe"
   # Sound of every kind Chaya saves (AAC, MP3, Opus, Vorbis, FLAC, PCM); pictures of every kind it saves (H.264,
   # HEVC, VP8, VP9), for export; and the ASS subtitles libass draws.
-  --enable-decoder=aac,mp3float,mp3,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le
-  --enable-decoder=h264,hevc,vp8,vp9,mpeg4,ass,ssa
+  "--enable-decoder=aac,mp3float,mp3,opus,vorbis,flac,pcm_s16le,pcm_s24le,pcm_f32le"
+  "--enable-decoder=h264,hevc,vp8,vp9,mpeg4,ass,ssa"
   # PCM for whisper.cpp and the timeline; AAC and MPEG-4 for export (H.264 on Windows, below); GIF for a clip as one.
-  --enable-encoder=pcm_s16le,aac,mpeg4,gif
+  "--enable-encoder=pcm_s16le,aac,mpeg4,gif"
   # Even loudness for an exported clip's sound (loudnorm, EBU R128).
-  --enable-filter=aresample,aformat,anull,abuffer,abuffersink,loudnorm
+  "--enable-filter=aresample,aformat,anull,abuffer,abuffersink,loudnorm"
   # A GIF's frames at its own rate, and a palette made for the clip (split, palettegen, paletteuse).
-  --enable-filter=buffer,buffersink,null,format,scale,setsar,subtitles,fps,split,palettegen,paletteuse
+  "--enable-filter=buffer,buffersink,null,format,scale,setsar,subtitles,fps,split,palettegen,paletteuse"
   --enable-swresample --enable-swscale --enable-libass
   --pkg-config=pkg-config --pkg-config-flags=--static
   # HarfBuzz is C++.

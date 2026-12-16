@@ -115,9 +115,11 @@ export class Ribbons {
   constructor(parent, z = 1) {
     this.c = el('canvas', 'fx', parent);
     this.c.width = W; this.c.height = H; this.c.style.zIndex = z;
-    const gl = (this.gl = this.c.getContext('webgl', { preserveDrawingBuffer: true, antialias: false }));
+    const gl = this.c.getContext('webgl', { preserveDrawingBuffer: true, antialias: false });
+    this.gl = gl;
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.log(gl.getShaderInfoLog(s)); return s; };
-    const p = (this.p = gl.createProgram());
+    const p = gl.createProgram();
+    this.p = p;
     gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'));
     gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG));
     gl.linkProgram(p); gl.useProgram(p);

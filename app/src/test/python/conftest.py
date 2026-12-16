@@ -14,6 +14,7 @@ def fake_java(monkeypatch):
 
     Call the fixture with a {java class name: stand-in} mapping to install it.
     """
+
     def install(classes):
         module = types.ModuleType('java')
         module.jclass = lambda name: classes[name]

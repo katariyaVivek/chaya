@@ -189,7 +189,9 @@ export class DownloadButton {
 
 /** Sets --i on each child so it enters 30 ms after the one before (CSS covers the first 12). */
 export function stagger(list) {
-  [...list.children].forEach((child, i) => child.style.setProperty('--i', String(i)));
+  [...list.children].forEach((child, i) => {
+    child.style.setProperty('--i', String(i));
+  });
 }
 
 /** Replays a list's entrance, for content that arrives after the list first showed. */

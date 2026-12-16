@@ -8,7 +8,7 @@ cd "$here"
 
 # The window, exactly as the app ships it, with the stand-in loaded before its own script
 node "$repo/desktop/app/scripts/assemble-ui.mjs"
-rm -rf app && cp -r "$repo/desktop/app/dist" app
+rm -rf app && cp -R "$repo/desktop/app/dist" app
 sed -i 's#<script type="module" src="main.js"></script>#<script src="/promo-boot.js"></script><script src="/data.js"></script><script src="/mock.js"></script>\n<script type="module" src="main.js"></script>#' app/index.html
 
 # Cabinet Grotesk for titles: its licence keeps it out of git, so each builder downloads it (desktop/design/fonts/README.md)

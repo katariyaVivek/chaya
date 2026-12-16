@@ -95,9 +95,9 @@ function applyAppearance({ theme, motion, shortcuts }) {
     .getCurrentWindow()
     .setTheme({ day: 'light', night: 'dark' }[theme] ?? null)
     .catch(() => {});
-  document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
-  document.querySelectorAll('[data-motion-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.motionChoice === motion)));
-  document.querySelectorAll('[data-shortcuts-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shortcutsChoice === shortcutsMode)));
+  for (const b of document.querySelectorAll('[data-theme-choice]')) b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme));
+  for (const b of document.querySelectorAll('[data-motion-choice]')) b.setAttribute('aria-pressed', String(b.dataset.motionChoice === motion));
+  for (const b of document.querySelectorAll('[data-shortcuts-choice]')) b.setAttribute('aria-pressed', String(b.dataset.shortcutsChoice === shortcutsMode));
   syncShortcutHints(shortcutsMode);
 }
 
@@ -174,13 +174,13 @@ if (appWindow) {
 }
 
 for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'], ['shortcutsChoice', 'shortcuts']]) {
-  document.querySelectorAll(`[data-${key}-choice]`).forEach((button) =>
+  for (const button of document.querySelectorAll(`[data-${key}-choice]`)) {
     button.addEventListener('click', () => {
       appearance[key] = button.dataset[attr];
       applyAppearance(appearance);
       saveAppearance(appearance);
-    }),
-  );
+    });
+  }
 }
 
 // Settings, the ad blocker's shield and what the page holds: one panel open at a time (panels.js). Each panel's
@@ -199,7 +199,7 @@ const modals = modalStack({
   header: document.querySelector('header.top'),
   fallback: () => {
     for (const el of [address, document.getElementById('downloads-find'), document.getElementById('downloads-add')]) {
-      if (el && el.isConnected && el.offsetParent !== null && !el.disabled) return el;
+      if (el?.isConnected && el.offsetParent !== null && !el.disabled) return el;
     }
     return focusableIn(mainLandmark)[0] ?? document.getElementById('place-home');
   },
@@ -699,9 +699,9 @@ function downloadButton(start, label, state) {
           state.append(paragraph(String(message), 'card__error'));
         }
       } else if (event === 'pause') {
-        entry.ids.forEach((id) => tauri.core.invoke('pause_download', { id }));
+        for (const id of entry.ids) tauri.core.invoke('pause_download', { id });
       } else if (event === 'resume') {
-        entry.ids.forEach((id) => tauri.core.invoke('resume_download', { id }));
+        for (const id of entry.ids) tauri.core.invoke('resume_download', { id });
       } else if (event === 'reset') {
         entry.ids = [];
       }
@@ -1918,7 +1918,7 @@ function showTab(name, focus = false) {
 /** The chosen tab's ground, under it; it slides there (`--dur-morph`, nothing under reduced motion). */
 function placeTabLight() {
   const tab = playerTabs.querySelector('[aria-selected="true"]');
-  if (!tab || !tab.offsetWidth) return;
+  if (!tab?.offsetWidth) return;
   playerTabs.style.setProperty('--tab-x', `${tab.offsetLeft}px`);
   playerTabs.style.setProperty('--tab-width', `${tab.offsetWidth}px`);
 }
@@ -2454,9 +2454,11 @@ function lineAt(spans, ms) {
 
 /** When the person last scrolled the transcript: it follows the video again a little after. */
 let linesScrolled = 0;
-['wheel', 'pointerdown', 'keydown'].forEach((kind) =>
-  document.getElementById('panel-transcript').addEventListener(kind, () => (linesScrolled = performance.now())),
-);
+for (const kind of ['wheel', 'pointerdown', 'keydown']) {
+  document.getElementById('panel-transcript').addEventListener(kind, () => {
+    linesScrolled = performance.now();
+  });
+}
 
 function followLine() {
   if (!playing) return;
@@ -3093,7 +3095,7 @@ function setBrowsing(on) {
   browsing = on;
   document.body.classList.toggle('browsing', on);
   showPlace();
-  document.querySelectorAll('[data-browsing]').forEach((el) => (el.hidden = !on));
+  for (const el of document.querySelectorAll('[data-browsing]')) el.hidden = !on;
   // Over a page, what is looked up and what the page holds are in the panel beside it, which the page steps aside for.
   if (on) {
     mediaBody.append(result, foundBox);
@@ -3213,7 +3215,7 @@ function drawTabs() {
   if (focused && !tabstrip.hidden) {
     const same = focused.id ? tabs.find((el) => el.dataset.id === focused.id) : null;
     const target =
-      (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
+      (same?.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
       tabList.querySelector('.tab--active .tab__title') ||
       document.getElementById('tab-new');
     target?.focus();
@@ -3676,7 +3678,9 @@ function showPageMedia(list) {
   }
   // The page's order: the main video first, ads last.
   const order = list.map((item) => shownFound.get(item.url));
-  order.forEach((el, i) => el.classList.toggle('found__item--main', i === 0 && list[0].main));
+  order.forEach((el, i) => {
+    el.classList.toggle('found__item--main', i === 0 && list[0].main);
+  });
   // Only when the list changed: putting an item back in starts its entrance again, so an unchanged list,
   // asked for every 1.5 s, would fade in over and over.
   const unchanged = order.length === listEl.children.length && order.every((el, i) => listEl.children[i] === el);
@@ -3847,12 +3851,12 @@ function showAds(view) {
   shieldSite.hidden = !siteShown;
   document.getElementById('shield-site-label').hidden = !siteShown;
   document.getElementById('shield-site-label').textContent = `On ${shield.site}`;
-  shieldSite.querySelectorAll('[data-site-ads]').forEach((b) =>
-    b.setAttribute('aria-pressed', String((b.dataset.siteAds === 'block') === shield.blocking)),
-  );
-  shieldPanel.querySelectorAll('[data-all-ads]').forEach((b) =>
-    b.setAttribute('aria-pressed', String((b.dataset.allAds === 'block') === shield.enabled)),
-  );
+  for (const b of shieldSite.querySelectorAll('[data-site-ads]')) {
+    b.setAttribute('aria-pressed', String((b.dataset.siteAds === 'block') === shield.blocking));
+  }
+  for (const b of shieldPanel.querySelectorAll('[data-all-ads]')) {
+    b.setAttribute('aria-pressed', String((b.dataset.allAds === 'block') === shield.enabled));
+  }
 }
 
 /** A choice changes what the page loads, so the page loads again under it. */
@@ -3868,14 +3872,14 @@ async function chooseAds(command, args) {
 }
 
 shieldButton.addEventListener('click', () => panels.toggle('shield'));
-shieldSite.querySelectorAll('[data-site-ads]').forEach((button) =>
+for (const button of shieldSite.querySelectorAll('[data-site-ads]')) {
   button.addEventListener('click', () => {
     if (ads?.shield.site) chooseAds('allow_ads_on', { site: ads.shield.site, allowed: button.dataset.siteAds === 'show' });
-  }),
-);
-shieldPanel.querySelectorAll('[data-all-ads]').forEach((button) =>
-  button.addEventListener('click', () => chooseAds('block_ads', { on: button.dataset.allAds === 'block' })),
-);
+  });
+}
+for (const button of shieldPanel.querySelectorAll('[data-all-ads]')) {
+  button.addEventListener('click', () => chooseAds('block_ads', { on: button.dataset.allAds === 'block' }));
+}
 document.addEventListener('click', (e) => {
   if (panels.open === 'shield' && !e.target.closest('.shield')) openShield(false);
 });
@@ -4238,7 +4242,12 @@ tauri?.core
     }
   })
   .catch(() => {});
-tauri?.core.invoke('translations_status').then((jobs) => jobs.forEach((job) => translateJobs.set(job.id, job))).catch(() => {});
+tauri?.core
+  .invoke('translations_status')
+  .then((jobs) => {
+    for (const job of jobs) translateJobs.set(job.id, job);
+  })
+  .catch(() => {});
 loadTranslator();
 
 // ── Highlights ──
@@ -4630,7 +4639,7 @@ function cutWanted() {
 function setView(from, to) {
   const length = lengthMs();
   const longest = Number.isFinite(length) ? Math.max(NARROWEST_VIEW, length) : Math.max(to, NARROWEST_VIEW);
-  let span = Math.min(longest, Math.max(NARROWEST_VIEW, to - from));
+  const span = Math.min(longest, Math.max(NARROWEST_VIEW, to - from));
   from = Math.max(0, Math.min(from, longest - span));
   playing.view = { from, to: from + span };
   drawView();
@@ -4964,7 +4973,7 @@ function frameNear(ms, within) {
 function drawPictures() {
   if (!playing?.view || cut.hidden || tasks.get(playing.id)?.kind === 'audio') return;
   framesFor(playing.id);
-  const { g, width, height } = sharp(cutPictures);
+  const { g, height } = sharp(cutPictures);
   if (!frames.ready) return;
   const { from, to, perPx } = scale();
   const slotPx = Math.max(24, Math.round(height * frames.aspect));

@@ -149,7 +149,7 @@ test('json-edit-fetch-response: the answers of the requests named are edited (Yo
 
 test('json-edit-xhr-response: XMLHttpRequest answers of the requests named are edited', () => {
   class XMLHttpRequest extends EventTarget {
-    open(method, url) { this.url = url; this.readyState = 1; }
+    open(_method, url) { this.url = url; this.readyState = 1; }
     send() { this.readyState = 4; this.body = this.url.includes('player') ? '{"adSlots":[1],"v":2}' : '{"adSlots":[3]}'; }
     get responseText() { return this.body; }
     get response() { return this.body; }
@@ -163,7 +163,7 @@ test('json-edit-xhr-response: XMLHttpRequest answers of the requests named are e
 
 test('json-edit-fetch-request: the JSON a page sends to the requests named is edited', async () => {
   const sent = [];
-  const fetch = async (url, init) => { sent.push(init.body); return new Response('{}'); };
+  const fetch = async (_url, init) => { sent.push(init.body); return new Response('{}'); };
   const p = page([['trusted-json-edit-fetch-request', 'context.client+={"clientScreen":"CHANNEL"}', 'propsToMatch', '/player']], { fetch });
   await p.run('fetch("https://www.youtube.com/youtubei/v1/player", { method: "POST", body: \'{"context":{"client":{}}}\' })');
   await p.run('fetch("https://www.youtube.com/youtubei/v1/next", { method: "POST", body: \'{"context":{"client":{}}}\' })');
@@ -200,10 +200,21 @@ function youtubeDocument({ ad }) {
     head: { appendChild: (el) => styles.push(el.textContent) },
     documentElement: {},
     createElement: () => ({ textContent: '' }),
-    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    addEventListener: (type, fn) => {
+      if (!listeners[type]) listeners[type] = [];
+      listeners[type].push(fn);
+    },
     querySelector: (selector) => (ad.showing && selector.includes('ad-showing') ? player : null),
   };
-  return { document, styles, skip, video, fire: (type) => (listeners[type] || []).forEach((fn) => fn({})) };
+  return {
+    document,
+    styles,
+    skip,
+    video,
+    fire: (type) => {
+      for (const fn of listeners[type] || []) fn({});
+    },
+  };
 }
 
 test('chaya-youtube: an ad that still plays is run to its end and its Skip button pressed; the video is left alone', () => {

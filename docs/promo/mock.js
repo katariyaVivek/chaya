@@ -5,7 +5,8 @@
   const now = Math.floor(Date.now() / 1000);
   const H = 3600, D = 86400;
   const listeners = {};
-  const log = (window.__MOCKLOG = []);
+  const log = [];
+  window.__MOCKLOG = log;
 
   const T = (o) => ({
     choice: '1080p', kind: 'video', site: 'youtube', added: now - H, ended: now - H + 60, fileName: o.title + '.mp4',
@@ -40,8 +41,9 @@
   const posters = { 1: 'tos_36.jpg', 2: 'sintel_09.jpg', 7: 'sintel_19.jpg', 9: 'tos_131.jpg', 12: 'sintel_23.jpg', 14: 'tos_118.jpg', 16: 'tos_330.jpg', 18: 'sintel_05.jpg' };
   const videos = { 1: 'tos.mp4' };
 
-  const cfg = (window.__PROMO__ = window.__PROMO__ || {});
-  (cfg.extraTasks || []).forEach((t) => tasks.push(T(t)));
+  const cfg = window.__PROMO__ || {};
+  window.__PROMO__ = cfg;
+  for (const t of cfg.extraTasks || []) tasks.push(T(t));
   if (cfg.hideTasks) tasks.splice(0, tasks.length, ...tasks.filter((t) => !cfg.hideTasks.includes(t.id)));
   if (cfg.onlyTasks) tasks.splice(0, tasks.length, ...tasks.filter((t) => cfg.onlyTasks.includes(t.id)));
 
@@ -74,16 +76,20 @@
     for (const t of saved) {
       const title = dayTitle(t.ended ?? t.added);
       let day = days[days.length - 1];
-      if (!day || day.title !== title) days.push((day = { title, tiles: [] }));
+      if (!day || day.title !== title) {
+        day = { title, tiles: [] };
+        days.push(day);
+      }
       if (t.group && saved.filter((s) => s.group === t.group).length > 1) {
         if (groups[t.group]) { groups[t.group].ids.push(t.id); continue; }
-        day.tiles.push((groups[t.group] = { key: 'post:' + t.group, ids: [t.id] }));
+        const tile = { key: 'post:' + t.group, ids: [t.id] };
+        groups[t.group] = tile;
+        day.tiles.push(tile);
       } else day.tiles.push({ key: 'task:' + t.id, ids: [t.id] });
     }
     return days;
   }
 
-  const lines = (cfg.lines || []);
   const tracks = () => (cfg.tracks || (cfg.spanish ? [window.__TOS__.en, window.__TOS__.es] : [window.__TOS__.en]));
 
   const handlers = {
@@ -186,7 +192,7 @@
         if (!h) { console.log('MOCK unknown', cmd, JSON.stringify(args).slice(0, 120)); return null; }
         return JSON.parse(JSON.stringify((await h(args)) ?? null));
       },
-      convertFileSrc: (path, scheme) => {
+      convertFileSrc: (path, _scheme) => {
         const p = String(path);
         if (p.startsWith('poster-')) { const id = +p.slice(7); return posters[id] ? M + posters[id] : M + 'missing.jpg'; }
         const id = +p;
@@ -196,7 +202,11 @@
       },
     },
     event: {
-      listen: async (name, fn) => { (listeners[name] ||= []).push(fn); return () => {}; },
+      listen: async (name, fn) => {
+        if (!listeners[name]) listeners[name] = [];
+        listeners[name].push(fn);
+        return () => {};
+      },
     },
     app: { getVersion: async () => '1.0.0' },
     window: { getCurrentWindow: () => new Proxy({}, { get: () => async () => null }) },
@@ -204,7 +214,9 @@
   };
   window.MOCK = {
     tasks, handlers, cfg, byId,
-    emit: (name, payload) => (listeners[name] || []).forEach((fn) => fn({ payload })),
+    emit: (name, payload) => {
+      for (const fn of listeners[name] || []) fn({ payload });
+    },
     set(id, patch) { const t = byId(id); Object.assign(t, patch); this.emit('download', { type: 'changed', task: JSON.parse(JSON.stringify(t)) }); },
     progress(id, done, total, bytesPerSecond = 0) { const t = byId(id); t.done = done; t.total = total; this.emit('download', { type: 'progress', id, done, total, bytesPerSecond }); },
   };

@@ -20,10 +20,10 @@ The result is desktop/app/src-tauri/engine/, which the installer carries (tauri.
 Everything downloaded is checked against a SHA-256 written here; the packages come from PyPI through pip, at the
 versions in app/build.gradle.kts (enginePackages), so the phone and the desktop run the same engine.
 """
+
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -56,17 +56,23 @@ QUICKJS = {
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--host', action='store_true',
-                        help="for this computer's own Python, to run the app in development off Windows")
+    parser.add_argument(
+        '--host', action='store_true', help="for this computer's own Python, to run the app in development off Windows"
+    )
     parser.add_argument('--out', type=Path, default=OUT)
     parser.add_argument('--python-zip', type=Path, help='a downloaded copy of the embeddable package')
     parser.add_argument('--qjs', type=Path, help='a downloaded copy of qjs-windows-x86_64.exe')
-    parser.add_argument('--ffmpeg', type=Path,
-                        help='the ffmpeg build_ffmpeg.sh made, with its ffmpeg-LICENSE.txt beside it')
-    parser.add_argument('--whisper', type=Path,
-                        help='the whisper-cli build_whisper.sh made, with its whisper-LICENSE.txt beside it')
-    parser.add_argument('--whisper-vulkan', type=Path,
-                        help='the whisper-cli-vulkan.exe build_whisper.sh made, with its whisper-vulkan-LICENSE.txt')
+    parser.add_argument(
+        '--ffmpeg', type=Path, help='the ffmpeg build_ffmpeg.sh made, with its ffmpeg-LICENSE.txt beside it'
+    )
+    parser.add_argument(
+        '--whisper', type=Path, help='the whisper-cli build_whisper.sh made, with its whisper-LICENSE.txt beside it'
+    )
+    parser.add_argument(
+        '--whisper-vulkan',
+        type=Path,
+        help='the whisper-cli-vulkan.exe build_whisper.sh made, with its whisper-vulkan-LICENSE.txt',
+    )
     args = parser.parse_args(argv)
 
     out = args.out
@@ -74,8 +80,14 @@ def main(argv=None):
         shutil.rmtree(out)
     out.mkdir(parents=True)
 
-    manifest = {'packages': {}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-                'whisper_vulkan': None}
+    manifest = {
+        'packages': {},
+        'python': None,
+        'quickjs': None,
+        'ffmpeg': None,
+        'whisper': None,
+        'whisper_vulkan': None,
+    }
     if not args.host:
         unpack_python(args.python_zip or download(PYTHON), out / 'python')
         manifest['python'] = PYTHON['version']
@@ -90,8 +102,9 @@ def main(argv=None):
     else:
         print('No --whisper: subtitles cannot be made on the PC.')
     if args.whisper_vulkan:
-        manifest['whisper_vulkan'] = place_program(args.whisper_vulkan, out, 'whisper-vulkan',
-                                                   r'whisper\.cpp (\S+), built from')
+        manifest['whisper_vulkan'] = place_program(
+            args.whisper_vulkan, out, 'whisper-vulkan', r'whisper\.cpp (\S+), built from'
+        )
     elif args.whisper:
         print('No --whisper-vulkan: subtitles are made on the processor only.')
     manifest['packages'] = install_packages(out / 'packages', for_windows=not args.host)
@@ -165,16 +178,33 @@ def place_program(program, out, name, version):
 
 def install_packages(target, for_windows):
     """Installs the pinned packages and what they need into [target]; returns {name: version} of all of them."""
-    command = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
-               '--no-compile', '--only-binary=:all:', '--target', str(target), *pins()]
+    command = [
+        sys.executable,
+        '-m',
+        'pip',
+        'install',
+        '--quiet',
+        '--disable-pip-version-check',
+        '--no-compile',
+        '--only-binary=:all:',
+        '--target',
+        str(target),
+        *pins(),
+    ]
     if for_windows:
         # Wheels for the bundled Python, whatever computer this runs on.
-        command[4:4] = ['--platform', 'win_amd64', '--python-version', PYTHON['version'].rsplit('.', 1)[0],
-                        '--implementation', 'cp']
+        command[4:4] = [
+            '--platform',
+            'win_amd64',
+            '--python-version',
+            PYTHON['version'].rsplit('.', 1)[0],
+            '--implementation',
+            'cp',
+        ]
     subprocess.run(command, check=True)
     installed = {}
     for info in sorted(target.glob('*.dist-info')):
-        name, _, version = info.name[:-len('.dist-info')].rpartition('-')
+        name, _, version = info.name[: -len('.dist-info')].rpartition('-')
         installed[name.lower().replace('_', '-')] = version
     for leftover in ('bin', 'Scripts'):
         shutil.rmtree(target / leftover, ignore_errors=True)

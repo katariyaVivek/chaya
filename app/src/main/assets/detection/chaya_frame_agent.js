@@ -19,7 +19,7 @@
   var sawManifest = false;
 
   function absolute(u) {
-    try { return new URL(u, location.href).href; } catch (e) { return null; }
+    try { return new URL(u, location.href).href; } catch (_e) { return null; }
   }
 
   function isHttp(u) {
@@ -32,7 +32,7 @@
       if (/\.m3u8$/.test(p)) return 'hls';
       if (/\.mpd$/.test(p)) return 'dash';
       if (/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|ogg|oga|opus|wav|flac)$/.test(p)) return 'file';
-    } catch (e) {}
+    } catch (_e) {}
     return null;
   }
 
@@ -44,7 +44,7 @@
       if (/\.(ts|m4s|cmfv|cmfa|m4f)$/.test(name)) return true;
       return /(^|[-_.])(seg|segment|chunk|frag|fragment)[-_]?\d+/.test(name) ||
         /(^|[-_.])init([-_.]|$)/.test(name);
-    } catch (e) { return false; }
+    } catch (_e) { return false; }
   }
 
   function kindOfType(contentType) {
@@ -100,7 +100,7 @@
     try {
       var p = reader.cancel();
       if (p && p.catch) p.catch(function () {});
-    } catch (e) {}
+    } catch (_e) {}
   }
 
   function readBoundedText(response, maxBytes) {
@@ -265,7 +265,7 @@
   }
 
   function tell(message) {
-    try { window.top.postMessage(message, '*'); } catch (e) {}
+    try { window.top.postMessage(message, '*'); } catch (_e) {}
   }
 
   // The page's detector asks once it is listening; the question is passed on to frames inside this one.
@@ -274,7 +274,7 @@
     if (!d || d.chayaFrameAsk !== 1 || event.source !== window.parent) return;
     for (var i = 0; i < told.length; i++) tell(told[i]);
     for (var f = 0; f < window.frames.length; f++) {
-      try { window.frames[f].postMessage({ chayaFrameAsk: 1 }, '*'); } catch (e) {}
+      try { window.frames[f].postMessage({ chayaFrameAsk: 1 }, '*'); } catch (_e) {}
     }
   });
 
@@ -297,7 +297,7 @@
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = null;
-      try { scanRoot(document); } catch (e) {}
+      try { scanRoot(document); } catch (_e) {}
     }, 300);
   }
 
@@ -325,9 +325,9 @@
 
   if (window.fetch) {
     var originalFetch = window.fetch;
-    window.fetch = function (input, init) {
+    window.fetch = function (input, _init) {
       var requestUrl = null;
-      try { requestUrl = absolute((input && input.url) ? input.url : String(input)); } catch (e) {}
+      try { requestUrl = absolute((input && input.url) ? input.url : String(input)); } catch (_e) {}
       var byName = requestUrl && extensionKind(requestUrl);
       // An HLS playlist waits for its answer: one of pictures is left out.
       if (byName && byName !== 'hls') report(requestUrl, 'fetch', byName, '');
@@ -349,7 +349,7 @@
                 report(url, 'fetch', sniffed.kind, '');
               }, function () {});
             }
-          } catch (e) {}
+          } catch (_e) {}
         }, function () {});
       }
       return result;
@@ -358,8 +358,8 @@
 
   if (window.XMLHttpRequest) {
     var originalOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url) {
-      try { this.__chayaFrameUrl = absolute(url); } catch (e) {}
+    XMLHttpRequest.prototype.open = function (_method, url) {
+      try { this.__chayaFrameUrl = absolute(url); } catch (_e) {}
       return originalOpen.apply(this, arguments);
     };
     var originalSend = XMLHttpRequest.prototype.send;
@@ -384,7 +384,7 @@
             }
             if (kind === 'hls' && readable && isImagePlaylist(xhr.responseText)) return;
             if (kind) report(url, 'xhr', kind, type);
-          } catch (e) {}
+          } catch (_e) {}
         };
         xhr.addEventListener('loadend', onLoadEnd);
       }

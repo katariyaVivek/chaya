@@ -1,4 +1,5 @@
 """Tests for scripts/verify.py: which areas a change touches (CI's path rules), and how results are read."""
+
 import importlib.util
 import re
 import sys
@@ -13,22 +14,31 @@ sys.modules['verify'] = verify  # dataclasses look their module up by name
 spec.loader.exec_module(verify)
 
 
-@pytest.mark.parametrize('path, areas', [
-    ('app/src/main/java/com/chaya/app/download/DownloadManager.kt', {'android'}),
-    ('app/src/test/java/com/chaya/app/download/DownloadManagerTest.kt', {'android'}),
-    ('app/src/main/python/chaya_engine/cli.py', {'android', 'engine', 'desktop'}),
-    ('app/src/test/python/test_engine.py', {'android', 'engine'}),
-    ('app/build.gradle.kts', {'android', 'engine', 'desktop'}),
-    ('app/src/main/assets/adblock/easylist.txt', {'android', 'desktop'}),
-    ('desktop/core/src/download/manager.rs', {'desktop'}),
-    ('desktop/design/chaya-mark.js', {'desktop'}),
-    ('docs/ROADMAP.md', set()),
-    ('README.md', set()),
-    ('.github/workflows/desktop.yml', {'desktop'}),
-    ('.github/workflows/engine.yml', {'android', 'engine'}),
-    ('scripts/verify.py', {'android', 'kit'}),
-    ('site/index.html', {'android'}),
-])
+@pytest.mark.parametrize(
+    'path, areas',
+    [
+        ('app/src/main/java/com/chaya/app/download/DownloadManager.kt', {'android'}),
+        ('app/src/test/java/com/chaya/app/download/DownloadManagerTest.kt', {'android'}),
+        ('app/src/main/python/chaya_engine/cli.py', {'android', 'engine', 'desktop', 'lint'}),
+        ('app/src/test/python/test_engine.py', {'android', 'engine', 'lint'}),
+        ('app/build.gradle.kts', {'android', 'engine', 'desktop'}),
+        ('app/src/main/assets/adblock/easylist.txt', {'android', 'desktop'}),
+        ('desktop/core/src/download/manager.rs', {'desktop'}),
+        ('desktop/design/chaya-mark.js', {'desktop', 'lint'}),
+        ('desktop/engine/build_ffmpeg.sh', {'desktop', 'lint'}),
+        ('docs/promo/all.cjs', {'lint'}),
+        ('site/stamp.mjs', {'android', 'lint'}),
+        ('ruff.toml', {'android', 'lint'}),
+        ('biome.json', {'android', 'lint'}),
+        ('docs/ROADMAP.md', set()),
+        ('README.md', set()),
+        ('.github/workflows/desktop.yml', {'desktop', 'lint'}),
+        ('.github/workflows/engine.yml', {'android', 'engine', 'lint'}),
+        ('.github/workflows/lint.yml', {'android', 'lint'}),
+        ('scripts/verify.py', {'android', 'kit', 'lint'}),
+        ('site/index.html', {'android'}),
+    ],
+)
 def test_a_path_touches_the_areas_ci_runs_for_it(path, areas):
     assert set(verify.areas_for([path])) == areas
 
@@ -57,15 +67,33 @@ def test_the_rules_match_the_ones_written_in_ci():
             if path.startswith('.github/workflows/') and not path.endswith(name):
                 continue
             assert any(item.rstrip('*').rstrip('/') == path.rstrip('/') for item in listed), f'{path} not in {name}'
+    lint_yml = (workflows / 'lint.yml').read_text()
+    lint_listed = set(re.findall(r"^\s+- '([^']+)'", lint_yml, re.M))
+    assert lint_listed == set(verify.LINT)
+    for var, version in (
+        ('RUFF_VERSION', verify.RUFF_VERSION),
+        ('BIOME_VERSION', verify.BIOME_VERSION),
+        ('SHELLCHECK_VERSION', verify.SHELLCHECK_VERSION),
+        ('ACTIONLINT_VERSION', verify.ACTIONLINT_VERSION),
+    ):
+        assert f"{var}: '{version}'" in lint_yml
+
+
+def test_missing_lint_binary_reports_could_not_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify, 'OUT', tmp_path)
+    result = verify.plain_check('lint-missing', ['definitely-not-a-real-linter-binary'])
+    assert result.status == 'could not run'
 
 
 def test_junit_reports_are_counted_and_failing_classes_named(tmp_path):
     (tmp_path / 'TEST-a.xml').write_text(
         '<testsuite name="a.ATest"><testcase classname="a.ATest" name="one"/>'
         '<testcase classname="a.ATest" name="two"><failure message="x"/></testcase>'
-        '<testcase classname="a.ATest" name="three"><skipped/></testcase></testsuite>')
+        '<testcase classname="a.ATest" name="three"><skipped/></testcase></testsuite>'
+    )
     (tmp_path / 'TEST-b.xml').write_text(
-        '<testsuite name="b.BTest"><testcase classname="b.BTest" name="one"><error/></testcase></testsuite>')
+        '<testsuite name="b.BTest"><testcase classname="b.BTest" name="one"><error/></testcase></testsuite>'
+    )
     (tmp_path / 'TEST-broken.xml').write_text('<testsuite')
     counts = verify.junit_counts(tmp_path)
     assert (counts.passed, counts.failed, counts.skipped) == (1, 2, 1)
@@ -77,7 +105,8 @@ def test_cargo_results_are_summed_over_every_test_binary():
         'test download::a ... ok\n'
         'test download::b ... FAILED\n'
         'test result: FAILED. 441 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out; finished in 10.1s\n'
-        'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n')
+        'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.0s\n'
+    )
     counts = verify.cargo_counts(output)
     assert (counts.passed, counts.failed, counts.skipped) == (443, 1, 2)
     assert counts.failing == ['download::b']
@@ -111,10 +140,12 @@ def test_the_app_placeholders_go_again_even_when_the_check_fails(tmp_path, monke
 
 
 def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_keeps():
-    listing = ('<url>commandlinetools-linux-11076708_latest.zip</url>'
-               '<url>commandlinetools-mac-13114758_latest.zip</url>'
-               '<url>commandlinetools-linux-13114758_latest.zip</url>'
-               '<url>commandlinetools-linux-6200805_latest.zip</url>')
+    listing = (
+        '<url>commandlinetools-linux-11076708_latest.zip</url>'
+        '<url>commandlinetools-mac-13114758_latest.zip</url>'
+        '<url>commandlinetools-linux-13114758_latest.zip</url>'
+        '<url>commandlinetools-linux-6200805_latest.zip</url>'
+    )
     assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
     with pytest.raises(RuntimeError):
         verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')

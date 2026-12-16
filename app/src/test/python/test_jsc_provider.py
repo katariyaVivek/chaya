@@ -1,14 +1,13 @@
 """Guards the one place chaya reaches into yt-dlp's internals: the provider that solves YouTube's
 JavaScript challenges with the QuickJS engine inside the app. If a yt-dlp release moves these
 internals, this fails here instead of on a phone."""
+
 import sys
 
 import pytest
-
+from chaya_engine import jsc_provider
 from yt_dlp.extractor.youtube.jsc._registry import _jsc_preferences, _jsc_providers
 from yt_dlp.extractor.youtube.jsc.provider import JsChallengeProviderError
-
-from chaya_engine import jsc_provider
 
 
 def test_the_provider_is_registered_under_its_class_name():

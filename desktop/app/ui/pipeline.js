@@ -44,7 +44,7 @@ export function rowSubtitleStage({
   translatingText = (j) => j?.state ?? '',
   languageName = (c) => c,
 }) {
-  if (!task || task.state !== 'completed') return null;
+  if (task?.state !== 'completed') return null;
 
   if (speechJob && ACTIVE_SPEECH.has(speechJob.state)) {
     let percent = null;

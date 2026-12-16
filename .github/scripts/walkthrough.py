@@ -18,10 +18,12 @@ Every step is best effort: a failed tap is recorded and the run continues, so
 one broken step never hides what happened after it. The visible UI text of each
 state is printed to the job log, so results can be read without screenshots.
 """
+
+import contextlib
 import os
 import re
-import signal
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -42,8 +44,8 @@ PIN = "https://www.pinterest.com/pin/664281013778109217/"  # a public video pin;
 # Positions as fractions of the screen, used only when a node cannot be found by text.
 FALLBACK = {
     "url_bar": (0.44, 0.065),
-    "downloads_button": (0.70, 0.92),    # the bar's Library slot, at the right end of its pill
-    "fab": (0.89, 0.92),                 # the bar's ink circle, Save when the page has something
+    "downloads_button": (0.70, 0.92),  # the bar's Library slot, at the right end of its pill
+    "fab": (0.89, 0.92),  # the bar's ink circle, Save when the page has something
 }
 
 PAGE = """<!doctype html>
@@ -71,6 +73,7 @@ PAGE = """<!doctype html>
 <p>Test page for the Chaya media sheet.</p>
 </body></html>
 """
+
 
 class AppDied(Exception):
     """The app's process disappeared mid-scenario (e.g. the emulator's system apps restarted)."""
@@ -136,6 +139,7 @@ def require_app():
 # --------------------------------------------------------------------------- #
 # Screen reading and tapping
 # --------------------------------------------------------------------------- #
+
 
 def ui_dump():
     """Returns (nodes, raw_xml) for the active window; ([], b"") when it cannot be read."""
@@ -252,7 +256,7 @@ def snapshot(name):
 def type_text(value, chunk=8):
     """Types in small pieces; one big burst can drop characters on a busy emulator."""
     for i in range(0, len(value), chunk):
-        adb("shell", f"input text {shlex.quote(value[i:i + chunk])}")
+        adb("shell", f"input text {shlex.quote(value[i : i + chunk])}")
         time.sleep(0.4)
 
 
@@ -269,6 +273,7 @@ def check_keyboard_closed():
 # --------------------------------------------------------------------------- #
 # App control
 # --------------------------------------------------------------------------- #
+
 
 def launch_fresh():
     sh(f"am force-stop {PKG}")
@@ -337,7 +342,9 @@ def monitor_download(tag, seconds):
         require_app()
         nodes, _ = ui_dump()
         texts = visible_texts(nodes)
-        interesting = [t.replace("\n", " / ") for t in texts if re.search(r"\d+%|Saved|Failed|Paused|\bMB\b|\bKB\b| B /", t)]
+        interesting = [
+            t.replace("\n", " / ") for t in texts if re.search(r"\d+%|Saved|Failed|Paused|\bMB\b|\bKB\b| B /", t)
+        ]
         log(f"[{tag}] t={int(time.time() - start)}s cache={cache_kb()}KB ui={interesting[:6]}")
         if any("Saved" in t for t in texts):
             done = True
@@ -358,13 +365,19 @@ def save_logcat(tag):
         log(f"logcat {tag}: not read, adb did not answer")
         return
     (EVIDENCE / f"logcat-{tag}.txt").write_text(text, encoding="utf-8", errors="replace")
-    keep = re.compile(r"chaya|DownloadManager|ExoPlayer|HlsMediaSource|HlsDownloader|StreamDownloader|"
-                      r"StreamExporter|Transformer|AndroidRuntime|FATAL|StrictMode|media3", re.I)
+    keep = re.compile(
+        r"chaya|DownloadManager|ExoPlayer|HlsMediaSource|HlsDownloader|StreamDownloader|"
+        r"StreamExporter|Transformer|AndroidRuntime|FATAL|StrictMode|media3",
+        re.I,
+    )
     lines = [line for line in text.splitlines() if keep.search(line)]
     (EVIDENCE / f"logcat-{tag}-app.txt").write_text("\n".join(lines[-3000:]), encoding="utf-8")
     # Why the app's process ended, in the job log itself: a native crash, the low-memory killer, or the system.
-    death = re.compile(r"Fatal signal|backtrace:|lowmemorykiller|lmkd|am_kill|Killing \d+:com\.chaya|"
-                       r"Process com\.chaya\.app .*(died|has died)|FATAL EXCEPTION|StreamExporter|Transformer", re.I)
+    death = re.compile(
+        r"Fatal signal|backtrace:|lowmemorykiller|lmkd|am_kill|Killing \d+:com\.chaya|"
+        r"Process com\.chaya\.app .*(died|has died)|FATAL EXCEPTION|StreamExporter|Transformer",
+        re.I,
+    )
     for line in [line for line in text.splitlines() if death.search(line)][-40:]:
         log(f"logcat {tag}: {line[:300]}")
     if "FATAL EXCEPTION" in text and f"Process: {PKG}" in text:
@@ -374,6 +387,7 @@ def save_logcat(tag):
 # --------------------------------------------------------------------------- #
 # Scenarios
 # --------------------------------------------------------------------------- #
+
 
 def scenario_hls():
     if not launch_fresh():
@@ -406,20 +420,40 @@ def scenario_hls():
     # 720p variant as well (190 MB in all), and the download still "finished", so check the size too. A
     # finished stream is saved as an MP4 and its cache emptied, so the size to check is the MP4's.
     saved = saved_kb()
-    record("hls: saved as an MP4 of only the chosen rendition", isinstance(saved, int) and 5_000 < saved < 60_000,
-           f"{saved // 1024 if isinstance(saved, int) else saved} MB saved; 184p is about 20 MB")
+    record(
+        "hls: saved as an MP4 of only the chosen rendition",
+        isinstance(saved, int) and 5_000 < saved < 60_000,
+        f"{saved // 1024 if isinstance(saved, int) else saved} MB saved; 184p is about 20 MB",
+    )
     if READS_FILES:
         size = cache_kb()
-        record("hls: the stream cache is emptied once it is saved", isinstance(size, int) and size < 5_000,
-               f"{size // 1024 if isinstance(size, int) else size} MB left in the stream cache")
+        record(
+            "hls: the stream cache is emptied once it is saved",
+            isinstance(size, int) and size < 5_000,
+            f"{size // 1024 if isinstance(size, int) else size} MB left in the stream cache",
+        )
 
 
 def scenario_engine():
     """A link shared from another app is looked up by the engine and offers a download."""
     if not launch_fresh():
         return
-    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", "-a", "android.intent.action.SEND",
-        "-t", "text/plain", "--es", "android.intent.extra.TEXT", PIN, timeout=60)
+    adb(
+        "shell",
+        "am",
+        "start",
+        "-W",
+        "-n",
+        f"{PKG}/.MainActivity",
+        "-a",
+        "android.intent.action.SEND",
+        "-t",
+        "text/plain",
+        "--es",
+        "android.intent.extra.TEXT",
+        PIN,
+        timeout=60,
+    )
     time.sleep(3)
     snapshot("engine-finding")
     deadline = time.time() + 150
@@ -433,8 +467,11 @@ def scenario_engine():
             break
         time.sleep(2)
     snapshot("engine-found")
-    record("engine: yt-dlp found the shared pin and offers a download", button is not None,
-           " · ".join(visible_texts(nodes))[:200])
+    record(
+        "engine: yt-dlp found the shared pin and offers a download",
+        button is not None,
+        " · ".join(visible_texts(nodes))[:200],
+    )
 
 
 def make_fixture():
@@ -442,8 +479,16 @@ def make_fixture():
     (media / "vast").mkdir(parents=True, exist_ok=True)
 
     def video(out, source, seconds, size, audio=True, rate=10):
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-               f"{source}=duration={seconds}:size={size}:rate={rate}"]
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"{source}=duration={seconds}:size={size}:rate={rate}",
+        ]
         if audio:
             cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
         cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "36", "-pix_fmt", "yuv420p"]
@@ -457,25 +502,36 @@ def make_fixture():
     # in software. The main video waits for a tap; its size and length come from its metadata.
     video(media / "vast" / "preroll-15s.mp4", "testsrc2", 15, "160x90", rate=2)
     video(media / "hero-loop.mp4", "smptebars", 8, "160x90", audio=False, rate=2)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=1",
-                    "-frames:v", "1", str(media / "poster.jpg")], check=True, timeout=60)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x360:rate=1",
+            "-frames:v",
+            "1",
+            str(media / "poster.jpg"),
+        ],
+        check=True,
+        timeout=60,
+    )
     (FIXTURE / "index.html").write_text(PAGE.replace("{BASE}", HOST_URL), encoding="utf-8")
 
 
 def stop_fixture_server(proc):
     """Stops the server and what it started: npx runs http-server as a child, which outlives npx alone and keeps the
     port, so a second walk-through (after the emulator went away) found it taken and its own server could not start."""
-    try:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
 
 
 def start_fixture_server():
@@ -636,14 +692,19 @@ def main():
     try:
         make_fixture()
         server = start_fixture_server()
-    except Exception:
+    except Exception:  # noqa: BLE001 - fixture failure is recorded so the remaining scenarios still run
         fixture_error = traceback.format_exc(limit=2).strip().splitlines()[-1]
         record("build the local test page", False, fixture_error)
 
     # The engine runs early: on the release build it is the check that matters most, and it needs no video page.
     gone = None
-    for name, scenario in (("hls", scenario_hls), ("engine", scenario_engine), ("local", scenario_local),
-                           ("tabs", scenario_tabs), ("history", scenario_history)):
+    for name, scenario in (
+        ("hls", scenario_hls),
+        ("engine", scenario_engine),
+        ("local", scenario_local),
+        ("tabs", scenario_tabs),
+        ("history", scenario_history),
+    ):
         for attempt in (1, 2):
             first_result = len(results)
             try:
@@ -659,7 +720,7 @@ def main():
                     record(f"{name}: the app was killed mid-run, retrying once", True, str(died))
                 else:
                     record(f"{name}: the app was killed again", False, str(died))
-            except Exception:
+            except Exception:  # noqa: BLE001 - every scenario failure is recorded without hiding later scenarios
                 # A step that timed out on adb may be the emulator gone, not the app or the step.
                 if not emulator_answers():
                     gone = (name, "the emulator stopped answering")

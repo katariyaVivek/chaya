@@ -1,31 +1,39 @@
 import json
+from typing import ClassVar
 
 import pytest
-
 from chaya_engine import extract as engine
-
 
 # region error kinds
 
 
-@pytest.mark.parametrize('message, kind', [
-    ("Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.", 'bot_check'),
-    ("Private video. Sign in if you've been granted access to this video", 'private'),
-    ("Instagram sent an empty media response. Check if this post is accessible in your browser without being "
-     "logged-in. If it is not, then use --cookies-from-browser", 'needs_login'),
-    ('Video unavailable. This video is not available in your country', 'geo'),
-    ('Unsupported URL: https://example.com/x', 'unsupported'),
-    ('Video unavailable', 'unavailable'),
-    ('This video has been removed by the uploader', 'unavailable'),
-    ('<urlopen error [Errno -2] Name or service not known>', 'network'),
-    ('Unable to download webpage: HTTP Error 503', 'network'),
-    ('The read operation timed out', 'network'),
-    ('HTTP Error 429: Too Many Requests', 'network'),
-    ('Your IP address is blocked from accessing this post', 'network'),
-    ('Join this channel to get access to members-only content like this video', 'needs_login'),
-    ('No video could be found in this tweet', 'unavailable'),
-    ('something nobody has seen before', 'unknown'),
-])
+@pytest.mark.parametrize(
+    'message, kind',
+    [
+        (
+            "Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser or --cookies for the authentication.",
+            'bot_check',
+        ),
+        ("Private video. Sign in if you've been granted access to this video", 'private'),
+        (
+            "Instagram sent an empty media response. Check if this post is accessible in your browser without being "
+            "logged-in. If it is not, then use --cookies-from-browser",
+            'needs_login',
+        ),
+        ('Video unavailable. This video is not available in your country', 'geo'),
+        ('Unsupported URL: https://example.com/x', 'unsupported'),
+        ('Video unavailable', 'unavailable'),
+        ('This video has been removed by the uploader', 'unavailable'),
+        ('<urlopen error [Errno -2] Name or service not known>', 'network'),
+        ('Unable to download webpage: HTTP Error 503', 'network'),
+        ('The read operation timed out', 'network'),
+        ('HTTP Error 429: Too Many Requests', 'network'),
+        ('Your IP address is blocked from accessing this post', 'network'),
+        ('Join this channel to get access to members-only content like this video', 'needs_login'),
+        ('No video could be found in this tweet', 'unavailable'),
+        ('something nobody has seen before', 'unknown'),
+    ],
+)
 def test_failures_are_sorted_into_kinds_the_app_can_explain(message, kind):
     assert engine._kind_of(Exception(message)) == kind
 
@@ -36,24 +44,35 @@ def test_failures_are_sorted_into_kinds_the_app_can_explain(message, kind):
 
 
 def test_only_what_the_app_needs_is_kept():
-    shaped = engine._shape({
-        'id': 'abc',
-        'title': 'A video',
-        'uploader': 'Someone',
-        'duration': 12.5,
-        'webpage_url': 'https://example.com/v',
-        'extractor_key': 'Youtube',
-        'is_live': False,
-        'thumbnail': 'https://example.com/t.jpg',
-        'automatic_captions': {'en': [{'url': 'x' * 10_000}]},
-        'formats': [
-            {'format_id': '18', 'url': 'https://example.com/18', 'ext': 'mp4', 'width': 640, 'height': 360,
-             'vcodec': 'avc1', 'acodec': 'mp4a', 'fragments': [{'url': 'piece'}] * 5,
-             'language_preference': 10, 'dynamic_range': 'SDR',
-             'http_headers': {'User-Agent': 'UA'}},
-            {'format_id': 'sb0', 'ext': 'mhtml'},  # a placeholder without an address
-        ],
-    })
+    shaped = engine._shape(
+        {
+            'id': 'abc',
+            'title': 'A video',
+            'uploader': 'Someone',
+            'duration': 12.5,
+            'webpage_url': 'https://example.com/v',
+            'extractor_key': 'Youtube',
+            'is_live': False,
+            'thumbnail': 'https://example.com/t.jpg',
+            'automatic_captions': {'en': [{'url': 'x' * 10_000}]},
+            'formats': [
+                {
+                    'format_id': '18',
+                    'url': 'https://example.com/18',
+                    'ext': 'mp4',
+                    'width': 640,
+                    'height': 360,
+                    'vcodec': 'avc1',
+                    'acodec': 'mp4a',
+                    'fragments': [{'url': 'piece'}] * 5,
+                    'language_preference': 10,
+                    'dynamic_range': 'SDR',
+                    'http_headers': {'User-Agent': 'UA'},
+                },
+                {'format_id': 'sb0', 'ext': 'mhtml'},  # a placeholder without an address
+            ],
+        }
+    )
 
     assert shaped['id'] == 'abc'
     assert shaped['title'] == 'A video'
@@ -72,14 +91,29 @@ def test_a_dash_formats_pieces_are_listed_only_when_asked_for():
     info = {
         'title': 'A video',
         'formats': [
-            {'format_id': 'v720', 'url': 'https://cdn.example/clip/manifest.mpd', 'protocol': 'http_dash_segments',
-             'fragment_base_url': 'https://cdn.example/clip/',
-             'fragments': [{'path': 'v720/init.mp4'}, {'path': 'v720/seg-1.m4s', 'duration': 4.0},
-                           {'url': 'https://other.example/seg-2.m4s', 'duration': 4.0}]},
-            {'format_id': 'hls-1', 'url': 'https://cdn.example/1.m3u8', 'protocol': 'm3u8_native',
-             'fragments': [{'url': 'piece'}]},
-            {'format_id': 'live', 'url': 'https://cdn.example/live.mpd', 'protocol': 'http_dash_segments',
-             'fragments': '<function>'},
+            {
+                'format_id': 'v720',
+                'url': 'https://cdn.example/clip/manifest.mpd',
+                'protocol': 'http_dash_segments',
+                'fragment_base_url': 'https://cdn.example/clip/',
+                'fragments': [
+                    {'path': 'v720/init.mp4'},
+                    {'path': 'v720/seg-1.m4s', 'duration': 4.0},
+                    {'url': 'https://other.example/seg-2.m4s', 'duration': 4.0},
+                ],
+            },
+            {
+                'format_id': 'hls-1',
+                'url': 'https://cdn.example/1.m3u8',
+                'protocol': 'm3u8_native',
+                'fragments': [{'url': 'piece'}],
+            },
+            {
+                'format_id': 'live',
+                'url': 'https://cdn.example/live.mpd',
+                'protocol': 'http_dash_segments',
+                'fragments': '<function>',
+            },
         ],
     }
 
@@ -100,8 +134,11 @@ def test_subtitles_are_listed_only_when_asked_for_one_readable_address_a_languag
         'title': 'A video',
         'language': 'en',
         'subtitles': {
-            'en': [{'ext': 'json3', 'url': 'https://s.example/en.json3'}, {'ext': 'srt', 'url': 'https://s.example/en.srt'},
-                   {'ext': 'vtt', 'url': 'https://s.example/en.vtt'}],
+            'en': [
+                {'ext': 'json3', 'url': 'https://s.example/en.json3'},
+                {'ext': 'srt', 'url': 'https://s.example/en.srt'},
+                {'ext': 'vtt', 'url': 'https://s.example/en.vtt'},
+            ],
             'de': [{'ext': 'srt', 'url': 'https://s.example/de.srt'}],
             'live_chat': [{'ext': 'json', 'url': 'https://s.example/chat'}],
             'ja': [{'ext': 'ttml', 'url': 'https://s.example/ja.ttml'}],
@@ -146,7 +183,10 @@ def test_chapters_are_listed_with_the_subtitles_in_seconds_and_named():
         {'start': 300.5, 'end': 420.0, 'title': ''},
     ]
     assert 'chapters' not in engine._shape(info), 'the phone never asks'
-    assert engine._shape({'title': 't', 'url': 'https://example.com/x.mp4', 'chapters': None}, subtitles=True)['chapters'] == []
+    assert (
+        engine._shape({'title': 't', 'url': 'https://example.com/x.mp4', 'chapters': None}, subtitles=True)['chapters']
+        == []
+    )
 
 
 def test_a_carousel_shows_its_first_item():
@@ -176,12 +216,22 @@ def test_a_site_that_answers_with_one_ready_file_and_no_format_list():
 
 def test_the_poster_is_the_named_thumbnail_or_else_the_largest():
     assert engine._best_thumbnail({'thumbnail': 'named', 'thumbnails': [{'url': 'other'}]}) == 'named'
-    assert engine._best_thumbnail({'thumbnails': [
-        {'url': 'small', 'width': 10, 'height': 10},
-        {'url': 'big', 'width': 100, 'height': 100},
-        {'url': 'broken'},
-    ]}) == 'big'
-    assert engine._best_thumbnail({'thumbnails': [{'url': 'low', 'preference': -2}, {'url': 'high', 'preference': 1}]}) == 'high'
+    assert (
+        engine._best_thumbnail(
+            {
+                'thumbnails': [
+                    {'url': 'small', 'width': 10, 'height': 10},
+                    {'url': 'big', 'width': 100, 'height': 100},
+                    {'url': 'broken'},
+                ]
+            }
+        )
+        == 'big'
+    )
+    assert (
+        engine._best_thumbnail({'thumbnails': [{'url': 'low', 'preference': -2}, {'url': 'high', 'preference': 1}]})
+        == 'high'
+    )
     assert engine._best_thumbnail({}) is None
 
 
@@ -308,8 +358,16 @@ PHOTO_POST = {
     'caption': {'text': 'Two pictures'},
     'user': {'username': 'someone'},
     'carousel_media': [
-        {'image_versions2': {'candidates': [{'url': 'https://scontent.cdninstagram.com/1.jpg', 'width': 1080, 'height': 1080}]}},
-        {'image_versions2': {'candidates': [{'url': 'https://scontent.cdninstagram.com/2.jpg', 'width': 1080, 'height': 1080}]}},
+        {
+            'image_versions2': {
+                'candidates': [{'url': 'https://scontent.cdninstagram.com/1.jpg', 'width': 1080, 'height': 1080}]
+            }
+        },
+        {
+            'image_versions2': {
+                'candidates': [{'url': 'https://scontent.cdninstagram.com/2.jpg', 'width': 1080, 'height': 1080}]
+            }
+        },
     ],
 }
 
@@ -317,6 +375,7 @@ PHOTO_POST = {
 class _InstagramYoutubeDL(_FakeYoutubeDL):
     """Runs the extractor the engine hands over the way yt-dlp does: it reads the post, then gives up on it
     as yt-dlp does on a post without a video."""
+
     post = None
     added = None
 
@@ -338,8 +397,10 @@ def test_an_instagram_post_of_pictures_comes_back_whole_without_a_sign_in(monkey
 
     media = json.loads(engine.extract('https://www.instagram.com/p/DPhoto1/', '/cache'))['media']
 
-    assert [i['url'] for i in media['items']] == ['https://scontent.cdninstagram.com/1.jpg',
-                                                 'https://scontent.cdninstagram.com/2.jpg']
+    assert [i['url'] for i in media['items']] == [
+        'https://scontent.cdninstagram.com/1.jpg',
+        'https://scontent.cdninstagram.com/2.jpg',
+    ]
     assert media['title'] == 'Two pictures'
     assert media['formats'] == []
 
@@ -365,13 +426,16 @@ def test_the_keeping_extractor_takes_the_place_of_yt_dlps_own():
     assert keeping.suitable('https://www.instagram.com/p/DPhoto1/')
 
 
-@pytest.mark.parametrize('url', [
-    'https://vimeo.com/123456789',
-    'https://www.twitch.tv/videos/123456789',
-    'https://www.reddit.com/r/videos/comments/abc123/some_title/',
-    'https://soundcloud.com/artist/track-name',
-    'https://www.bilibili.com/video/BV1xx411c7mD',
-])
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://vimeo.com/123456789',
+        'https://www.twitch.tv/videos/123456789',
+        'https://www.reddit.com/r/videos/comments/abc123/some_title/',
+        'https://soundcloud.com/artist/track-name',
+        'https://www.bilibili.com/video/BV1xx411c7mD',
+    ],
+)
 def test_supported_yt_dlp_sites_pass_the_dedicated_extractor_guard(url):
     from yt_dlp import YoutubeDL
 
@@ -403,12 +467,18 @@ def test_referer_stream_lookup_bypasses_the_dedicated_extractor_guard(monkeypatc
             def suitable(url):
                 return True
 
-        _ies = {'Generic': _Generic()}
+        _ies: ClassVar[dict[str, object]] = {'Generic': _Generic()}
 
-    _GenericOnlyYoutubeDL.result = {'id': 's', 'title': 'Stream', 'formats': [{'format_id': '0', 'url': 'https://cdn.example/live/manifest?id=1'}]}
+    _GenericOnlyYoutubeDL.result = {
+        'id': 's',
+        'title': 'Stream',
+        'formats': [{'format_id': '0', 'url': 'https://cdn.example/live/manifest?id=1'}],
+    }
     monkeypatch.setattr(engine, 'YoutubeDL', _GenericOnlyYoutubeDL)
 
-    answer = json.loads(engine.extract('https://cdn.example/live/manifest?id=1', '/cache', referer='https://example.com/watch'))
+    answer = json.loads(
+        engine.extract('https://cdn.example/live/manifest?id=1', '/cache', referer='https://example.com/watch')
+    )
 
     assert answer['media']['title'] == 'Stream'
 
@@ -450,5 +520,6 @@ def test_direct_video_link_is_found_over_local_socket(tmp_path):
     assert len(formats) == 1
     assert formats[0]['url'] == url
     assert formats[0]['ext'] == 'mp4'
+
 
 # endregion

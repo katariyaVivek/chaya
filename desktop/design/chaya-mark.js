@@ -163,7 +163,7 @@ export function attributesOf(pose) {
  * gap and ring widen the line's gap and the hairline for the icon's smallest sizes, where the usual ones blur.
  */
 export function markMarkup(id, { size = 64, label = 'Chaya', paint = 'css', gap = MARK.line.gap, ring = MARK.ring } = {}) {
-  const { sun, twin, line } = MARK;
+  const { sun, twin } = MARK;
   const a = attributesOf(REST);
   const fill = (part) => (paint === 'inline' ? ` fill="${MARK_COLORS[part]}"` : '');
   const cut = `<path class="mark__gap" d="${a.d}" fill="none" stroke="#000" stroke-width="${gap}" stroke-linecap="round"/>`;
@@ -257,7 +257,14 @@ export function mountMark(svg, { blink = true } = {}) {
     wake();
   }
 
-  const onVisible = () => (document.hidden ? (cancelAnimationFrame(raf), (raf = 0)) : wake());
+  const onVisible = () => {
+    if (document.hidden) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    } else {
+      wake();
+    }
+  };
   const media = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   const watcher = typeof MutationObserver === 'function' ? new MutationObserver(wake) : null;
   document.addEventListener('visibilitychange', onVisible);

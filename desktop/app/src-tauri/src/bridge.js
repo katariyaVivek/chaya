@@ -32,13 +32,13 @@
         apply(open, request, ['POST', 'https://chaya.invalid/' + what, false]);
         apply(send, request, [KEY + '\n' + body]);
         return apply(status.get, request, []) === 200 ? apply(text.get, request, []) : null;
-      } catch (e) {
+      } catch (_e) {
         return null;
       }
     }
 
     function isTop() {
-      try { return window.top === window; } catch (e) { return false; }
+      try { return window.top === window; } catch (_e) { return false; }
     }
 
     return {
@@ -53,5 +53,6 @@
     };
   })();
 
+  void CHAYA_BRIDGE;
   /*__CHAYA_SCRIPTLETS__*/
 })();

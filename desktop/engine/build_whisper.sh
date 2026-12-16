@@ -84,7 +84,7 @@ HEADER
       fetch "$KHRONOS/Vulkan-Loader" "$VULKAN" "$VULKAN_LOADER" "$work/vulkan-loader"
       fetch "$KHRONOS/SPIRV-Headers" "$SPIRV" "$SPIRV_HEADERS" "$work/spirv-headers"
       mkdir -p "$work/vulkan/include" "$work/vulkan/lib"
-      cp -r "$work/vulkan-headers/include/." "$work/spirv-headers/include/." "$work/vulkan/include/"
+      cp -R "$work/vulkan-headers/include/." "$work/spirv-headers/include/." "$work/vulkan/include/"
       x86_64-w64-mingw32-dlltool -d "$work/vulkan-loader/loader/vulkan-1.def" -D vulkan-1.dll \
         -l "$work/vulkan/lib/libvulkan-1.a"
       # ggml looks for SPIR-V's headers by their CMake package, which installing them writes.
@@ -100,7 +100,7 @@ HEADER
     ;;
   host)
     program=whisper-cli
-    strip=strip
+    strip='strip'
     name=whisper-cli
     licence=whisper-LICENSE.txt
     ;;
