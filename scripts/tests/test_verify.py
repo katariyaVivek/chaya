@@ -27,8 +27,9 @@ spec.loader.exec_module(verify)
     ('desktop/design/chaya-mark.js', {'desktop'}),
     ('docs/ROADMAP.md', set()),
     ('README.md', set()),
-    ('.github/workflows/desktop.yml', {'desktop'}),
-    ('.github/workflows/engine.yml', {'android', 'engine'}),
+    ('.github/workflows/build.yml', {'android', 'kit'}),
+    ('.github/workflows/desktop.yml', {'desktop', 'kit'}),
+    ('.github/workflows/engine.yml', {'android', 'engine', 'kit'}),
     ('scripts/verify.py', {'android', 'kit'}),
     ('site/index.html', {'android'}),
 ])
@@ -163,6 +164,154 @@ def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_kee
     assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
     with pytest.raises(RuntimeError):
         verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')
+
+
+def _strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    for index, char in enumerate(line):
+        if char == "'" and not in_double:
+            in_single = not in_single
+        elif char == '"' and not in_single:
+            in_double = not in_double
+        elif char == '#' and not in_single and not in_double:
+            return line[:index]
+    return line
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        return value[1:-1].strip()
+    return value
+
+
+def parse_top_level_permissions(text: str) -> dict[str, str] | None:
+    """Reads the top-level YAML `permissions` block from a workflow file using the standard library only.
+
+    Returns a `{scope: level}` mapping (empty dict for `permissions: {}`), or None if no top-level `permissions`
+    block is declared. Scalar shorthands such as `read-all` or `write-all` are returned under the key `'*'`.
+    """
+    lines = text.splitlines()
+    found: dict[str, str] | None = None
+    index = 0
+    while index < len(lines):
+        raw = lines[index]
+        stripped = _strip_yaml_comment(raw).rstrip()
+        if re.match(r'^permissions\s*:', stripped):
+            rest = stripped.split(':', 1)[1].strip()
+            if rest:
+                if rest.startswith('{') and rest.endswith('}'):
+                    found = {}
+                    inner = rest[1:-1].strip()
+                    if inner:
+                        for entry in inner.split(','):
+                            if ':' not in entry:
+                                raise ValueError(f'malformed inline permissions entry: {entry!r}')
+                            scope, level = entry.split(':', 1)
+                            found[_unquote(scope)] = _unquote(level)
+                else:
+                    found = {'*': _unquote(rest)}
+                index += 1
+                continue
+
+            entries: dict[str, str] = {}
+            index += 1
+            while index < len(lines):
+                body_raw = lines[index]
+                body = _strip_yaml_comment(body_raw).rstrip()
+                if not body.strip():
+                    index += 1
+                    continue
+                if not body_raw[0].isspace():
+                    break
+                if ':' not in body:
+                    raise ValueError(f'malformed permissions line: {body_raw!r}')
+                scope, level = body.split(':', 1)
+                entries[_unquote(scope)] = _unquote(level)
+                index += 1
+            found = entries if entries else None
+            continue
+        index += 1
+    return found
+
+
+def assert_read_only_top_level_permissions(text: str, name: str = 'workflow') -> None:
+    permissions = parse_top_level_permissions(text)
+    assert permissions is not None, f'{name} must declare a top-level permissions block'
+    write_scopes = [
+        f'{scope}: {level}'
+        for scope, level in permissions.items()
+        if level.lower() in ('write', 'write-all')
+    ]
+    assert not write_scopes, f'{name} grants top-level write permissions: {", ".join(write_scopes)}'
+
+
+def test_every_workflow_declares_read_only_top_level_permissions():
+    workflows = sorted((ROOT / '.github' / 'workflows').glob('*.yml'))
+    assert workflows, 'no GitHub Actions workflow files found'
+    for workflow in workflows:
+        assert_read_only_top_level_permissions(workflow.read_text(encoding='utf-8'), workflow.name)
+
+
+def test_workflow_permissions_guard_rejects_missing_or_write_top_level_permissions():
+    missing_top_level = (
+        'name: Example\n'
+        'on: [push]\n'
+        'jobs:\n'
+        '  release:\n'
+        '    runs-on: ubuntu-latest\n'
+        '    permissions:\n'
+        '      contents: write\n'
+        '    steps: []\n'
+    )
+    with pytest.raises(AssertionError, match='top-level permissions'):
+        assert_read_only_top_level_permissions(missing_top_level, 'missing.yml')
+
+    block_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions:\n'
+        '  contents: write\n'
+        'jobs:\n'
+        '  build:\n'
+        '    runs-on: ubuntu-latest\n'
+    )
+    with pytest.raises(AssertionError, match='contents: write'):
+        assert_read_only_top_level_permissions(block_write, 'block-write.yml')
+
+    inline_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions: { contents: read, packages: write }\n'
+        'jobs: {}\n'
+    )
+    with pytest.raises(AssertionError, match='packages: write'):
+        assert_read_only_top_level_permissions(inline_write, 'inline-write.yml')
+
+    write_all = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions: write-all\n'
+        'jobs: {}\n'
+    )
+    with pytest.raises(AssertionError, match='write-all'):
+        assert_read_only_top_level_permissions(write_all, 'write-all.yml')
+
+    valid_with_job_write = (
+        'name: Example\n'
+        'on: [push]\n'
+        'permissions:\n'
+        '  contents: read # never grant write at top level\n'
+        'jobs:\n'
+        '  release:\n'
+        '    runs-on: ubuntu-latest\n'
+        '    permissions:\n'
+        '      contents: write\n'
+    )
+    assert_read_only_top_level_permissions(valid_with_job_write, 'valid.yml')
+    assert_read_only_top_level_permissions('permissions: { contents: read }\njobs: {}\n', 'inline-valid.yml')
+    assert_read_only_top_level_permissions('permissions: {}\njobs: {}\n', 'empty-valid.yml')
 
 
 def test_desktop_format_checks_all_workspace_crates(monkeypatch):

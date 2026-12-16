@@ -20,6 +20,9 @@ on:
       - 'app/build.gradle.kts'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: engine-${{ github.ref }}
   cancel-in-progress: true

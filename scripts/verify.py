@@ -54,7 +54,7 @@ ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
 DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
            '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
-KIT = ('scripts/', '.github/workflows/verify.yml')
+KIT = ('scripts/', '.github/workflows/')
 AREAS = ('android', 'engine', 'desktop', 'kit')
 
 
