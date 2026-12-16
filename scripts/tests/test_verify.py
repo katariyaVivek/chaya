@@ -1,8 +1,11 @@
 """Tests for scripts/verify.py: which areas a change touches (CI's path rules), and how results are read."""
 
 import importlib.util
+import os
 import re
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -54,6 +57,40 @@ def test_lint_runs_only_for_the_paths_ci_lints():
     assert not verify.lints_android(['scripts/verify.py'])
 
 
+def _workflow_event_paths(workflow: Path, event: str) -> list[str]:
+    """Return the paths list under on.<event>.paths in a GitHub Actions workflow file."""
+    in_on = False
+    in_event = False
+    in_paths = False
+    paths: list[str] = []
+    for line in workflow.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            in_on = stripped == 'on:'
+            in_event = False
+            in_paths = False
+            continue
+        if not in_on:
+            continue
+        if indent == 2:
+            in_event = stripped == f'{event}:'
+            in_paths = False
+            continue
+        if not in_event:
+            continue
+        if indent == 4:
+            in_paths = stripped == 'paths:'
+            continue
+        if in_paths and indent >= 6:
+            match = re.match(r"-\s+'([^']+)'|-\s+\"([^\"]+)\"|-\s+(\S+)", stripped)
+            if match:
+                paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
 def test_the_rules_match_the_ones_written_in_ci():
     """The path lists here are copies of CI's: a change to either that the other misses fails this test."""
     workflows = ROOT / '.github' / 'workflows'
@@ -77,6 +114,15 @@ def test_the_rules_match_the_ones_written_in_ci():
         ('ACTIONLINT_VERSION', verify.ACTIONLINT_VERSION),
     ):
         assert f"{var}: '{version}'" in lint_yml
+
+    desktop_pr_paths = _workflow_event_paths(workflows / 'desktop.yml', 'pull_request')
+    desktop_push_paths = _workflow_event_paths(workflows / 'desktop.yml', 'push')
+    assert 'app/build.gradle.kts' in desktop_pr_paths
+    assert 'app/build.gradle.kts' in desktop_push_paths
+
+    site_pr_paths = _workflow_event_paths(workflows / 'site.yml', 'pull_request')
+    site_push_paths = _workflow_event_paths(workflows / 'site.yml', 'push')
+    assert site_pr_paths and site_pr_paths == site_push_paths
 
 
 def test_missing_lint_binary_reports_could_not_run(tmp_path, monkeypatch):
@@ -149,3 +195,142 @@ def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_kee
     assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
     with pytest.raises(RuntimeError):
         verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')
+
+
+def _build_workflow_filter_step() -> tuple[dict[str, str], str]:
+    """Extract the env mapping and bash script of the 'Check changed paths' step in build.yml."""
+    text = (ROOT / '.github' / 'workflows' / 'build.yml').read_text()
+    match = re.search(
+        r'^\s*- name: Check changed paths\n(?P<body>(?:^[ \t]+.*\n|\n)*?)(?=^\s*- name:|\n  \S|\Z)',
+        text,
+        re.M,
+    )
+    assert match, 'Check changed paths step not found in build.yml'
+    body = match.group('body')
+    env_match = re.search(r'^\s+env:\n(?P<env>(?:^[ \t]{10,}\S.*\n)+)', body, re.M)
+    env_map: dict[str, str] = {}
+    if env_match:
+        for line in env_match.group('env').splitlines():
+            key, value = line.strip().split(':', 1)
+            env_map[key.strip()] = value.strip()
+    run_match = re.search(r'^\s+run: \|\n(?P<script>(?:^[ \t]{10,}.*\n|\n)+)', body, re.M)
+    assert run_match, 'run block not found in Check changed paths step'
+    return env_map, textwrap.dedent(run_match.group('script'))
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _commit_file(repo: Path, rel_path: str, content: str, message: str) -> str:
+    target = repo / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    _git(repo, 'add', rel_path)
+    _git(repo, 'commit', '-m', message)
+    return _git(repo, 'rev-parse', 'HEAD')
+
+
+def _run_filter_step(
+    repo: Path, tmp_path: Path, *, event_name: str, pr_base_sha: str = '', push_before_sha: str = ''
+) -> dict[str, str]:
+    env_map, script = _build_workflow_filter_step()
+    assert env_map == {
+        'EVENT_NAME': '${{ github.event_name }}',
+        'PR_BASE_SHA': '${{ github.event.pull_request.base.sha }}',
+        'PUSH_BEFORE_SHA': '${{ github.event.before }}',
+    }
+    output_file = tmp_path / 'github_output.txt'
+    output_file.write_text('')
+    env = os.environ.copy()
+    env.update(
+        {
+            'EVENT_NAME': event_name,
+            'PR_BASE_SHA': pr_base_sha,
+            'PUSH_BEFORE_SHA': push_before_sha,
+            'GITHUB_OUTPUT': str(output_file),
+        }
+    )
+    result = subprocess.run(
+        ['bash', '-eo', 'pipefail', '-c', script],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, f'Filter step failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}'
+    outputs: dict[str, str] = {}
+    for line in output_file.read_text().splitlines():
+        if '=' in line:
+            k, v = line.split('=', 1)
+            outputs[k] = v
+    return outputs
+
+
+def test_build_workflow_uses_push_before_sha_for_multi_commit_pushes(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, 'app/src/main/java/com/chaya/app/Main.kt', 'class Main\n', 'touch main code')
+    _commit_file(repo, 'README.md', 'updated docs\n', 'docs only final commit')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='push', push_before_sha=base)
+    assert outputs == {'main_code': 'true', 'android': 'true'}
+
+
+def test_build_workflow_skips_main_code_and_android_for_docs_only_push(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, 'docs/ROADMAP.md', 'roadmap\n', 'docs only')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='push', push_before_sha=base)
+    assert outputs == {'main_code': 'false', 'android': 'false'}
+
+
+def test_build_workflow_uses_pr_base_sha_for_pull_requests(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, 'app/src/test/java/com/chaya/app/MainTest.kt', 'class MainTest\n', 'test only')
+    _commit_file(repo, 'README.md', 'docs\n', 'docs only')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='pull_request', pr_base_sha=base)
+    assert outputs == {'main_code': 'false', 'android': 'true'}
+
+
+@pytest.mark.parametrize(
+    'event_name, pr_base_sha, push_before_sha',
+    [
+        ('push', '', '0000000000000000000000000000000000000000'),
+        ('push', '', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'),
+        ('push', '', ''),
+        ('workflow_dispatch', '', ''),
+        ('pull_request', '', ''),
+    ],
+)
+def test_build_workflow_fails_open_when_diff_base_is_unresolvable(tmp_path, event_name, pr_base_sha, push_before_sha):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, 'README.md', 'docs only\n', 'docs only')
+
+    outputs = _run_filter_step(
+        repo,
+        tmp_path,
+        event_name=event_name,
+        pr_base_sha=pr_base_sha,
+        push_before_sha=push_before_sha,
+    )
+    assert outputs == {'main_code': 'true', 'android': 'true'}
