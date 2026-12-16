@@ -752,6 +752,7 @@ pub fn run() {
             highlights::find_highlights,
             highlights::stop_highlights,
             highlights::video_highlights,
+            highlights::remove_highlight,
             clips::video_clips,
             clips::add_clips,
             clips::change_clip,

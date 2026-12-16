@@ -4339,7 +4339,18 @@ function showHighlights() {
       add.className = 'card__act';
       add.dataset.add = String(i);
       add.addEventListener('click', () => addClips([{ name: h.title, start: h.start, end: h.end }]));
-      li.append(button, add);
+      // One the person doesn't want is taken out, so Add all to clips makes clips of the rest
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'icon-btn pressable highlight__remove';
+      remove.setAttribute('aria-label', `Remove the highlight “${h.title}”`);
+      remove.title = 'Remove this highlight';
+      remove.innerHTML = '<svg aria-hidden="true"><use href="#i-close"/></svg>';
+      remove.addEventListener('click', () => removeHighlight(h, i));
+      const acts = document.createElement('div');
+      acts.className = 'highlight__acts';
+      acts.append(add, remove);
+      li.append(button, acts);
       return li;
     }),
   );
@@ -4361,6 +4372,18 @@ function showHighlights() {
   else if (!translator) note.textContent = 'Highlights are found by your own AI model: a service you have a key for, or one on this PC.';
   else if (!note.dataset.kept) note.textContent = `In the ${languageName(shown.language)} subtitles, with ${translator}. Only their text and the video’s title are sent.`;
   delete note.dataset.kept;
+}
+
+/** Takes highlight `h` (the `i`th) out of the video's, kept so, and moves focus to the one in its place. */
+async function removeHighlight(h, i) {
+  const id = playing?.id;
+  if (id == null) return;
+  const left = await tauri.core.invoke('remove_highlight', { id, highlight: h }).catch(() => undefined);
+  if (left === undefined || playing?.id !== id) return;
+  playing.highlights = left;
+  showHighlights();
+  const next = playerHighlights.querySelectorAll('.highlight__remove');
+  (next[Math.min(i, next.length - 1)] ?? findButton).focus();
 }
 
 /** The highlights on the seek bar, each where it is in the video. */
