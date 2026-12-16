@@ -4,9 +4,10 @@
 Drives a build of the app (the debug one, or the release one when BUILD=release) through these scenarios
 and saves evidence to ./evidence:
 
-  hls    A public hls.js demo page. The media sheet should list ONE main
-         stream, the quality picker one entry per rendition, and the chosen
-         rendition should download.
+  hls    A page served from this runner with an HLS stream in three renditions
+         (184p, 360p, 720p). The media sheet should list ONE main stream, the
+         quality picker one entry per rendition, and only the chosen rendition
+         should download.
   local  A page served from this runner with a pre-roll ad, a decorative
          background loop and the real video. The real video should be the main
          item and the ad should be folded away.
@@ -36,7 +37,9 @@ EVIDENCE = Path("evidence")
 FIXTURE = Path("build/fixture")
 PORT = 8000
 HOST_URL = f"http://10.0.2.2:{PORT}"  # the emulator's alias for this runner
-HLS_DEMO = "https://hlsjs.video-dev.org/demo/"
+# The stream's renditions, smallest first; make_fixture() records each one's size on disk, in KB
+HLS_RENDITIONS = (("184p", "328x184", "300k"), ("360p", "640x360", "900k"), ("720p", "1280x720", "2500k"))
+hls_kb = {}
 PIN = "https://www.pinterest.com/pin/664281013778109217/"  # a public video pin; Chaya for Windows' tour uses it too
 
 # Positions as fractions of the screen, used only when a node cannot be found by text.
@@ -69,6 +72,21 @@ PAGE = """<!doctype html>
 <video src="/media/launch-event.mp4" poster="/media/poster.jpg" controls playsinline preload="auto"></video>
 <video src="/media/hero-loop.mp4" muted autoplay loop playsinline style="height:80px;object-fit:cover"></video>
 <p>Test page for the Chaya media sheet.</p>
+</body></html>
+"""
+
+# The stream's player, as a site with native HLS playback has it. Nothing plays until tapped: the stream is found
+# from the player's source, and decoding video in software only slows the emulator.
+STREAM_PAGE = """<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream Test | Example News</title>
+<style>body{font-family:sans-serif;margin:12px}video{width:100%;background:#000;display:block;margin:8px 0}</style>
+</head><body>
+<h1>Stream Test</h1>
+<video src="/media/hls/master.m3u8" poster="/media/poster.jpg" controls playsinline preload="none"></video>
+<p>An HLS stream in three renditions.</p>
 </body></html>
 """
 
@@ -256,14 +274,29 @@ def type_text(value, chunk=8):
         time.sleep(0.4)
 
 
-def check_keyboard_closed():
-    """The app must close the keyboard itself after Go; it covered the page and download button before."""
-    require_app()
-    snapshot("after-go")
+def keyboard_shown():
     shown = sh("dumpsys input_method | grep -E 'mInputShown|isInputViewShown'")
-    open_now = "mInputShown=true" in shown or "isInputViewShown=true" in shown
-    detail = " ".join(shown.split())[:120] if open_now else ""
-    record("keyboard closes after Go", not open_now, detail)
+    return "mInputShown=true" in shown or "isInputViewShown=true" in shown, " ".join(shown.split())[:120]
+
+
+def check_keyboard_closed():
+    """The app must close the keyboard itself after Go; it covered the page and download button before.
+
+    Closing it is asynchronous, and a busy emulator can take a few seconds, so it gets until a deadline. If it is
+    still open then, that fails here once, and Back closes it: left open, it covered the bar and every later step of
+    the scenario failed with it (Tabs tapped the keyboard, so the grid never opened, and so on)."""
+    require_app()
+    start = time.time()
+    open_now, detail = keyboard_shown()
+    while open_now and time.time() - start < 8:
+        time.sleep(1)
+        open_now, detail = keyboard_shown()
+    snapshot("after-go")
+    waited = int(time.time() - start)
+    record("keyboard closes after Go", not open_now, detail if open_now else (f"after {waited}s" if waited else ""))
+    if open_now:
+        adb("shell", "input", "keyevent", "4")  # Back, with the keyboard up, closes only the keyboard
+        time.sleep(1)
 
 
 # --------------------------------------------------------------------------- #
@@ -316,7 +349,7 @@ def cache_kb():
 
 def saved_kb():
     if not READS_FILES:
-        # "Saved · 19.0 MB · 184p · hlsjs.video-dev.org" on the Downloads screen.
+        # "Saved · 1.6 MB · 184p · 10.0.2.2" on the Downloads screen.
         nodes, _ = ui_dump()
         for text in visible_texts(nodes):
             match = re.search(r"Saved · ([\d.]+) MB", text)
@@ -376,12 +409,17 @@ def save_logcat(tag):
 # --------------------------------------------------------------------------- #
 
 def scenario_hls():
+    """A stream served from this runner: a public demo page was used before, and its 720p video starved the
+    emulator and its site going slow failed the walkthrough, neither of which said anything about Chaya."""
+    if fixture_error:
+        record("hls: test page", False, fixture_error)
+        return
     if not launch_fresh():
         return
     snapshot("hls-home")
-    open_url(HLS_DEMO)
+    open_url(f"{HOST_URL}/stream.html")
     wait_for("hls: the bar offers Save", 120, desc_contains="Save ")
-    time.sleep(20)  # let the stream play so the page reports its player and the stream pieces
+    time.sleep(3)
     snapshot("hls-page")
     tap_when("hls: open the media sheet", 20, FALLBACK["fab"], desc_contains="Save ")
     wait_for("hls: media sheet shows", 30, text="Found on this page")
@@ -396,22 +434,23 @@ def scenario_hls():
     snapshot("hls-picker-184p")
     tap_when("hls: start the download", 20, text_prefix="Save 184p")
     time.sleep(3)
-    # The download does not need the page. Leaving the browser pauses it, which stops the 720p video the page
-    # keeps decoding, which otherwise starves the emulator for the minutes the download takes.
+    # The download does not need the page, and leaving the browser pauses it
     tap_when("hls: go Home, which pauses the page", 20, desc_contains="Home")
     time.sleep(2)
     tap_when("hls: open the Library", 20, text="Library")
     monitor_download("hls", 300)
-    # 184p of this stream is about 20 MB and 720p about 170 MB. A wrong stream key once pulled in the
-    # 720p variant as well (190 MB in all), and the download still "finished", so check the size too. A
-    # finished stream is saved as an MP4 and its cache emptied, so the size to check is the MP4's.
+    # A wrong stream key once pulled in the 720p rendition as well, and the download still "finished", so check
+    # the size too. The saved MP4 drops the stream pieces' packaging, so it comes out a little under the 184p
+    # pieces; the next rendition up is well over twice their size. Its cache is emptied once it is saved.
     saved = saved_kb()
-    record("hls: saved as an MP4 of only the chosen rendition", isinstance(saved, int) and 5_000 < saved < 60_000,
-           f"{saved // 1024 if isinstance(saved, int) else saved} MB saved; 184p is about 20 MB")
+    low, next_up = hls_kb["184p"], hls_kb["360p"]
+    record("hls: saved as an MP4 of only the chosen rendition",
+           isinstance(saved, int) and low // 2 < saved < (low + next_up) // 2,
+           f"{saved} KB saved; the 184p pieces are {low} KB, 360p {next_up} KB")
     if READS_FILES:
         size = cache_kb()
-        record("hls: the stream cache is emptied once it is saved", isinstance(size, int) and size < 5_000,
-               f"{size // 1024 if isinstance(size, int) else size} MB left in the stream cache")
+        record("hls: the stream cache is emptied once it is saved", isinstance(size, int) and size < low // 4,
+               f"{size} KB left in the stream cache")
 
 
 def scenario_engine():
@@ -460,6 +499,34 @@ def make_fixture():
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=1",
                     "-frames:v", "1", str(media / "poster.jpg")], check=True, timeout=60)
     (FIXTURE / "index.html").write_text(PAGE.replace("{BASE}", HOST_URL), encoding="utf-8")
+    make_stream(media / "hls")
+    (FIXTURE / "stream.html").write_text(STREAM_PAGE, encoding="utf-8")
+
+
+def make_stream(out):
+    """An HLS stream in HLS_RENDITIONS, with a master playlist, as a streaming site serves one. Noise keeps each
+    rendition near its bitrate, so their sizes differ as a real stream's do and the saved size tells them apart."""
+    out.mkdir(parents=True, exist_ok=True)
+    seconds = 40
+    count = len(HLS_RENDITIONS)
+    split = f"[0:v]split={count}" + "".join(f"[s{i}]" for i in range(count)) + ";" + ";".join(
+        f"[s{i}]scale={size.replace('x', ':')}[v{i}]" for i, (_, size, _) in enumerate(HLS_RENDITIONS))
+    cmd = ["ffmpeg", "-y", "-loglevel", "error",
+           "-f", "lavfi", "-i", f"testsrc2=duration={seconds}:size=1280x720:rate=10,noise=alls=30:allf=t",
+           "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-filter_complex", split]
+    for i in range(count):
+        cmd += ["-map", f"[v{i}]", "-map", "1:a"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "20", "-sc_threshold", "0"]
+    for i, (_, _, rate) in enumerate(HLS_RENDITIONS):
+        cmd += [f"-b:v:{i}", rate, f"-maxrate:v:{i}", rate, f"-bufsize:v:{i}", rate]
+    stream_map = " ".join(f"v:{i},a:{i},name:{name}" for i, (name, _, _) in enumerate(HLS_RENDITIONS))
+    cmd += ["-c:a", "aac", "-b:a", "32k", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
+            "-hls_segment_filename", str(out / "%v" / "seg%03d.ts"), "-master_pl_name", "master.m3u8",
+            "-var_stream_map", stream_map, str(out / "%v" / "index.m3u8")]
+    subprocess.run(cmd, check=True, timeout=300)
+    for name, _, _ in HLS_RENDITIONS:
+        hls_kb[name] = sum(f.stat().st_size for f in (out / name).glob("*.ts")) // 1024
+    log(f"stream renditions, KB: {hls_kb}")
 
 
 def stop_fixture_server(proc):
