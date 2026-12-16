@@ -136,6 +136,7 @@ import com.chaya.app.subtitles.NewClip
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
+import com.chaya.app.subtitles.keepOnlyTranslation
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -216,6 +217,8 @@ fun PlayerScreen(
     var showTranslate by rememberSaveable { mutableStateOf(false) }
     // Deleting the subtitles is asked first: their translations and highlights go with them
     var askDeleteSubtitles by remember { mutableStateOf(false) }
+    // Making a translation the subtitles is asked first too: the original goes for good
+    var askKeepOnly by remember { mutableStateOf<com.chaya.app.subtitles.Translation?>(null) }
     // The moments worth watching, found by the person's model, read again when a search ends
     val findingAll by app.highlights.states.collectAsState()
     val finding = findingAll[taskId] ?: Finding.Idle
@@ -380,9 +383,16 @@ fun PlayerScreen(
         derivedStateOf { subtitles?.lineAt(atMsState.longValue) }
     }
     val currentLineProvider = remember(currentLineState) { { currentLineState.value } }
-    // The version shown under the original, when it still fits the lines (a line taken out since changes their count)
+    // The version shown, when it still fits the lines (a line taken out since changes their count): the transcript
+    // always has it under the original, which is what is put right there; on the video and in a clip it goes under
+    // the original or in its place
     val translated = remember(subtitles, translations) {
         subtitles?.let { translations.shown(it.lines.size) }?.lines
+    }
+    val captions = remember(subtitles, translations) { subtitles?.let { translations.captions(it.lines) } }
+    val onVideo = remember(subtitles, captions) {
+        val said = subtitles
+        if (said == null || captions == null || captions.lines === said.lines) said else SavedSubtitles(said.language, captions.lines)
     }
 
     // Upright, across or tall, from the screen's shape and whether a tall video was put full screen; the full-screen
@@ -628,8 +638,8 @@ fun PlayerScreen(
             }
             if (holding) HoldPill(modifier = Modifier.align(Alignment.TopCenter).padding(top = if (layout.fullScreen) 72.dp else 12.dp))
             LiveSubtitleOverlay(
-                subtitles = subtitles,
-                translated = translated,
+                subtitles = onVideo,
+                translated = captions?.under,
                 currentLineProvider = currentLineProvider,
                 showSubtitles = showSubtitles,
                 failed = status == PlayerStatus.FAILED,
@@ -897,6 +907,10 @@ fun PlayerScreen(
             onDelete = { index ->
                 scope.launch { translations = withContext(Dispatchers.IO) { app.translationStore.remove(taskId, index) } }
             },
+            onPlace = { place ->
+                scope.launch { translations = withContext(Dispatchers.IO) { app.translationStore.place(taskId, place) } }
+            },
+            onKeepOnly = { index -> askKeepOnly = translations.versions.getOrNull(index) },
             onSetUp = {
                 showTranslate = false
                 onOpenAiModel()
@@ -933,6 +947,50 @@ fun PlayerScreen(
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { askDeleteSubtitles = false }) { Text("Keep") } },
+        )
+    }
+
+    val keeping = askKeepOnly
+    val keepingFrom = subtitles?.language
+    if (keeping != null && keepingFrom != null) {
+        val language = languageName(keeping.to)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askKeepOnly = null },
+            title = { Text("Keep only $language?") },
+            text = {
+                Text(
+                    "$language becomes this video's subtitles and the ${languageName(keepingFrom)} ones are deleted. " +
+                        "Each line keeps its timing. Word-by-word timing goes, as it was for the ${languageName(keepingFrom)} words.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    askKeepOnly = null
+                    app.translations.stop(taskId)
+                    scope.launch {
+                        val kept = withContext(Dispatchers.IO) {
+                            // By the version itself, not where it was listed: the list may have changed since
+                            val at = app.translationStore.load(taskId).versions.indexOf(keeping)
+                            if (at < 0) {
+                                null
+                            } else {
+                                keepOnlyTranslation(app.subtitles, app.translationStore, taskId, at)?.let { it to app.translationStore.load(taskId) }
+                            }
+                        }
+                        if (kept == null) {
+                            Toast.makeText(context, "Chaya couldn't change the subtitles", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        app.subtitleEdits.forget(taskId)
+                        subtitles = kept.first
+                        subtitleWords = emptyList()
+                        translations = kept.second
+                        showTranslate = false
+                        Toast.makeText(context, "Subtitles are in $language now", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Keep $language") }
+            },
+            dismissButton = { TextButton(onClick = { askKeepOnly = null }) { Text("Cancel") } },
         )
     }
 
@@ -1010,7 +1068,7 @@ fun PlayerScreen(
                 val said = subtitles
                 ExportPanel(
                     hasSubtitles = said != null,
-                    hasWords = subtitleWords.isNotEmpty(),
+                    hasWords = subtitleWords.isNotEmpty() && captions?.ownWords != false,
                     state = exporting,
                     onOptionsChanged = { resetExport() },
                     onExport = { kind, size, look ->
@@ -1023,8 +1081,11 @@ fun PlayerScreen(
                             exporting = Exporting.Failed("This video is kept as a stream. Save it as an MP4 from the Library first.")
                             return@ExportPanel
                         }
-                        val srtLines = said?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, translated) }.orEmpty()
-                        val primaryLines = said?.lines.orEmpty()
+                        // What the video shows: a translation shown in place of the original is what the clip says
+                        val shownCaptions = said?.let { translations.captions(it.lines) }
+                        val srtLines = shownCaptions?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, it.under) }.orEmpty()
+                        val primaryLines = shownCaptions?.lines.orEmpty()
+                        val ownWords = shownCaptions?.ownWords != false
                         val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), target.name, kind.extension)
                         exportJob?.cancel()
                         exportJob = scope.launch {
@@ -1043,8 +1104,8 @@ fun PlayerScreen(
                                             sizeMb = size,
                                             out = out,
                                             look = look,
-                                            words = if (kind == ExportKind.WITH_SUBTITLES) subtitleWords else emptyList(),
-                                            translated = if (kind == ExportKind.WITH_SUBTITLES) translated else null,
+                                            words = if (kind == ExportKind.WITH_SUBTITLES && ownWords) subtitleWords else emptyList(),
+                                            translated = if (kind == ExportKind.WITH_SUBTITLES) shownCaptions?.under else null,
                                         ),
                                     ) { exporting = Exporting.Running(it) }
                                 }

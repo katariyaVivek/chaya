@@ -659,6 +659,17 @@
         </div>
         <div class="tabpanel__part" id="player-versions" hidden></div>
         <div class="tabpanel__part" id="player-styles" hidden></div>
+        <!-- The language shown, deleted from next to the video: asked first -->
+        <div class="tabpanel__part" id="player-delete-box" hidden>
+          <button class="ai__link" type="button" id="player-delete"></button>
+          <div id="player-delete-ask" hidden>
+            <p class="tabpanel__note" id="player-delete-note"></p>
+            <div class="ai__row">
+              <button class="pill glass pressable" type="button" id="player-delete-yes">Delete</button>
+              <button class="pill glass pressable" type="button" id="player-delete-no">Keep</button>
+            </div>
+          </div>
+        </div>
         <div class="tabpanel__make" id="player-make-box" hidden>
           <p class="settings__label">Made on this PC</p>
           <p class="tabpanel__note" id="player-make-note"></p>

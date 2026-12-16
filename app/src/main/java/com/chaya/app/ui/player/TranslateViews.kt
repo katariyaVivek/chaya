@@ -31,6 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chaya.app.subtitles.TranslationPlace
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.ui.theme.NightContainer
@@ -52,7 +53,8 @@ private val COMMON_LANGUAGES = listOf(
 
 /**
  * *Translate*: the language to translate into and *Translate*, how it is going (with *Stop*), and every version kept
- * (a language and a model each), one shown under the original or none.
+ * (a language and a model each), one shown with the video or none. The one shown goes under the original or in its
+ * place, and a whole one can become the video's subtitles (*Keep only English*), which the player asks first.
  */
 @Composable
 fun TranslateSheet(
@@ -64,6 +66,10 @@ fun TranslateSheet(
     onShow: (Int?) -> Unit,
     /** Deletes version [Int] (a language and model) for good. */
     onDelete: (Int) -> Unit = {},
+    /** Puts the version shown under the original or in its place. */
+    onPlace: (TranslationPlace) -> Unit = {},
+    /** Makes version [Int] the video's subtitles, the original deleted. */
+    onKeepOnly: (Int) -> Unit = {},
     onSetUp: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -130,7 +136,7 @@ fun TranslateSheet(
         }
 
         if (translations.versions.isNotEmpty()) {
-            Heading("SHOWN UNDER THE ORIGINAL")
+            Heading("SHOWN WITH THE VIDEO")
             VersionRow("Original only", "", chosen = translations.shown == null, onClick = { onShow(null) })
             translations.versions.forEachIndexed { index, version ->
                 VersionRow(
@@ -141,7 +147,45 @@ fun TranslateSheet(
                     onDelete = { onDelete(index) },
                 )
             }
+            val shownAt = translations.shown
+            val shown = shownAt?.let { translations.versions.getOrNull(it) }
+            if (shownAt != null && shown != null) {
+                val original = languageName(from)
+                val translated = languageName(shown.to)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlaceChip("$original and $translated", translations.place == TranslationPlace.UNDER) { onPlace(TranslationPlace.UNDER) }
+                    PlaceChip("$translated only", translations.place == TranslationPlace.INSTEAD) { onPlace(TranslationPlace.INSTEAD) }
+                }
+                // Only a whole version, and not while a translation runs: the lines it would replace could change
+                if (shown.whole && state !is Translating.Running) {
+                    TextButton(onClick = { onKeepOnly(shownAt) }) {
+                        Text("Keep only $translated", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                    }
+                    Text(
+                        "Makes $translated the video's subtitles and deletes the $original ones.",
+                        color = NightMuted,
+                        style = TextStyle(fontSize = 13.sp),
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun PlaceChip(label: String, chosen: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (chosen) NightInk else NightContainer,
+        modifier = Modifier.semantics { selected = chosen },
+    ) {
+        Text(
+            label,
+            color = if (chosen) NightGround else NightInk,
+            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+        )
     }
 }
 

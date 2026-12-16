@@ -137,6 +137,21 @@ class SubtitleStore(
         return writeTextAtomically(File(dir, name), text)
     }
 
+    /**
+     * Download [id]'s subtitles replaced by [lines] in [language] ("en"): written whole first, then the file they
+     * replace and the word timings, which were the old words', deleted. Whether they were written; nothing changes
+     * when they could not be.
+     */
+    fun replace(id: Long, language: String, lines: List<SubtitleLine>): Boolean {
+        if (lines.isEmpty() || Subtitles.fileLanguage(language) != language) return false
+        val target = File(dir, "$id.$language.srt")
+        if (!writeTextAtomically(target, Subtitles.toSrt(lines))) return false
+        dir.listFiles { file -> file.name.startsWith("$id.") && file.name.endsWith(".srt") && file.name != target.name }
+            ?.forEach { it.delete() }
+        wordsFile(id).delete()
+        return true
+    }
+
     /** Whether download [id] has subtitles kept. */
     fun has(id: Long): Boolean = fileFor(id) != null
 
