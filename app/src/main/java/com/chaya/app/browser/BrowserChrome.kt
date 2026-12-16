@@ -8,6 +8,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -61,10 +63,13 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -123,6 +128,17 @@ internal fun AddressBar(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
+    // Left for a page (Go, a suggestion, Bookmarks or History): the field takes no focus again until the person touches
+    // it. Until the page replaces the start screen, Compose gave focus back to the first field it found when the window
+    // regained focus, and the keyboard came back up over the page, covering the bar (seen on a slow emulator).
+    var left by remember { mutableStateOf(false) }
+
+    /** Leaves the field for a page: keyboard down, focus gone, and not given back until the field is touched. */
+    fun leave() {
+        left = true
+        keyboardController?.hide()
+        focusManager.clearFocus()
+    }
 
     if (homeVisible || editing) {
         val interaction = remember { MutableInteractionSource() }
@@ -140,6 +156,14 @@ internal fun AddressBar(
             onValueChange = onInputChange,
             modifier = Modifier
                 .fillMaxWidth()
+                // A touch makes the field focusable again before the tap focuses it: seen first, as the finger lands
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        left = false
+                    }
+                }
+                .focusProperties { canFocus = !left }
                 .focusRequester(focusRequester)
                 .onFocusChanged { state ->
                     if (state.isFocused) {
@@ -197,8 +221,7 @@ internal fun AddressBar(
                     onGo()
                     // Clearing focus alone left the keyboard open (seen in the emulator walkthrough),
                     // covering the page and the bar, so hide it explicitly too.
-                    keyboardController?.hide()
-                    focusManager.clearFocus()
+                    leave()
                 }
             ),
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -212,15 +235,13 @@ internal fun AddressBar(
         if (focused && suggestions.isNotEmpty()) {
             SuggestionList(suggestions) { url ->
                 onSuggestion(url)
-                keyboardController?.hide()
-                focusManager.clearFocus()
+                leave()
             }
         } else if (!homeVisible && onOpenBookmarks != null && onOpenHistory != null) {
             // On a page the field shows only while its address is edited
             /** Leaves the field, as picking a suggestion does, then goes. */
             fun leaveFor(go: () -> Unit) {
-                keyboardController?.hide()
-                focusManager.clearFocus()
+                leave()
                 go()
             }
             Row(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,6 +253,7 @@ internal fun AddressBar(
 
         LaunchedEffect(editing) {
             if (editing) {
+                left = false
                 withFrameNanos { }
                 runCatching { focusRequester.requestFocus() }
             }
@@ -239,6 +261,7 @@ internal fun AddressBar(
 
         LaunchedEffect(focusNow) {
             if (focusNow) {
+                left = false
                 withFrameNanos { }
                 runCatching { focusRequester.requestFocus() }
                 keyboardController?.show()
