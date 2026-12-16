@@ -25,15 +25,22 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 ## Tests
 
-One command runs, for what a change touches, the checks CI runs, setting up first what they need (the Android SDK,
-the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles against) and giving one answer:
+One command runs, for what a change touches, the checks CI runs, setting up first what they need (local Git hooks in
+`.githooks/`, the Android SDK, the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles
+against) and giving one answer:
 
 ```sh
 python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit
 python3 scripts/verify.py --list     # which areas, and why; runs nothing
 python3 scripts/verify.py --all      # every area
-python3 scripts/verify.py --setup    # only set up (a cloud environment's setup script runs this)
+python3 scripts/verify.py --setup    # only set up tools and activate .githooks (a cloud environment's setup script runs this)
+python3 scripts/verify.py --no-setup # run checks without setup (invoked by .githooks/pre-push)
 ```
+
+During setup, `scripts/verify.py` configures local Git `core.hooksPath` to `.githooks` (idempotently, and skipping
+cleanly outside a Git working tree): `.githooks/pre-commit` runs fast checks scoped to staged files (such as
+`cargo fmt --check` for Rust edits), and `.githooks/pre-push` runs `python3 scripts/verify.py --no-setup`, aborting the
+push if any required check fails or cannot run.
 
 It picks the areas with CI's own path rules (a test checks they still match the workflows), retries a failing Android
 test class once and names it flaky if it then passes, keeps each check's output in `build/verify/<check>.log`, and the

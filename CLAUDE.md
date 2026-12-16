@@ -24,13 +24,18 @@ browser) and Windows (Tauri 2, in `desktop/`). They share the Python engine, `ch
 ## Commands
 
 ```sh
-python3 scripts/verify.py                 # sets itself up, runs CI's checks for what changed, one answer
+python3 scripts/verify.py                 # sets itself up (including .githooks), runs CI's checks for what changed
+python3 scripts/verify.py --setup         # sets up tools and activates .githooks locally (runs no checks)
+python3 scripts/verify.py --no-setup      # runs checks without setup (what .githooks/pre-push runs)
 gradle testDebugUnitTest --tests 'com.chaya.app.download.*'   # one part, while working
 cd desktop && cargo test -p chaya-core    # Chaya for Windows' core
 ```
 
-There is no Gradle wrapper; call `gradle`. Run `scripts/verify.py` before every push. If it cannot reach
-`dl.google.com` (some cloud proxies block it), the Android checks cannot run here: say so, and let CI run them.
+There is no Gradle wrapper; call `gradle`. `scripts/verify.py` (and `--setup`) configures local Git `core.hooksPath`
+to `.githooks`: `pre-commit` runs fast checks on staged files (such as `cargo fmt --check` for Rust edits), and
+`pre-push` runs `python3 scripts/verify.py --no-setup`. If a required check cannot reach `dl.google.com` (some cloud
+proxies block it), the hook exits non-zero and points to the log in `build/verify/`: say so, and let CI run the
+Android checks.
 
 ## Working rules
 

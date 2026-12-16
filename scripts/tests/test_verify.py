@@ -1,6 +1,8 @@
 """Tests for scripts/verify.py: which areas a change touches (CI's path rules), and how results are read."""
 import importlib.util
 import re
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +29,8 @@ spec.loader.exec_module(verify)
     ('.github/workflows/desktop.yml', {'desktop'}),
     ('.github/workflows/engine.yml', {'android', 'engine'}),
     ('scripts/verify.py', {'android', 'kit'}),
+    ('.githooks/pre-commit', {'android', 'kit'}),
+    ('.githooks/pre-push', {'android', 'kit'}),
     ('site/index.html', {'android'}),
 ])
 def test_a_path_touches_the_areas_ci_runs_for_it(path, areas):
@@ -118,3 +122,60 @@ def test_the_newest_command_line_tools_are_picked_whatever_order_the_listing_kee
     assert verify.newest_command_line_tools(listing) == 'commandlinetools-linux-13114758_latest.zip'
     with pytest.raises(RuntimeError):
         verify.newest_command_line_tools('<url>commandlinetools-win-1_latest.zip</url>')
+
+
+def test_setup_git_hooks_configures_local_hooks_path_and_is_idempotent(tmp_path, monkeypatch):
+    subprocess.run(['git', 'init'], cwd=tmp_path, check=True, capture_output=True)
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+
+    first = verify.setup_git_hooks()
+    assert 'configured' in first.lower()
+    hooks_path = subprocess.run(
+        ['git', 'config', '--local', '--get', 'core.hooksPath'],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert hooks_path == '.githooks'
+
+    calls: list[list[str]] = []
+    real_run_quiet = verify.run_quiet
+
+    def spy_run_quiet(command: list[str], **kwargs):
+        calls.append(command)
+        return real_run_quiet(command, **kwargs)
+
+    monkeypatch.setattr(verify, 'run_quiet', spy_run_quiet)
+    second = verify.setup_git_hooks()
+    assert 'ready' in second.lower()
+    assert not any(cmd[:3] == ['git', 'config', '--local'] and '--get' not in cmd for cmd in calls)
+
+
+def test_setup_git_hooks_skips_cleanly_outside_a_git_working_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    result = verify.setup_git_hooks()
+    assert 'skipped' in result.lower()
+
+
+def test_githooks_are_executable_and_valid_posix_shell():
+    for name in ('pre-commit', 'pre-push'):
+        hook = ROOT / '.githooks' / name
+        assert hook.is_file(), f'missing {hook}'
+        mode = stat.S_IMODE(hook.stat().st_mode)
+        assert mode == 0o755, f'{hook} has mode {oct(mode)}, expected 0o755'
+        syntax = subprocess.run(['sh', '-n', str(hook)], capture_output=True, text=True)
+        assert syntax.returncode == 0, syntax.stderr
+
+
+def test_main_runs_setup_git_hooks_unless_no_setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify, 'OUT', tmp_path / 'out')
+    calls: list[str] = []
+    monkeypatch.setattr(verify, 'setup_git_hooks', lambda: calls.append('hooks') or 'Git hooks ready (.githooks)')
+    monkeypatch.setitem(verify.SETUP, 'kit', lambda: calls.append('kit') or 'Python packages ready')
+    monkeypatch.setattr(verify, 'checks_for', lambda area, paths, everything: [lambda: verify.Result('kit-tests', 'passed')])
+
+    assert verify.main(['--setup', '--only', 'kit']) == 0
+    assert calls == ['hooks', 'kit']
+
+    calls.clear()
+    assert verify.main(['--no-setup', '--only', 'kit']) == 0
+    assert calls == []
+

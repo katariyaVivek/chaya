@@ -54,7 +54,7 @@ ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
 DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
            '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
-KIT = ('scripts/', '.github/workflows/verify.yml')
+KIT = ('scripts/', '.githooks/', '.github/workflows/verify.yml')
 AREAS = ('android', 'engine', 'desktop', 'kit')
 
 
@@ -297,6 +297,22 @@ def linux_app_libraries() -> bool:
         ['pkg-config', '--exists', 'webkit2gtk-4.1', 'gtk+-3.0']).returncode == 0
 
 
+def setup_git_hooks() -> str:
+    """Configures local Git core.hooksPath to .githooks idempotently, skipping outside a Git working tree."""
+    if not shutil.which('git'):
+        return 'Git hooks skipped (git not found)'
+    inside = run_quiet(['git', 'rev-parse', '--is-inside-work-tree'], cwd=ROOT)
+    if inside.returncode != 0 or inside.stdout.strip() != 'true':
+        return 'Git hooks skipped (not a Git working tree)'
+    current = run_quiet(['git', 'config', '--local', '--get', 'core.hooksPath'], cwd=ROOT)
+    if current.returncode == 0 and current.stdout.strip() == '.githooks':
+        return 'Git hooks ready (.githooks)'
+    configured = run_quiet(['git', 'config', '--local', 'core.hooksPath', '.githooks'], cwd=ROOT)
+    if configured.returncode != 0:
+        raise RuntimeError('git config failed: ' + (configured.stderr or configured.stdout).strip())
+    return 'Git hooks configured (.githooks)'
+
+
 SETUP = {'android': setup_android, 'engine': setup_python, 'desktop': setup_desktop, 'kit': setup_python}
 
 
@@ -460,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     if not args.no_setup:
         say('Setting up')
-        for step in dict.fromkeys(SETUP[a] for a in areas):
+        for step in (setup_git_hooks, *dict.fromkeys(SETUP[a] for a in areas)):
             try:
                 say('  ' + step())
             except Exception as error:  # noqa: BLE001 - a setup that fails is reported, and its checks still try
@@ -486,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     if failed:
         say('FAILED: ' + ', '.join(failed) + '  (logs in build/verify/)')
     elif unable:
-        say('Could not run: ' + ', '.join(unable))
+        say('Could not run: ' + ', '.join(unable) + '  (logs in build/verify/)')
     else:
         say('All checks passed' + (f' (flaky: {", ".join(flaky)})' if flaky else '') + '.')
     return 1 if failed else 2 if unable else 0
