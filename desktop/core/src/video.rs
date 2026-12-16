@@ -664,6 +664,22 @@ impl Videos {
         Ok(())
     }
 
+    /// Takes `highlight` out of download `id`'s highlights, as the person asked: one they don't want made a clip. The
+    /// highlights left, or `None` when none are; nothing changes when it is not among them (found again meanwhile).
+    pub fn remove_highlight(&self, id: u64, highlight: &Highlight) -> std::io::Result<Option<Highlights>> {
+        let (left, _) = self.change_meta(id, |meta| {
+            let found = meta.highlights.as_mut()?;
+            if let Some(at) = found.items.iter().position(|h| h == highlight) {
+                found.items.remove(at);
+            }
+            if found.items.is_empty() {
+                meta.highlights = None;
+            }
+            meta.highlights.clone()
+        })?;
+        Ok(left)
+    }
+
     /// Adds `wanted` to download `id`'s clips (`clips::add`), in a video `duration` milliseconds long when that is
     /// known: its clips after, and the ids of those asked for.
     pub fn add_clips(
@@ -887,6 +903,35 @@ mod tests {
         };
         videos.highlighted(3, again.clone()).unwrap();
         assert_eq!(videos.load(3).highlights, Some(again));
+    }
+
+    #[test]
+    fn a_highlight_not_wanted_is_taken_out_and_the_last_one_leaves_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = Videos::in_folder(dir.path().to_path_buf());
+        let at = |title: &str, start: u64| Highlight {
+            title: title.into(),
+            reason: String::new(),
+            first: 0,
+            last: 1,
+            start,
+            end: start + 5_000,
+        };
+        let (claim, joke) = (at("A claim", 10_000), at("A joke", 40_000));
+        assert_eq!(videos.remove_highlight(3, &claim).unwrap(), None, "none found yet");
+        let found = Highlights {
+            from: Some("en".into()),
+            model: "Groq · llama".into(),
+            made: 1,
+            items: vec![claim.clone(), joke.clone()],
+        };
+        videos.highlighted(3, found.clone()).unwrap();
+        let left = videos.remove_highlight(3, &claim).unwrap();
+        assert_eq!(left, Some(Highlights { items: vec![joke.clone()], ..found.clone() }));
+        assert_eq!(videos.load(3).highlights, left, "kept");
+        assert_eq!(videos.remove_highlight(3, &claim).unwrap(), left, "one not there changes nothing");
+        assert_eq!(videos.remove_highlight(3, &joke).unwrap(), None);
+        assert_eq!(videos.load(3).highlights, None, "the last one leaves none, so Find is offered again");
     }
 
     #[test]

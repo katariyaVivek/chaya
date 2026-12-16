@@ -582,6 +582,19 @@ fun PlayerScreen(
         if (ids.firstOrNull() == null) Toast.makeText(context, "Chaya couldn't make that clip.", Toast.LENGTH_SHORT).show()
     }
 
+    // Every highlight left made a clip (one already a clip stays that one), and the clips listed to choose from
+    fun makeClipsOfAll(wanted: List<NewClip>) {
+        val (kept, ids) = Clips.add(clips, wanted, duration)
+        clips = kept
+        scope.launch(Dispatchers.IO) { app.clipStore.keep(taskId, kept) }
+        val missed = ids.count { it == null }
+        if (missed > 0) {
+            val made = ids.size - missed
+            Toast.makeText(context, "$made of ${ids.size} made; a video keeps at most ${Clips.MOST} clips.", Toast.LENGTH_SHORT).show()
+        }
+        if (kept.isNotEmpty()) showClips = true
+    }
+
     fun keepClips(changed: List<Clip>?) {
         val kept = changed ?: return
         clips = kept
@@ -1013,6 +1026,13 @@ fun PlayerScreen(
             onClip = { highlight ->
                 showHighlights = false
                 makeClips(listOf(NewClip(highlight.title, highlight.start, highlight.end)))
+            },
+            onClipAll = { all ->
+                showHighlights = false
+                makeClipsOfAll(all.map { NewClip(it.title, it.start, it.end) })
+            },
+            onRemove = { highlight ->
+                scope.launch { found = withContext(Dispatchers.IO) { app.highlightStore.remove(taskId, highlight) } }
             },
         )
     }

@@ -1,8 +1,10 @@
 package com.chaya.app.subtitles
 
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.chaya.app.ai.AiClient
 import com.chaya.app.ai.AiError
 import com.chaya.app.ai.AiResult
@@ -145,5 +147,51 @@ class HighlightsTest {
         composeRule.onNodeWithText("With numbers.").assertExists()
         composeRule.onNodeWithText("A clear claim").performClick()
         assertEquals(found.items, played)
+    }
+
+    @Test
+    fun `a highlight not wanted is removed, kept so, and the last one leaves none to find again`() {
+        val store = HighlightStore(folder.newFolder())
+        val claim = Highlight("A claim", "Numbers.", 2, 5, 10_000, 30_000)
+        val joke = Highlight("A joke", "", 8, 9, 40_000, 45_000)
+        assertNull("none found yet", store.remove(12, claim))
+        val found = FoundHighlights("en", "Groq · llama", 5, listOf(claim, joke))
+        store.keep(12, found)
+
+        val left = store.remove(12, claim)
+        assertEquals(found.copy(items = listOf(joke)), left)
+        assertEquals(left, store.load(12))
+        assertEquals("one not there changes nothing", left, store.remove(12, claim))
+        assertNull(store.remove(12, joke))
+        assertNull("the last one leaves none, so Find is offered again", store.load(12))
+    }
+
+    @Test
+    fun `each highlight has its remove, and the rest are made clips at once`() {
+        val removed = mutableListOf<Highlight>()
+        val clipped = mutableListOf<List<Highlight>>()
+        val claim = Highlight("A clear claim", "With numbers.", 2, 5, 10_000, 29_000)
+        val joke = Highlight("A joke", "", 8, 9, 40_000, 45_000)
+        val found = FoundHighlights("en", "Groq · llama", 5, listOf(claim, joke))
+        composeRule.setContent {
+            HighlightsSheet(
+                found, Finding.Idle, onPlay = {}, onFind = {}, onStop = {}, onSetUp = {}, onDismiss = {},
+                onClip = {}, onClipAll = { clipped += it }, onRemove = { removed += it },
+            )
+        }
+        composeRule.onNodeWithContentDescription("Remove the highlight A joke").performScrollTo().performClick()
+        assertEquals(listOf(joke), removed)
+        composeRule.onNodeWithText("Make clips of all 2").performScrollTo().performClick()
+        assertEquals(listOf(found.items), clipped)
+    }
+
+    @Test
+    fun `one highlight has no Make clips of all, as its own Make a clip does that`() {
+        val found = FoundHighlights("en", "Groq · llama", 5, listOf(Highlight("A", "", 0, 1, 0, 5_000)))
+        composeRule.setContent {
+            HighlightsSheet(found, Finding.Idle, onPlay = {}, onFind = {}, onStop = {}, onSetUp = {}, onDismiss = {}, onClip = {}, onClipAll = {})
+        }
+        composeRule.onNodeWithText("Make a clip").assertExists()
+        composeRule.onNodeWithText("Make clips of all 1").assertDoesNotExist()
     }
 }

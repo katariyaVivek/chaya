@@ -3,13 +3,19 @@ package com.chaya.app.ui.player
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -68,8 +74,9 @@ fun HighlightMarks(spans: List<ClosedFloatingPointRange<Float>>, modifier: Modif
 fun spanOf(highlight: Highlight) = "${clockOf(highlight.start)}–${clockOf(highlight.end)}"
 
 /**
- * *Highlights*: the moments worth watching, each with its time, title and why; a tap plays from one. Under them, how
- * many to find and *Find highlights* (again), or how it is going with *Stop*.
+ * *Highlights*: the moments worth watching, each with its time, title and why; a tap plays from one, and one not wanted
+ * is removed, so *Make clips of all* makes clips of the rest. Under them, how many to find and *Find highlights*
+ * (again), or how it is going with *Stop*.
  */
 @Composable
 fun HighlightsSheet(
@@ -82,11 +89,22 @@ fun HighlightsSheet(
     onDismiss: () -> Unit,
     /** Makes a highlight a clip; none where clips are not offered. */
     onClip: ((Highlight) -> Unit)? = null,
+    /** Makes every highlight left a clip; none where clips are not offered. */
+    onClipAll: ((List<Highlight>) -> Unit)? = null,
+    /** Removes a highlight the person doesn't want. */
+    onRemove: ((Highlight) -> Unit)? = null,
 ) {
     var count by rememberSaveable { mutableIntStateOf(HIGHLIGHT_COUNTS.first()) }
     PlayerSheet(onDismiss = onDismiss, spacing = 10.dp) {
         if (found != null && found.items.isNotEmpty()) {
-            Heading("HIGHLIGHTS · ${found.model.uppercase()}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Heading("HIGHLIGHTS · ${found.model.uppercase()}") }
+                if (onClipAll != null && found.items.size > 1) {
+                    TextButton(onClick = { onClipAll(found.items) }) {
+                        Text("Make clips of all ${found.items.size}", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                    }
+                }
+            }
             found.items.forEach { highlight ->
                 Surface(
                     onClick = { onPlay(highlight) },
@@ -96,7 +114,19 @@ fun HighlightsSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text(spanOf(highlight), color = NightMuted, style = TextStyle(fontSize = 12.sp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(spanOf(highlight), color = NightMuted, style = TextStyle(fontSize = 12.sp), modifier = Modifier.weight(1f))
+                            if (onRemove != null) {
+                                IconButton(onClick = { onRemove(highlight) }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove the highlight ${highlight.title}",
+                                        tint = NightMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
                         Text(highlight.title, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
                         if (highlight.reason.isNotEmpty()) {
                             Text(highlight.reason, color = NightMuted, style = TextStyle(fontSize = 13.sp))

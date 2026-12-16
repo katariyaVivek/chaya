@@ -1564,7 +1564,7 @@ body.showing-downloads .found { display: none !important; }
 
 /* A highlight's Add to clips, and a clip's own actions, at the card's corner */
 .highlights > li { position: relative; }
-.highlights .highlight { padding-right: calc(var(--space-8) + var(--space-4)); }
+.highlights .highlight { padding-right: calc(var(--space-8) + var(--space-4) + 28px); }
 .card__act {
   position: absolute;
   top: var(--space-1);
@@ -1580,6 +1580,11 @@ body.showing-downloads .found { display: none !important; }
 .card__act:hover { background: var(--wash-strong); }
 .card__act:disabled { color: var(--muted); cursor: default; background: transparent; }
 .card__act:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* A highlight's Add to clips and its remove, side by side at the card's corner */
+.highlight__acts { position: absolute; top: var(--space-1); right: var(--space-1); display: flex; align-items: center; gap: 4px; }
+.highlight__acts .card__act { position: static; }
+.highlights .highlight__remove { width: 24px; height: 24px; }
+.highlights .highlight__remove svg { width: 16px; height: 16px; }
 .highlight[aria-pressed="true"] { border-color: var(--accent-edge); background: var(--surface); box-shadow: var(--shadow); }
 
 /* The timeline, as an editor has it: dark under the picture in both themes, a ruler, then the tracks (picture, lines,

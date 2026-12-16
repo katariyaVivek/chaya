@@ -55,6 +55,16 @@ pub fn stop_highlights(id: u64, finding: State<'_, Finding>) {
 }
 
 /// The highlights found for download `id` before, if any.
+/// Takes `highlight` out of download `id`'s highlights: the ones left, or none.
+#[tauri::command]
+pub fn remove_highlight(
+    id: u64,
+    highlight: highlights::Highlight,
+    videos: State<'_, Videos>,
+) -> Result<Option<Highlights>, String> {
+    videos.remove_highlight(id, &highlight).map_err(|_| "Chaya couldn't change this video's highlights.".to_string())
+}
+
 #[tauri::command]
 pub fn video_highlights(id: u64, videos: State<'_, Videos>) -> Option<Highlights> {
     videos.load_metadata(id).highlights
