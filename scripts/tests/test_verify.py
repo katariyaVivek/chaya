@@ -44,6 +44,40 @@ def test_lint_runs_only_for_the_paths_ci_lints():
     assert not verify.lints_android(['scripts/verify.py'])
 
 
+def _workflow_event_paths(workflow: Path, event: str) -> list[str]:
+    """Return the paths list under on.<event>.paths in a GitHub Actions workflow file."""
+    in_on = False
+    in_event = False
+    in_paths = False
+    paths: list[str] = []
+    for line in workflow.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            in_on = stripped == 'on:'
+            in_event = False
+            in_paths = False
+            continue
+        if not in_on:
+            continue
+        if indent == 2:
+            in_event = stripped == f'{event}:'
+            in_paths = False
+            continue
+        if not in_event:
+            continue
+        if indent == 4:
+            in_paths = stripped == 'paths:'
+            continue
+        if in_paths and indent >= 6:
+            match = re.match(r"-\s+'([^']+)'|-\s+\"([^\"]+)\"|-\s+(\S+)", stripped)
+            if match:
+                paths.append(next(group for group in match.groups() if group is not None))
+    return paths
+
+
 def test_the_rules_match_the_ones_written_in_ci():
     """The path lists here are copies of CI's: a change to either that the other misses fails this test."""
     workflows = ROOT / '.github' / 'workflows'
@@ -57,6 +91,14 @@ def test_the_rules_match_the_ones_written_in_ci():
             if path.startswith('.github/workflows/') and not path.endswith(name):
                 continue
             assert any(item.rstrip('*').rstrip('/') == path.rstrip('/') for item in listed), f'{path} not in {name}'
+    desktop_pr_paths = _workflow_event_paths(workflows / 'desktop.yml', 'pull_request')
+    desktop_push_paths = _workflow_event_paths(workflows / 'desktop.yml', 'push')
+    assert 'app/build.gradle.kts' in desktop_pr_paths
+    assert 'app/build.gradle.kts' in desktop_push_paths
+
+    site_pr_paths = _workflow_event_paths(workflows / 'site.yml', 'pull_request')
+    site_push_paths = _workflow_event_paths(workflows / 'site.yml', 'push')
+    assert site_pr_paths and site_pr_paths == site_push_paths
 
 
 def test_junit_reports_are_counted_and_failing_classes_named(tmp_path):
