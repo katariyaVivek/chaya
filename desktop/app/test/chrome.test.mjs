@@ -245,3 +245,47 @@ test('playback speed stepping walks SPEEDS and clamps cleanly at 0.5x and 2x', (
   assert.equal(nextSpeed(0.5, -1), 0.5);
   assert.equal(nextSpeed(NaN, 1), 1.25);
 });
+
+// A grid with no columns given has one auto column, which grows to fit its widest row that will not wrap: one such
+// row ("Sound only" in Copied links) made the settings sheet's column 380px in a 328px sheet, and every group ran past
+// its right edge, cut off ("Same as Windows", "Delete"). The player's panel, its tabs' contents and the video's column
+// did the same in the narrowest window.
+test('the side sheets, the player panel, its tabs and the video column never grow past the width they are given', () => {
+  for (const selector of ['.sheet', '.player__panel', '.tabpanel', '.player__main', '.styles__lang']) {
+    const body = rule(selector);
+    assert.ok(body, `${selector} has a rule`);
+    assert.match(body, /grid-template-columns:\s*minmax\(0,\s*1fr\)/, `${selector} has one column, capped at its width`);
+  }
+});
+
+test('a row of four or more choices in a side sheet wraps rather than widening the sheet', () => {
+  const between = (from, to) => html.slice(html.indexOf(from), html.indexOf(to));
+  const sheets = between('id="settings-panel"', 'id="caption"') + between('id="shield-panel"', 'id="media-panel"');
+  const rows = [...sheets.matchAll(/<div class="(seg[^"]*)"[^>]*>([\s\S]*?)<\/div>/g)];
+  assert.ok(rows.length > 0);
+  for (const [, classes, inner] of rows) {
+    const choices = (inner.match(/<button/g) ?? []).length;
+    if (choices >= 4) assert.match(classes, /\bseg--wrap\b/, `a row of ${choices} choices: ${inner.trim().slice(0, 60)}`);
+  }
+  // The subtitles' look, drawn by main.js: Sans, Serif, Display and Mono
+  assert.match(read('main.js'), /seg\.className = 'seg seg--wrap';\s*seg\.setAttribute\('role', 'group'\);\s*seg\.setAttribute\('aria-label', `\$\{languageName/);
+});
+
+test('the player panel holds its four tabs at its narrowest, 280px', () => {
+  assert.match(rule('.player__body'), /clamp\(280px,/);
+  // The button's own padding (6px each side) made the four names 287px
+  assert.match(rule('.tabs__tab'), /padding:\s*0 var\(--space-half\)/);
+});
+
+test('in a narrow window the player bar puts the time and seek bar on a row of their own, so nothing passes its end', () => {
+  const narrow = css.slice(css.indexOf('@media (max-width: 900px) {\n  .player:not(.player--full) .controls'));
+  const block = narrow.slice(0, narrow.indexOf('\n}\n'));
+  assert.match(block, /\.controls \{ flex-wrap: wrap;/);
+  assert.match(block, /\.controls__time \{ order: -2;/);
+  assert.match(block, /\.controls__seek \{ order: -1; \}/);
+  assert.match(block, /\.controls::after \{ content: ''; order: 0; flex-basis: 100%; \}/);
+});
+
+test('Copied links spaces its rows as the other settings groups do', () => {
+  assert.match(css, /\.settings__copied,[^{]*#copied-quality-box[^{]*\{ display: grid; gap: var\(--space-1\); \}/);
+});
