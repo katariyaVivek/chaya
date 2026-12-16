@@ -180,13 +180,20 @@ class SubtitleStore(
             .addInterceptor(SafeRedirectInterceptor())
             .build()
 
+        /** Headers that carry a sign-in; Chaya for Windows leaves out the same ones (`subtitles.rs`). */
+        private val CREDENTIAL_HEADERS = setOf("cookie", "authorization", "proxy-authorization")
+
         /**
          * The headers to send for subtitles at [subtitlesUrl], from those of the video's file at [fileUrl]: all of
-         * them, but a cookie only to the same site, so a sign-in never goes to another host.
+         * them, but a cookie or an authorization only to the same origin (scheme, host and port), so a sign-in never
+         * goes to another site, nor over plain HTTP when it was given over HTTPS.
          */
         fun headersFor(subtitlesUrl: String, fileUrl: String, headers: Map<String, String>): Map<String, String> {
-            val sameHost = subtitlesUrl.toHttpUrlOrNull()?.host?.let { it == fileUrl.toHttpUrlOrNull()?.host } == true
-            return if (sameHost) headers else headers.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+            val subtitles = subtitlesUrl.toHttpUrlOrNull()
+            val file = fileUrl.toHttpUrlOrNull()
+            val sameOrigin = subtitles != null && file != null &&
+                subtitles.scheme == file.scheme && subtitles.host == file.host && subtitles.port == file.port
+            return if (sameOrigin) headers else headers.filterKeys { it.lowercase() !in CREDENTIAL_HEADERS }
         }
     }
 }
