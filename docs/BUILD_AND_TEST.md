@@ -98,7 +98,8 @@ and what Windows needs are in [`../desktop/README.md`](../desktop/README.md).
    and `KEY_PASSWORD`, then push a tag (`git tag v0.4.0 && git push origin v0.4.0`). The tag must name
    `versionName` (raise `versionCode` with it). What changed goes in `docs/releases/android-VERSION.md`, which
    becomes the release's notes. Without git, publish a release on GitHub's website with the new tag on `main`;
-   the workflow adds the two APKs and the notes to it, and keeps it the repository's latest.
+   the workflow adds the two APKs, `SHA256SUMS.txt`, build provenance attestations, and the notes to it, and keeps it
+   the repository's latest.
 
 ### Chaya for Windows
 
@@ -118,12 +119,28 @@ Releases are `windows-v*` tags; the phone's stay `v*`, and stay the repository's
    `git tag windows-v0.1.0 origin/main && git push origin windows-v0.1.0`. Without git, publish a release on
    GitHub's website with the new tag `windows-v0.1.0` on `main` (leave *Set as the latest release* off; the
    workflow puts it back on the phone's release if it was left on). The Desktop workflow builds and
-   tours it, publishes the installer on the tag's release page, and refreshes `latest.json` on the
-   `windows-latest` release, which every copy of Chaya for Windows reads at most once a day.
+   tours it, publishes the installer, `SHA256SUMS.txt`, and build provenance attestations on the tag's release page,
+   and refreshes `latest.json` on the `windows-latest` release, which every copy of Chaya for Windows reads at most
+   once a day.
 3. **Signing the installer** (optional): with the secret `WINDOWS_SIGN_COMMAND` set, every build signs the
    installer with it (Tauri's `bundle.windows.signCommand`, `%1` standing for the file), for example a
    certificate authority's cloud signing tool. Without it the installer is unsigned and Windows SmartScreen
    asks before it runs, which the release page explains.
+
+### Verifying a release
+
+Every `v*` (Android) and `windows-v*` (Windows) release publishes `SHA256SUMS.txt` and OIDC-backed GitHub build
+provenance attestations (`actions/attest-build-provenance`).
+
+```sh
+# Android (in the folder containing the APK and SHA256SUMS.txt)
+sha256sum -c --ignore-missing SHA256SUMS.txt
+gh attestation verify app-release.apk --repo katariyaVivek/chaya
+
+# Windows (PowerShell for checksum, or GitHub CLI for provenance)
+Get-FileHash Chaya-Windows-VERSION-setup.exe -Algorithm SHA256
+gh attestation verify Chaya-Windows-VERSION-setup.exe --repo katariyaVivek/chaya
+```
 
 Chaya ships as a direct APK through GitHub Releases. The Play Store is deferred: a media downloader
 is close to its copyrighted-content policy, and the diagnostics assume no Play Services.
