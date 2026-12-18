@@ -1,9 +1,5 @@
 package com.chaya.app.ui.components
 
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import com.chaya.app.browser.pageScrolled
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,45 +8,41 @@ class ScrollBarsTest {
     private val bars = ScrollBars(12f)
 
     @Test
-    fun `a reversal shows both bars immediately and resets the distance to hide`() {
-        bars.scroll(10f)
+    fun `a steady drag stays hidden through tremors and a small deliberate reversal reveals`() {
+        bars.start(100f)
+        bars.drag(90f, true)
         assertFalse(bars.hidden)
-        bars.scroll(2f)
+        bars.drag(88f, true)
         assertTrue(bars.hidden)
-        bars.scroll(-1f)
+        for (y in listOf(89f, 90f, 88f, 60f, 61f, 62f)) {
+            bars.drag(y, true)
+            assertTrue(bars.hidden)
+        }
+        bars.drag(63f, true)
         assertFalse(bars.hidden)
-        bars.scroll(1f)
-        assertFalse(bars.hidden)
-    }
-
-    @Test
-    fun `horizontal filters and pushing past the end do not hide the bars`() {
-        val consumed = bars.onPostScroll(Offset(100f, 0f), Offset(0f, -30f), NestedScrollSource.UserInput)
-        assertEquals(Offset.Zero, consumed)
+        bars.drag(61f, true)
         assertFalse(bars.hidden)
     }
 
     @Test
-    fun `a fling hides the bars and pulling at the top reveals them even on a short list`() {
-        bars.onPostScroll(Offset(0f, -15f), Offset.Zero, NestedScrollSource.SideEffect)
+    fun `a new touch does not inherit motion from the last swipe`() {
+        bars.start(100f)
+        bars.drag(90f, true)
+        bars.start(20f)
+        bars.drag(15f, true)
+        assertFalse(bars.hidden)
+    }
+
+    @Test
+    fun `short pages keep their controls and a newly fitting page can still reveal them`() {
+        bars.start(100f)
+        bars.drag(60f, false)
+        assertFalse(bars.hidden)
+        bars.start(100f)
+        bars.drag(60f, true)
         assertTrue(bars.hidden)
-        bars.onPostScroll(Offset.Zero, Offset(0f, 1f), NestedScrollSource.UserInput)
-        assertFalse(bars.hidden)
-    }
-
-    @Test
-    fun `expanding at the end does not undo a hide but a one pixel reversal does`() {
-        bars.pageScrolled(300, 240, atEnd = true)
-        bars.pageScrolled(200, 300, atEnd = true)
-        assertTrue(bars.hidden)
-        bars.pageScrolled(199, 200, atEnd = false)
-        assertFalse(bars.hidden)
-    }
-
-    @Test
-    fun `a page that now fits the screen cannot strand the controls offscreen`() {
-        bars.pageScrolled(50, 0, atEnd = true)
-        bars.pageScrolled(0, 50, atEnd = true)
+        bars.start(50f)
+        bars.drag(60f, false)
         assertFalse(bars.hidden)
     }
 }
