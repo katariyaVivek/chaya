@@ -313,6 +313,40 @@ class BrowserViewModelLinksTest {
     }
 
     @Test
+    fun `downloading a streaming quality propagates lookup metadata and engine headers`() {
+        viewModel.openLink(video)
+        val headers = mapOf("User-Agent" to "EngineUA/1.0", "Referer" to "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        val manifest = PlatformChoice(
+            label = "720p",
+            detail = "",
+            quality = 720,
+            file = PlatformFormatFixtures.format(
+                id = "hls-720",
+                ext = "mp4",
+                protocol = "m3u8_native",
+                url = "https://cdn.example/master.m3u8?token=1",
+                width = 1280,
+                height = 720,
+                vcodec = "avc1",
+                acodec = "mp4a",
+                headers = headers,
+                formatId = "hls-720",
+            ),
+            audioToMerge = null,
+            isAudioOnly = false,
+        )
+
+        viewModel.downloadLink(manifest)
+
+        val task = waitForDownload { it.url == "https://cdn.example/master.m3u8?token=1" }
+        assertEquals(video, task.lookup?.url)
+        assertEquals(false, task.lookup?.usedSignIn)
+        assertEquals("720p", task.lookup?.choice)
+        assertEquals("hls-720", task.lookup?.picture?.formatId)
+        assertEquals(headers, task.requestHeaders)
+    }
+
+    @Test
     fun `an answer old enough for its addresses to have expired is looked up again, not downloaded`() {
         viewModel.openLink(video)
         val found = viewModel.linkState.value as LinkState.Found
