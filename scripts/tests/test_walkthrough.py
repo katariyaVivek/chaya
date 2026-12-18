@@ -1,0 +1,427 @@
+"""Unit tests for .github/scripts/walkthrough.py."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+WALKTHROUGH_PATH = ROOT / ".github" / "scripts" / "walkthrough.py"
+spec = importlib.util.spec_from_file_location("walkthrough", WALKTHROUGH_PATH)
+walkthrough = importlib.util.module_from_spec(spec)
+sys.modules["walkthrough"] = walkthrough
+spec.loader.exec_module(walkthrough)
+
+
+def _node(*, text="", desc="", cls="", bounds="[0,0][100,100]", focused=None):
+    node = {
+        "text": text,
+        "content-desc": desc,
+        "class": cls,
+        "bounds": bounds,
+    }
+    if focused is not None:
+        node["focused"] = focused
+    return node
+
+
+@pytest.fixture(autouse=True)
+def _reset_walkthrough_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(walkthrough, "results", [])
+    monkeypatch.setattr(walkthrough, "shot_count", 0)
+    monkeypatch.setattr(walkthrough, "fixture_error", None)
+    monkeypatch.setattr(walkthrough, "EVIDENCE", tmp_path)
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda _s: None)
+
+
+# --------------------------------------------------------------------------- #
+# Crash detection in save_logcat() / detect_crash()
+# --------------------------------------------------------------------------- #
+
+
+def test_save_logcat_records_failure_for_java_fatal_exception(monkeypatch):
+    logcat = (
+        "04-12 10:00:00.100  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        "04-12 10:00:00.101  1234  1234 E AndroidRuntime: Process: com.chaya.app, PID: 1234\n"
+        "04-12 10:00:00.102  1234  1234 E AndroidRuntime: java.lang.IllegalStateException: boom\n"
+    )
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat)
+
+    walkthrough.save_logcat("hls")
+
+    assert any(not ok and "crashed" in step for step, ok, _ in walkthrough.results)
+
+
+def test_save_logcat_records_failure_for_native_fatal_signal_same_line(monkeypatch):
+    logcat = (
+        "04-12 10:00:00.123  4321  4355 F libc    : Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), "
+        "fault addr 0x0 in tid 4355 (RenderThread), pid 4321 (com.chaya.app)\n"
+    )
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat)
+
+    walkthrough.save_logcat("local")
+
+    assert any(not ok and "crashed" in step for step, ok, _ in walkthrough.results)
+
+
+def test_save_logcat_records_failure_for_native_fatal_signal_tombstone(monkeypatch):
+    logcat = (
+        "04-12 10:00:00.123  4321  4355 F libc    : Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) "
+        "in tid 4355 (Thread-2), pid 4321 (pool-1-thread)\n"
+        "04-12 10:00:00.200  4400  4400 F DEBUG   : *** *** *** *** *** *** *** *** *** *** *** ***\n"
+        "04-12 10:00:00.201  4400  4400 F DEBUG   : Build fingerprint: 'google/sdk/generic:14'\n"
+        "04-12 10:00:00.202  4400  4400 F DEBUG   : pid: 4321, tid: 4355, name: Thread-2  >>> com.chaya.app <<<\n"
+    )
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat)
+
+    walkthrough.save_logcat("engine")
+
+    assert any(not ok and "crashed" in step for step, ok, _ in walkthrough.results)
+
+
+def test_save_logcat_ignores_crashes_from_other_processes(monkeypatch):
+    logcat = (
+        "04-12 09:59:00.000  1000  1000 I Chaya   : started com.chaya.app\n"
+        + ("04-12 09:59:10.000  1000  1000 I Chaya   : normal log line\n" * 20)
+        + "04-12 10:00:00.100  2222  2222 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        + "04-12 10:00:00.101  2222  2222 E AndroidRuntime: Process: com.android.systemui, PID: 2222\n"
+        + "04-12 10:00:01.100  3333  3333 F libc    : Fatal signal 11 (SIGSEGV), pid 3333 (surfaceflinger)\n"
+        + "04-12 10:00:01.200  3400  3400 F DEBUG   : pid: 3333, tid: 3333 >>> /system/bin/surfaceflinger <<<\n"
+    )
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat)
+
+    walkthrough.save_logcat("tabs")
+
+    assert not any(not ok for _, ok, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# AppDied failure retention vs EmulatorGone handling in main()
+# --------------------------------------------------------------------------- #
+
+
+def _stub_main_env(monkeypatch, *, hls_fn, logcat_text=""):
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat_text if args[:1] == ("logcat",) else "")
+    monkeypatch.setattr(walkthrough, "sh", lambda cmd, **kw: "Physical size: 1080x2400\n" if cmd == "wm size" else "")
+    monkeypatch.setattr(
+        walkthrough,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="Success\n", stderr=""),
+    )
+    monkeypatch.setattr(walkthrough, "make_fixture", lambda: None)
+    monkeypatch.setattr(walkthrough, "start_fixture_server", lambda: SimpleNamespace(pid=99999))
+    monkeypatch.setattr(walkthrough, "stop_fixture_server", lambda _proc: None)
+    monkeypatch.setattr(walkthrough, "emulator_answers", lambda: True)
+
+    monkeypatch.setattr(walkthrough, "scenario_hls", hls_fn)
+    monkeypatch.setattr(walkthrough, "scenario_engine", lambda: None)
+    monkeypatch.setattr(walkthrough, "scenario_local", lambda: None)
+    monkeypatch.setattr(walkthrough, "scenario_tabs", lambda: None)
+    monkeypatch.setattr(walkthrough, "scenario_history", lambda: None)
+
+
+def test_main_preserves_crash_failures_and_exits_1_on_app_died(monkeypatch):
+    calls = 0
+    crash_logcat = (
+        "04-12 10:00:00.100  1234  1234 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        "04-12 10:00:00.101  1234  1234 E AndroidRuntime: Process: com.chaya.app, PID: 1234\n"
+    )
+
+    def crashing_hls():
+        nonlocal calls
+        calls += 1
+        walkthrough.record("hls: pre-crash failure", False, "something broke")
+        if calls == 1:
+            raise walkthrough.AppDied("com.chaya.app is not running")
+
+    _stub_main_env(monkeypatch, hls_fn=crashing_hls, logcat_text=crash_logcat)
+
+    with pytest.raises(SystemExit) as exc:
+        walkthrough.main()
+
+    assert exc.value.code == 1
+    assert calls == 1, "AppDied must not silently retry the scenario"
+    failed_steps = [step for step, ok, _ in walkthrough.results if not ok]
+    assert any("pre-crash failure" in step for step in failed_steps)
+    assert any("crashed" in step for step in failed_steps)
+    assert any("hls" in step and ("died" in step or "killed" in step) for step in failed_steps)
+    assert not (walkthrough.EVIDENCE / walkthrough.EMULATOR_GONE).exists()
+
+
+def test_main_marks_emulator_gone_for_fresh_emulator_rerun(monkeypatch):
+    def vanished_hls():
+        raise walkthrough.EmulatorGone("the emulator stopped answering")
+
+    _stub_main_env(monkeypatch, hls_fn=vanished_hls)
+
+    with pytest.raises(SystemExit) as exc:
+        walkthrough.main()
+
+    assert exc.value.code == 1
+    assert (walkthrough.EVIDENCE / walkthrough.EMULATOR_GONE).exists()
+
+
+# --------------------------------------------------------------------------- #
+# retap_until(): app health, ANR dismissal, expect & expect_gone
+# --------------------------------------------------------------------------- #
+
+
+def test_retap_until_checks_app_health_and_propagates_app_died(monkeypatch):
+    health_checks = 0
+
+    def failing_require_app():
+        nonlocal health_checks
+        health_checks += 1
+        raise walkthrough.AppDied("com.chaya.app is not running")
+
+    monkeypatch.setattr(walkthrough, "require_app", failing_require_app)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(text="Quality")], b""))
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+
+    with pytest.raises(walkthrough.AppDied):
+        walkthrough.retap_until({"text": "Quality"}, {"text": "Choose quality"}, tries=1, wait=1)
+
+    assert health_checks >= 1
+
+
+def test_retap_until_dismisses_anr_dialog_while_waiting(monkeypatch):
+    tapped = []
+    dumps = iter([
+        (
+            [
+                _node(text="Chaya isn't responding"),
+                _node(text="Wait", bounds="[10,10][90,90]"),
+            ],
+            b"",
+        ),
+        ([_node(text="Choose quality")], b""),
+    ])
+
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n.get("text")))
+
+    walkthrough.retap_until({"text": "Quality"}, {"text": "Choose quality"}, tries=1, wait=5)
+
+    assert "Wait" in tapped
+    assert any("isn't responding" in step and ok for step, ok, _ in walkthrough.results)
+
+
+def test_retap_until_supports_expect_gone(monkeypatch):
+    tapped = []
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+
+    def fake_sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(walkthrough.time, "sleep", fake_sleep)
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n.get("text")))
+
+    # Grid stays open until after one retry tap, then closes.
+    retapped = [False]
+
+    def fake_dump():
+        if retapped[0]:
+            return ([_node(text="Test page for the Chaya media sheet.")], b"")
+        return (
+            [
+                _node(desc="More tab actions"),
+                _node(text="Launch Event 2026"),
+            ],
+            b"",
+        )
+
+    def fake_tap(node):
+        tapped.append(node.get("text"))
+        retapped[0] = True
+
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+    monkeypatch.setattr(walkthrough, "tap_node", fake_tap)
+
+    walkthrough.retap_until(
+        {"text_contains": "Launch Event"},
+        expect_gone={"desc_contains": "More tab actions"},
+        tries=2,
+        wait=2,
+    )
+
+    assert tapped == ["Launch Event 2026"]
+
+
+# --------------------------------------------------------------------------- #
+# scenario_tabs(): non-vacuous tab-grid dismissal and page content check
+# --------------------------------------------------------------------------- #
+
+
+def _run_scenario_tabs_with_post_tap_screen(monkeypatch, post_tap_nodes):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + max(s, 1.0)))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "launch_fresh", lambda: True)
+    monkeypatch.setattr(walkthrough, "open_url", lambda _url: True)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(walkthrough, "sh", lambda _cmd, **kw: "")
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: "")
+
+    stage = ["initial_page"]
+
+    def fake_tap_node(node):
+        text = node.get("text") or ""
+        desc = node.get("content-desc") or ""
+        if "Tabs (1)" in desc:
+            stage[0] = "grid_one"
+        elif "New tab" in desc:
+            stage[0] = "new_tab"
+        elif text == "Browse":
+            stage[0] = "browse_restored"
+        elif "Tabs (2)" in desc:
+            stage[0] = "grid_two"
+        elif "Launch Event" in text:
+            stage[0] = "after_tap_first_tab"
+
+    def fake_ui_dump():
+        if stage[0] == "initial_page":
+            return ([_node(text="Launch Event 2026"), _node(desc="Tabs (1)")], b"")
+        if stage[0] == "grid_one":
+            return ([_node(desc="More tab actions"), _node(desc="New tab")], b"")
+        if stage[0] == "new_tab":
+            return ([_node(cls="android.widget.EditText"), _node(desc="Tabs (2)"), _node(text="Browse")], b"")
+        if stage[0] == "browse_restored":
+            return ([_node(desc="Tabs (2)")], b"")
+        if stage[0] == "grid_two":
+            return (
+                [
+                    _node(desc="More tab actions"),
+                    _node(text="Launch Event 2026"),
+                    _node(text="poster.jpg"),
+                ],
+                b"",
+            )
+        return (post_tap_nodes, b"")
+
+    monkeypatch.setattr(walkthrough, "tap_node", fake_tap_node)
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_ui_dump)
+
+    walkthrough.scenario_tabs()
+
+
+def test_scenario_tabs_fails_if_tab_grid_stays_open_after_tap(monkeypatch):
+    # Tab grid stays open: "More tab actions" and the card title "Launch Event 2026" are still visible.
+    stuck_grid = [
+        _node(desc="More tab actions"),
+        _node(text="Launch Event 2026"),
+        _node(text="poster.jpg"),
+    ]
+    _run_scenario_tabs_with_post_tap_screen(monkeypatch, stuck_grid)
+
+    assert any(not ok for _, ok, _ in walkthrough.results), (
+        "scenario_tabs() must fail when the tab grid stays open after tapping Launch Event"
+    )
+
+
+def test_scenario_tabs_passes_when_grid_closes_and_page_content_loads(monkeypatch):
+    restored_page = [
+        _node(text="Launch Event 2026"),
+        _node(text="Test page for the Chaya media sheet."),
+    ]
+    _run_scenario_tabs_with_post_tap_screen(monkeypatch, restored_page)
+
+    assert walkthrough.results
+    assert all(ok for _, ok, _ in walkthrough.results), f"Unexpected failures: {walkthrough.results}"
+
+
+# --------------------------------------------------------------------------- #
+# open_url(): non-vacuous address bar verification
+# --------------------------------------------------------------------------- #
+
+
+def test_open_url_records_failure_when_address_bar_is_absent(monkeypatch):
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(text="Home")], b""))
+    monkeypatch.setattr(walkthrough, "tap_fraction", lambda _x, _y: None)
+    monkeypatch.setattr(walkthrough, "type_text", lambda _v: (_ for _ in ()).throw(AssertionError("should not type")))
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: "")
+    monkeypatch.setattr(walkthrough, "check_keyboard_closed", lambda: None)
+
+    walkthrough.open_url("http://10.0.2.2:8000/index.html")
+
+    assert any(not ok and "opened http://10.0.2.2:8000/index.html" in step for step, ok, _ in walkthrough.results)
+
+
+def test_open_url_records_success_when_address_bar_is_present_and_focused(monkeypatch):
+    typed = []
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(
+        walkthrough,
+        "ui_dump",
+        lambda: ([_node(cls="android.widget.EditText", focused="true")], b""),
+    )
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+    monkeypatch.setattr(walkthrough, "type_text", lambda v: typed.append(v))
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: "")
+    monkeypatch.setattr(walkthrough, "check_keyboard_closed", lambda: None)
+
+    walkthrough.open_url("http://10.0.2.2:8000/index.html")
+
+    assert typed == ["http://10.0.2.2:8000/index.html"]
+    assert ("opened http://10.0.2.2:8000/index.html", True, "") in walkthrough.results
+
+
+def test_open_url_records_failure_when_address_bar_never_focuses(monkeypatch):
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(
+        walkthrough,
+        "ui_dump",
+        lambda: ([_node(cls="android.widget.EditText", focused="false")], b""),
+    )
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+    monkeypatch.setattr(walkthrough, "keyboard_shown", lambda: (False, ""))
+    monkeypatch.setattr(walkthrough, "type_text", lambda _v: (_ for _ in ()).throw(AssertionError("should not type")))
+
+    assert walkthrough.open_url("http://10.0.2.2:8000/index.html") is False
+    assert any(not ok and "opened http://10.0.2.2:8000/index.html" in step for step, ok, _ in walkthrough.results)
+
+
+def test_walkthrough_uses_standard_library_only():
+    import ast
+
+    tree = ast.parse(WALKTHROUGH_PATH.read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert imported <= sys.stdlib_module_names, f"Non-stdlib imports: {imported - sys.stdlib_module_names}"
+
+
+# --------------------------------------------------------------------------- #
+# scenario_engine(): local fixture URL, zero external hosts
+# --------------------------------------------------------------------------- #
+
+
+def test_scenario_engine_shares_local_fixture_url_and_no_pinterest(monkeypatch):
+    source = WALKTHROUGH_PATH.read_text(encoding="utf-8")
+    assert "pinterest.com" not in source.lower()
+
+    adb_calls = []
+    monkeypatch.setattr(walkthrough, "launch_fresh", lambda: True)
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: adb_calls.append(args) or "")
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(text="Save 720p")], b""))
+
+    walkthrough.scenario_engine()
+
+    send_calls = [args for args in adb_calls if "android.intent.action.SEND" in args]
+    assert len(send_calls) == 1
+    shared_url = send_calls[0][-1]
+    assert shared_url.startswith(walkthrough.HOST_URL + "/media/")
+    assert any(ok and step.startswith("engine:") for step, ok, _ in walkthrough.results)

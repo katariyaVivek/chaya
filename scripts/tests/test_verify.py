@@ -31,6 +31,7 @@ spec.loader.exec_module(verify)
     ('.github/workflows/build.yml', {'android', 'kit'}),
     ('.github/workflows/desktop.yml', {'desktop', 'kit'}),
     ('.github/workflows/engine.yml', {'android', 'engine', 'kit'}),
+    ('.github/scripts/walkthrough.py', {'android', 'kit'}),
     ('scripts/verify.py', {'android', 'kit'}),
     ('site/index.html', {'android'}),
 ])
