@@ -137,6 +137,32 @@ class DetectedMediaSheetTest {
     }
 
     @Test
+    fun `likely ad rows render readable text without row-level alpha dimming`() {
+        composeRule.setContent {
+            DetectedMediaSheet(
+                model = MediaSheetModel(null, emptyList(), listOf(ad), 0),
+                onDismiss = {},
+                onDownload = {},
+            )
+        }
+
+        composeRule.onNodeWithContentDescription("Show likely ads").performClick()
+
+        composeRule.onNodeWithText("Ad 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Ad · 0:15 · MP4").assertIsDisplayed()
+
+        val rowNode = composeRule.onNodeWithText("Ad 1").fetchSemanticsNode()
+        val alphaModifiers = rowNode.layoutInfo.getModifierInfo()
+            .map { it.modifier.toString() }
+            .filter { it.contains("alpha=") && !it.contains("alpha=1.0") }
+        assertEquals(
+            "Expected no row-level alpha dimming on likely-ad MediaRow, found: $alphaModifiers",
+            emptyList<String>(),
+            alphaModifiers,
+        )
+    }
+
+    @Test
     fun `a page with only ads explains itself instead of showing a main item`() {
         composeRule.setContent {
             DetectedMediaSheet(
