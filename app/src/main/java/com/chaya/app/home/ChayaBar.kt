@@ -90,8 +90,8 @@ sealed interface BarAction {
     data class Save(override val label: String) : BarAction
 }
 
-/** How far above the phone's navigation the bar reaches (62dp tall, 16dp either side), and a little room. */
-val ChayaBarClearance = 100.dp
+/** How far above the phone's navigation the bar reaches (56dp tall, 8dp either side), and a little room. */
+val ChayaBarClearance = 80.dp
 
 private val EdgeSlot = 64.dp
 
@@ -117,7 +117,7 @@ fun ChayaBar(
     pillModifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -126,9 +126,9 @@ fun ChayaBar(
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 2.dp,
-            modifier = Modifier.weight(1f).height(62.dp).then(pillModifier),
+            modifier = Modifier.weight(1f).height(56.dp).then(pillModifier),
         ) {
-            Row(modifier = Modifier.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 PlaceSlot(Place.HOME, Icons.Default.Home, lit = place == Place.HOME, onPlace = onPlace)
                 when (middle) {
                     BarMiddle.Browse -> PlaceSlot(
@@ -307,7 +307,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
         shadowElevation = 2.dp,
-        modifier = Modifier.size(62.dp).pressScale().semantics { contentDescription = action.label },
+        modifier = Modifier.size(56.dp).pressScale().semantics { contentDescription = action.label },
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (action) {
@@ -315,7 +315,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                 BarAction.NewTab -> Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(54.dp),
+                        modifier = Modifier.size(48.dp),
                         color = LocalChayaColors.current.signal,
                         trackColor = Color.Transparent,
                         strokeWidth = 2.5.dp,

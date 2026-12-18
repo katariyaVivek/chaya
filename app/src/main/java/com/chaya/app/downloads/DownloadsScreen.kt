@@ -3,6 +3,11 @@ package com.chaya.app.downloads
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.Tune
 import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.ScrollBars
+import com.chaya.app.ui.components.slidingBar
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -334,34 +339,40 @@ internal fun DownloadsContent(
 
     fun openTask(task: DownloadTask) = openTarget(openTargetOf(task))
 
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val pinned = choosing || searching || (if (grid) items.isEmpty() else sections.isEmpty())
+    val bars = remember(grid, pinned, filter, narrowed, threshold) { ScrollBars(threshold) }
+    val visible = bars.visibleFraction()
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            modifier = Modifier.systemBarsPadding().then(if (pinned) Modifier else Modifier.nestedScroll(bars)),
             topBar = {
-                if (choosing) {
-                    val picked = chosenItems.flatMap { it.tasks }
-                    TopAppBar(
-                        title = { Text("${chosen.size} chosen", style = MaterialTheme.typography.titleLarge) },
-                        navigationIcon = {
-                            IconButton(onClick = { chosen = emptySet() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Stop choosing")
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = { actions.share(picked.filter(LibraryIntents::canShare)) }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share chosen")
-                            }
-                            IconButton(onClick = {
-                                actions.delete(picked)
-                                chosen = emptySet()
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete chosen")
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                    )
-                } else {
-                    // The header every screen has. The Library is a place, so no Back: the bar leads elsewhere.
-                    Column {
+                Column(Modifier.slidingBar(visible)) {
+                    if (choosing) {
+                        val picked = chosenItems.flatMap { it.tasks }
+                        TopAppBar(
+                            title = { Text("${chosen.size} chosen", style = MaterialTheme.typography.titleLarge) },
+                            navigationIcon = {
+                                IconButton(onClick = { chosen = emptySet() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Stop choosing")
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { actions.share(picked.filter(LibraryIntents::canShare)) }) {
+                                    Icon(Icons.Default.Share, contentDescription = "Share chosen")
+                                }
+                                IconButton(onClick = {
+                                    actions.delete(picked)
+                                    chosen = emptySet()
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete chosen")
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                        )
+                    } else {
+                        // The header every screen has. The Library is a place, so no Back: the bar leads elsewhere.
                         ScreenHeader("Library") {
                             HeaderButton(
                                 Icons.Default.Search,
@@ -389,6 +400,10 @@ internal fun DownloadsContent(
                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
                         )
                     }
+                    if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
+                    if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
+                    if (!grid) FilterRow(selected = filter, onSelect = { filterIndex = it.ordinal })
+                    NarrowRow(kind = kind, site = site, onKind = { kind = it }, onSite = { site = it })
                 }
             },
             // Above Chaya's bar floating at the foot, which would cover it ("Deleted …" could not be read)
@@ -405,11 +420,6 @@ internal fun DownloadsContent(
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
-                if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
-                if (!grid) FilterRow(selected = filter, onSelect = { filterIndex = it.ordinal })
-                NarrowRow(kind = kind, site = site, onKind = { kind = it }, onSite = { site = it })
-
                 when {
                     grid && items.isEmpty() -> EmptyDownloads(
                         filter = DownloadFilter.DONE,
@@ -487,7 +497,7 @@ internal fun DownloadsContent(
                 progress = remember(tasks) { HomeShelf.progressOf(tasks) },
                 onPlace = onPlace,
                 onAction = PagesToOpen::paste,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).slidingBar(visible, bottom = true),
             )
         }
     }
@@ -498,7 +508,7 @@ private fun FilterRow(selected: DownloadFilter, onSelect: (DownloadFilter) -> Un
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DownloadFilter.entries.forEach { option ->
@@ -521,7 +531,7 @@ private fun NarrowRow(
             .fillMaxWidth()
             .fadingEnds(scroll)
             .horizontalScroll(scroll)
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
