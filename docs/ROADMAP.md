@@ -177,18 +177,37 @@ The six-part plan after v0.4.0 has shipped (#34 to #39); it is in
    memory the solver needs on YouTube's current player (`ChayaDevice` in `device-numbers.txt`, a
    run artifact). The first full run (all 17 device tests passing) has those numbers; read them
    before deciding.
-3. **More picture formats for joining.** Only H.264 is joined today. HEVC and AV1 muxing depends on
-   the Android version and has not been verified, so those qualities are not offered.
+3. **More picture formats for joining.** Done. Android now joins H.264, HEVC, and AV1 tracks with AAC into MP4 via
+   Media3's `Mp4Muxer` (uniform across API 26–36) and VP8/VP9 tracks with Opus or Vorbis into WebM via Android's
+   `MediaMuxer`, unlocking 1440p and 4K qualities.
 4. **Time YouTube's three pieces at once on a phone** (#38). Compare a long YouTube download with
    one piece at a time. If YouTube limits speed by address rather than by connection, change
    `HttpDownloader.PIECES_AT_ONCE`.
-5. **A fresh address after a 403.** A YouTube download refused twice fails and keeps what it has,
-   but Retry asks with the same, possibly expired, address. Asking the engine again first would
-   let Retry carry on by itself.
+5. **A fresh address after a 403.** Done, on both apps. A download from a link remembers the link and each
+   track's identity (yt-dlp's format id, its exact size, YouTube's `lmt`); Try again, and the first refusal while it
+   runs, look the link up again. Saved bytes are kept only when the identity matches and the last 64 KiB saved are
+   served again byte for byte, so two files are never joined into one. A second refusal ends it with its own message.
+   (#168 for Windows, #169 for Android.) Then the races around it on Android, each found with the TLA+ model in
+   [`models/download-refresh/`](models/download-refresh/README.md) and replayed as a test before it was fixed: a
+   pause, removal or Try again now stands through a new download's first store, a finished picture and a join
+   ([#172](https://github.com/katariyaVivek/chaya/pull/172)); a second tap of Resume waits until fresh addresses are
+   stored, and Room's writes of a download land one at a time, each storing it as it is then, so a late write never
+   puts an expired address back over fresh bytes ([#173](https://github.com/katariyaVivek/chaya/pull/173)).
+   Left: a device walkthrough of an expired YouTube download (the lookup itself has not run on a phone in a test), and
+   what the model's README lists as still simplified (a pause that stops a transfer at once, finishing as one step).
 6. **Downloads on Wi-Fi only**, as an opt-in setting, **off by default**. The owner mostly downloads
    on mobile data, so nothing may ever wait for Wi-Fi unless the person turns this on.
-7. Ads inside YouTube's own videos need uBlock Origin's scriptlets, which the blocker does not run.
-   Revisit only if a safe, narrow way appears.
+7. Ads inside YouTube's own videos: the phone runs uBlock Origin's scriptlets now (most of them, the `trusted-`
+   ones from its own lists included), with its full lists and Chaya's own pop-up guard and video-ad emptying, and a
+   site's procedural hiding (`:has-text`, `:upward`, `:xpath`...). Sites' service workers are judged on the phone too,
+   and a page that sends itself to an ad on a timer is stopped. Left: `trusted-edit-inbound-object`. Chaya for Windows
+   has the same now (`chaya-core`'s
+   `adblock`, the phone's scriptlets through `bridge.js`); left there: a frame's own navigations, and pages whose
+   CSP refuses the scriptlets' requests to the app.
+8. **More services for Make subtitles.** The phone sends the sound to Google's Gemini Transcribe 1 with the Gemini
+   key, and to any address that answers OpenAI's `/audio/transcriptions` (a Whisper server on a PC, or a host the
+   person chooses). Chaya for Windows offers the same in Settings › Speech recognition, with Groq and OpenAI too
+   (`core::speech::cloud`). Left: a run with a real Gemini key on each.
 
 ## Done: watch, understand and clip (Chaya for Windows 0.2.0)
 

@@ -50,7 +50,15 @@ class WebViewSignIn(private val context: Context) : SignIn {
         val headers = cookieHeaders(platform).filter { (_, header) -> header.isNotBlank() }
         if (headers.isEmpty()) return null
         val folder = File(context.cacheDir, "signin").apply { mkdirs() }
-        return File.createTempFile("cookies-", ".txt", folder).apply { writeText(NetscapeCookies.format(headers)) }
+        val file = File.createTempFile("cookies-", ".txt", folder)
+        try {
+            file.writeText(NetscapeCookies.format(headers))
+        } catch (e: Throwable) {
+            // Half-written cookies must not stay on disk, and nobody else has the file to delete.
+            file.delete()
+            throw e
+        }
+        return file
     }
 
     /** The cookies WebView holds for each address of [platform], as (domain, header) pairs. */

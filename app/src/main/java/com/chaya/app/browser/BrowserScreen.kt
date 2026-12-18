@@ -10,8 +10,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -36,7 +39,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import com.chaya.app.ui.components.ScrollBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
@@ -49,6 +55,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnAttach
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -84,6 +92,10 @@ import com.chaya.app.ChayaApplication
 import com.chaya.app.SharedLinks
 import com.chaya.app.adblock.AdBlockSession
 import com.chaya.app.adblock.CosmeticBridge
+import com.chaya.app.adblock.NavigationGuard
+import com.chaya.app.adblock.PublicSuffixSites
+import com.chaya.app.adblock.ScriptletBridge
+import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaNamer
@@ -106,6 +118,8 @@ import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
+import com.chaya.app.ai.AiResult
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.PlatformSheet
 import com.chaya.app.ui.components.ProfileSheet
 import com.chaya.app.ui.components.QualitySelectorSheet
@@ -122,7 +136,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Holds the open tabs across navigation so each browsing session (history, page, cookies) survives trips
- * to the Downloads screen and back.
+ * to the Downloads screen and back. The tab shown keeps its page state in [BrowserViewModel], which ChayaNavHost
+ * scopes to the activity for the same reason.
  */
 private object WebViewHolder {
     val tabs = BrowserTabs()
@@ -133,6 +148,9 @@ private val tabDisk = Dispatchers.IO.limitedParallelism(1)
 
 /** The script that runs inside embedded frames ([createChayaWebView]'s frameAgentJs). */
 internal const val FRAME_AGENT_ASSET = "detection/chaya_frame_agent.js"
+
+/** The ad lists' scriptlets, run at the start of every document ([createChayaWebView]'s scriptletJs). */
+internal const val SCRIPTLETS_ASSET = "adblock/chaya_scriptlets.js"
 
 /** How long the page must stay put before the tabs are saved, so a burst of changes saves once. */
 private const val TAB_SAVE_SETTLE_MILLIS = 500L
@@ -151,6 +169,7 @@ fun BrowserScreen(
     onPlace: (Place) -> Unit,
     onNavigateToHistory: () -> Unit = {},
     onNavigateToBookmarks: () -> Unit = {},
+    onOpenAiModel: () -> Unit = {},
     viewModel: BrowserViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -200,9 +219,9 @@ fun BrowserScreen(
     }
 
     // Sync input when page loads
-    LaunchedEffect(uiState.url) {
-        if (uiState.url.isNotEmpty()) {
-            urlInput = uiState.url
+    LaunchedEffect(uiState.address) {
+        if (uiState.address.isNotEmpty()) {
+            urlInput = uiState.address
         }
     }
 
@@ -224,7 +243,7 @@ fun BrowserScreen(
                 viewModel.downloadMedia(asked.media)
                 say(if (notificationsOn) "Downloading ${downloadLabel(asked.media)}" else "Downloading (notifications off)")
             }
-            is AskedDownload.LinkQuality -> viewModel.downloadLink(asked.choice) { label ->
+            is AskedDownload.LinkQuality -> viewModel.downloadLink(asked.choice, asked.subtitlePipeline) { label ->
                 say(if (notificationsOn) "Downloading $label" else "Downloading (notifications off)")
             }
         }
@@ -242,7 +261,7 @@ fun BrowserScreen(
     fun dismissOnboardingHint() {
         showOnboardingHint = false
         context.getSharedPreferences("chaya_prefs", android.content.Context.MODE_PRIVATE)
-            .edit().putBoolean("onboarding_seen", true).apply()
+            .edit { putBoolean("onboarding_seen", true) }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -257,9 +276,9 @@ fun BrowserScreen(
     val adBlocker = remember { (context.applicationContext as ChayaApplication).adBlocker }
     val app = remember { context.applicationContext as ChayaApplication }
     val tabStore = remember { app.tabStore }
-    val pageBookmarked by remember(uiState.url) { app.browsing.isBookmarked(uiState.url) }.collectAsState(initial = false)
+    val pageBookmarked by remember(uiState.address) { app.browsing.isBookmarked(uiState.address) }.collectAsState(initial = false)
     val bookmarkTiles by remember {
-        app.browsing.bookmarkRows.map { rows -> rows.take(START_SCREEN_BOOKMARKS).map { QuickSite.of(it.url, it.title) } }
+        app.browsing.recentBookmarks(START_SCREEN_BOOKMARKS).map { rows -> rows.map { QuickSite.of(it.url, it.title) } }
     }.collectAsState(initial = emptyList())
     var suggestions by remember { mutableStateOf(emptyList<Suggestion>()) }
     LaunchedEffect(urlInput) {
@@ -272,7 +291,10 @@ fun BrowserScreen(
     fun onTabDisk(work: () -> Unit) {
         app.appScope.launch(tabDisk) { runCatching(work) }
     }
-    LaunchedEffect(Unit) { adBlocker.start() }
+    LaunchedEffect(Unit) {
+        adBlocker.start()
+        adBlocker.watchServiceWorkers()
+    }
     val detectorJs = remember {
         runCatching {
             context.assets.open("detection/chaya_media_detector.js")
@@ -281,6 +303,9 @@ fun BrowserScreen(
     }
     val frameAgentJs = remember {
         runCatching { context.assets.open(FRAME_AGENT_ASSET).bufferedReader().readText() }.getOrDefault("")
+    }
+    val scriptletJs = remember {
+        runCatching { context.assets.open(SCRIPTLETS_ASSET).bufferedReader().readText() }.getOrDefault("")
     }
 
     val tabs = WebViewHolder.tabs
@@ -345,6 +370,8 @@ fun BrowserScreen(
 
     /** Said once when a page's renderer stopped, so a page that vanished and came back is not a mystery. */
     var rendererNotice by remember { mutableStateOf<String?>(null) }
+    // A pop-up or redirect Chaya's guard blocked in the tab shown, offered to the person to open anyway.
+    var blockedNotice by remember { mutableStateOf<BlockedNotice?>(null) }
 
     /**
      * Gives [tab] a WebView. A tab coming back from disk ([restore]) gets its back and forward history again;
@@ -359,8 +386,13 @@ fun BrowserScreen(
             adBlock = tab.adBlock,
             detectorJs = detectorJs,
             frameAgentJs = frameAgentJs,
+            scriptletJs = scriptletJs,
             callbacks = tab.callbacks,
             onVisited = { url, title -> app.appScope.launch { app.browsing.visited(url, title) } },
+            onTitled = { url, title -> app.appScope.launch { app.browsing.titled(url, title) } },
+            onBlocked = { page ->
+                if (tab.id == tabs.activeId) blockedNotice = BlockedNotice(tab.id, page, (blockedNotice?.sequence ?: 0) + 1)
+            },
             onRendererGone = {
                 // The page's renderer stopped. This tab's WebView is unusable; the others' get their own call.
                 tab.webView?.let { dead ->
@@ -375,7 +407,7 @@ fun BrowserScreen(
                     tab.rendererGoneAt = now
                     makeLive(tab, restore = false)
                     val page = viewModel.uiState.value
-                    if (reload && !page.homeVisible && page.url.isNotEmpty()) tab.webView?.loadUrl(page.url)
+                    if (reload && !page.homeVisible && page.address.isNotEmpty()) tab.webView?.loadUrl(page.address)
                     rendererNotice = if (reload) "The page stopped working and was opened again"
                     else "The page keeps stopping. Tap reload to try again"
                 }
@@ -398,7 +430,7 @@ fun BrowserScreen(
         val bytes = tabStore.readState(tab.id)
         if (bytes == null || !WebViewStates.restore(web, bytes)) {
             val page = tab.saved
-            if (page != null && !page.homeVisible && page.url.isNotEmpty()) web.loadUrl(page.url)
+            if (page != null && !page.homeVisible && page.address.isNotEmpty()) web.loadUrl(page.address)
         }
     }
 
@@ -439,7 +471,7 @@ fun BrowserScreen(
                 viewModel.switchTab(first.saved, canGoBack = false, canGoForward = false)
                 first.saved = null
                 tabs.activate(first.id)
-                urlInput = viewModel.uiState.value.url
+                urlInput = viewModel.uiState.value.address
             } else {
                 val first = newTab()
                 first.saved = null
@@ -467,7 +499,7 @@ fun BrowserScreen(
     fun savedTabs(): TabStore.Saved = TabStore.Saved(
         tabs = tabs.all.map { tab ->
             val page = if (tab.id == tabs.activeId) viewModel.uiState.value else tab.saved ?: BrowserUiState()
-            TabStore.SavedTab(tab.id, if (page.homeVisible) "" else page.url, if (page.homeVisible) "" else page.pageTitle)
+            TabStore.SavedTab(tab.id, if (page.homeVisible) "" else page.address, if (page.homeVisible) "" else page.pageTitle)
         },
         activeId = tabs.activeId,
     )
@@ -517,7 +549,7 @@ fun BrowserScreen(
         target.saved = null
         tabs.activate(target.id)
         bindTabs()
-        urlInput = viewModel.uiState.value.url
+        urlInput = viewModel.uiState.value.address
         tabs.toDiscard().forEach(::discard)
         persistTabs()
     }
@@ -603,15 +635,15 @@ fun BrowserScreen(
     }
 
     /** Starts a quality chosen in a link's sheet, asking about notifications first as a detected file does. */
-    fun requestPermissionAndDownloadLink(choice: PlatformChoice) {
+    fun requestPermissionAndDownloadLink(choice: PlatformChoice, subtitlePipeline: SubtitlePipeline? = null) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            viewModel.askAboutNotifications(AskedDownload.LinkQuality(choice))
+            viewModel.askAboutNotifications(AskedDownload.LinkQuality(choice, subtitlePipeline))
         } else {
-            startAsked(AskedDownload.LinkQuality(choice), notificationsOn = true)
+            startAsked(AskedDownload.LinkQuality(choice, subtitlePipeline), notificationsOn = true)
         }
     }
 
@@ -630,22 +662,24 @@ fun BrowserScreen(
     // How the downloads still going are getting on, as the bar's Library slot shows it on every screen
     val saving = remember(downloads) { HomeShelf.progressOf(downloads) }
 
+    /** What the person copied, as text; read only when they tap Paste or the bar's Paste a link. */
+    fun copiedText(): String = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+        ?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)
+        ?.coerceToText(context)
+        ?.toString()
+        ?.trim()
+        .orEmpty()
+
     /** Fills the address bar from the clipboard; a link opens straight away. The clipboard is read only when Paste is tapped. */
     fun pasteFromClipboard() {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        val text = clipboard?.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(context)
-            ?.toString()
-            ?.trim()
-            .orEmpty()
+        val text = copiedText()
         when {
             text.isEmpty() -> scope.launch {
                 snackbarHostState.showSnackbar("Your clipboard is empty", duration = SnackbarDuration.Short)
             }
-            // A link to one video on YouTube, Instagram, TikTok, X or Pinterest opens its download sheet straight away.
-            viewModel.openLink(text) -> Unit
+            // A link to a video or supported site opens its download sheet; non-media http(s) links fall back to the browser.
+            viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = false) -> Unit
             text.startsWith("http://") || text.startsWith("https://") -> navigateToUrl(text)
             else -> urlInput = text
         }
@@ -664,21 +698,46 @@ fun BrowserScreen(
         rendererNotice = null
     }
 
+    // What the guard blocked, with Open: a guess can be wrong, and the person decides.
+    LaunchedEffect(blockedNotice) {
+        val notice = blockedNotice ?: return@LaunchedEffect
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = notice.page.message,
+                actionLabel = "Open",
+                duration = SnackbarDuration.Short,
+            )
+            if (result != SnackbarResult.ActionPerformed) return@launch
+            val tab = tabs.all.firstOrNull { it.id == notice.tabId } ?: return@launch
+            if (notice.page.popup) {
+                pendingNewTabUrl = notice.page.url
+            } else {
+                tab.webView?.loadUrl(notice.page.url)
+            }
+        }
+        blockedNotice = null
+    }
+
     /** Reloads the page shown; a new WebView left blank after its page kept stopping opens the page instead. */
     fun reloadPage() {
         val web = activeWebView() ?: return
         val page = viewModel.uiState.value
-        if (web.url.isNullOrEmpty() && !page.homeVisible && page.url.isNotEmpty()) web.loadUrl(page.url) else web.reload()
+        if (web.url.isNullOrEmpty() && !page.homeVisible && page.address.isNotEmpty()) web.loadUrl(page.address) else web.reload()
     }
 
-    /** Opens a new tab, on the start screen or at [url]; past the limit, [url] opens in the tab shown instead. */
-    fun openNewTab(url: String?) {
+    /**
+     * Opens a new tab, on the start screen or at [url]; past the limit, [url] opens in the tab shown instead. A tab
+     * [fromPage] (a link the page or the long-press menu opened) remembers the tab it came from, which Back returns to.
+     */
+    fun openNewTab(url: String?, fromPage: Boolean = false) {
         if (!tabs.canOpenMore) {
             showMessage("Close a tab to open another (up to ${tabs.maxTabs})")
             if (url != null) navigateToUrl(url)
             return
         }
         val tab = newTab()
+        if (fromPage) tab.openerId = tabs.activeId
         val target = url?.trim()?.takeIf { it.isNotEmpty() }?.let(::addressFor)
         // A blank tab is for typing in: its field is ready, keyboard up, as a browser's new tab is.
         if (target == null) focusAddress = true
@@ -695,9 +754,32 @@ fun BrowserScreen(
         }
     }
 
-    /** Closes [target]; closing the tab shown shows its neighbour, and closing the last opens a fresh one. */
-    fun closeTab(target: BrowserTab) {
-        val next = tabs.remove(target.id)
+    /**
+     * The bar's Paste a link, from Home or the Library, with what was copied: a video's link opens its sheet, as a link
+     * shared to Chaya does; any other link loads in a new tab; words wait in a new tab's field, to search for; with
+     * nothing copied, a new tab is ready to type in, and says so.
+     */
+    fun pasteFromBar(text: String) {
+        when {
+            text.isEmpty() -> {
+                openNewTab(null)
+                showMessage("Nothing is copied yet. Type or paste a link here")
+            }
+            viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = true) -> Unit
+            text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text)
+            else -> {
+                openNewTab(null)
+                urlInput = text
+            }
+        }
+    }
+
+    /**
+     * Closes [target]; closing the tab shown shows [then] when it is given and still open, else its neighbour, and
+     * closing the last opens a fresh one.
+     */
+    fun closeTab(target: BrowserTab, then: BrowserTab? = null) {
+        val next = tabs.remove(target.id)?.let { neighbour -> then?.takeIf { it in tabs.all } ?: neighbour }
         target.webView?.let { web ->
             (web.parent as? ViewGroup)?.removeView(web)
             web.destroy()
@@ -713,6 +795,15 @@ fun BrowserScreen(
             }
             else -> persistTabs()
         }
+    }
+
+    // Back on a tab a page opened, with no history of its own left: the tab closes and the page it came from is shown.
+    // (With history, the handler above goes back in the page; with neither, Back leaves the browser.)
+    val backToOpener = if (uiState.canGoBack) null else tabs.openerOfShown()
+    BackHandler(enabled = customView == null && backToOpener != null) {
+        val shown = tabs.active
+        val opener = tabs.openerOfShown()
+        if (shown != null && opener != null) closeTab(shown, then = opener)
     }
 
     /** Closes every tab and deletes their files (history, pictures, icons), then opens a fresh one. */
@@ -734,7 +825,7 @@ fun BrowserScreen(
 
     // Saved when a page finishes and when the tab list changes; history and a picture also when the app goes to
     // the background, which is when Android may close it.
-    LaunchedEffect(uiState.url, uiState.pageTitle, uiState.homeVisible, uiState.isLoading, tabsVersion) {
+    LaunchedEffect(uiState.address, uiState.pageTitle, uiState.homeVisible, uiState.isLoading, tabsVersion) {
         delay(TAB_SAVE_SETTLE_MILLIS)
         if (!uiState.isLoading) tabs.active?.webView?.let { web -> WebViewStates.save(web) }?.let { bytes ->
             val id = tabs.activeId
@@ -766,13 +857,17 @@ fun BrowserScreen(
     LaunchedEffect(pageToOpen) {
         val page = pageToOpen ?: return@LaunchedEffect
         PagesToOpen.consume(page)
-        if (page.newTab) openNewTab(page.text.ifBlank { null }) else navigateToUrl(page.text)
+        when {
+            page.paste -> pasteFromBar(copiedText())
+            page.newTab -> openNewTab(page.text.ifBlank { null })
+            else -> navigateToUrl(page.text)
+        }
     }
 
     LaunchedEffect(pendingNewTabUrl) {
         val url = pendingNewTabUrl ?: return@LaunchedEffect
         pendingNewTabUrl = null
-        openNewTab(url)
+        openNewTab(url, fromPage = true)
     }
 
     // The page let go after being pulled down far enough at its top: it loads again.
@@ -798,7 +893,7 @@ fun BrowserScreen(
 
     /** Saves [url]: a video site's link opens its sheet, as a pasted one does; anything else downloads as a file. */
     fun downloadAddress(url: String) {
-        if (viewModel.openLink(url)) return
+        if (viewModel.openLink(url, allowOther = false)) return
         val page = viewModel.uiState.value.url.takeIf { it.isNotEmpty() }
         requestPermissionAndDownload(DetectedMedia(url = url, pageUrl = page, mimeType = null, source = DetectionSource.DOM))
     }
@@ -808,12 +903,12 @@ fun BrowserScreen(
         val link = (pressed as? PressedOn.Link)?.url ?: (pressed as? PressedOn.Image)?.link
         val picture = (pressed as? PressedOn.Image)?.src
         when (action) {
-            PageAction.OPEN_IN_NEW_TAB -> link?.let(::openNewTab)
+            PageAction.OPEN_IN_NEW_TAB -> link?.let { openNewTab(it, fromPage = true) }
             PageAction.COPY_LINK -> link?.let { copy("Link", it, "Link copied") }
             PageAction.COPY_LINK_TEXT -> (pressed as? PressedOn.Link)?.let { copy("Link text", it.text, "Link text copied") }
             PageAction.DOWNLOAD_LINK -> link?.let(::downloadAddress)
             PageAction.SHARE_LINK -> link?.let(::shareAddress)
-            PageAction.OPEN_IMAGE_IN_NEW_TAB -> picture?.let(::openNewTab)
+            PageAction.OPEN_IMAGE_IN_NEW_TAB -> picture?.let { openNewTab(it, fromPage = true) }
             PageAction.DOWNLOAD_IMAGE -> picture?.let(::downloadAddress)
             PageAction.COPY_IMAGE_ADDRESS -> picture?.let { copy("Image address", it, "Image address copied") }
             PageAction.SHARE_IMAGE -> picture?.let(::shareAddress)
@@ -836,8 +931,15 @@ fun BrowserScreen(
     LaunchedEffect(sharedText) {
         val text = sharedText ?: return@LaunchedEffect
         SharedLinks.consume(text)
-        if (!viewModel.openLink(text)) {
-            showMessage("Chaya can save videos from YouTube, Instagram, TikTok, X and Pinterest links.")
+        if (!viewModel.openLink(text, allowOther = true, fallbackToBrowser = false)) {
+            showMessage("No web link was found in what you shared.")
+        }
+    }
+
+    // When an address-bar paste or new-tab submit returns unsupported, load it as a normal webpage.
+    LaunchedEffect(viewModel) {
+        viewModel.fallbackNavigation.collect { nav ->
+            if (nav.inNewTab) openNewTab(nav.url) else navigateToUrl(nav.url)
         }
     }
 
@@ -891,25 +993,43 @@ fun BrowserScreen(
         )
     }
 
+    val pageView = activeTab?.webView
+    var editingAddress by remember { mutableStateOf(false) }
+    val pinned = uiState.homeVisible || editingAddress || showTabGrid
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val bars = remember(pageView, uiState.navigationGeneration, pinned, threshold) { ScrollBars(threshold) }
+    val visible = bars.visibleFraction()
+    DisposableEffect(pageView, bars) {
+        if (!pinned) {
+            pageView?.setOnScrollChangeListener { view, _, y, _, oldY ->
+                bars.pageScrolled(y, oldY, atEnd = !view.canScrollVertically(1))
+            }
+        }
+        onDispose { pageView?.setOnScrollChangeListener(null) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            modifier = Modifier.background(MaterialTheme.colorScheme.background).systemBarsPadding().clipToBounds(),
             topBar = {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                Surface(modifier = Modifier.pageBar(visible), color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
                         ) {
                             AddressBar(
-                                url = uiState.url,
+                                url = uiState.address,
                                 homeVisible = uiState.homeVisible,
                                 input = urlInput,
                                 onInputChange = { urlInput = it },
-                                // On a new tab the field is where a link is pasted to save it, as Home's + had it: a link
-                                // to a video, post or account opens its sheet; anything else, an address or words, loads.
+                                // On a new tab the field is where a link is pasted to save it, as with Home's Paste a link:
+                                // a link to a video, post or account opens its sheet; anything else, an address or words, loads.
                                 onGo = {
-                                    if (!(uiState.homeVisible && viewModel.openLink(urlInput))) navigateToUrl(urlInput)
+                                    if (!(uiState.homeVisible && viewModel.openLink(urlInput, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = false))) {
+                                        navigateToUrl(urlInput)
+                                    }
                                 },
                                 onPaste = { pasteFromClipboard() },
                                 onReload = {
@@ -923,11 +1043,11 @@ fun BrowserScreen(
                                 onAdBlock = { viewModel.openAdBlockSheet() },
                                 bookmarked = pageBookmarked,
                                 // Only a web page can be starred; the start screen and other pages have no star.
-                                onToggleBookmark = if (BrowsingRecord.isWebPage(uiState.url)) {
+                                onToggleBookmark = if (BrowsingRecord.isWebPage(uiState.address)) {
                                     {
                                         val page = uiState
                                         scope.launch {
-                                            val now = app.browsing.toggleBookmark(page.url, page.pageTitle)
+                                            val now = app.browsing.toggleBookmark(page.address, page.pageTitle)
                                             showMessage(if (now) "Added to bookmarks" else "Removed from bookmarks")
                                         }
                                     }
@@ -938,6 +1058,9 @@ fun BrowserScreen(
                                 onSuggestion = { url -> navigateToUrl(url) },
                                 focusNow = focusAddress,
                                 onFocused = { focusAddress = false },
+                                onEditing = { editingAddress = it },
+                                onOpenBookmarks = onNavigateToBookmarks,
+                                onOpenHistory = onNavigateToHistory,
                             )
                         }
 
@@ -958,11 +1081,15 @@ fun BrowserScreen(
             },
             // Chaya's one bar: Home and the Library at its ends, the page's Back, Forward and Tabs between, and the
             // ink circle for what the page has to save, else a new tab. The page ends above it.
-            bottomBar = { PageBar(tabsShown = false) },
+            bottomBar = {
+                Box(Modifier.pageBar(visible, bottom = true).background(MaterialTheme.colorScheme.background)) {
+                    PageBar(tabsShown = false)
+                }
+            },
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Box(modifier = Modifier.fillMaxSize().pageViewport(padding, visible)) {
                 // One place on screen for the tab shown; tabs keep their WebViews while not shown.
                 val shownWebView = activeTab?.webView
                 AndroidView(
@@ -1033,12 +1160,35 @@ fun BrowserScreen(
 
                 // The video behind a link on a supported site: found, with the qualities it can be saved at.
                 if (uiState.showLinkSheet && linkState !is LinkState.Idle) {
+                    val subtitlePrefs = app.subtitlePipelinePreferences
+                    val aiConfigured = remember(linkState) {
+                        val settings = app.aiKeys.settings
+                        settings.service() != null &&
+                            !settings.model.isNullOrBlank() &&
+                            app.aiKeys.endpoint(settings) is AiResult.Done
+                    }
                     PlatformSheet(
                         state = linkState,
                         onDismiss = { viewModel.dismissLinkSheet() },
-                        onChoose = { choice -> requestPermissionAndDownloadLink(choice) },
+                        onChooseWithSubtitles = { choice, pipeline ->
+                            if (!choice.isAudioOnly) {
+                                subtitlePrefs.recordTargetLanguage(pipeline?.targetLanguage)
+                            }
+                            requestPermissionAndDownloadLink(choice, pipeline)
+                        },
+                        initialTargetLanguage = subtitlePrefs.lastTargetLanguage,
+                        quickLanguages = subtitlePrefs.quickLanguages(),
+                        aiConfigured = aiConfigured,
+                        onOpenAiModel = {
+                            viewModel.dismissLinkSheet()
+                            onOpenAiModel()
+                        },
                         onRetry = { viewModel.retryLink() },
                         onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
+                        onOpenWebpage = { url ->
+                            viewModel.dismissLinkSheet()
+                            navigateToUrl(url)
+                        },
                         onSavePost = { indices ->
                             viewModel.downloadPost(indices) { count ->
                                 showMessage(if (count == 1) "Saving 1 item" else "Saving $count items")
@@ -1229,16 +1379,77 @@ internal fun createChayaWebView(
     callbacks: RetainedWebViewCallbacks,
     /** Runs at the start of every embedded frame's document (not the page's own), where WebView allows it. */
     frameAgentJs: String = "",
+    /** The ad lists' scriptlets: runs at the start of every document, the page's and its frames', before their scripts. */
+    scriptletJs: String = "",
     /** The site's icon for this tab, for its card in the tab grid. */
     onIcon: (Bitmap) -> Unit = {},
-    /** A page finished loading in this tab, for history. */
+    /** A page finished loading in this tab, or moved within itself to another address, for history. */
     onVisited: (url: String, title: String) -> Unit = { _, _ -> },
+    /** The page at url gave its title after its visit was recorded, for history. */
+    onTitled: (url: String, title: String) -> Unit = { _, _ -> },
+    /** Chaya's guard blocked a pop-up or redirect the person may still want; offer it. */
+    onBlocked: (BlockedPage) -> Unit = {},
     /** The page's renderer stopped; this WebView can no longer be used and must be replaced. */
     onRendererGone: () -> Unit = {},
 ): WebView {
-    return ChayaWebView(ctx, callbacks).apply {
+    // Every address loaded here by Chaya (the address bar, a bookmark, Open on a blocked page) is the person's own.
+    val web = object : ChayaWebView(ctx, callbacks) {
+        override fun loadUrl(url: String) {
+            adBlock.personNavigated()
+            super.loadUrl(url)
+        }
+
+        override fun loadUrl(url: String, additionalHttpHeaders: MutableMap<String, String>) {
+            adBlock.personNavigated()
+            super.loadUrl(url, additionalHttpHeaders)
+        }
+
+        @SuppressLint("ClickableViewAccessibility") // Only notes the touch; ChayaWebView and WebView handle it.
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val action = event.actionMasked
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) adBlock.fingerOnPage()
+            return super.onTouchEvent(event)
+        }
+
+        // A key that opens a link (a keyboard's Enter, a remote's centre button) counts as the person's touch.
+        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+            if (event.keyCode in OPENING_KEYS) adBlock.fingerOnPage()
+            return super.dispatchKeyEvent(event)
+        }
+    }
+    return web.apply {
         // Tracks injection eligibility so a superseded redirect cannot reintroduce an old capability on finish.
         var activeDetectorSession: DetectorNavigationSession? = null
+        // When the person last tapped for a navigation in this page, so a redirect from that tap counts as asked for.
+        var lastTapAt: Long? = null
+        // The address last added to history from this WebView, so a page and its own report of it count once.
+        var lastVisited: String? = null
+
+        fun visited(url: String, title: String) {
+            if (url == lastVisited) return
+            lastVisited = url
+            onVisited(url, title)
+        }
+
+        /**
+         * Opens an address that is not a web page in its app, when the person asked ([ExternalLinks.route]). True when
+         * the WebView must not load it, which is always: it cannot show `tel:` or `intent:`.
+         */
+        fun openOutside(url: String, hasGesture: Boolean, isRedirect: Boolean): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            if (hasGesture) lastTapAt = now
+            val route = ExternalLinks.route(url, hasGesture, isRedirect, lastTapAt?.let { now - it })
+            if (route == ExternalLinks.Route.WEB) return false
+            if (route == ExternalLinks.Route.BLOCK) return true
+            // A tap on the page that sends the person to the Play Store, not a link they tapped: an ad's doing.
+            if (!adBlock.appLinkAsked(url, isRedirect)) return true
+            val opened = ExternalLinks.intentFor(url)?.let { intent ->
+                runCatching { context.startActivity(intent) }.isSuccess
+            } == true
+            // No app takes it: an intent: link may name a web page for that case.
+            if (!opened) ExternalLinks.fallbackOf(url)?.let { fallback -> post { loadUrl(fallback) } }
+            return true
+        }
 
         // Invalidates every page-scoped collaborator before a transition can deliver stale callbacks.
         fun invalidateDetectorNavigation() {
@@ -1258,12 +1469,17 @@ internal fun createChayaWebView(
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
             loadsImagesAutomatically = true
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             loadWithOverviewMode = true
             useWideViewPort = true
+            // A link that asks for a new window (target="_blank", window.open on a tap) reaches onCreateWindow below,
+            // which opens it in a new tab or blocks it. Without this WebView loaded every such window over the page
+            // itself, so a click-anywhere ad replaced the page, and the pop-up rules in the ad lists never ran. A page
+            // still cannot open one without a tap: javaScriptCanOpenWindowsAutomatically stays off.
+            setSupportMultipleWindows(true)
         }
 
         // The bridge is visible to every frame, so its callbacks validate a per-navigation capability.
@@ -1275,6 +1491,18 @@ internal fun createChayaWebView(
         }
         // Hands out only selectors from the public ad lists, so it needs no capability.
         addJavascriptInterface(CosmeticBridge(adBlock), "ChayaCosmetic")
+        // The same for the lists' scriptlets: what a document's address gets, asked by the script below. With
+        // TalkBack's touch exploration, links are opened without a finger on the view, so taps are believed then.
+        val accessibility = ctx.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        addJavascriptInterface(
+            ScriptletBridge(adBlock) { accessibility?.isTouchExplorationEnabled == true },
+            "ChayaScriptlets",
+        )
+        // Before the page's own scripts, so a player's ads are gone before it reads them and a pop-under's
+        // window.open is off before it is called. A WebView too old for that runs it as the page starts, later.
+        val scriptletsAtStart = scriptletJs.isNotEmpty() &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+            runCatching { WebViewCompat.addDocumentStartJavaScript(this, scriptletJs, setOf("*")) }.isSuccess
 
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -1306,6 +1534,7 @@ internal fun createChayaWebView(
                     )
                 }
                 adBlock.cosmeticScript()?.let { view?.evaluateJavascript(it, null) }
+                if (!scriptletsAtStart && scriptletJs.isNotEmpty()) view?.evaluateJavascript(scriptletJs, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -1317,7 +1546,7 @@ internal fun createChayaWebView(
                         view?.title.orEmpty(),
                         session.navigationGeneration,
                     )
-                    onVisited(pageUrl, view?.title.orEmpty())
+                    visited(pageUrl, view?.title.orEmpty())
                     // Reinject after commit because a load-start evaluation can be discarded with the old document.
                     if (detectorJs.isNotEmpty()) {
                         view?.evaluateJavascript(
@@ -1337,9 +1566,23 @@ internal fun createChayaWebView(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
-                if (request?.isForMainFrame == true) {
-                    invalidateDetectorNavigation()
+                if (request?.isForMainFrame != true) return false
+                val target = request.url?.toString() ?: return false
+                if (openOutside(target, request.hasGesture(), request.isRedirect)) return true
+                // A page sending itself somewhere the person did not ask for (an ad host by the lists, or another site
+                // on a tap that was not on a link to it) is stopped; a link the person tapped, and its redirects, go
+                // where they lead (NavigationGuard).
+                val verdict = adBlock.judgeNavigation(
+                    target = target,
+                    page = view?.url.orEmpty(),
+                    hasGesture = request.hasGesture(),
+                    isRedirect = request.isRedirect,
+                ) { historySitesOf(view) }
+                if (verdict != NavigationGuard.Verdict.ALLOW) {
+                    if (verdict == NavigationGuard.Verdict.BLOCK_AND_OFFER) onBlocked(BlockedPage(target, popup = false))
+                    return true
                 }
+                invalidateDetectorNavigation()
                 return false
             }
 
@@ -1357,8 +1600,13 @@ internal fun createChayaWebView(
                 view?.let {
                     callbacks.onNavigationStateChanged(it.canGoBack(), it.canGoForward())
                 }
-                // Also fires when a video site moves to another video without loading a new document.
-                url?.let { callbacks.onAddressChanged(it) }
+                // Also fires when a video site moves to another video without loading a new document: that address
+                // is the page's now, and goes into history as the page would have.
+                url?.let { address ->
+                    callbacks.onAddressChanged(address)
+                    val document = activeDetectorSession?.pageUrl
+                    if (!isReload && document != null && address != document) visited(address, view?.title.orEmpty())
+                }
                 super.doUpdateVisitedHistory(view, url, isReload)
             }
 
@@ -1386,6 +1634,12 @@ internal fun createChayaWebView(
                 callbacks.onExitFullscreen()
             }
 
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                val name = title?.takeIf { it.isNotBlank() } ?: return
+                activeDetectorSession?.let { session -> callbacks.onTitleChanged(name, session.navigationGeneration) }
+                view?.url?.let { onTitled(it, name) }
+            }
+
             override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
                 icon?.let(onIcon)
             }
@@ -1398,42 +1652,89 @@ internal fun createChayaWebView(
                 resultMsg: android.os.Message?
             ): Boolean {
                 if (view == null || resultMsg == null) return false
+                // A window the person did not tap for is a pop-up: blocked, as browsers block them. It used to load
+                // over the page itself.
+                if (!isUserGesture) {
+                    adBlock.judgeWindow("", view.url.orEmpty(), userGesture = false)
+                    return false
+                }
+                val page = view.url.orEmpty()
+                // Set once the window is sent somewhere or its renderer is lost: destroyed then, never twice.
+                var done = false
                 val tempWebView = WebView(view.context).apply {
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             wv: WebView?,
                             request: WebResourceRequest?
                         ): Boolean {
-                            request?.url?.let {
-                                if (adBlock.shouldBlockPopup(it.toString())) {
-                                    destroyLater(wv)
-                                    return true
+                            request?.url?.toString()?.let { target ->
+                                when {
+                                    // An app's link in a new window opens in its app, as from the page itself, when
+                                    // it is a link the person tapped.
+                                    ExternalLinks.route(target, true, false, null) == ExternalLinks.Route.APP ->
+                                        openOutside(target, hasGesture = true, isRedirect = false)
+                                    // An ad pop-up by the lists, or a window to another site the person did not tap a
+                                    // link to (a pop-under), is blocked; a link they tapped opens in a new tab.
+                                    else -> when (adBlock.judgeWindow(target, page, userGesture = true)) {
+                                        NavigationGuard.Verdict.ALLOW -> callbacks.onOpenInNewTab(target)
+                                        NavigationGuard.Verdict.BLOCK_AND_OFFER -> onBlocked(BlockedPage(target, popup = true))
+                                        NavigationGuard.Verdict.BLOCK_QUIETLY -> Unit
+                                    }
                                 }
-                                // A link the person tapped that wants a new window opens in a new tab.
-                                if (isUserGesture) {
-                                    callbacks.onOpenInNewTab(it.toString())
-                                    destroyLater(wv)
-                                    return true
-                                }
-                                invalidateDetectorNavigation()
-                                view.loadUrl(it.toString())
-                                destroyLater(wv)
                             }
+                            if (!done) destroyLater(wv)
+                            done = true
                             return true
                         }
 
                         // The window a page opens shares the renderer: it must survive its loss too, or the app goes.
                         override fun onRenderProcessGone(wv: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            destroyLater(wv)
+                            if (!done) destroyLater(wv)
+                            done = true
                             return true
                         }
                     }
                 }
                 (resultMsg.obj as WebView.WebViewTransport).webView = tempWebView
                 resultMsg.sendToTarget()
+                // A window a page writes into itself and never sends anywhere is never shown; it goes in a while. (It
+                // is never on screen, so its own postDelayed would never run.)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    if (!done) tempWebView.destroy()
+                    done = true
+                }, UNUSED_WINDOW_MILLIS)
                 return true
             }
         }
+    }
+}
+
+/** Keys that open the link in focus. */
+private val OPENING_KEYS = setOf(
+    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE,
+)
+
+/** A pop-up or redirect Chaya's guard blocked, which the person may open anyway. */
+internal data class BlockedPage(val url: String, val popup: Boolean) {
+    val message: String
+        get() {
+            val host = FilterEngine.hostOf(url.lowercase()).removePrefix("www.").ifEmpty { url.take(40) }
+            return if (popup) "Blocked a pop-up to $host" else "Blocked a redirect to $host"
+        }
+}
+
+/** [page], blocked in the tab [tabId]; [sequence] tells a second block of the same address from the first. */
+internal data class BlockedNotice(val tabId: Long, val page: BlockedPage, val sequence: Int)
+
+/** How long a window a page opened may stay unused before it is destroyed. */
+private const val UNUSED_WINDOW_MILLIS = 30_000L
+
+/** The sites in [view]'s back history: a site this tab came from may send the person back (a sign-in returning). */
+private fun historySitesOf(view: WebView?): Collection<String> {
+    val list = view?.copyBackForwardList() ?: return emptyList()
+    return (0 until list.size).mapNotNullTo(HashSet()) { i ->
+        list.getItemAtIndex(i)?.url?.let { FilterEngine.hostOf(it.lowercase()) }?.takeIf { it.isNotEmpty() }
+            ?.let(PublicSuffixSites::siteOf)
     }
 }
 

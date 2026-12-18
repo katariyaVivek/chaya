@@ -12,6 +12,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.activity.compose.BackHandler
+import android.os.SystemClock
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.media3.common.VideoSize
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalConfiguration
@@ -26,9 +35,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,8 +66,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -74,6 +87,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.TouchTargetCircleButton
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,10 +100,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import com.chaya.app.diagnostics.ChayaEvent
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -108,6 +125,8 @@ import com.chaya.app.subtitles.Retiming
 import com.chaya.app.subtitles.SavedSubtitles
 import com.chaya.app.subtitles.SubtitleEdits
 import com.chaya.app.subtitles.SubtitleFixes
+import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.subtitles.SubtitleWord
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.Whisper
 import com.chaya.app.subtitles.Clip
@@ -117,6 +136,7 @@ import com.chaya.app.subtitles.NewClip
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
+import com.chaya.app.subtitles.keepOnlyTranslation
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -162,19 +182,30 @@ fun PlayerScreen(
     }
 
     val player = remember {
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context))
+        // When the phone's preferred decoder will not take the picture (many hardware decoders refuse a portrait
+        // 1080×1920 video, or a stream above the level they advertise), the next one is tried, down to Android's own
+        // software decoder, instead of the video failing outright.
+        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
             .apply { source.cached?.let { setMediaSourceFactory(DefaultMediaSourceFactory(it.factory)) } }
             .build()
     }
     var status by remember { mutableStateOf(PlayerStatus.PLAYING) }
-    var atMs by remember { mutableLongStateOf(0L) }
+    // Why it would not play, once it failed
+    var failure by remember { mutableStateOf<String?>(null) }
+    val atMsState = remember { mutableLongStateOf(0L) }
+    val atMsProvider = remember { { atMsState.longValue } }
     var lengthMs by remember { mutableLongStateOf(0L) }
-    var seeking by remember { mutableStateOf<Float?>(null) }
+    val seekingState = remember { mutableStateOf<Float?>(null) }
     // The site's subtitles kept with the video, read from their file off the main thread; null without any. Putting
     // them right replaces them
     var subtitles by remember { mutableStateOf<SavedSubtitles?>(null) }
+    var subtitleWords by remember { mutableStateOf<List<SubtitleWord>>(emptyList()) }
     LaunchedEffect(taskId) {
-        subtitles = withContext(Dispatchers.IO) { app.subtitles.load(taskId) }
+        val (loaded, loadedWords) = withContext(Dispatchers.IO) {
+            app.subtitles.load(taskId) to app.subtitles.loadWords(taskId)
+        }
+        subtitles = loaded
+        subtitleWords = loadedWords
     }
     // Its translations, a version for each language and model, read again as a translation goes on
     val translating by app.translations.states.collectAsState()
@@ -186,6 +217,8 @@ fun PlayerScreen(
     var showTranslate by rememberSaveable { mutableStateOf(false) }
     // Deleting the subtitles is asked first: their translations and highlights go with them
     var askDeleteSubtitles by remember { mutableStateOf(false) }
+    // Making a translation the subtitles is asked first too: the original goes for good
+    var askKeepOnly by remember { mutableStateOf<com.chaya.app.subtitles.Translation?>(null) }
     // The moments worth watching, found by the person's model, read again when a search ends
     val findingAll by app.highlights.states.collectAsState()
     val finding = findingAll[taskId] ?: Finding.Idle
@@ -206,14 +239,29 @@ fun PlayerScreen(
     // The services a key is saved for under AI model, looked at again each time the player comes back to the front,
     // so a key saved meanwhile is offered at once
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    // and the person's own service once it has an address and a model
     var clouds by remember { mutableStateOf(emptyList<com.chaya.app.speech.CloudSpeech>()) }
+    var ownSpeech by remember { mutableStateOf(com.chaya.app.speech.OwnSpeech()) }
     LaunchedEffect(lifecycleState) {
         if (lifecycleState == Lifecycle.State.RESUMED) {
-            clouds = withContext(Dispatchers.IO) { com.chaya.app.speech.CloudSpeech.entries.filter { app.aiKeys.hasKey(it.service) } }
+            val (own, offered) = withContext(Dispatchers.IO) {
+                val own = app.aiKeys.ownSpeech
+                own to com.chaya.app.speech.CloudSpeech.entries.filter {
+                    if (it == com.chaya.app.speech.CloudSpeech.OWN) own.ready else app.aiKeys.hasKey(it.service)
+                }
+            }
+            ownSpeech = own
+            clouds = offered
         }
     }
     LaunchedEffect(making) {
-        if (making == Making.Idle && subtitles == null) subtitles = withContext(Dispatchers.IO) { app.subtitles.load(taskId) }
+        if (making == Making.Idle && subtitles == null) {
+            val (loaded, loadedWords) = withContext(Dispatchers.IO) {
+                app.subtitles.load(taskId) to app.subtitles.loadWords(taskId)
+            }
+            subtitles = loaded
+            subtitleWords = loadedWords
+        }
     }
     // Its clips; lines being chosen in the transcript (from where the long press was, to the line tapped last); the
     // clip open on its timeline; and the clip playing, which stops at its end
@@ -239,7 +287,22 @@ fun PlayerScreen(
     }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var showSubtitles by rememberSaveable { mutableStateOf(true) }
+    // Whether the video is taller than wide (a Short, a Reel), which full screen keeps upright; known once it plays
+    var videoTall by remember { mutableStateOf(false) }
+    // Full screen for a tall video: the picture fills the upright screen (PlayerLayout.TALL)
+    var tallFullScreen by rememberSaveable { mutableStateOf(false) }
+    // The settings: speed, Loop video, the sleep timer, and Lock screen
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var speed by rememberSaveable { mutableFloatStateOf(1f) }
+    var loop by rememberSaveable { mutableStateOf(false) }
+    var sleep by remember { mutableStateOf<SleepTimer>(SleepTimer.Off) }
+    var locked by remember { mutableStateOf(false) }
+    var lockHint by remember { mutableStateOf(false) }
+    // The picture held down plays at 2×; a run of double taps on one side, as it shows
+    var holding by remember { mutableStateOf(false) }
+    var streak by remember { mutableStateOf<SeekStreak?>(null) }
     val hasSubtitles by rememberUpdatedState(subtitles != null)
+    val activePlayingClip by rememberUpdatedState(playingClip)
 
     fun keepWhere() {
         // A file that would not play keeps where it was left before
@@ -258,6 +321,21 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 status = PlayerStatus.FAILED
+                val format = (error as? ExoPlaybackException)?.rendererFormat
+                val track = PlaybackFailure.Track(format?.sampleMimeType, format?.width, format?.height)
+                failure = PlaybackFailure.sentence(error.errorCode, track)
+                app.eventLog.record(ChayaEvent.CaughtException("player", PlaybackFailure.diagnostic(error.errorCodeName, track)))
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoTall = isTallVideo(videoSize.width, videoSize.height, 0, videoSize.pixelWidthHeightRatio)
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // "End of video" on the sleep timer: it has ended, so the timer is done
+                if (playbackState == Player.STATE_ENDED && sleep == SleepTimer.EndOfVideo) sleep = SleepTimer.Off
             }
         }
         player.addListener(listener)
@@ -287,8 +365,13 @@ fun PlayerScreen(
     // The bar follows the video: read four times a second, ten while subtitles show, so a line comes on time
     LaunchedEffect(player) {
         while (true) {
-            atMs = player.currentPosition
+            val pos = player.currentPosition
+            atMsState.longValue = pos
             lengthMs = player.duration.takeIf { it > 0 } ?: lengthMs
+            if (shouldAutoPauseClip(activePlayingClip, pos)) {
+                player.pause()
+                playingClip = null
+            }
             if (status != PlayerStatus.FAILED) {
                 val going = player.isPlaying || (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
                 status = if (going) PlayerStatus.PLAYING else PlayerStatus.PAUSED
@@ -296,15 +379,26 @@ fun PlayerScreen(
             delay(if (hasSubtitles) 100 else 250)
         }
     }
-    val currentLine = subtitles?.lineAt(atMs)
-    val saying = currentLine?.let { subtitles?.lines?.getOrNull(it)?.text }?.takeIf { showSubtitles && status != PlayerStatus.FAILED }
-    // The version shown under the original, when it still fits the lines (a line taken out since changes their count)
-    val translated = subtitles?.let { translations.shown(it.lines.size) }?.lines
-    val sayingTranslated = currentLine?.let { translated?.getOrNull(it) }?.takeIf { saying != null }
+    val currentLineState = remember(subtitles) {
+        derivedStateOf { subtitles?.lineAt(atMsState.longValue) }
+    }
+    val currentLineProvider = remember(currentLineState) { { currentLineState.value } }
+    // The version shown, when it still fits the lines (a line taken out since changes their count): the transcript
+    // always has it under the original, which is what is put right there; on the video and in a clip it goes under
+    // the original or in its place
+    val translated = remember(subtitles, translations) {
+        subtitles?.let { translations.shown(it.lines.size) }?.lines
+    }
+    val captions = remember(subtitles, translations) { subtitles?.let { translations.captions(it.lines) } }
+    val onVideo = remember(subtitles, captions) {
+        val said = subtitles
+        if (said == null || captions == null || captions.lines === said.lines) said else SavedSubtitles(said.language, captions.lines)
+    }
 
-    // Upright or across, from the screen's shape; the full-screen button turns the phone, and leaving the player lets
-    // it turn as it likes again
-    val layout = PlayerLayout.of(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    // Upright, across or tall, from the screen's shape and whether a tall video was put full screen; the full-screen
+    // button turns the phone for a wide video and keeps it upright for a tall one, and leaving the player lets it turn
+    // as it likes again
+    val layout = PlayerLayout.of(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE, tallFullScreen)
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(activity) {
         onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
@@ -313,7 +407,7 @@ fun PlayerScreen(
     DisposableEffect(activity, layout) {
         val window = activity?.window
         val bars = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
-        if (layout == PlayerLayout.ACROSS) {
+        if (layout.fullScreen) {
             bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             bars?.hide(WindowInsetsCompat.Type.systemBars())
         }
@@ -338,35 +432,78 @@ fun PlayerScreen(
             Toast.makeText(context, "No subtitles were saved with this video", Toast.LENGTH_SHORT).show()
         }
     }
-    val turn: () -> Unit = { activity?.requestedOrientation = layout.turnTo }
-    val controls = ControlActions(
-        onSeeking = { seeking = it; touched = System.currentTimeMillis() },
-        onSeekDone = {
-            seeking?.let { player.seekTo((it * lengthMs).toLong()) }
-            seeking = null
-        },
-        onBack = {
-            player.seekTo((player.currentPosition - SKIP_MS).coerceAtLeast(0))
-            touched = System.currentTimeMillis()
-        },
-        onForward = {
-            player.seekTo((player.currentPosition + SKIP_MS).coerceAtMost(lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
-            touched = System.currentTimeMillis()
-        },
-        onPlayPause = {
-            if (player.isPlaying) {
-                player.pause()
-                keepWhere()
-            } else {
-                if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                player.play()
-            }
-            touched = System.currentTimeMillis()
-        },
-        onSubtitles = toggleSubtitles,
-        onTurn = turn,
-    )
-    val shownAt = seeking?.let { (it * lengthMs).toLong() } ?: atMs
+    fun turnTo(turn: PlayerTurn) {
+        tallFullScreen = turn.tall
+        activity?.requestedOrientation = turn.orientation
+    }
+    val turn: () -> Unit = { turnTo(layout.turn(videoTall)) }
+    // Back in full screen leaves full screen, upright at once, as YouTube's does; it used to close the player, which
+    // left the phone turned for a moment after
+    BackHandler(enabled = layout.fullScreen && !locked) { turnTo(PlayerTurn.EXIT) }
+    // Locked, Back unlocks rather than going anywhere
+    BackHandler(enabled = locked) { locked = false }
+
+    // The speed chosen, or 2× while the picture is held; Loop video, unless the sleep timer stops at its end
+    LaunchedEffect(speed, holding) { player.setPlaybackSpeed(if (holding) HOLD_SPEED else speed) }
+    LaunchedEffect(loop, sleep) {
+        player.repeatMode = if (loop && sleep != SleepTimer.EndOfVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+    // A sleep timer of some minutes pauses the video when it runs out
+    LaunchedEffect(sleep) {
+        val timer = sleep as? SleepTimer.At ?: return@LaunchedEffect
+        delay((timer.atMs - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        player.pause()
+        keepWhere()
+        sleep = SleepTimer.Off
+    }
+    // The unlock button shows for a moment after a touch; a double-tap streak shows until it stops growing
+    LaunchedEffect(lockHint) {
+        if (lockHint) {
+            delay(PlayerLayout.CONTROLS_STAY_MS)
+            lockHint = false
+        }
+    }
+    LaunchedEffect(streak) {
+        if (streak != null) {
+            delay(SeekStreak.STREAK_MS)
+            streak = null
+        }
+    }
+    val currentLengthMs by rememberUpdatedState(lengthMs)
+    val currentToggleSubtitles by rememberUpdatedState(toggleSubtitles)
+    val currentTurn by rememberUpdatedState(turn)
+    val controls = remember(player) {
+        ControlActions(
+            onSeeking = { seekingState.value = it; touched = System.currentTimeMillis() },
+            onSeekDone = {
+                seekingState.value?.let { player.seekTo((it * currentLengthMs).toLong()) }
+                seekingState.value = null
+            },
+            onBack = {
+                player.seekTo((player.currentPosition - SKIP_MS).coerceAtLeast(0))
+                touched = System.currentTimeMillis()
+            },
+            onForward = {
+                player.seekTo((player.currentPosition + SKIP_MS).coerceAtMost(currentLengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE))
+                touched = System.currentTimeMillis()
+            },
+            onPlayPause = {
+                if (player.isPlaying) {
+                    player.pause()
+                    keepWhere()
+                } else {
+                    if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+                    player.play()
+                }
+                touched = System.currentTimeMillis()
+            },
+            onSubtitles = { currentToggleSubtitles() },
+            onTurn = { currentTurn() },
+        )
+    }
+    val shownAtProvider: () -> Long = remember(lengthMs) {
+        { seekingState.value?.let { (it * lengthMs).toLong() } ?: atMsState.longValue }
+    }
     val playing = status == PlayerStatus.PLAYING
 
     /** Changes the subtitles by [change], shows them as they are now, and says [said] with Undo. */
@@ -384,12 +521,35 @@ fun PlayerScreen(
         }
     }
 
+    /** Shifts or stretches the subtitles and their word timestamps by [retime], and says [said] with Undo. */
+    fun retimeSubtitles(said: String, retime: Retime, after: () -> Unit = {}) {
+        val language = subtitles?.language ?: return
+        scope.launch {
+            val (lines, refreshedWords) = withContext(Dispatchers.IO) {
+                val updated = app.subtitleEdits.retime(taskId, retime)
+                updated to if (updated != null) app.subtitles.loadWords(taskId) else subtitleWords
+            }
+            fixed = if (lines == null) {
+                Fixed("Chaya couldn't change the subtitles.", canUndo = false)
+            } else {
+                subtitles = SavedSubtitles(language, lines)
+                subtitleWords = refreshedWords
+                after()
+                Fixed(said, canUndo = app.subtitleEdits.undoable(taskId) > 0)
+            }
+        }
+    }
+
     fun undoChange() {
         val language = subtitles?.language ?: return
         scope.launch {
-            val lines = withContext(Dispatchers.IO) { app.subtitleEdits.undo(taskId) }
+            val (lines, refreshedWords) = withContext(Dispatchers.IO) {
+                val undone = app.subtitleEdits.undo(taskId)
+                undone to if (undone != null) app.subtitles.loadWords(taskId) else subtitleWords
+            }
             if (lines != null) {
                 subtitles = SavedSubtitles(language, lines)
+                subtitleWords = refreshedWords
                 synced = null
             }
             fixed = Fixed(if (lines == null) "Nothing to undo." else "Undone.", canUndo = app.subtitleEdits.undoable(taskId) > 0)
@@ -404,20 +564,14 @@ fun PlayerScreen(
         }
     }
     // The chapter the seek bar is at, while it is dragged too, so the person sees where they will land
-    val currentChapter = Chapters.at(chapters, shownAt)
-    val marks = chapterMarks(chapters, lengthMs)
-    val spans = highlightSpans(found?.items.orEmpty(), lengthMs)
+    val currentChapterState = remember(chapters, lengthMs) {
+        derivedStateOf { Chapters.at(chapters, shownAtProvider()) }
+    }
+    val currentChapterProvider = remember(currentChapterState) { { currentChapterState.value } }
+    val marks = remember(chapters, lengthMs) { chapterMarks(chapters, lengthMs) }
+    val spans = remember(found, lengthMs) { highlightSpans(found?.items.orEmpty(), lengthMs) }
     val chosen = subtitles?.let { said -> choosingFrom?.let { from -> Clips.chosen(said.lines.size, from, choosingTo ?: from) } }
     val duration = lengthMs.takeIf { it > 0 }
-
-    // A clip played stops at its end
-    LaunchedEffect(atMs, playingClip) {
-        val clip = playingClip ?: return@LaunchedEffect
-        if (atMs >= clip.end) {
-            player.pause()
-            playingClip = null
-        }
-    }
 
     /** Keeps [wanted] as clips and opens the first on its timeline. */
     fun makeClips(wanted: List<NewClip>) {
@@ -426,6 +580,19 @@ fun PlayerScreen(
         scope.launch(Dispatchers.IO) { app.clipStore.keep(taskId, kept) }
         editing = ids.firstOrNull()?.let { id -> kept.firstOrNull { it.id == id } }
         if (ids.firstOrNull() == null) Toast.makeText(context, "Chaya couldn't make that clip.", Toast.LENGTH_SHORT).show()
+    }
+
+    // Every highlight left made a clip (one already a clip stays that one), and the clips listed to choose from
+    fun makeClipsOfAll(wanted: List<NewClip>) {
+        val (kept, ids) = Clips.add(clips, wanted, duration)
+        clips = kept
+        scope.launch(Dispatchers.IO) { app.clipStore.keep(taskId, kept) }
+        val missed = ids.count { it == null }
+        if (missed > 0) {
+            val made = ids.size - missed
+            Toast.makeText(context, "$made of ${ids.size} made; a video keeps at most ${Clips.MOST} clips.", Toast.LENGTH_SHORT).show()
+        }
+        if (kept.isNotEmpty()) showClips = true
     }
 
     fun keepClips(changed: List<Clip>?) {
@@ -449,12 +616,51 @@ fun PlayerScreen(
                 onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (saying != null) {
-                SubtitleOverlay(saying, under = sayingTranslated, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = subtitlesLift))
+            // Over the picture: a tap shows or hides the controls in full screen; a double tap on the left goes back
+            // 10 seconds and on the right forward, adding up while the taps go on; held, the video plays at 2×
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(layout) {
+                        detectTapGestures(
+                            onTap = {
+                                if (layout.fullScreen) controlsShown = !controlsShown
+                                touched = System.currentTimeMillis()
+                            },
+                            onDoubleTap = { at ->
+                                val next = SeekStreak.next(streak, SeekSide.of(at.x, size.width.toFloat()), SystemClock.elapsedRealtime())
+                                streak = next
+                                val end = lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                player.seekTo((player.currentPosition + next.stepMs).coerceIn(0, end))
+                                touched = System.currentTimeMillis()
+                            },
+                            onLongPress = { if (player.isPlaying) holding = true },
+                            onPress = {
+                                tryAwaitRelease()
+                                holding = false
+                            },
+                        )
+                    }
+                    .semantics { contentDescription = "Video. Double tap a side to skip 10 seconds; hold to play at 2×" },
+            )
+            streak?.let { shown ->
+                SeekStreakBubble(
+                    shown,
+                    modifier = Modifier.align(if (shown.side == SeekSide.BACK) Alignment.CenterStart else Alignment.CenterEnd),
+                )
             }
+            if (holding) HoldPill(modifier = Modifier.align(Alignment.TopCenter).padding(top = if (layout.fullScreen) 72.dp else 12.dp))
+            LiveSubtitleOverlay(
+                subtitles = onVideo,
+                translated = captions?.under,
+                currentLineProvider = currentLineProvider,
+                showSubtitles = showSubtitles,
+                failed = status == PlayerStatus.FAILED,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = subtitlesLift),
+            )
             if (status == PlayerStatus.FAILED) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text("Chaya can't play this file.", color = NightInk, style = TextStyle(fontSize = 15.sp))
+                    Text(failure ?: "Chaya can't play this file.", color = NightInk, style = TextStyle(fontSize = 15.sp))
                     TextButton(onClick = { openElsewhere(app, task) }) {
                         Text("Open in another app", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
                     }
@@ -464,62 +670,32 @@ fun PlayerScreen(
     }
 
     when (layout) {
-        PlayerLayout.ACROSS -> Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        PlayerLayout.ACROSS, PlayerLayout.TALL -> Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             Picture(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(interactionSource = null, indication = null) {
-                        controlsShown = !controlsShown
-                        touched = System.currentTimeMillis()
-                    },
+                modifier = Modifier.fillMaxSize(),
                 // Above the slim bar while it shows
-                subtitlesLift = if (controlsShown) 72.dp else 8.dp,
+                subtitlesLift = if (controlsShown) (if (layout == PlayerLayout.TALL) 120.dp else 72.dp) else 8.dp,
             )
             AnimatedVisibility(
-                visible = controlsShown,
+                visible = controlsShown && !locked,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RoundButton(onClick = onNavigateBack, label = "Close player") {
-                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayTitle(task),
-                                color = NightInk,
-                                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            currentChapter?.let { chapters.getOrNull(it) }?.let { chapter ->
-                                Text(
-                                    text = chapter.title,
-                                    color = NightMuted,
-                                    style = TextStyle(fontSize = 13.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable(onClickLabel = "Chapters") { showChapters = true },
-                                )
-                            }
-                        }
-                        if (task.filePath != null || task.exportedUri != null) {
-                            RoundButton(onClick = { share(app, task) }, label = "Share") {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
+                    FullScreenTopBar(
+                        title = displayTitle(task),
+                        chapterTitle = { currentChapterProvider()?.let { chapters.getOrNull(it) }?.title },
+                        canShare = task.filePath != null || task.exportedUri != null,
+                        onClose = onNavigateBack,
+                        onChapters = { showChapters = true },
+                        onShare = { share(app, task) },
+                        onSettings = { showSettings = true },
+                    )
                     SlimControls(
-                        atMs = shownAt,
+                        // Upright the row is narrow: the seek bar gets a row of its own
+                        stacked = layout == PlayerLayout.TALL,
+                        atMsProvider = shownAtProvider,
                         lengthMs = lengthMs,
                         marks = marks,
                         spans = spans,
@@ -534,43 +710,31 @@ fun PlayerScreen(
 
         PlayerLayout.UPRIGHT -> Box(modifier = Modifier.fillMaxSize().background(NightGround)) {
             Column(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxSize().statusBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RoundButton(onClick = onNavigateBack, label = "Close player") {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (subtitles != null) {
-                            RoundButton(onClick = { showHighlights = true }, label = "Highlights") {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                            RoundButton(onClick = { showTranslate = true }, label = "Translate") {
-                                Icon(Icons.Default.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        SubtitlesButton(subtitles = if (subtitles == null) null else showSubtitles, onClick = toggleSubtitles)
-                        if (task.filePath != null || task.exportedUri != null) {
-                            RoundButton(onClick = { share(app, task) }, label = "Share") {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        RoundButton(onClick = turn, label = "Full screen") {
-                            Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                }
-
-                // The picture, the light of the screen
-                Picture(
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)),
-                    subtitlesLift = 0.dp,
+                UprightTopBar(
+                    hasSubtitles = subtitles != null,
+                    subtitlesShown = showSubtitles,
+                    canShare = task.filePath != null || task.exportedUri != null,
+                    onClose = onNavigateBack,
+                    onHighlights = { showHighlights = true },
+                    onTranslate = { showTranslate = true },
+                    onSubtitles = toggleSubtitles,
+                    onShare = { share(app, task) },
+                    onSettings = { showSettings = true },
+                    onTurn = turn,
                 )
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    // The picture, the light of the screen
+                    Picture(
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp)),
+                        subtitlesLift = 0.dp,
+                    )
 
                 Column(modifier = Modifier.padding(horizontal = 4.dp)) {
                     Text(
@@ -591,7 +755,11 @@ fun PlayerScreen(
                     if (chapters.isNotEmpty() || clips.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
                             if (chapters.isNotEmpty()) {
-                                ChapterButton(chapters = chapters, current = currentChapter, onClick = { showChapters = true })
+                                LiveChapterButton(
+                                    chapters = chapters,
+                                    currentChapterProvider = currentChapterProvider,
+                                    onClick = { showChapters = true },
+                                )
                             }
                             if (clips.isNotEmpty()) ClipsButton(count = clips.size, onClick = { showClips = true })
                         }
@@ -599,7 +767,7 @@ fun PlayerScreen(
                 }
                 val said = subtitles
                 if (said != null) {
-                    Transcript(
+                    LiveTranscript(
                         lines = said.lines,
                         language = said.language,
                         translated = translated,
@@ -609,7 +777,7 @@ fun PlayerScreen(
                             if (choosingFrom == null) choosingFrom = index
                             choosingTo = index
                         },
-                        current = currentLine,
+                        currentLineProvider = currentLineProvider,
                         onSeek = { player.seekTo(it) },
                         onFix = { index ->
                             // Held still while it is put right, so "said now" is where the person stopped it
@@ -628,6 +796,8 @@ fun PlayerScreen(
                             onMake = { engine -> app.speech.start(taskId, engine, lengthMs) },
                             // The services a key is saved for under AI model
                             clouds = clouds,
+                            onSetUp = onOpenAiModel,
+                            own = ownSpeech,
                             partial = partial,
                             onStartOver = {
                                 scope.launch {
@@ -645,6 +815,7 @@ fun PlayerScreen(
                     }
                 } else {
                     Spacer(Modifier.weight(1f))
+                }
                 }
             }
 
@@ -673,7 +844,7 @@ fun PlayerScreen(
                     FixedBar(said = shown.said, canUndo = shown.canUndo, onUndo = ::undoChange)
                 }
                 Controls(
-                    atMs = shownAt,
+                    atMsProvider = shownAtProvider,
                     lengthMs = lengthMs,
                     marks = marks,
                     spans = spans,
@@ -689,7 +860,7 @@ fun PlayerScreen(
         val index = fixing ?: 0
         FixSheet(
             line = fixingLine,
-            atMs = atMs,
+            atMsProvider = atMsProvider,
             synced = synced,
             translation = translations.shown(subtitles?.lines?.size ?: 0)?.let { v -> v.lines.getOrNull(index)?.let { it to languageName(v.to) } },
             onKeep = { text, translatedText ->
@@ -725,11 +896,11 @@ fun PlayerScreen(
                 } else {
                     SubtitleFixes.moved(at - fixingLine.start)
                 }
-                changeSubtitles(said, { Retime.of(asked).apply(it) }, after = { synced = at })
+                retimeSubtitles(said, Retime.of(asked), after = { synced = at })
             },
             onNudge = { by ->
                 fixing = null
-                changeSubtitles(SubtitleFixes.moved(by), { Retime.shift(by).apply(it) })
+                retimeSubtitles(SubtitleFixes.moved(by), Retime.shift(by))
             },
             onDismiss = { fixing = null },
         )
@@ -749,6 +920,10 @@ fun PlayerScreen(
             onDelete = { index ->
                 scope.launch { translations = withContext(Dispatchers.IO) { app.translationStore.remove(taskId, index) } }
             },
+            onPlace = { place ->
+                scope.launch { translations = withContext(Dispatchers.IO) { app.translationStore.place(taskId, place) } }
+            },
+            onKeepOnly = { index -> askKeepOnly = translations.versions.getOrNull(index) },
             onSetUp = {
                 showTranslate = false
                 onOpenAiModel()
@@ -776,6 +951,7 @@ fun PlayerScreen(
                         withContext(Dispatchers.IO) { app.subtitles.forgetSubtitles(taskId) }
                         app.subtitleEdits.forget(taskId)
                         subtitles = null
+                        subtitleWords = emptyList()
                         translations = VideoTranslations()
                         found = null
                         choosingFrom = null
@@ -784,6 +960,50 @@ fun PlayerScreen(
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { askDeleteSubtitles = false }) { Text("Keep") } },
+        )
+    }
+
+    val keeping = askKeepOnly
+    val keepingFrom = subtitles?.language
+    if (keeping != null && keepingFrom != null) {
+        val language = languageName(keeping.to)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askKeepOnly = null },
+            title = { Text("Keep only $language?") },
+            text = {
+                Text(
+                    "$language becomes this video's subtitles and the ${languageName(keepingFrom)} ones are deleted. " +
+                        "Each line keeps its timing. Word-by-word timing goes, as it was for the ${languageName(keepingFrom)} words.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    askKeepOnly = null
+                    app.translations.stop(taskId)
+                    scope.launch {
+                        val kept = withContext(Dispatchers.IO) {
+                            // By the version itself, not where it was listed: the list may have changed since
+                            val at = app.translationStore.load(taskId).versions.indexOf(keeping)
+                            if (at < 0) {
+                                null
+                            } else {
+                                keepOnlyTranslation(app.subtitles, app.translationStore, taskId, at)?.let { it to app.translationStore.load(taskId) }
+                            }
+                        }
+                        if (kept == null) {
+                            Toast.makeText(context, "Chaya couldn't change the subtitles", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        app.subtitleEdits.forget(taskId)
+                        subtitles = kept.first
+                        subtitleWords = emptyList()
+                        translations = kept.second
+                        showTranslate = false
+                        Toast.makeText(context, "Subtitles are in $language now", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Keep $language") }
+            },
+            dismissButton = { TextButton(onClick = { askKeepOnly = null }) { Text("Cancel") } },
         )
     }
 
@@ -807,6 +1027,13 @@ fun PlayerScreen(
                 showHighlights = false
                 makeClips(listOf(NewClip(highlight.title, highlight.start, highlight.end)))
             },
+            onClipAll = { all ->
+                showHighlights = false
+                makeClipsOfAll(all.map { NewClip(it.title, it.start, it.end) })
+            },
+            onRemove = { highlight ->
+                scope.launch { found = withContext(Dispatchers.IO) { app.highlightStore.remove(taskId, highlight) } }
+            },
         )
     }
 
@@ -822,12 +1049,20 @@ fun PlayerScreen(
     }
 
     editing?.let { clip ->
-        val lines = subtitles?.lines.orEmpty()
+        val clipEdges = remember(subtitles, chapters) {
+            val lines = subtitles?.lines.orEmpty()
+            Clips.edges(lines, chapters, start = true) to Clips.edges(lines, chapters, start = false)
+        }
+        fun resetExport() {
+            exportJob?.cancel()
+            exportJob = null
+            exporting = Exporting.Idle
+        }
         ClipEditor(
             clip = clip,
             durationMs = lengthMs,
-            atMs = atMs,
-            edges = Clips.edges(lines, chapters, start = true) to Clips.edges(lines, chapters, start = false),
+            atMsProvider = atMsProvider,
+            edges = clipEdges,
             videoId = taskId,
             file = source.uri.takeIf { source.cached == null },
             onPlay = { played ->
@@ -836,41 +1071,62 @@ fun PlayerScreen(
                 playingClip = played
             },
             onSeek = { player.seekTo(it) },
-            onSave = { changed ->
+            onChange = { changed ->
                 keepClips(Clips.change(clips, changed, duration))
-                editing = null
             },
+            onEdit = { resetExport() },
             onDelete = {
+                resetExport()
                 keepClips(Clips.remove(clips, clip.id))
                 editing = null
             },
             onDismiss = {
-                exportJob?.cancel()
-                exporting = Exporting.Idle
+                resetExport()
                 editing = null
             },
-            extra = { cut ->
+            extra = { cut, flush ->
                 val said = subtitles
                 ExportPanel(
                     hasSubtitles = said != null,
+                    hasWords = subtitleWords.isNotEmpty() && captions?.ownWords != false,
                     state = exporting,
-                    onExport = { kind, size ->
+                    onOptionsChanged = { resetExport() },
+                    onExport = { kind, size, look ->
+                        flush()
+                        val target = clips.firstOrNull { it.id == cut.id } ?: cut
                         val file = source.uri.takeIf { source.cached == null }
                         if (file == null && kind != ExportKind.SRT) {
+                            exportJob?.cancel()
+                            exportJob = null
                             exporting = Exporting.Failed("This video is kept as a stream. Save it as an MP4 from the Library first.")
                             return@ExportPanel
                         }
-                        val lines = said?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, translated) }.orEmpty()
-                        val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), cut.name, kind.extension)
+                        // What the video shows: a translation shown in place of the original is what the clip says
+                        val shownCaptions = said?.let { translations.captions(it.lines) }
+                        val srtLines = shownCaptions?.let { com.chaya.app.subtitles.ClipExport.together(it.lines, it.under) }.orEmpty()
+                        val primaryLines = shownCaptions?.lines.orEmpty()
+                        val ownWords = shownCaptions?.ownWords != false
+                        val out = com.chaya.app.subtitles.ClipExport.fileFor(File(context.cacheDir, "clips"), displayTitle(task), target.name, kind.extension)
+                        exportJob?.cancel()
                         exportJob = scope.launch {
                             exporting = Exporting.Running(0f)
                             exporting = try {
                                 if (kind == ExportKind.SRT) {
-                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(lines, cut.start, cut.end, out) }
+                                    withContext(Dispatchers.IO) { ClipExporter.writeSrt(srtLines, target.start, target.end, out) }
                                 } else {
                                     ClipExporter.export(
                                         context,
-                                        ClipExporter.Job(file!!, cut.start, cut.end, if (kind == ExportKind.WITH_SUBTITLES) lines else emptyList(), size, out),
+                                        ClipExporter.Job(
+                                            video = file!!,
+                                            start = target.start,
+                                            end = target.end,
+                                            lines = if (kind == ExportKind.WITH_SUBTITLES) primaryLines else emptyList(),
+                                            sizeMb = size,
+                                            out = out,
+                                            look = look,
+                                            words = if (kind == ExportKind.WITH_SUBTITLES && ownWords) subtitleWords else emptyList(),
+                                            translated = if (kind == ExportKind.WITH_SUBTITLES) shownCaptions?.under else null,
+                                        ),
                                     ) { exporting = Exporting.Running(it) }
                                 }
                                 Exporting.Done(out, kind.mimeType)
@@ -887,7 +1143,7 @@ fun PlayerScreen(
                             }
                         }
                     },
-                    onStop = { exportJob?.cancel() },
+                    onStop = { resetExport() },
                     onShare = { file, mime ->
                         runCatching {
                             val share = com.chaya.app.library.LibraryIntents.shareIntent(listOf(com.chaya.app.library.LibraryIntents.uriForFile(app, file)), listOf(mime))
@@ -907,9 +1163,9 @@ fun PlayerScreen(
     }
 
     if (showChapters && chapters.isNotEmpty()) {
-        ChapterSheet(
+        LiveChapterSheet(
             chapters = chapters,
-            current = currentChapter,
+            currentChapterProvider = currentChapterProvider,
             onSeek = { at ->
                 player.seekTo(at)
                 showChapters = false
@@ -917,6 +1173,30 @@ fun PlayerScreen(
             },
             onDismiss = { showChapters = false },
         )
+    }
+
+    if (showSettings) {
+        PlayerSettingsSheet(
+            speed = speed,
+            onSpeed = { speed = it },
+            loop = loop,
+            onLoop = { loop = it },
+            sleep = sleep,
+            nowMs = SystemClock.elapsedRealtime(),
+            onSleep = { sleep = it },
+            onLock = {
+                showSettings = false
+                controlsShown = false
+                locked = true
+                lockHint = true
+            },
+            onDismiss = { showSettings = false },
+        )
+    }
+
+    // Locked, over everything: touches do nothing but show the unlock button
+    if (locked) {
+        LockLayer(hintShown = lockHint, onTouch = { lockHint = true }, onUnlock = { locked = false; lockHint = false })
     }
 }
 
@@ -929,8 +1209,76 @@ private data class Fixed(val said: String, val canUndo: Boolean)
 /** What the player is doing: one value, so it cannot be playing and failed at once. */
 private enum class PlayerStatus { PLAYING, PAUSED, FAILED }
 
+/** Whether a previewed clip has reached its end and playback should pause on this poll tick. */
+internal fun shouldAutoPauseClip(playingClip: Clip?, atMs: Long): Boolean =
+    playingClip != null && atMs >= playingClip.end
+
+@Composable
+internal fun LiveSubtitleOverlay(
+    subtitles: SavedSubtitles?,
+    translated: List<String?>?,
+    currentLineProvider: () -> Int?,
+    showSubtitles: Boolean,
+    failed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!showSubtitles || failed || subtitles == null) return
+    val index = currentLineProvider() ?: return
+    val saying = subtitles.lines.getOrNull(index)?.text ?: return
+    SubtitleOverlay(saying, under = translated?.getOrNull(index), modifier = modifier)
+}
+
+@Composable
+private fun LiveTranscript(
+    lines: List<SubtitleLine>,
+    language: String,
+    currentLineProvider: () -> Int?,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    onFix: ((Int) -> Unit)? = null,
+    translated: List<String?>? = null,
+    onDelete: (() -> Unit)? = null,
+    chosen: IntRange? = null,
+    onChoose: ((Int) -> Unit)? = null,
+) {
+    Transcript(
+        lines = lines,
+        language = language,
+        current = currentLineProvider(),
+        onSeek = onSeek,
+        modifier = modifier,
+        bottomPadding = bottomPadding,
+        onFix = onFix,
+        translated = translated,
+        onDelete = onDelete,
+        chosen = chosen,
+        onChoose = onChoose,
+    )
+}
+
+@Composable
+internal fun LiveChapterButton(
+    chapters: List<Chapter>,
+    currentChapterProvider: () -> Int?,
+    onClick: () -> Unit,
+) {
+    ChapterButton(chapters = chapters, current = currentChapterProvider(), onClick = onClick)
+}
+
+@Composable
+private fun LiveChapterSheet(
+    chapters: List<Chapter>,
+    currentChapterProvider: () -> Int?,
+    onSeek: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ChapterSheet(chapters = chapters, current = currentChapterProvider(), onSeek = onSeek, onDismiss = onDismiss)
+}
+
 /** What the controls do, the same in either layout. */
-private class ControlActions(
+@Immutable
+internal class ControlActions(
     val onSeeking: (Float) -> Unit,
     val onSeekDone: () -> Unit,
     val onBack: () -> Unit,
@@ -940,13 +1288,122 @@ private class ControlActions(
     val onTurn: () -> Unit,
 )
 
+@Composable
+internal fun FullScreenTopBar(
+    title: String,
+    /** Read here, not by the caller, so a new chapter redraws only this bar. */
+    chapterTitle: () -> String?,
+    canShare: Boolean,
+    onClose: () -> Unit,
+    onChapters: () -> Unit,
+    onShare: () -> Unit,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundButton(onClick = onClose, label = "Close player") {
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = NightInk,
+                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            chapterTitle()?.let { chapter ->
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+                        .clickable(onClickLabel = "Chapters", onClick = onChapters),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = chapter,
+                        color = NightMuted,
+                        style = TextStyle(fontSize = 13.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (canShare) {
+            RoundButton(onClick = onShare, label = "Share") {
+                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+            }
+        }
+        // Playback (speed, loop, lock), not "Settings", which is Chaya's own place on Home and in the Library
+        RoundButton(onClick = onSettings, label = "Playback") {
+            Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+internal fun UprightTopBar(
+    hasSubtitles: Boolean,
+    subtitlesShown: Boolean,
+    canShare: Boolean,
+    onClose: () -> Unit,
+    onHighlights: () -> Unit,
+    onTranslate: () -> Unit,
+    onSubtitles: () -> Unit,
+    onShare: () -> Unit,
+    onSettings: () -> Unit,
+    onTurn: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // Up to seven 48dp hit boxes (44dp visual circles) fit a 360dp-wide phone with 8dp side padding and 0dp gap
+    // (preserving the 4dp visual gap between adjacent 44dp circles).
+    Row(
+        modifier = modifier.fillMaxWidth().padding(top = 8.dp, start = 8.dp, end = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoundButton(onClick = onClose, label = "Close player") {
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (hasSubtitles) {
+                RoundButton(onClick = onHighlights, label = "Highlights") {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+                RoundButton(onClick = onTranslate, label = "Translate") {
+                    Icon(Icons.Default.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+            }
+            SubtitlesButton(subtitles = if (hasSubtitles) subtitlesShown else null, onClick = onSubtitles)
+            if (canShare) {
+                RoundButton(onClick = onShare, label = "Share") {
+                    Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                }
+            }
+            RoundButton(onClick = onSettings, label = "Playback") {
+                Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+            }
+            RoundButton(onClick = onTurn, label = "Full screen") {
+                Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+            }
+        }
+    }
+}
+
 /**
  * The seek bar; a video with chapters has its track in pieces, one a chapter ([marks], from 0 to 1), and its highlights
  * ([spans]) are amber under it.
  */
 @Composable
-private fun SeekBar(
-    atMs: Long,
+internal fun SeekBar(
+    atMsProvider: () -> Long,
     lengthMs: Long,
     marks: List<Float>,
     actions: ControlActions,
@@ -955,14 +1412,21 @@ private fun SeekBar(
 ) {
     // The highlights, as amber strokes just under the track
     Box(modifier = modifier) {
-        SeekSlider(atMs, lengthMs, marks, actions, Modifier.fillMaxWidth())
+        SeekSlider(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth())
         HighlightMarks(spans, Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp))
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SeekSlider(atMs: Long, lengthMs: Long, marks: List<Float>, actions: ControlActions, modifier: Modifier = Modifier) {
+internal fun SeekSlider(
+    atMsProvider: () -> Long,
+    lengthMs: Long,
+    marks: List<Float>,
+    actions: ControlActions,
+    modifier: Modifier = Modifier,
+) {
+    val atMs = atMsProvider()
     val value = if (lengthMs > 0) (atMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
     val enabled = lengthMs > 0
     val colors = SliderDefaults.colors(
@@ -972,55 +1436,81 @@ private fun SeekSlider(atMs: Long, lengthMs: Long, marks: List<Float>, actions: 
         disabledThumbColor = NightMuted,
         disabledInactiveTrackColor = Color.White.copy(alpha = 0.12f),
     )
-    val seekBar = modifier.height(28.dp).semantics { contentDescription = "Seek" }
-    if (marks.isEmpty()) {
-        Slider(
-            value = value,
-            onValueChange = actions.onSeeking,
-            onValueChangeFinished = actions.onSeekDone,
-            enabled = enabled,
-            colors = colors,
-            modifier = seekBar,
-        )
-    } else {
-        Slider(
-            value = value,
-            onValueChange = actions.onSeeking,
-            onValueChangeFinished = actions.onSeekDone,
-            enabled = enabled,
-            colors = colors,
-            track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
-            modifier = seekBar,
-        )
-    }
-}
-
-@Composable
-private fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = NightInk,
-        contentColor = NightGround,
-        modifier = Modifier.size(size).semantics { contentDescription = if (playing) "Pause" else "Play" },
+    Box(
+        modifier = modifier
+            .heightIn(min = MinTouchTarget)
+            .semantics(mergeDescendants = true) { contentDescription = "Seek" },
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+        if (marks.isEmpty()) {
+            Slider(
+                value = value,
+                onValueChange = actions.onSeeking,
+                onValueChangeFinished = actions.onSeekDone,
+                enabled = enabled,
+                colors = colors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Slider(
+                value = value,
+                onValueChange = actions.onSeeking,
+                onValueChangeFinished = actions.onSeekDone,
+                enabled = enabled,
+                colors = colors,
+                track = { state -> ChapterTrack(fraction = state.value, marks = marks, enabled = enabled) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
 
 @Composable
-private fun SkipButton(text: String, label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.semantics { contentDescription = label }) {
-        Text(text, color = NightInk, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold))
+internal fun ElapsedClock(
+    atMsProvider: () -> Long,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        clockOf(atMsProvider()),
+        color = NightInk,
+        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    TouchTargetCircleButton(
+        onClick = onClick,
+        visualSize = size,
+        containerColor = NightInk,
+        contentColor = NightGround,
+        contentDescription = if (playing) "Pause" else "Play",
+    ) {
+        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
     }
 }
 
-/** The bar at the foot, upright: the seek bar, then the time, −10, play in ink, +10 and the length. */
+/** Back or forward 10 seconds: the circled 10, as Google's players draw it. */
 @Composable
-private fun Controls(
-    atMs: Long,
+internal fun SkipButton(forward: Boolean, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = if (forward) "Forward 10 seconds" else "Back 10 seconds" },
+    ) {
+        Icon(
+            if (forward) Icons.Default.Forward10 else Icons.Default.Replay10,
+            contentDescription = null,
+            tint = NightInk,
+            modifier = Modifier.size(30.dp),
+        )
+    }
+}
+
+/** The bar at the foot, upright: the seek bar, then the time, back 10, play in ink, forward 10 and the length. */
+@Composable
+internal fun Controls(
+    atMsProvider: () -> Long,
     lengthMs: Long,
     marks: List<Float>,
     spans: List<ClosedFloatingPointRange<Float>>,
@@ -1036,21 +1526,16 @@ private fun Controls(
         modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)) {
-            SeekBar(atMs, lengthMs, marks, actions, Modifier.fillMaxWidth(), spans)
+            SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth(), spans)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    clockOf(atMs),
-                    color = NightInk,
-                    style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.width(56.dp),
-                )
-                SkipButton("−10", "Back 10 seconds", actions.onBack)
-                PlayButton(playing, 48.dp, actions.onPlayPause)
-                SkipButton("+10", "Forward 10 seconds", actions.onForward)
+                ElapsedClock(atMsProvider = atMsProvider, modifier = Modifier.width(56.dp))
+                SkipButton(forward = false, onClick = actions.onBack)
+                PlayButton(playing, 52.dp, actions.onPlayPause)
+                SkipButton(forward = true, onClick = actions.onForward)
                 Text(
                     if (lengthMs > 0) clockOf(lengthMs) else "",
                     color = NightMuted,
@@ -1064,12 +1549,13 @@ private fun Controls(
 }
 
 /**
- * The bar across the foot of a full-screen picture: one row, so it covers a strip of the picture rather than half of
- * it. Play, −10, +10, the time, the seek bar, the length, subtitles and back to upright.
+ * The bar across the foot of a full-screen picture: one row across, so it covers a strip of the picture rather than half
+ * of it: play, back and forward 10, the time, the seek bar, the length, subtitles and back to upright. Upright ([stacked],
+ * a tall video full screen) the row is too narrow for the seek bar, which takes a row of its own above the buttons.
  */
 @Composable
-private fun SlimControls(
-    atMs: Long,
+internal fun SlimControls(
+    atMsProvider: () -> Long,
     lengthMs: Long,
     marks: List<Float>,
     spans: List<ClosedFloatingPointRange<Float>>,
@@ -1078,21 +1564,46 @@ private fun SlimControls(
     subtitles: Boolean?,
     actions: ControlActions,
     modifier: Modifier = Modifier,
+    stacked: Boolean = false,
 ) {
+    val shade = Modifier
+        .fillMaxWidth()
+        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 8.dp)
+    if (stacked) {
+        Column(modifier = modifier.then(shade)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ElapsedClock(atMsProvider = atMsProvider)
+                SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
+                Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SubtitlesButton(subtitles = subtitles, onClick = actions.onSubtitles)
+                SkipButton(forward = false, onClick = actions.onBack)
+                PlayButton(playing, 52.dp, actions.onPlayPause)
+                SkipButton(forward = true, onClick = actions.onForward)
+                RoundButton(onClick = actions.onTurn, label = "Exit full screen") {
+                    Icon(Icons.Default.FullscreenExit, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+        return
+    }
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier.then(shade),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlayButton(playing, 40.dp, actions.onPlayPause)
-        SkipButton("−10", "Back 10 seconds", actions.onBack)
-        SkipButton("+10", "Forward 10 seconds", actions.onForward)
-        Text(clockOf(atMs), color = NightInk, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
-        SeekBar(atMs, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
+        SkipButton(forward = false, onClick = actions.onBack)
+        SkipButton(forward = true, onClick = actions.onForward)
+        ElapsedClock(atMsProvider = atMsProvider)
+        SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
         Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = TextStyle(fontSize = 13.sp))
         SubtitlesButton(subtitles = subtitles, onClick = actions.onSubtitles)
         RoundButton(onClick = actions.onTurn, label = "Exit full screen") {
@@ -1122,15 +1633,15 @@ private fun SubtitlesButton(subtitles: Boolean?, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RoundButton(onClick: () -> Unit, label: String, content: @Composable () -> Unit) {
-    IconButton(
+internal fun RoundButton(onClick: () -> Unit, label: String, content: @Composable () -> Unit) {
+    TouchTargetCircleButton(
         onClick = onClick,
-        modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.1f))
-            .semantics { contentDescription = label },
-    ) { content() }
+        visualSize = 44.dp,
+        containerColor = Color.White.copy(alpha = 0.1f),
+        contentColor = NightInk,
+        contentDescription = label,
+        content = content,
+    )
 }
 
 /** What plays: a saved file from the file; a stream saved only in Media3's cache through that cache. */

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Public
@@ -69,9 +70,12 @@ sealed interface BarMiddle {
 sealed interface BarAction {
     val label: String
 
-    /** Home and the Library: open a link or search, in the browser. */
-    data object Go : BarAction {
-        override val label = "Open a link or search"
+    /**
+     * Home and the Library: paste a link, the one thing Browse in the bar's middle doesn't already do. A video's link
+     * opens its sheet, any other link loads in a new tab, and with nothing copied a new tab's field is ready to type in.
+     */
+    data object Paste : BarAction {
+        override val label = "Paste a link"
     }
 
     /** Browsing with nothing found to save: a new tab. */
@@ -86,8 +90,8 @@ sealed interface BarAction {
     data class Save(override val label: String) : BarAction
 }
 
-/** How far above the phone's navigation the bar reaches (62dp tall, 16dp either side), and a little room. */
-val ChayaBarClearance = 100.dp
+/** How far above the phone's navigation the bar reaches (56dp tall, 8dp either side), and a little room. */
+val ChayaBarClearance = 80.dp
 
 private val EdgeSlot = 64.dp
 
@@ -113,7 +117,7 @@ fun ChayaBar(
     pillModifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 16.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -122,9 +126,9 @@ fun ChayaBar(
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 2.dp,
-            modifier = Modifier.weight(1f).height(62.dp).then(pillModifier),
+            modifier = Modifier.weight(1f).height(56.dp).then(pillModifier),
         ) {
-            Row(modifier = Modifier.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 PlaceSlot(Place.HOME, Icons.Default.Home, lit = place == Place.HOME, onPlace = onPlace)
                 when (middle) {
                     BarMiddle.Browse -> PlaceSlot(
@@ -239,7 +243,8 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             label = "Tabs",
             enabled = true,
             onClick = onTabs,
-            description = if (page.tabsShown) "Close tabs" else "Tabs (${page.tabCount})",
+            // Back to the page, not "Close tabs", which sounded like it closed them
+            description = if (page.tabsShown) "Back to the page" else "Tabs (${page.tabCount})",
         ) { tint ->
             // The tab count in a rounded square, as browsers show it; filled while the tabs are shown.
             Box(
@@ -293,7 +298,7 @@ private fun RowScope.PageButton(
     }
 }
 
-/** The ink circle: + to go somewhere new, or Save with an amber dot when the page has something to save. */
+/** The ink circle: paste a link, + for a new tab, or Save with an amber dot when the page has something to save. */
 @Composable
 private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
     Surface(
@@ -302,15 +307,15 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
         shadowElevation = 2.dp,
-        modifier = Modifier.size(62.dp).pressScale().semantics { contentDescription = action.label },
+        modifier = Modifier.size(56.dp).pressScale().semantics { contentDescription = action.label },
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (action) {
-                BarAction.Go, BarAction.NewTab ->
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
+                BarAction.Paste -> Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(24.dp))
+                BarAction.NewTab -> Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(54.dp),
+                        modifier = Modifier.size(48.dp),
                         color = LocalChayaColors.current.signal,
                         trackColor = Color.Transparent,
                         strokeWidth = 2.5.dp,

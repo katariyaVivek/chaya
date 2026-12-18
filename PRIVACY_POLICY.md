@@ -1,6 +1,6 @@
 # Chaya Privacy Policy
 
-**Last updated:** October 2026. Chaya is distributed as a direct APK through GitHub Releases: no Play
+**Last updated:** December 2026. Chaya is distributed as a direct APK through GitHub Releases: no Play
 Store account, no third-party SDKs.
 
 ## What Chaya accesses
@@ -8,7 +8,8 @@ Store account, no third-party SDKs.
 - **Your browsing session (WebView cookies, User-Agent, Referer).** Used for one purpose: downloading
   media you are already viewing, including content behind your own login. Cookies are sent with the
   download request for that file and are not stored anywhere except Android's own WebView cookie
-  jar.
+  jar. A stream's requests, redirects included, each carry only the cookies the browser holds for
+  that request's own address, as the page itself would send them.
 - **Your sign-in on YouTube, Instagram, TikTok or X, only if you choose it.** When a video needs a
   sign-in and the browser is signed in, Chaya offers *Use my sign-in*. If you tap it, that site's
   cookies are written to a temporary file in the app's private storage for yt-dlp (or gallery-dl,
@@ -29,11 +30,14 @@ Store account, no third-party SDKs.
   download is also copied to your phone's public media folders (Movies, Music, Pictures, Downloads), where
   other apps can see it. Download history (addresses, file names, progress) is kept in
   a database on your phone.
-- **Your own videos, only the ones you pick.** Library › ⋮ › *Add a video* opens Android's file picker; Chaya
+- **Your own videos, only the ones you pick.** Library › *Import from this phone* opens Android's file picker; Chaya
   can read only the video or sound you choose there, and keeps that permission so it still plays after a
   restart. It keeps the file's address, name and size in its database, on your phone only. The file stays where
   it is: Chaya never copies, changes, uploads or deletes it. Deleting it in Chaya only takes it out of the
   Library and gives the permission back.
+- **What you copied, only when you tap Paste.** The browser's *Paste* and the bar's *Paste a link* (on Home and in
+  the Library) read the text you last copied, once, and open it as if you had typed it. Chaya never reads the
+  clipboard otherwise.
 - **Notifications.** Download progress, only after you grant the system permission, and only after
   an in-app explanation on first use.
 
@@ -93,27 +97,39 @@ Chaya talks only to the sites involved in what you do:
 - when you save a video from such a link and the site has subtitles in the language spoken, that site's server
   again, for those subtitles, at the address yt-dlp found for them and with the video's own headers (your
   sign-in cookie only when the subtitles are on the same site as the video);
-- for the ad blocker, about once a week, easylist.to, to fetch fresh copies of the EasyList and
-  EasyPrivacy lists. The request carries no cookies and nothing about you or the pages you visit;
-  the lists are then used on your phone. Blocked requests never leave the phone at all.
+- for the ad blocker, about once a week (and the first time the browser opens, for the lists not
+  shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
+  easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
+  parts they include; pgl.yoyo.org, for Peter Lowe's list; and filters.adtidy.org, for AdGuard's Mobile Ads and
+  Popups lists. The requests carry no cookies and nothing about you
+  or the pages you visit; the lists are then used on your phone. Blocked requests never leave the phone at all, and
+  neither does the link you tapped, which the blocker keeps in memory for a few seconds to tell a link you chose
+  from a pop-up or redirect a page made on its own.
 - to keep the video-site engine current, about once a day, pypi.org, to ask whether yt-dlp,
   yt-dlp-ejs or gallery-dl have a newer release, and files.pythonhosted.org (where PyPI keeps its
   files) to fetch one when they do. The requests carry no cookies and nothing about you, the links
-  you look up or the pages you visit. Turn this off under Downloads › ⋮ › Diagnostics › *Keep it up
-  to date*.
+  you look up or the pages you visit. Turn this off under Home › Settings › Diagnostics ›
+  *Keep it up to date*.
 - for *Make subtitles*, the first time a model is used, huggingface.co (and the server it sends the file from), to
   fetch whisper.cpp's Tiny or Base model, or NVIDIA's Parakeet model (as sherpa-onnx's author publishes it), which
   is then kept in the app's files. The request carries nothing about
   you or the video. With the phone's own models, the video's sound is listened to on the phone and never sent
   anywhere.
-- for *Make subtitles* with Groq or OpenAI, only when you choose that service on the card (it is never the default,
-  and is offered only once you have saved that service's key under *AI model*): the video's sound, as five-minute
-  pieces of 16 kHz WAV, with your key, to that service only (api.groq.com or api.openai.com). The card says so before
-  you send it. Nothing else about the video is sent. What the service does with it is up to its own privacy policy.
+- for *Make subtitles* with Groq, OpenAI or Gemini, only when you choose that service on the card (it is never the
+  default, and is offered only once you have saved that service's key under *AI model*): the video's sound, as
+  five-minute pieces of 16 kHz WAV, with your key, to that service only (api.groq.com, api.openai.com, or
+  generativelanguage.googleapis.com for Gemini Transcribe). The card says so before you send it. Nothing else about the
+  video is sent. What the service does with it is up to its own privacy policy. Chaya asks Gemini not to store the
+  request (`store: false`); on Google's free tier Google says it may use what is sent to improve its products, and the
+  card says that too.
+- for *Make subtitles* with your own service, only once you give its address and model under *AI model* and choose it
+  on the card: the same pieces of sound, to that address only, with its key if you saved one. Like the AI model's own
+  address, a plain `http://` address is accepted only on your own network, so a key never crosses the internet
+  unencrypted. *Test subtitle service* there sends it one second of silence.
   While subtitles are made, a notification says so (with *Stop*), and what has been heard so far is kept in the app's
   files beside the video's subtitles, so making can carry on after it stops; it is deleted when the subtitles are made
   or the video is deleted.
-- your own AI model, only once you set one up under Downloads › ⋮ › *AI model*, and only when you ask for something
+- your own AI model, only once you set one up under Home › Settings › *AI model*, and only when you ask for something
   that needs it: *List models* and *Test* there, *Translate* and *Highlights* in the player. Chaya sends the service you chose what that needs (for translation and highlights, the video's
   subtitles and its title) with your key, to that service only: OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter,
   Mistral, Groq, xAI, an address you give, or a program such as Ollama or LM Studio on a PC on your own network. What
@@ -167,6 +183,17 @@ Chaya for Windows keeps the same promises, with these differences:
   address, to Hugging Face), and checks it against the checksum Chaya expects before using it. The model stays in
   Chaya's own folder until you delete it in the settings. What was said, word by word with its times, is kept in
   the video's small file in Chaya's own folder, for later features, and the subtitles are saved next to the video.
+- **Subtitles made by a service you choose.** Only if you choose one in Settings › Speech recognition (it is never
+  the default, and Groq, OpenAI and Gemini are offered only once you saved their key under AI model): the video's
+  sound, as five-minute pieces of 16 kHz WAV, with your key, to that service only (api.groq.com, api.openai.com, or
+  generativelanguage.googleapis.com for Gemini Transcribe, which Chaya asks not to store the request; on Google's
+  free tier Google says it may use what is sent to improve its products), or to the address you gave for your own
+  service, with its key if you saved one (kept in Windows Credential Manager). A plain `http://` address is accepted
+  only on your PC or your own network. *Test* there sends your own service one second of silence. Nothing else about
+  the video is sent; what the service does with it is up to its own privacy policy. The settings say where the sound
+  goes before you make subtitles. If making them stops or the service refuses partway, what the pieces already sent
+  were heard to say is kept in Chaya's own folder (never your key), so trying again sends only the rest; it is deleted
+  once the subtitles are made, or with the download.
 - **Your own AI model.** In Settings › AI model you may choose an AI service you have an account with (OpenAI,
   Anthropic, Gemini, DeepSeek, OpenRouter, Mistral, Groq, xAI, or another service at an address you give) and paste
   your key, or choose a program on your own PC (Ollama or LM Studio). Your key is kept by Windows Credential Manager,
@@ -205,10 +232,19 @@ Chaya for Windows keeps the same promises, with these differences:
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never
   sent anywhere.
-- **The ad blocker** works as the phone's: it decides on your PC, its settings (whether it is on, and
-  the sites you let show ads) stay on your PC, and about once a week it fetches fresh EasyList and
-  EasyPrivacy lists from easylist.to, sending nothing about you. To hide a page's ad boxes, a script of
-  Chaya's in the page notes the names of the page's elements for Chaya to read; they go nowhere else.
+- **The ad blocker** works as the phone's: it decides on your PC, and its settings (whether it is on, and
+  the sites you let show ads) stay on your PC. About once a week (and the first time the browser opens, for the lists
+  not shipped in the app) it fetches fresh lists: EasyList and EasyPrivacy from easylist.to, IndianList from
+  easylist-downloads.adblockplus.org, uBlock Origin's lists and the parts they include from ublockorigin.github.io,
+  Peter Lowe's list from pgl.yoyo.org, and AdGuard's Popups list from filters.adtidy.org, with no cookies
+  and nothing about you or the pages you visit. Blocked requests never leave your PC. To hide a page's ad boxes, a
+  script of Chaya's in the page notes the names of the page's elements for Chaya to read; they go nowhere else.
+  Chaya's scriptlets in each page ask Chaya which of them apply, and report the link you clicked, with a request to
+  `chaya.invalid`, a name that cannot exist on the internet: Chaya answers it on your PC, and it never reaches the
+  network. The link you clicked is kept in memory for a few seconds, to tell a link you chose from a pop-up or
+  redirect a page made on its own. A page whose own rules forbid such requests refuses it, and the page's browser
+  may then send that page's site its usual report of a refused request, naming `chaya.invalid` and the page's
+  address (which that site already has), and nothing else.
 - **Updates.** At most once a day Chaya for Windows asks GitHub (github.com, where Chaya's releases are
   published) for a small file naming the newest Windows version. Nothing about you is sent beyond what any
   web request carries (your IP address, to GitHub). When there is a newer version, Chaya says so in its

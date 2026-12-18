@@ -12,7 +12,9 @@
 //! list keeps them as they are.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +24,7 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use crate::library::{site_of, Site};
+use crate::media::LookupFrom;
 use crate::subtitles::{self, FromSite};
 
 use super::archive::{self, Account, ArchiveProgress, ListRequest, Listed, Lister};
@@ -66,6 +69,9 @@ pub struct Task {
     pub title: String,
     /// The link that was looked up, so Retry can look it up again for a fresh address.
     pub page_url: String,
+    /// The lookup that found the tracks, including whether it used the person's sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup_from: Option<LookupFrom>,
     /// The choice it was saved as: "720p", "Audio only", or a post's "Picture 3".
     pub choice: String,
     pub kind: Kind,
@@ -120,6 +126,16 @@ impl Task {
         self.source.url.starts_with("file:")
     }
 
+    /// Older tasks saved from a video link can be looked up without sign-in.
+    pub fn lookup_from(&self) -> Option<LookupFrom> {
+        self.lookup_from.clone().or_else(|| {
+            if self.account.is_some() || self.source.session || self.is_own() {
+                return None;
+            }
+            crate::links::match_any_media(&self.page_url).map(|_| LookupFrom::Link { sign_in: false })
+        })
+    }
+
     pub fn part_path(&self) -> PathBuf {
         with_suffix(&self.path, ".part")
     }
@@ -141,6 +157,18 @@ impl Task {
         files.extend(logs);
         files
     }
+}
+
+async fn discard_track(task: &Task, whole: Option<&Path>) -> Result<(), DownloadError> {
+    let part = if let Some(whole) = whole {
+        http::remove(whole).await?;
+        with_suffix(whole, ".part")
+    } else {
+        task.part_path()
+    };
+    http::remove(&part).await?;
+    http::remove(&pieces::log_path(&part)).await?;
+    http::remove(&stream::log_path(&part)).await
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -205,7 +233,8 @@ impl From<&Task> for TaskView {
             group: task.group.clone(),
             state,
             error: error.map(DownloadError::message),
-            retryable: error.is_some_and(DownloadError::retryable),
+            retryable: error
+                .is_some_and(|error| error.retryable() && (!error.refused() || task.lookup_from().is_some())),
             done: task.done,
             total: task.total,
             step: task.step.filter(|_| task.state == State::Downloading),
@@ -220,6 +249,7 @@ impl From<&Task> for TaskView {
 pub struct NewDownload {
     pub title: String,
     pub page_url: String,
+    pub lookup_from: Option<LookupFrom>,
     pub choice: String,
     pub kind: Kind,
     /// The name it is saved as; made unique in `folder`.
@@ -269,6 +299,16 @@ pub enum Event {
 
 type Listener = Box<dyn Fn(Event) + Send + Sync>;
 
+/// Looks the original link up again. The app can supply the sign-in the person chose.
+pub type Refresh = Arc<dyn Fn(Task) -> Pin<Box<dyn Future<Output = Option<Fresh>> + Send>> + Send + Sync>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshOutcome {
+    NotTried,
+    Fresh,
+    KeptOld,
+}
+
 /// The browser's own headers for an address (its cookies and user agent), for a source saved from a page. It may
 /// wait on the browser, so it is called off the runtime's threads.
 pub type Session = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
@@ -284,7 +324,13 @@ struct Inner {
     store: PathBuf,
     at_once: usize,
     listener: Listener,
+    /// Serializes writes to `downloads.json.saving` and `downloads.json`.
+    /// Always acquired before `tasks` to prevent deadlocks.
+    save_lock: Mutex<()>,
     tasks: Mutex<Vec<Task>>,
+    /// Downloads waiting for a fresh lookup when their turn comes.
+    retries: Mutex<HashSet<u64>>,
+    refresh: Mutex<Option<Refresh>>,
     /// The stop signal of each download that is running. A stopped download stays here until its transfer has
     /// really stopped, so resuming it straight away never starts a second transfer into the same file.
     running: Mutex<HashMap<u64, watch::Sender<bool>>>,
@@ -294,6 +340,8 @@ struct Inner {
     session: Mutex<Option<Session>>,
     /// What lists an account for its ZIP; without it, such downloads fail.
     lister: Mutex<Option<Lister>>,
+    #[cfg(test)]
+    save_count: std::sync::atomic::AtomicUsize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -321,15 +369,24 @@ impl Manager {
                 store,
                 at_once,
                 listener,
+                save_lock: Mutex::new(()),
                 tasks: Mutex::new(tasks),
+                retries: Mutex::new(HashSet::new()),
+                refresh: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
                 joiner: Mutex::new(None),
                 session: Mutex::new(None),
                 lister: Mutex::new(None),
+                #[cfg(test)]
+                save_count: std::sync::atomic::AtomicUsize::new(0),
             }),
         };
         manager.save();
         manager
+    }
+
+    pub fn set_refresh(&self, refresh: Refresh) {
+        *lock(&self.inner.refresh) = Some(refresh);
     }
 
     /// Sets where a source saved from a page gets the browser's sign-in from.
@@ -365,6 +422,7 @@ impl Manager {
             NewDownload {
                 title: new.title,
                 page_url: new.page_url,
+                lookup_from: None,
                 choice: "All posts".into(),
                 kind: Kind::Archive,
                 file_name: new.file_name,
@@ -399,6 +457,7 @@ impl Manager {
                 id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
                 title,
                 page_url: String::new(),
+                lookup_from: None,
                 choice: if kind == Kind::Audio { "Sound".into() } else { "Video".into() },
                 kind,
                 path: path.to_path_buf(),
@@ -435,6 +494,7 @@ impl Manager {
                 id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
                 title: new.title,
                 page_url: new.page_url,
+                lookup_from: new.lookup_from,
                 choice: new.choice,
                 kind: new.kind,
                 path: names::unique_path(&new.folder, &new.file_name, &taken),
@@ -472,19 +532,17 @@ impl Manager {
         }
     }
 
-    /// Tries a failed download again, from where it stopped, with `fresh` addresses when the link was looked
-    /// up again. They replace both halves of a joined download, since either may have expired; addresses for
-    /// something else (a quality that is now one file where it was two) are not used.
-    pub fn retry(&self, id: u64, fresh: Option<Fresh>) {
+    /// Tries a failed download again, after looking up fresh addresses when it came from a link.
+    pub fn retry(&self, id: u64) {
         {
             let mut tasks = lock(&self.inner.tasks);
             let Some(task) = tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Failed(_))) else {
                 return;
             };
-            if let Some(fresh) = fresh.filter(|f| f.sound.is_some() == task.sound.is_some()) {
-                task.source = fresh.source;
-                task.sound = fresh.sound;
-                task.subtitles = fresh.subtitles.or(task.subtitles.take());
+            if task.lookup_from().is_some() {
+                lock(&self.inner.retries).insert(id);
+            } else if matches!(task.state, State::Failed(error) if error.refused()) {
+                return;
             }
             task.state = State::Queued;
         }
@@ -514,6 +572,7 @@ impl Manager {
         let task = {
             let mut tasks = lock(&self.inner.tasks);
             let index = tasks.iter().position(|t| t.id == id)?;
+            lock(&self.inner.retries).remove(&id);
             tasks.remove(index)
         };
         self.save();
@@ -527,72 +586,85 @@ impl Manager {
         }
     }
 
+    fn apply_state(&self, id: u64, from: impl Fn(&State) -> bool, to: State) -> bool {
+        let mut tasks = lock(&self.inner.tasks);
+        match tasks.iter_mut().find(|t| t.id == id && from(&t.state)) {
+            Some(task) => {
+                if matches!(to, State::Completed | State::Failed(_)) {
+                    task.ended = Some(now());
+                }
+                task.state = to;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Changes `id`'s state to `to` when `from` accepts its current one; true when it did.
     fn set_state(&self, id: u64, from: impl Fn(&State) -> bool, to: State) -> bool {
-        {
-            let mut tasks = lock(&self.inner.tasks);
-            match tasks.iter_mut().find(|t| t.id == id && from(&t.state)) {
-                Some(task) => {
-                    if matches!(to, State::Completed | State::Failed(_)) {
-                        task.ended = Some(now());
-                    }
-                    task.state = to;
-                }
-                None => return false,
-            }
+        if !self.apply_state(id, from, to) {
+            return false;
         }
         self.changed(id);
         true
     }
 
+    async fn set_state_async(&self, id: u64, from: impl Fn(&State) -> bool, to: State) -> bool {
+        if !self.apply_state(id, from, to) {
+            return false;
+        }
+        self.changed_async(id).await;
+        true
+    }
+
+    fn take_next_queued(&self) -> Option<(Task, bool, watch::Receiver<bool>)> {
+        let mut running = lock(&self.inner.running);
+        if running.len() >= self.inner.at_once {
+            return None;
+        }
+        let mut tasks = lock(&self.inner.tasks);
+        let task = tasks
+            .iter_mut()
+            .filter(|t| t.state == State::Queued && !running.contains_key(&t.id))
+            .min_by_key(|t| (t.added, t.id))?;
+        task.state = State::Downloading;
+        let retry = lock(&self.inner.retries).contains(&task.id);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        running.insert(task.id, stop_tx);
+        Some((task.clone(), retry, stop_rx))
+    }
+
+    fn spawn_run(&self, next: Task, retry: bool, stop_rx: watch::Receiver<bool>) {
+        let manager = self.clone();
+        self.inner.runtime.spawn(async move { manager.run(next, retry, stop_rx).await });
+    }
+
     /// Starts waiting downloads, oldest first, while fewer than `at_once` run.
     fn pump(&self) {
-        loop {
-            let next = {
-                let running = lock(&self.inner.running);
-                if running.len() >= self.inner.at_once {
-                    return;
-                }
-                let mut tasks = lock(&self.inner.tasks);
-                let Some(task) = tasks
-                    .iter_mut()
-                    .filter(|t| t.state == State::Queued && !running.contains_key(&t.id))
-                    .min_by_key(|t| (t.added, t.id))
-                else {
-                    return;
-                };
-                task.state = State::Downloading;
-                task.clone()
-            };
-            let (stop_tx, stop_rx) = watch::channel(false);
-            lock(&self.inner.running).insert(next.id, stop_tx);
+        while let Some((next, retry, stop_rx)) = self.take_next_queued() {
             self.changed(next.id);
-            let manager = self.clone();
-            self.inner.runtime.spawn(async move { manager.run(next, stop_rx).await });
+            self.spawn_run(next, retry, stop_rx);
         }
     }
 
-    async fn run(&self, task: Task, stop: watch::Receiver<bool>) {
-        let task = self.signed_in(task).await;
+    async fn pump_async(&self) {
+        while let Some((next, retry, stop_rx)) = self.take_next_queued() {
+            self.changed_async(next.id).await;
+            self.spawn_run(next, retry, stop_rx);
+        }
+    }
+
+    async fn run(&self, mut task: Task, retry: bool, stop: watch::Receiver<bool>) {
         let part = task.part_path();
-        let result = match prepare_folder(&task.path).await {
-            Err(error) => Err(error),
-            Ok(()) if task.account.is_some() => self.make_archive(&task, &stop).await,
-            // A file as it is.
-            Ok(()) if task.sound.is_none() && !task.source.stream => {
-                self.fetch_into(&task, &task.source, &part, (0, Some(0)), &stop).await
-            }
-            Ok(()) => self.fetch_and_copy(&task, &stop).await,
-        };
-        // Its transfer has stopped: the download may start again (a resume that came meanwhile is waiting).
-        lock(&self.inner.running).remove(&task.id);
+        let result = self.transfer(&mut task, retry, &stop).await;
         // Not signalled means nobody paused or cancelled it while it ran.
         let still_running = !*stop.borrow();
         if self.get(task.id).is_none() {
             // Cancelled while it ran. Cancelling deleted what had arrived, but a file opened since (the `.part`
             // as the server answered, a half renamed into place) is deleted here, now that nothing writes.
             delete_leftovers(&task);
-            self.pump();
+            lock(&self.inner.running).remove(&task.id);
+            self.pump_async().await;
             return;
         }
         match result {
@@ -602,7 +674,7 @@ impl Manager {
                     Ok(path) => {
                         // Before the file is called saved, so the player finds its subtitles from the start.
                         if let Some(from) = &task.subtitles {
-                            self.save_subtitles(from, &path).await;
+                            self.save_subtitles(from, &task.source.url, &path).await;
                         }
                         if let Some(t) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == task.id) {
                             // The file's own size: for a join or a stream, not what was fetched to make it.
@@ -617,23 +689,181 @@ impl Manager {
                     }
                     Err(error) => State::Failed(error),
                 };
-                self.set_state(task.id, |s| matches!(s, State::Downloading | State::Paused), state);
+                self.set_state_async(
+                    task.id,
+                    |s| matches!(s, State::Downloading | State::Paused | State::Queued),
+                    state,
+                )
+                .await;
             }
             // Paused or cancelled: whoever stopped it already changed its state.
             Ok(Outcome::Stopped) => {}
             Err(error) if still_running => {
-                self.set_state(task.id, |s| *s == State::Downloading, State::Failed(error));
+                self.set_state_async(task.id, |s| *s == State::Downloading, State::Failed(error)).await;
             }
             Err(_) => {}
         }
-        self.pump();
+        // A resume that came while the old transfer was stopping can now take its turn.
+        lock(&self.inner.running).remove(&task.id);
+        self.pump_async().await;
+    }
+
+    async fn transfer(
+        &self,
+        task: &mut Task,
+        retry: bool,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
+        prepare_folder(&task.path).await?;
+        if task.account.is_some() {
+            return self.make_archive(task, stop).await;
+        }
+        let mut lookup = if retry {
+            let result = self.refresh(task, stop).await;
+            if !*stop.borrow() {
+                lock(&self.inner.retries).remove(&task.id);
+            }
+            result?
+        } else {
+            RefreshOutcome::NotTried
+        };
+        let mut result = self.fetch_task(task, stop).await;
+        if result.is_err_and(DownloadError::refused)
+            && lookup == RefreshOutcome::NotTried
+            && !*stop.borrow()
+            && task.lookup_from().is_some()
+        {
+            lookup = self.refresh(task, stop).await?;
+            if lookup != RefreshOutcome::NotTried {
+                result = self.fetch_task(task, stop).await;
+            }
+        }
+        result.map_err(|error| match lookup {
+            RefreshOutcome::Fresh if error.refused() => DownloadError::RefusedAgain,
+            RefreshOutcome::KeptOld if error.refused() => DownloadError::OldAddressRefused,
+            _ => error,
+        })
+    }
+
+    async fn fetch_task(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
+        let task = self.signed_in(task.clone()).await;
+        if task.sound.is_none() && !task.source.stream {
+            self.fetch_into(&task, &task.source, &task.part_path(), (0, Some(0)), stop).await
+        } else {
+            self.fetch_and_copy(&task, stop).await
+        }
+    }
+
+    async fn refresh(&self, task: &mut Task, stop: &watch::Receiver<bool>) -> Result<RefreshOutcome, DownloadError> {
+        let Some(refresh) = lock(&self.inner.refresh).clone() else { return Ok(RefreshOutcome::NotTried) };
+        let mut stop = stop.clone();
+        let fresh = tokio::select! {
+            biased;
+            _ = http::until_stopped(&mut stop) => return Ok(RefreshOutcome::NotTried),
+            fresh = refresh(task.clone()) => fresh,
+        };
+        let Some(mut fresh) = fresh.filter(|f| f.sound.is_some() == task.sound.is_some()) else {
+            return Ok(RefreshOutcome::KeptOld);
+        };
+        fresh.source.session = task.source.session;
+        if let Some((fresh, old)) = fresh.sound.as_mut().zip(task.sound.as_ref()) {
+            fresh.session = old.session;
+        }
+        let picture = if task.sound.is_some() {
+            Some(task.half("picture"))
+        } else if task.source.stream {
+            Some(task.half("stream"))
+        } else {
+            None
+        };
+        let keep_picture = self.keep_track(task, &task.source, &fresh.source, picture.as_deref(), &mut stop).await;
+        let sound = task.half("sound");
+        let keep_sound = match task.sound.as_ref().zip(fresh.sound.as_ref()) {
+            Some((old, new)) => self.keep_track(task, old, new, Some(&sound), &mut stop).await,
+            None => true,
+        };
+        if *stop.borrow() {
+            return Ok(RefreshOutcome::NotTried);
+        }
+        if !keep_picture {
+            discard_track(task, picture.as_deref()).await?;
+        }
+        if !keep_sound {
+            discard_track(task, Some(&sound)).await?;
+        }
+        if task.sound.is_none() && task.source.stream != fresh.source.stream {
+            let stream = task.half("stream");
+            discard_track(task, fresh.source.stream.then_some(stream.as_path())).await?;
+        }
+        fresh.source.restarted_after_lookup = !keep_picture;
+        if let Some(sound) = &mut fresh.sound {
+            sound.restarted_after_lookup = !keep_sound;
+        }
+        task.source = fresh.source;
+        task.sound = fresh.sound;
+        task.subtitles = fresh.subtitles.or(task.subtitles.take());
+        let restart = !keep_picture || !keep_sound;
+        let fresh = (task.source.clone(), task.sound.clone(), task.subtitles.clone());
+        let apply = move |saved: &mut Task| {
+            saved.source = fresh.0.clone();
+            saved.sound = fresh.1.clone();
+            saved.subtitles = fresh.2.clone();
+            if restart {
+                saved.done = 0;
+                saved.total = None;
+                saved.step = None;
+            }
+        };
+        // Keep the new addresses before writing any bytes from them. They join the list only once they are on disk,
+        // so nothing shows addresses that a failed save would have to take back.
+        let manager = self.clone();
+        let id = task.id;
+        let saved = self
+            .inner
+            .runtime
+            .spawn_blocking(move || manager.save_changed(id, apply))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match saved {
+            Ok(true) => self.notify_changed(task.id),
+            Ok(false) => return Ok(RefreshOutcome::NotTried),
+            Err(error) => return Err(DownloadError::from_io(&error)),
+        }
+        Ok(RefreshOutcome::Fresh)
+    }
+
+    async fn keep_track(
+        &self,
+        task: &Task,
+        old: &Source,
+        fresh: &Source,
+        whole: Option<&Path>,
+        stop: &mut watch::Receiver<bool>,
+    ) -> bool {
+        if !old.same_track(fresh) || old.stream || fresh.stream {
+            return false;
+        }
+        let part = whole.map_or_else(|| task.part_path(), |path| with_suffix(path, ".part"));
+        let path = whole.filter(|path| path.exists()).unwrap_or(&part);
+        tokio::select! {
+            biased;
+            _ = http::until_stopped(stop) => false,
+            matches = async {
+                let mut fresh = fresh.clone();
+                self.add_session_headers(&mut fresh).await;
+                http::spot_check(&self.inner.client, &fresh, path).await
+            } => matches,
+        }
     }
 
     /// Fetches the site's subtitles `from` and keeps them as SRT next to the file at `video`. A video is whole without
     /// them: subtitles that can't be fetched or read are left out, and the download is saved all the same.
-    async fn save_subtitles(&self, from: &FromSite, video: &Path) {
+    async fn save_subtitles(&self, from: &FromSite, source_url: &str, video: &Path) {
         let mut request = self.inner.client.get(&from.url).timeout(SUBTITLES_WITHIN);
-        for (name, value) in &from.headers {
+        for (name, value) in subtitles::headers_for(&from.url, source_url, &from.headers) {
             request = request.header(name, value);
         }
         let Ok(answer) = request.send().await.and_then(reqwest::Response::error_for_status) else { return };
@@ -650,19 +880,23 @@ impl Manager {
     /// `task` as it is fetched: a source saved from a page carries the browser's cookies and user agent for its
     /// address, as they are now. Only this copy carries them; the list of downloads never does.
     async fn signed_in(&self, mut task: Task) -> Task {
-        let Some(session) = lock(&self.inner.session).clone() else { return task };
         for source in std::iter::once(&mut task.source).chain(task.sound.as_mut()) {
-            if !source.session {
-                continue;
-            }
-            let (session, url) = (session.clone(), source.url.clone());
-            let headers = self.inner.runtime.spawn_blocking(move || session(&url)).await.unwrap_or_default();
-            for (name, value) in headers {
-                source.headers.retain(|have, _| !have.eq_ignore_ascii_case(&name));
-                source.headers.insert(name, value);
-            }
+            self.add_session_headers(source).await;
         }
         task
+    }
+
+    async fn add_session_headers(&self, source: &mut Source) {
+        if !source.session {
+            return;
+        }
+        let Some(session) = lock(&self.inner.session).clone() else { return };
+        let url = source.url.clone();
+        let headers = self.inner.runtime.spawn_blocking(move || session(&url)).await.unwrap_or_default();
+        for (name, value) in headers {
+            source.headers.retain(|have, _| !have.eq_ignore_ascii_case(&name));
+            source.headers.insert(name, value);
+        }
     }
 
     /// Fetches `source` into `part`. Its progress is counted among other files: `before` bytes already
@@ -707,7 +941,7 @@ impl Manager {
             let after = halves[i + 1..].iter().map(|(_, source, _)| source.expected_size).sum::<Option<u64>>();
             if !file.exists() {
                 if let Some(step) = step {
-                    self.set_step(task.id, *step);
+                    self.set_step(task.id, *step).await;
                 }
                 let part = with_suffix(file, ".part");
                 if self.fetch_into(task, source, &part, (before, after), stop).await? == Outcome::Stopped {
@@ -719,11 +953,11 @@ impl Manager {
         }
         let outcome = match halves.as_slice() {
             [(_, _, picture), (_, _, sound)] => {
-                self.set_step(task.id, Step::Joining);
+                self.set_step(task.id, Step::Joining).await;
                 joiner.join(picture, sound, &task.part_path(), stop).await?
             }
             [(_, _, stream)] => {
-                self.set_step(task.id, Step::Saving);
+                self.set_step(task.id, Step::Saving).await;
                 joiner.convert(stream, &task.part_path(), stop).await?
             }
             _ => unreachable!("a download has one source or two"),
@@ -875,15 +1109,15 @@ impl Manager {
             }
         };
         if changed {
-            self.changed(id);
+            self.notify_changed(id);
         }
     }
 
-    fn set_step(&self, id: u64, step: Step) {
+    async fn set_step(&self, id: u64, step: Step) {
         if let Some(task) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == id) {
             task.step = Some(step);
         }
-        self.changed(id);
+        self.changed_async(id).await;
     }
 
     fn progress(&self, meter: &mut Meter, progress: Progress) {
@@ -901,24 +1135,66 @@ impl Manager {
         }
     }
 
-    fn changed(&self, id: u64) {
-        self.save();
+    fn notify_changed(&self, id: u64) {
         if let Some(task) = self.get(id) {
             (self.inner.listener)(Event::Changed(Box::new(task)));
         }
     }
 
-    /// Written whole to a temporary file and moved into place, so a crash never leaves half a list.
+    fn changed(&self, id: u64) {
+        self.save();
+        self.notify_changed(id);
+    }
+
+    async fn changed_async(&self, id: u64) {
+        let _ = self.save_async().await;
+        self.notify_changed(id);
+    }
+
+    fn save_snapshot(&self) -> std::io::Result<()> {
+        let _guard = lock(&self.inner.save_lock);
+        let snapshot = lock(&self.inner.tasks).clone();
+        self.save_tasks(&snapshot)
+    }
+
+    /// Writes the list with `change` made to `id`, then makes it in the list too; false when `id` is gone. Others
+    /// see the change only once it is saved, and a save failure leaves the list as it was.
+    fn save_changed(&self, id: u64, change: impl Fn(&mut Task)) -> std::io::Result<bool> {
+        let _guard = lock(&self.inner.save_lock);
+        let mut snapshot = lock(&self.inner.tasks).clone();
+        let Some(saved) = snapshot.iter_mut().find(|t| t.id == id) else { return Ok(false) };
+        change(saved);
+        self.save_tasks(&snapshot)?;
+        let mut tasks = lock(&self.inner.tasks);
+        let Some(current) = tasks.iter_mut().find(|t| t.id == id) else { return Ok(false) };
+        change(current);
+        Ok(true)
+    }
+
     fn save(&self) {
-        let tasks = lock(&self.inner.tasks).clone();
-        let Ok(json) = serde_json::to_vec_pretty(&tasks) else { return };
+        let _ = self.save_snapshot();
+    }
+
+    async fn save_async(&self) -> std::io::Result<()> {
+        let manager = self.clone();
+        self.inner
+            .runtime
+            .spawn_blocking(move || manager.save_snapshot())
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    }
+
+    /// Written whole to a temporary file and moved into place, so a crash never leaves half a list.
+    fn save_tasks(&self, tasks: &[Task]) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.inner.save_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let json = serde_json::to_vec_pretty(tasks)?;
         let temporary = self.inner.store.with_extension("json.saving");
         if let Some(folder) = self.inner.store.parent() {
-            let _ = std::fs::create_dir_all(folder);
+            std::fs::create_dir_all(folder)?;
         }
-        if std::fs::write(&temporary, json).is_ok() {
-            let _ = std::fs::rename(&temporary, &self.inner.store);
-        }
+        std::fs::write(&temporary, json)?;
+        std::fs::rename(temporary, &self.inner.store)
     }
 }
 
@@ -1017,6 +1293,7 @@ mod tests {
         NewDownload {
             title: "Me at the zoo".into(),
             page_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+            lookup_from: None,
             choice: "Audio only".into(),
             kind: Kind::Audio,
             file_name: name.into(),
@@ -1032,6 +1309,13 @@ mod tests {
             group: None,
             subtitles: None,
         }
+    }
+
+    fn fresh_on_retry(s: &Setup, fresh: Fresh) {
+        s.manager.set_refresh(Arc::new(move |_| {
+            let fresh = fresh.clone();
+            Box::pin(async move { Some(fresh) })
+        }));
     }
 
     fn body(len: usize) -> Vec<u8> {
@@ -1123,6 +1407,109 @@ mod tests {
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
         assert_eq!(std::fs::read(&done.path).unwrap(), body(50_000));
         assert!(!done.path.with_file_name("Other.en.srt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cross_host_subtitle_fetch_omits_credential_headers() {
+        use crate::download::plan;
+        use crate::media::{Format, Media, SubtitleTrack};
+
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHello there.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(vec![("/video.mp4".into(), body(20_000))], Behaviour::default());
+        let sub_server = TestServer::with_files(vec![("/subs.vtt".into(), vtt.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let downloads_dir = s.folder.path().join("Downloads");
+
+        // Video on localhost:<video_port> with credential headers; subtitles on 127.0.0.1:<sub_port>.
+        let video_url = video_server.url("/video.mp4").replace("127.0.0.1", "localhost");
+        let sub_url = sub_server.url("/subs.vtt");
+        let media = Media {
+            title: "CrossOrigin".into(),
+            language: Some("en".into()),
+            formats: vec![Format {
+                id: "22".into(),
+                url: video_url.clone(),
+                ext: Some("mp4".into()),
+                width: Some(1280),
+                height: Some(720),
+                video_codec: Some("avc1".into()),
+                audio_codec: Some("mp4a".into()),
+                headers: [
+                    ("Cookie".into(), "chaya_canary=1".into()),
+                    ("Authorization".into(), "Bearer secret".into()),
+                    ("Proxy-Authorization".into(), "Basic secret".into()),
+                    ("User-Agent".into(), "Mozilla/5.0".into()),
+                ]
+                .into(),
+                ..Format::default()
+            }],
+            subtitles: vec![SubtitleTrack { language: "en".into(), url: sub_url.clone(), automatic: false }],
+            ..Media::default()
+        };
+
+        let planned =
+            plan::plan(&media, "720p", "http://localhost/watch?v=1", &downloads_dir, |_| false, true).unwrap();
+        let task = s.manager.add(planned.into_iter().next().unwrap());
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert!(done.path.with_file_name("CrossOrigin (720p).en.srt").exists());
+        assert!(video_server.requests().iter().any(|r| r.contains("cookie: chaya_canary=1")));
+        let sub_received = sub_server.requests();
+        assert!(!sub_received.is_empty());
+        assert!(sub_received.iter().any(|r| r.contains("user-agent: mozilla/5.0")));
+        assert!(!sub_received.iter().any(|r| r.contains("cookie:")));
+        assert!(!sub_received.iter().any(|r| r.contains("authorization:")));
+        assert!(!sub_received.iter().any(|r| r.contains("proxy-authorization:")));
+
+        // Defense-in-depth: even if FromSite already contains credential headers (e.g. from an older downloads.json),
+        // Manager::save_subtitles strips them when fetching from a different origin.
+        let legacy = NewDownload {
+            kind: Kind::Video,
+            source: Source { url: video_url, headers: Default::default(), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_url,
+                headers: [
+                    ("Cookie".into(), "legacy_canary=1".into()),
+                    ("Authorization".into(), "Bearer legacy".into()),
+                    ("Proxy-Authorization".into(), "Basic legacy".into()),
+                    ("User-Agent".into(), "LegacyAgent/1.0".into()),
+                ]
+                .into(),
+            }),
+            ..new_download(&s, &video_server, "Legacy.mp4")
+        };
+        let task = s.manager.add(legacy);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert!(done.path.with_file_name("Legacy.en.srt").exists());
+        let sub_received = sub_server.requests();
+        assert!(sub_received.iter().any(|r| r.contains("user-agent: legacyagent/1.0")));
+        assert!(!sub_received.iter().any(|r| r.contains("cookie:")));
+        assert!(!sub_received.iter().any(|r| r.contains("authorization:")));
+        assert!(!sub_received.iter().any(|r| r.contains("proxy-authorization:")));
+
+        // Same-origin subtitle fetch preserves credential headers.
+        let same_server = TestServer::with_files(
+            vec![("/video.mp4".into(), body(20_000)), ("/subs.vtt".into(), vtt)],
+            Behaviour::default(),
+        );
+        let same = NewDownload {
+            kind: Kind::Video,
+            source: Source { url: same_server.url("/video.mp4"), headers: Default::default(), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: same_server.url("/subs.vtt"),
+                headers: [("Cookie".into(), "same_origin=1".into()), ("Authorization".into(), "Bearer same".into())]
+                    .into(),
+            }),
+            ..new_download(&s, &same_server, "SameOrigin.mp4")
+        };
+        let task = s.manager.add(same);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert!(done.path.with_file_name("SameOrigin.en.srt").exists());
+        let same_sub_req = same_server.requests().into_iter().find(|r| r.contains("/subs.vtt")).unwrap();
+        assert!(same_sub_req.contains("cookie: same_origin=1"));
+        assert!(same_sub_req.contains("authorization: bearer same"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1246,10 +1633,312 @@ mod tests {
 
         let source =
             Source { url: fresh.url("/file"), headers: Default::default(), expected_size: None, ..Source::default() };
-        s.manager.retry(task.id, Some(Fresh { source, sound: None, subtitles: None }));
+        fresh_on_retry(&s, Fresh { source, sound: None, subtitles: None });
+        s.manager.retry(task.id);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
         assert_eq!(std::fs::read(&done.path).unwrap(), content);
         assert_eq!(done.source.url, fresh.url("/file"));
+    }
+
+    fn write_partial(task: &Task, saved: &[u8], piece_log: Option<&str>) {
+        let part = task.part_path();
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, saved).unwrap();
+        if let Some(log) = piece_log {
+            std::fs::write(pieces::log_path(&part), log).unwrap();
+        }
+    }
+
+    async fn expired_with_bytes(s: &Setup, saved: &[u8], total: u64, piece_log: Option<&str>) -> Task {
+        let server = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+        let mut new = new_download(s, &server, "Clip.mp4");
+        new.source.format_id = Some("140".into());
+        new.source.exact_size = Some(total);
+        new.source.version = Some("321".into());
+        let task = s.manager.add(new);
+        // Use the assigned path. The download runs once this test yields.
+        write_partial(&task, saved, piece_log);
+        let task = wait_for(&s.manager, task.id, |state| *state == State::Failed(DownloadError::Http(403))).await;
+        assert!(server.requests()[0].contains(&format!("range: bytes={}-", saved.len())));
+        task
+    }
+
+    async fn retry_from(s: &Setup, task: &Task, source: Source) -> Task {
+        fresh_on_retry(s, Fresh { source, sound: None, subtitles: None });
+        s.manager.retry(task.id);
+        wait_for(&s.manager, task.id, |state| *state == State::Completed).await
+    }
+
+    #[tokio::test]
+    async fn a_fresh_address_with_different_bytes_starts_again_even_when_the_track_matches() {
+        let s = setup(AT_ONCE);
+        let content = body(150_000);
+        let saved = vec![255; 100_000];
+        let task = expired_with_bytes(&s, &saved, content.len() as u64, None).await;
+        let server = TestServer::start(content.clone(), Behaviour::default());
+
+        let done = retry_from(&s, &task, Source { url: server.url("/fresh"), ..task.source.clone() }).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=34464-99999"));
+        assert!(!requests[1].contains("range:"), "the whole file is fetched from its start");
+    }
+
+    #[tokio::test]
+    async fn a_fresh_address_for_the_same_bytes_carries_on_where_the_file_stopped() {
+        let s = setup(AT_ONCE);
+        let content = body(150_000);
+        let task = expired_with_bytes(&s, &content[..100_000], content.len() as u64, None).await;
+        let server = TestServer::start(content.clone(), Behaviour::default());
+
+        let done = retry_from(&s, &task, Source { url: server.url("/fresh"), ..task.source.clone() }).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=34464-99999"));
+        assert!(requests[1].contains("range: bytes=100000-"));
+    }
+
+    #[tokio::test]
+    async fn a_fresh_address_that_will_not_serve_the_check_restarts_the_track() {
+        let s = setup(AT_ONCE);
+        let content = body(100_000);
+        let task = expired_with_bytes(&s, &content[..10_000], content.len() as u64, None).await;
+        let server = TestServer::start(content.clone(), Behaviour { refuse_pieces: true, ..Behaviour::default() });
+
+        let done = retry_from(&s, &task, Source { url: server.url("/fresh"), ..task.source.clone() }).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=0-9999"));
+        assert!(!requests[1].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn a_changed_or_missing_track_identity_forgets_the_file_and_its_pieces() {
+        for (field, absent) in (0..3).flat_map(|field| [(field, false), (field, true)]) {
+            let s = setup(AT_ONCE);
+            let content = body(100_000);
+            let mut task = expired_with_bytes(&s, &content, content.len() as u64, Some("0\n")).await;
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let mut source = Source { url: server.url("/fresh"), ..task.source.clone() };
+            match (field, absent) {
+                (0, false) => source.format_id = Some("141".into()),
+                (1, false) => source.exact_size = Some(100_001),
+                (2, false) => source.version = Some("322".into()),
+                (0, true) => source.format_id = None,
+                (1, true) => source.exact_size = None,
+                (2, true) => source.version = None,
+                _ => unreachable!(),
+            }
+
+            task = retry_from(&s, &task, source).await;
+
+            assert_eq!(std::fs::read(&task.path).unwrap(), content);
+            assert!(!pieces::log_path(&task.part_path()).exists());
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1, "no check when identity differs or is absent: {field}, {absent}");
+            assert!(!requests[0].contains("range:"), "the fresh track starts at its beginning");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_refusal_is_looked_up_again_and_the_second_ends_the_download() {
+        for saved in [0, 10] {
+            let s = setup(AT_ONCE);
+            let server = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+            let url = server.url("/fresh");
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            s.manager.set_refresh(Arc::new(move |task| {
+                seen.lock().unwrap().push((task.page_url.clone(), task.lookup_from()));
+                let source = Source { url: url.clone(), ..task.source };
+                Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+            }));
+            let mut new = new_download(&s, &server, "Clip.mp4");
+            new.lookup_from = Some(LookupFrom::Link { sign_in: true });
+
+            new.source.format_id = Some("140".into());
+            new.source.exact_size = Some(100);
+            new.source.version = Some("321".into());
+            let task = s.manager.add(new);
+            if saved > 0 {
+                write_partial(&task, &[0; 10], None);
+            }
+            let failed = wait_for(&s.manager, task.id, |state| matches!(state, State::Failed(_))).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::RefusedAgain));
+            assert_eq!(TaskView::from(&failed).error.as_deref(), Some("The site refused the download again."));
+            assert!(TaskView::from(&failed).retryable);
+            assert_eq!(*calls.lock().unwrap(), [(task.page_url.clone(), Some(LookupFrom::Link { sign_in: true }))]);
+            let requests = server.requests();
+            assert!(requests[0].starts_with("get /file "));
+            if saved > 0 {
+                assert_eq!(requests.len(), 3, "two download requests and one spot check");
+                assert!(requests[0].contains("range: bytes=10-"));
+                assert!(requests[1].starts_with("get /fresh "));
+                assert!(requests[1].contains("range: bytes=0-9"));
+                assert!(!task.part_path().exists());
+            } else {
+                assert_eq!(requests.len(), 2, "only two download requests");
+            }
+            let second_attempt = requests.last().unwrap();
+            assert!(second_attempt.starts_with("get /fresh "));
+            assert!(!second_attempt.contains("range:"), "the second download attempt starts over");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_address_is_refreshed_in_the_background_and_saved() {
+        let s = setup(AT_ONCE);
+        let content = body(100_000);
+        let server =
+            TestServer::start(content.clone(), Behaviour { refuse_path: Some("/file".into()), ..Behaviour::default() });
+        let source = Source { url: server.url("/fresh"), ..Source::default() };
+        fresh_on_retry(&s, Fresh { source, sound: None, subtitles: None });
+
+        let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+        let done = wait_for(&s.manager, task.id, |state| matches!(state, State::Completed | State::Failed(_))).await;
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert_eq!(server.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_spot_check_restarts_the_track_without_spending_another_attempt() {
+        let content = body(100_000);
+        for status in [401, 403] {
+            let s = setup(AT_ONCE);
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour {
+                    refuse_path: Some("/file".into()),
+                    bounded_range_status: Some(status),
+                    ..Behaviour::default()
+                },
+            );
+            let mut new = new_download(&s, &server, "Clip.mp4");
+            new.source.format_id = Some("140".into());
+            new.source.exact_size = Some(content.len() as u64);
+            new.source.version = Some("321".into());
+            let source = Source { url: server.url("/fresh"), ..new.source.clone() };
+            fresh_on_retry(&s, Fresh { source, sound: None, subtitles: None });
+
+            let task = s.manager.add(new);
+            write_partial(&task, &[255; 10], None);
+            let done =
+                wait_for(&s.manager, task.id, |state| matches!(state, State::Completed | State::Failed(_))).await;
+
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            let requests = server.requests();
+            assert_eq!(requests.len(), 3);
+            assert!(requests[0].starts_with("get /file "));
+            assert!(requests[0].contains("range: bytes=10-"));
+            assert!(requests[1].starts_with("get /fresh "));
+            assert!(requests[1].contains("range: bytes=0-9"));
+            assert!(requests[2].starts_with("get /fresh "));
+            assert!(!requests[2].contains("range:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn trying_again_looks_up_the_link_once_even_when_the_fresh_address_is_refused() {
+        let s = setup(AT_ONCE);
+        let server = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+        let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+        wait_for(&s.manager, task.id, |state| *state == State::Failed(DownloadError::Http(403))).await;
+        let calls = Arc::new(Mutex::new(0));
+        let seen = calls.clone();
+        let url = server.url("/fresh");
+        s.manager.set_refresh(Arc::new(move |task| {
+            *seen.lock().unwrap() += 1;
+            let source = Source { url: url.clone(), ..task.source };
+            Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+        }));
+
+        s.manager.retry(task.id);
+        let failed = wait_for(&s.manager, task.id, |state| matches!(state, State::Failed(_))).await;
+
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(failed.state, State::Failed(DownloadError::RefusedAgain));
+        assert_eq!(server.requests().len(), 2);
+        assert!(server.requests()[1].starts_with("get /fresh "));
+    }
+
+    #[tokio::test]
+    async fn refusal_of_the_old_address_explains_that_the_lookup_could_not_refresh_it() {
+        for different_shape in [false, true] {
+            let s = setup(AT_ONCE);
+            let server = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+            s.manager.set_refresh(Arc::new(move |task| {
+                let fresh = different_shape.then(|| Fresh {
+                    sound: Some(task.source.clone()),
+                    source: task.source,
+                    subtitles: None,
+                });
+                Box::pin(async move { fresh })
+            }));
+
+            let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+            let failed = wait_for(&s.manager, task.id, |state| matches!(state, State::Failed(_))).await;
+
+            let view = TaskView::from(&failed);
+            assert_eq!(
+                view.error.as_deref(),
+                Some("Chaya couldn't look up the link again. The site refused the old address.")
+            );
+            assert!(view.retryable);
+            let requests = server.requests();
+            assert_eq!(requests.len(), 2);
+            assert!(requests.iter().all(|request| request.starts_with("get /file ")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_uses_the_old_address_when_the_lookup_fails() {
+        let s = setup(AT_ONCE);
+        let server = TestServer::start(Vec::new(), Behaviour { status: Some(503), ..Behaviour::default() });
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        s.manager.set_refresh(Arc::new(move |task| {
+            seen.lock().unwrap().push(task.lookup_from());
+            Box::pin(async { None })
+        }));
+        let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+        let failed = State::Failed(DownloadError::Http(503));
+        wait_for(&s.manager, task.id, |state| *state == failed).await;
+
+        s.manager.retry(task.id);
+        wait_for(&s.manager, task.id, |state| *state == failed).await;
+
+        assert_eq!(*calls.lock().unwrap(), [Some(LookupFrom::Link { sign_in: false })]);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.starts_with("get /file ")));
+    }
+
+    #[tokio::test]
+    async fn a_file_saved_from_a_page_cannot_be_retried_after_a_refusal() {
+        for status in [401, 403] {
+            let s = setup(AT_ONCE);
+            let server = TestServer::start(Vec::new(), Behaviour { status: Some(status), ..Behaviour::default() });
+            s.manager.set_refresh(Arc::new(|_| panic!("a page's file has no link to look up")));
+            let mut new = new_download(&s, &server, "Clip.mp4");
+            new.source.session = true;
+
+            let task = s.manager.add(new);
+            let failed = wait_for(&s.manager, task.id, |state| matches!(state, State::Failed(_))).await;
+            assert_eq!(failed.state, State::Failed(DownloadError::Http(status)));
+            assert!(!TaskView::from(&failed).retryable);
+            s.manager.retry(task.id);
+            assert_eq!(s.manager.get(task.id).unwrap().state, failed.state);
+            assert_eq!(server.requests().len(), 1);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1292,6 +1981,7 @@ mod tests {
             id: 7,
             title: "Clip".into(),
             page_url: "https://youtu.be/x".into(),
+            lookup_from: None,
             choice: "720p".into(),
             kind: Kind::Video,
             path: folder.path().join("Clip (720p).mp4"),
@@ -1427,7 +2117,7 @@ mod tests {
         let (task, _) = again.add_own(&path, "Lecture".into(), Kind::Video);
         again.pause(task.id);
         again.resume(task.id);
-        again.retry(task.id, None);
+        again.retry(task.id);
         assert_eq!(again.get(task.id).unwrap().state, State::Completed);
         assert_eq!(std::fs::read(&path).unwrap(), body(12_345));
     }
@@ -1438,6 +2128,7 @@ mod tests {
             id: 3,
             title: "Me at the zoo".into(),
             page_url: "p".into(),
+            lookup_from: Some(LookupFrom::Link { sign_in: false }),
             choice: "Audio only".into(),
             kind: Kind::Audio,
             path: PathBuf::from("Downloads").join("Me at the zoo.m4a"),
@@ -1563,17 +2254,28 @@ mod tests {
         let s = setup(AT_ONCE);
         s.manager.set_joiner(Some(joiner));
 
-        let new = joined_download(&s, &picture, &expired);
+        let mut new = joined_download(&s, &picture, &expired);
+        new.source.format_id = Some("133".into());
+        new.source.exact_size = Some(PICTURE.len() as u64);
+        new.source.version = Some("123".into());
+        let sound_part = new.folder.join("Me at the zoo (240p).mp4.sound.part");
+        std::fs::create_dir_all(&new.folder).unwrap();
+        std::fs::write(&sound_part, vec![0; 1_000]).unwrap();
         let task = s.manager.add(new.clone());
         let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
         assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
 
         let sound = Source { url: fresh.url("/140"), ..new.sound.clone().unwrap() };
-        s.manager.retry(task.id, Some(Fresh { source: new.source.clone(), sound: Some(sound), subtitles: None }));
+        fresh_on_retry(&s, Fresh { source: new.source.clone(), sound: Some(sound), subtitles: None });
+        s.manager.retry(task.id);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
 
         assert_eq!(done.sound.unwrap().url, fresh.url("/140"));
-        assert_eq!(picture.requests().len(), 1, "the whole picture is not fetched again");
+        let requests = picture.requests();
+        assert_eq!(requests.len(), 2, "the first fetch and the spot check");
+        assert!(requests[1].contains("range: bytes="), "the whole picture is not fetched again");
+        assert!(expired.requests()[0].contains("range: bytes=1000-"));
+        assert!(!fresh.requests()[0].contains("range:"), "the sound starts again on its own");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1584,7 +2286,8 @@ mod tests {
         wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
 
         let other = Source { url: "http://127.0.0.1:9/other".into(), ..task.source.clone() };
-        s.manager.retry(task.id, Some(Fresh { source: other.clone(), sound: Some(other), subtitles: None }));
+        fresh_on_retry(&s, Fresh { source: other.clone(), sound: Some(other), subtitles: None });
+        s.manager.retry(task.id);
         let again = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
 
         assert_eq!((again.source, again.sound), (task.source, None));
@@ -1834,12 +2537,68 @@ mod tests {
         assert_eq!(task.subtitles, None);
     }
 
+    #[tokio::test]
+    async fn a_download_saved_before_track_identity_was_kept_still_loads() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("downloads.json");
+        std::fs::write(
+            &store,
+            r#"[{
+            "id": 7, "title": "Clip", "page_url": "https://youtu.be/jNQXAC9IVRw", "choice": "720p",
+            "kind": "video", "path": "Clip.mp4", "source": {"url": "https://cdn.example/picture", "expected_size": 55},
+            "sound": {"url": "https://cdn.example/sound"}, "state": "paused", "done": 10, "added": 1
+        }]"#,
+        )
+        .unwrap();
+
+        let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+        let task = manager.get(7).unwrap();
+
+        assert_eq!(task.state, State::Paused);
+        assert_eq!(task.lookup_from, None);
+        assert_eq!(task.lookup_from(), Some(LookupFrom::Link { sign_in: false }));
+        assert_eq!(task.source.expected_size, Some(55));
+        for source in [&task.source, task.sound.as_ref().unwrap()] {
+            assert_eq!((&source.format_id, source.exact_size, &source.version), (&None, None, &None));
+            assert!(!source.restarted_after_lookup);
+        }
+    }
+
+    #[test]
+    fn a_task_from_another_site_can_still_be_refreshed_from_its_page_link() {
+        let task = Task {
+            id: 1,
+            title: "Clip".into(),
+            page_url: "https://vimeo.com/123456789".into(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path: "C:/Downloads/Clip.mp4".into(),
+            source: Source { url: "https://cdn.example/clip.mp4".into(), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: State::Paused,
+            done: 0,
+            total: None,
+            added: 1,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        };
+
+        assert_eq!(task.lookup_from(), Some(LookupFrom::Link { sign_in: false }));
+    }
+
     #[test]
     fn a_task_is_stored_with_its_state_alongside() {
         let json = serde_json::to_value(Task {
             id: 1,
             title: "T".into(),
             page_url: "p".into(),
+            lookup_from: None,
             choice: "720p".into(),
             kind: Kind::Video,
             path: "C:/Downloads/T (720p).mp4".into(),
@@ -2051,6 +2810,7 @@ mod tests {
             id: 7,
             title: "@someone · Instagram posts".into(),
             page_url: "https://www.instagram.com/someone/".into(),
+            lookup_from: None,
             choice: "All posts".into(),
             kind: Kind::Archive,
             path: PathBuf::from("/d/someone (Instagram).zip"),
@@ -2075,5 +2835,367 @@ mod tests {
         let back: Task = serde_json::from_value(json).unwrap();
         assert_eq!(back.account, task.account);
         assert_eq!(back.archive, None);
+    }
+
+    fn seed_tasks(folder: &Path, count: usize) -> Vec<Task> {
+        (1..=count as u64)
+            .map(|id| Task {
+                id,
+                title: format!("Sample video title number {id} with realistic metadata"),
+                page_url: format!("https://www.youtube.com/watch?v=video_{id:05}"),
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: "1080p".into(),
+                kind: Kind::Video,
+                path: folder.join(format!("Sample video {id}.mp4")),
+                source: Source {
+                    url: format!("https://cdn.example.invalid/media/{id}.mp4?token=abcdef1234567890"),
+                    headers: [("User-Agent".into(), "Mozilla/5.0".into())].into(),
+                    expected_size: Some(50_000_000),
+                    ..Source::default()
+                },
+                thumbnail: Some(format!("https://cdn.example.invalid/thumbs/{id}.jpg")),
+                group: None,
+                state: State::Completed,
+                done: 50_000_000,
+                total: Some(50_000_000),
+                added: 1_700_000_000 + id,
+                ended: Some(1_700_000_100 + id),
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            })
+            .collect()
+    }
+
+    fn percentile_ms(samples: &mut [Duration], pct: f64) -> f64 {
+        samples.sort_unstable();
+        let idx = (((samples.len() as f64) * pct).ceil() as usize).saturating_sub(1).min(samples.len() - 1);
+        samples[idx].as_secs_f64() * 1_000.0
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn set_archive_emits_events_without_rewriting_downloads_json() {
+        use std::sync::atomic::Ordering;
+
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let mut seeded = seed_tasks(&folder.path().join("Downloads"), 500);
+        seeded[0].kind = Kind::Archive;
+        seeded[0].state = State::Downloading;
+        std::fs::write(&store, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let manager = Manager::open(
+            store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |e| seen.lock().unwrap().push(e)),
+        );
+
+        let before_bytes = std::fs::read(&store).unwrap();
+        let before_modified = std::fs::metadata(&store).unwrap().modified().unwrap();
+        let before_saves = manager.inner.save_count.load(Ordering::Relaxed);
+
+        for i in 0..50 {
+            manager.set_archive(1, ArchiveProgress { found: 50, saved: i, listing: i == 0 });
+        }
+
+        assert_eq!(manager.inner.save_count.load(Ordering::Relaxed), before_saves, "no downloads.json writes");
+        assert_eq!(std::fs::read(&store).unwrap(), before_bytes, "downloads.json content unchanged");
+        assert_eq!(
+            std::fs::metadata(&store).unwrap().modified().unwrap(),
+            before_modified,
+            "downloads.json mtime unchanged"
+        );
+
+        let archive_events: Vec<ArchiveProgress> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Changed(t) if t.id == 1 => t.archive,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(archive_events.len(), 50);
+        assert_eq!(archive_events[0], ArchiveProgress { found: 50, saved: 0, listing: true });
+        assert_eq!(archive_events[49], ArchiveProgress { found: 50, saved: 49, listing: false });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn refresh_that_cannot_save_never_shows_its_addresses_and_keeps_a_pause_made_meanwhile() {
+        let s = setup(AT_ONCE);
+        let original = Task {
+            id: 1,
+            title: "Clip".into(),
+            page_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+            lookup_from: Some(LookupFrom::Link { sign_in: false }),
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path: s.folder.path().join("Downloads").join("Clip.mp4"),
+            source: Source {
+                url: "https://cdn.example/old-video".into(),
+                format_id: Some("136".into()),
+                ..Source::default()
+            },
+            thumbnail: None,
+            group: None,
+            state: State::Downloading,
+            done: 4096,
+            total: Some(8192),
+            added: 1_700_000_001,
+            ended: None,
+            sound: Some(Source {
+                url: "https://cdn.example/old-audio".into(),
+                format_id: Some("140".into()),
+                ..Source::default()
+            }),
+            step: Some(Step::Picture),
+            account: None,
+            archive: None,
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: "https://cdn.example/old.vtt".into(),
+                headers: Default::default(),
+            }),
+        };
+        lock(&s.manager.inner.tasks).push(original.clone());
+        s.manager.save();
+
+        let fresh_source = Source {
+            url: "https://cdn.example/fresh-video".into(),
+            format_id: Some("247".into()),
+            ..Source::default()
+        };
+        let fresh_sound = Source {
+            url: "https://cdn.example/fresh-audio".into(),
+            format_id: Some("251".into()),
+            ..Source::default()
+        };
+        let fresh_subtitles = FromSite {
+            language: "en".into(),
+            url: "https://cdn.example/fresh.vtt".into(),
+            headers: Default::default(),
+        };
+        fresh_on_retry(
+            &s,
+            Fresh { source: fresh_source.clone(), sound: Some(fresh_sound), subtitles: Some(fresh_subtitles) },
+        );
+
+        // Force save_tasks to fail: a folder where it writes its temporary file can't be written over, on any
+        // system and by any user (a read-only file still lets root write it).
+        let store = s.folder.path().join("data").join("downloads.json");
+        let saving_path = store.with_extension("json.saving");
+        std::fs::create_dir_all(&saving_path).unwrap();
+
+        // Hold save_lock on a helper thread so refresh, once it has its fresh addresses, waits to save them.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_manager = s.manager.clone();
+        let lock_holder = std::thread::spawn(move || {
+            let _guard = lock(&holder_manager.inner.save_lock);
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let refresh_manager = s.manager.clone();
+        let mut task_arg = original.clone();
+        let refresh_handle = tokio::spawn(async move { refresh_manager.refresh(&mut task_arg, &stop_rx).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(s.manager.get(1).unwrap().source, original.source, "addresses not yet saved must not show");
+
+        // The person pauses while refresh waits to save.
+        let pause_manager = s.manager.clone();
+        let pause_handle = std::thread::spawn(move || pause_manager.pause(1));
+        for _ in 0..200 {
+            if s.manager.get(1).is_some_and(|t| t.state == State::Paused) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(s.manager.get(1).unwrap().state, State::Paused);
+
+        release_tx.send(()).unwrap();
+        lock_holder.join().unwrap();
+        let result = refresh_handle.await.unwrap();
+        pause_handle.join().unwrap();
+
+        assert_eq!(result, Err(DownloadError::CantWrite));
+        let after = s.manager.get(1).unwrap();
+        assert_eq!(after.source, original.source);
+        assert_eq!(after.sound, original.sound);
+        assert_eq!(after.subtitles, original.subtitles);
+        assert_eq!(after.done, original.done);
+        assert_eq!(after.total, original.total);
+        assert_eq!(after.step, original.step);
+        assert_eq!(after.state, State::Paused, "concurrent pause transition must be preserved");
+        assert!(
+            !s.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, Event::Changed(t) if t.source.url == fresh_source.url)),
+            "failed refresh must not emit Event::Changed with the rolled-back address"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn contention_benchmark_list_progress_and_archive_writes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let seeded = seed_tasks(&folder.path().join("Downloads"), 500);
+        std::fs::write(&store, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+        let manager = Manager::open(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let saver_manager = manager.clone();
+        let saver_stop = stop.clone();
+        let saver = tokio::task::spawn_blocking(move || {
+            let mut count = 0usize;
+            while !saver_stop.load(Ordering::Relaxed) && count < 30 {
+                saver_manager.save();
+                count += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            count
+        });
+
+        let list_manager = manager.clone();
+        let list_stop = stop.clone();
+        let lister = tokio::task::spawn_blocking(move || {
+            let mut times = Vec::new();
+            while !list_stop.load(Ordering::Relaxed) {
+                let start = Instant::now();
+                let items = list_manager.list();
+                times.push(start.elapsed());
+                assert_eq!(items.len(), 500);
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            times
+        });
+
+        let prog_manager = manager.clone();
+        let prog_stop = stop.clone();
+        let progresser = tokio::task::spawn_blocking(move || {
+            let mut meter = Meter::new(1);
+            let mut times = Vec::new();
+            let mut done = 0u64;
+            while !prog_stop.load(Ordering::Relaxed) {
+                done += 1024;
+                let start = Instant::now();
+                prog_manager.progress(&mut meter, Progress { done, total: Some(50_000_000) });
+                times.push(start.elapsed());
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            times
+        });
+
+        let saves_done = saver.await.unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let mut list_times = lister.await.unwrap();
+        let mut prog_times = progresser.await.unwrap();
+
+        let list_p95_ms = percentile_ms(&mut list_times, 0.95);
+        let prog_p95_ms = percentile_ms(&mut prog_times, 0.95);
+        eprintln!(
+            "BENCHMARK: saves={saves_done}, list_samples={}, list_p95={list_p95_ms:.3}ms, prog_samples={}, prog_p95={prog_p95_ms:.3}ms",
+            list_times.len(),
+            prog_times.len()
+        );
+        assert!(list_p95_ms < 5.0, "Manager::list p95 latency regressed: {list_p95_ms:.3}ms");
+        assert!(prog_p95_ms < 5.0, "Manager::progress p95 latency regressed: {prog_p95_ms:.3}ms");
+
+        // 100-file archive run write count: only Queued + Downloading + Completed (0 from set_archive).
+        let files: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("/f{i:03}.jpg"), vec![b'x'; 64])).collect();
+        let entries_owned: Vec<(String, String)> =
+            (0..100).map(|i| (format!("file_{i:03}.jpg"), format!("/f{i:03}.jpg"))).collect();
+        let entries_ref: Vec<(&str, &str)> = entries_owned.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let server = TestServer::with_files(files, Behaviour::default());
+        let s = setup(AT_ONCE);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        s.manager.set_lister(Some(listing(&server, &entries_ref, calls)));
+        let before_writes = s.manager.inner.save_count.load(Ordering::Relaxed);
+        let task = s.manager.add_archive(new_archive(&s));
+        let _done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        for _ in 0..200 {
+            if s.events.lock().unwrap().iter().any(|e| matches!(e, Event::Changed(t) if t.state == State::Completed)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let archive_writes = s.manager.inner.save_count.load(Ordering::Relaxed) - before_writes;
+        eprintln!(
+            "BENCHMARK: 100-file archive total downloads.json writes={archive_writes} (3 expected for Queued+Downloading+Completed)"
+        );
+        assert_eq!(archive_writes, 3, "archive listing and file progress must trigger zero downloads.json writes");
+    }
+
+    #[tokio::test]
+    async fn storage_and_write_failures_stay_retryable_and_resume_from_partial_file() {
+        let s = setup(AT_ONCE);
+        let content = body(80_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+
+        // 1. CantWrite: destination folder blocked by a file -> fails with CantWrite, TaskView.retryable is true,
+        //    removing the blocker and retrying runs prepare_folder and completes.
+        let blocked = s.folder.path().join("blocked");
+        std::fs::write(&blocked, b"not a folder").unwrap();
+        let mut req = new_download(&s, &server, "cant-write.mp4");
+        req.folder = blocked.clone();
+        let task = s.manager.add(req);
+        let failed = wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::CantWrite)).await;
+        let view = TaskView::from(&failed);
+        assert!(view.retryable, "CantWrite must expose Try again");
+        assert_eq!(
+            view.error.as_deref(),
+            Some("Chaya couldn't write the file to its folder. Check folder access and try again.")
+        );
+
+        std::fs::remove_file(&blocked).unwrap();
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+
+        // 2. StorageFull with an existing .part file: TaskView.retryable is true and retry resumes via Range.
+        let mut storage_task = new_download(&s, &server, "storage-full.mp4");
+        storage_task.folder = s.folder.path().join("storage");
+        let saved_len = 25_000usize;
+        let added = s.manager.add(storage_task);
+        let _ = wait_for(&s.manager, added.id, |st| *st == State::Completed).await;
+        // Re-seed as a StorageFull-failed task with a partial file on disk.
+        let part_path = added.part_path();
+        std::fs::remove_file(&added.path).unwrap();
+        std::fs::write(&part_path, &content[..saved_len]).unwrap();
+        {
+            let mut tasks = lock(&s.manager.inner.tasks);
+            let t = tasks.iter_mut().find(|t| t.id == added.id).unwrap();
+            t.state = State::Failed(DownloadError::StorageFull);
+            t.done = saved_len as u64;
+            t.total = Some(content.len() as u64);
+        }
+        let failed_full = s.manager.get(added.id).unwrap();
+        let view = TaskView::from(&failed_full);
+        assert!(view.retryable, "StorageFull must expose Try again");
+        assert_eq!(view.error.as_deref(), Some("There isn't enough space on the disk. Free up space and try again."));
+
+        let before_reqs = server.requests().len();
+        s.manager.retry(added.id);
+        let resumed = wait_for(&s.manager, added.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&resumed.path).unwrap(), content);
+        let new_reqs = &server.requests()[before_reqs..];
+        assert!(
+            new_reqs.iter().any(|r| r.contains(&format!("range: bytes={saved_len}-"))),
+            "retry after StorageFull must resume from the existing .part file; got {new_reqs:?}"
+        );
     }
 }

@@ -4,7 +4,9 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.platform.LinkFinder
 import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlatformException
 import com.chaya.app.platform.PlatformFormatFixtures
 import com.chaya.app.platform.PlatformLinks
 import com.chaya.app.platform.PlatformMedia
@@ -14,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
@@ -105,7 +108,9 @@ class BrowserViewModelLinksTest {
 
         assertEquals("abc123xyz", viewModel.linkState.value.match?.id)
         assertEquals(listOf(video, other), asked)
-        // The page state stays tied to the document that was loaded.
+        // The address shown follows the page (the bar, a bookmark, a share, history, the saved tab), while what was
+        // found on it stays tied to the document that was loaded.
+        assertEquals(other, viewModel.uiState.value.address)
         assertEquals(video, viewModel.uiState.value.url)
         assertEquals(generation, viewModel.uiState.value.navigationGeneration)
     }
@@ -174,6 +179,72 @@ class BrowserViewModelLinksTest {
 
         assertFalse(viewModel.uiState.value.showLinkSheet)
         assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `an explicit link on another site opens the sheet and looks it up when allowOther is true`() {
+        assertTrue(viewModel.openLink("https://www.vimeo.com/123456789", allowOther = true))
+
+        assertTrue(viewModel.uiState.value.showLinkSheet)
+        val found = viewModel.linkState.value as LinkState.Found
+        assertEquals(Platform.OTHER, found.match.platform)
+        assertEquals("vimeo.com", found.match.siteName)
+        assertEquals(listOf("https://www.vimeo.com/123456789"), asked)
+    }
+
+    @Test
+    fun `passive browsing on another site does not trigger link lookup`() {
+        viewModel.onPageStarted("https://vimeo.com/123456789")
+
+        assertEquals(LinkState.Idle, viewModel.linkState.value)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `pasting an unsupported non-media webpage falls back to opening it in the browser`() {
+        answer = { throw PlatformException(PlatformException.Kind.UNSUPPORTED, "No supported extractor") }
+        val fallbacks = mutableListOf<FallbackNavigation>()
+        val job = scope.launch { viewModel.fallbackNavigation.collect { fallbacks += it } }
+        try {
+            assertTrue(
+                viewModel.openLink(
+                    "https://en.wikipedia.org/wiki/Kotlin",
+                    allowOther = true,
+                    fallbackToBrowser = true,
+                    fallbackInNewTab = false,
+                ),
+            )
+
+            assertEquals(listOf(FallbackNavigation("https://en.wikipedia.org/wiki/Kotlin", inNewTab = false)), fallbacks)
+            assertFalse(viewModel.uiState.value.showLinkSheet)
+            assertEquals(LinkState.Idle, viewModel.linkState.value)
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `sharing an unsupported link keeps the failure sheet open instead of falling back`() {
+        answer = { throw PlatformException(PlatformException.Kind.UNSUPPORTED, "No supported extractor") }
+        val fallbacks = mutableListOf<FallbackNavigation>()
+        val job = scope.launch { viewModel.fallbackNavigation.collect { fallbacks += it } }
+        try {
+            assertTrue(
+                viewModel.openLink(
+                    "https://en.wikipedia.org/wiki/Kotlin",
+                    allowOther = true,
+                    fallbackToBrowser = false,
+                ),
+            )
+
+            assertTrue(fallbacks.isEmpty())
+            assertTrue(viewModel.uiState.value.showLinkSheet)
+            val failed = viewModel.linkState.value as LinkState.Failed
+            assertEquals(PlatformException.Kind.UNSUPPORTED, failed.problem.kind)
+            assertEquals("en.wikipedia.org", failed.match.siteName)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test

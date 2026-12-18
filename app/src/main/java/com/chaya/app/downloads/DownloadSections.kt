@@ -2,6 +2,7 @@ package com.chaya.app.downloads
 
 import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import com.chaya.app.download.DownloadNotification.formatTransferRate
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadStep
 import com.chaya.app.download.DownloadTask
@@ -93,11 +94,19 @@ fun libraryDays(
     return byDay.map { (day, dayItems) -> LibraryDay(dayTitle(day, today, format), dayItems) }
 }
 
-/** What the Library holds, under its title: "12 saved · 1.4 GB". The size only when some is known. */
+/**
+ * What the Library holds, under its title: "12 saved · 1.4 GB", led by what is saving now ("1 saving · 12 saved"):
+ * "0 saved" alone, above a download at 38%, read as nothing happening. The size only when some is known.
+ */
 fun librarySummary(tasks: List<DownloadTask>): String {
+    val saving = tasks.count { it.state.isActive || it.state == DownloadState.WAITING_FOR_NETWORK }
     val saved = tasks.filter { it.state == DownloadState.COMPLETED }
     val bytes = saved.sumOf { task -> (task.totalBytes?.takeIf { it > 0 } ?: task.downloadedBytes).coerceAtLeast(0) }
-    return listOfNotNull("${saved.size} saved", bytes.takeIf { it > 0 }?.let(::formatFileSize)).joinToString(" · ")
+    return listOfNotNull(
+        saving.takeIf { it > 0 }?.let { "$it saving" },
+        "${saved.size} saved",
+        bytes.takeIf { it > 0 }?.let(::formatFileSize),
+    ).joinToString(" · ")
 }
 
 /** What the list calls a download: its title, or the file name for downloads saved before titles existed. */
@@ -121,7 +130,12 @@ fun finishedDetails(task: DownloadTask): String {
  * What a running download's card shows: how far it has got, or null when that can't be told (the bar then moves
  * on its own), the label on the left and the detail on the right.
  */
-internal data class CardProgress(val fraction: Float?, val label: String, val detail: String)
+internal data class CardProgress(
+    val fraction: Float?,
+    val label: String,
+    val detail: String,
+    val rate: String = "",
+)
 
 /** The card's progress for [task], from what it is doing ([DownloadTask.step]) or, failing that, its bytes. */
 internal fun progressOf(task: DownloadTask): CardProgress {
@@ -133,7 +147,12 @@ internal fun progressOf(task: DownloadTask): CardProgress {
             CardProgress(null, "Finding posts", if (step.found > 0) "${step.found} so far" else "")
         is DownloadStep.FetchingFiles ->
             if (step.packing) CardProgress(null, "Making the ZIP", formatFileSize(task.downloadedBytes))
-            else CardProgress(step.saved.toFloat() / step.found, "${step.saved} of ${step.found} files", formatFileSize(task.downloadedBytes))
+            else CardProgress(
+                step.saved.toFloat() / step.found,
+                "${step.saved} of ${step.found} files",
+                formatFileSize(task.downloadedBytes),
+                rate = formatTransferRate(task.bytesPerSecond, task.downloadedBytes, null),
+            )
         DownloadStep.Joining -> CardProgress(null, "Joining picture and sound", size)
         // Which half of a quality whose picture and sound come apart is on its way, as Chaya for Windows says it.
         DownloadStep.FetchingPicture -> transfer(task, "Picture")
@@ -145,12 +164,22 @@ internal fun progressOf(task: DownloadTask): CardProgress {
 /** Bytes on their way: the share of a known size, or a moving bar without one; [part] names the half fetched. */
 private fun transfer(task: DownloadTask, part: String?): CardProgress {
     val total = task.totalBytes ?: 0L
+    val rate = formatTransferRate(task.bytesPerSecond, task.downloadedBytes, task.totalBytes)
     return if (total > 0L) {
         val share = percent(task.progressFraction)
-        CardProgress(task.progressFraction, part?.let { "$it · $share" } ?: share,
-            "${formatFileSize(task.downloadedBytes)} of ${formatFileSize(total)}")
+        CardProgress(
+            task.progressFraction,
+            part?.let { "$it · $share" } ?: share,
+            "${formatFileSize(task.downloadedBytes)} of ${formatFileSize(total)}",
+            rate = rate,
+        )
     } else {
-        CardProgress(null, part ?: "Downloading", if (task.downloadedBytes > 0) formatFileSize(task.downloadedBytes) else "")
+        CardProgress(
+            null,
+            part ?: "Downloading",
+            if (task.downloadedBytes > 0) formatFileSize(task.downloadedBytes) else "",
+            rate = rate,
+        )
     }
 }
 

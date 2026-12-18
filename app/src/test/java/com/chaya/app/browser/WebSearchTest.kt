@@ -66,7 +66,11 @@ class WebSearchTest {
         assertEquals(PageToOpen("https://example.com/", newTab = false), PagesToOpen.pending.value)
         PagesToOpen.openInNewTab("harbour at dusk")
         assertEquals(PageToOpen("harbour at dusk", newTab = true), PagesToOpen.pending.value)
-        PagesToOpen.openBlankTab()
-        assertEquals("the bar's + on Home asks for a blank tab", PageToOpen("", newTab = true), PagesToOpen.pending.value)
+        PagesToOpen.paste()
+        assertEquals(
+            "the bar's Paste a link on Home asks the browser to read what was copied, with nothing to open yet",
+            PageToOpen("", newTab = true, paste = true),
+            PagesToOpen.pending.value,
+        )
     }
 }

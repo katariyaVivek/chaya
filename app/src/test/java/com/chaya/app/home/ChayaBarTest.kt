@@ -27,7 +27,7 @@ class ChayaBarTest {
     private fun show(
         place: Place,
         middle: BarMiddle = BarMiddle.Browse,
-        action: BarAction = BarAction.Go,
+        action: BarAction = BarAction.Paste,
         progress: HomeShelf.Progress? = null,
     ) {
         composeRule.setContent {
@@ -59,11 +59,12 @@ class ChayaBarTest {
     }
 
     @Test
-    fun `the ink circle opens a link or search from Home and the Library`() {
+    fun `on Home and in the Library the ink circle pastes a link, what Browse beside it doesn't do`() {
         show(Place.LIBRARY)
 
         composeRule.onNodeWithContentDescription("Library").assertIsSelected()
-        composeRule.onNodeWithContentDescription("Open a link or search").performClick()
+        composeRule.onNodeWithContentDescription("Open a link or search").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Paste a link").performClick()
 
         assertEquals(listOf("action"), events)
     }

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,8 +20,15 @@ pub struct Behaviour {
     pub cut_first_after: Option<usize>,
     /// Pause between 16 KiB pieces of the body.
     pub chunk_delay: Duration,
+    /// Pause before answering each request.
+    pub response_delay: Duration,
+    /// Pause after answering, before the connection's thread ends: a server slow to tidy up, as a thread descheduled
+    /// at the wrong moment is.
+    pub linger: Duration,
     /// Answer a range with an end ("bytes=a-b") with the whole file, as a server that serves no pieces does.
     pub refuse_pieces: bool,
+    /// Answer a range with an end ("bytes=a-b") with this status.
+    pub bounded_range_status: Option<u16>,
     /// Answer requests for this path, and only this one, with 403.
     pub refuse_path: Option<String>,
 }
@@ -34,6 +42,7 @@ enum Files {
 pub struct TestServer {
     port: u16,
     requests: Arc<Mutex<Vec<String>>>,
+    max_in_flight: Arc<AtomicUsize>,
 }
 
 impl TestServer {
@@ -54,16 +63,31 @@ impl TestServer {
         let seen = requests.clone();
         let files = Arc::new(files);
         let cut = Arc::new(Mutex::new(HashSet::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = max_in_flight.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let (files, behaviour, seen, cut) = (files.clone(), behaviour.clone(), seen.clone(), cut.clone());
+                let (in_flight, max_seen) = (in_flight.clone(), max_seen.clone());
                 thread::spawn(move || {
-                    let _ = serve(stream, &files, &behaviour, &cut, &seen);
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(current, Ordering::SeqCst);
+                    // In flight until its answer begins: counted to the end of this thread, a request whose answer the
+                    // client had read whole (its slot already free) still counted while the next one came in, and the
+                    // server saw one more at once than the client ever sent.
+                    let answered = std::sync::Once::new();
+                    let answering = || answered.call_once(|| _ = in_flight.fetch_sub(1, Ordering::SeqCst));
+                    let _ = serve(stream, &files, &behaviour, &cut, &seen, &answering);
+                    answering();
+                    if !behaviour.linger.is_zero() {
+                        thread::sleep(behaviour.linger);
+                    }
                 });
             }
         });
-        TestServer { port, requests }
+        TestServer { port, requests, max_in_flight }
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -74,6 +98,12 @@ impl TestServer {
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
+
+    /// The highest number of requests the server handled at the same time: each from its connection until its answer
+    /// begins, a time inside the one the client holds it for, so this never counts more than the client sent at once.
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
 }
 
 fn serve(
@@ -82,6 +112,7 @@ fn serve(
     behaviour: &Behaviour,
     cut: &Mutex<HashSet<String>>,
     seen: &Mutex<Vec<String>>,
+    answering: &dyn Fn(),
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut head = String::new();
@@ -94,6 +125,10 @@ fn serve(
     }
     let head = head.to_lowercase();
     seen.lock().unwrap().push(head.clone());
+    if !behaviour.response_delay.is_zero() {
+        thread::sleep(behaviour.response_delay);
+    }
+    answering();
 
     // "get /path http/1.1"
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
@@ -111,6 +146,9 @@ fn serve(
         let (start, end) = r.trim().split_once('-')?;
         Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()))
     });
+    if let Some(status) = behaviour.bounded_range_status.filter(|_| range.is_some_and(|(_, end)| end.is_some())) {
+        return write!(stream, "HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    }
     let range = range.filter(|(_, end)| !behaviour.ignore_range && !(behaviour.refuse_pieces && end.is_some()));
     let total = body.len();
     let end = range.and_then(|(_, end)| end).map_or(total, |end| (end + 1).min(total));
@@ -148,4 +186,33 @@ fn serve(
     stream.flush()?;
     // Closing here is what "connection: close" promises, and what a dropped connection looks like.
     stream.shutdown(std::net::Shutdown::Both)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn get(server: &TestServer, path: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn requests_sent_one_after_another_are_never_counted_as_at_once() {
+        // Each answer is read whole before the next request goes; the server's threads tidy up slowly
+        let behaviour = Behaviour { linger: Duration::from_millis(150), ..Behaviour::default() };
+        let server = TestServer::with_files(vec![("/a.txt".into(), b"hello".to_vec())], behaviour);
+        for _ in 0..3 {
+            assert!(get(&server, "/a.txt").ends_with("hello"));
+        }
+        assert_eq!(
+            server.max_in_flight(),
+            1,
+            "a request is in flight until its answer begins, not until its thread ends"
+        );
+    }
 }

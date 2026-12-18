@@ -1,5 +1,8 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -35,6 +38,18 @@ class TranscriptTest {
         composeRule.onNodeWithText("1:05").assertExists()
         composeRule.onNodeWithText("Hello there.").assertIsNotSelected()
         composeRule.onNodeWithText("A minute in.").assertIsSelected()
+    }
+
+    @Test
+    fun `when lines are chosen, chosen lines are selected and a non-chosen playing line is not selected`() {
+        composeRule.setContent {
+            Transcript(lines, language = "en", current = 1, onSeek = {}, chosen = 0..0, onChoose = {})
+        }
+
+        composeRule.onNodeWithText("Hello there.").assertIsSelected()
+        composeRule.onNodeWithText("A minute in.")
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Playing"))
     }
 
     @Test

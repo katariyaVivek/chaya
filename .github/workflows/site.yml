@@ -1,0 +1,109 @@
+name: Website
+
+# Chaya's website (site/): one page to download Chaya for Android and Windows. Checks that its marks are the ones
+# chaya-mark.js draws and that release picking works, then, on main, publishes it to GitHub Pages with the newest
+# release of each app written in. It publishes again whenever a release goes out: once a phone (v*) or Windows
+# (windows-v*) release build has finished, and when a release is published on github.com. Plain Node, a few seconds.
+
+on:
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'desktop/design/chaya-mark.js'
+      - 'desktop/design/fonts/**'
+      - 'docs/releases/**'
+      - 'docs/brand/chaya-icon.svg'
+      - 'docs/media/**'
+      - '.github/workflows/site.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'site/**'
+      - 'desktop/design/chaya-mark.js'
+      - 'desktop/design/fonts/**'
+      - 'docs/releases/**'
+      - 'docs/brand/chaya-icon.svg'
+      - 'docs/media/**'
+      - '.github/workflows/site.yml'
+  # A release build finishing. Releases the build makes with the workflow's own token start no `release` event,
+  # so this is what notices them; deploy (below) goes ahead only for a v* or windows-v* tag that built
+  workflow_run:
+    workflows: [ 'Build APK', 'Desktop app' ]
+    types: [ completed ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request's newer push replaces its older run. Everything else runs on its own (a group per run): a build run
+# that is not a release must not cancel a release's deploy. Deploys queue behind one another (the deploy job's group)
+concurrency:
+  group: site-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Every Build APK and Desktop app run ends in a workflow_run event; only a release's is worth a run here
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (startsWith(github.event.workflow_run.head_branch, 'v') ||
+        startsWith(github.event.workflow_run.head_branch, 'windows-v')))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test
+        working-directory: site
+        run: npm test
+
+      - name: Build site
+        run: site/build.sh "$RUNNER_TEMP/site"
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: site-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read the newest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${{ github.repository }}/releases?per_page=40" > "$RUNNER_TEMP/releases.json"
+
+      - name: Put the site together, the newest releases written in
+        env:
+          RELEASES_JSON: ${{ runner.temp }}/releases.json
+        run: site/build.sh "$RUNNER_TEMP/site"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

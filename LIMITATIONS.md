@@ -15,6 +15,10 @@ These are deliberate scope decisions, not open bugs.
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on
   the phone, with one choice per quality. Where a site serves picture and sound separately, Chaya
   downloads both and joins them into one MP4.
+- **A link to a video on another site**, pasted, shared or typed into the address bar, is looked up by yt-dlp
+  too. It works where yt-dlp knows the site; where it does not, a typed or pasted address opens as a page
+  instead, and a shared one says no video was found. Only the five sites above are recognised while
+  browsing, and only they have the extras below (photos, accounts, sign-in).
 - **Pictures in Instagram and X posts**, carousels and tweets of several photos included: every
   picture and video in the post, saved together or one at a time. A public Instagram post needs no
   sign-in. A tweet with one video and some photos offers only the video.
@@ -32,11 +36,43 @@ These are deliberate scope decisions, not open bugs.
 - **The engine keeps itself current.** About once a day Chaya asks PyPI for newer releases of
   yt-dlp, its YouTube solver scripts (yt-dlp-ejs) and gallery-dl, and uses them from the next start
   once they pass a check, so a site's change is usually handled within days of yt-dlp's fix, without
-  a new APK. It can be turned off under Downloads › ⋮ › Diagnostics.
+  a new APK. It can be turned off under Home › Settings › Diagnostics.
 - Pause, resume and retry, with a reason shown when something fails.
-- **Blocking ads and trackers** in the browser with EasyList and EasyPrivacy, the lists uBlock
-  Origin starts with: requests to ad and tracking servers are stopped, ad boxes are hidden, and ad
-  pop-ups are refused. It can be turned off everywhere or for one site.
+- **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
+  Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),
+  Chaya looks the link up once more by itself and carries on from the same format; a second refusal fails it with a
+  message, and *Try again* looks the link up again too. What was already saved is kept only when the new address is
+  shown to be the same file (the site's format id, exact size and, for YouTube, encode time all match, and a sample
+  of the saved bytes reads the same); otherwise that file starts over, so two different files are never joined. A
+  download saved from a page, not from a link, has no link to look up, so a refusal there is final. The lookup uses
+  your sign-in only if the first one did.
+- **Blocking ads, trackers, pop-ups and redirects** in the browser, with EasyList, EasyPrivacy, uBlock Origin's
+  own lists (with the parts they include), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (the
+  sign-up and notification boxes pages lay over themselves): requests to ad and tracking
+  servers are stopped (Google's ad libraries get harmless stand-ins, so a player waiting for them goes on to the
+  video), pages the lists know as scams are refused, ad boxes are hidden, and the lists' scriptlets run at the start
+  of each page (most of uBlock Origin's, by Chaya's own code, its JSONPath edits included), which takes the ads out
+  of YouTube's player; an ad that still starts there is run to its end at once. On every site, Chaya also empties video-ad answers (VAST, VMAP) before a player reads them, sets JW Player, Fluid Player,
+  Playerjs and Plyr up without their ads, and stops pop-ups and redirects the person did not ask for: a page or a
+  new window goes to another site only on a tap on a link to it (and that link's redirects), not on a tap on a
+  play button whose page sends it to an ad instead, nor on an invisible link laid over the page, nor a second or
+  more after the page opened with no tap (an ad's timer); an app, or the Play Store, opens only from a link to it. What it stops on
+  a tap is offered (*Open*) in case the guess was wrong; sign-in pages, the same site and the sites a tab came
+  from always go through. A site whose button (not a link) takes the person to another site needs *Open* once, as
+  does a page that counts down before sending the person to another site's download. uBlock Origin's, Peter Lowe's,
+  IndianList and AdGuard's lists are fetched the first time the browser opens, so until then, or offline the first
+  time, only EasyList and EasyPrivacy apply. HTML filtering, a few scriptlets (`spoof-css` among them) and procedural
+  hiding meant for every site (which uBlock does not apply either) are not supported, so some sites' ads, YouTube's
+  among them when it changes how it serves them, can get through until a list catches up with a rule Chaya can run.
+  On the phone, WebView shows Chaya neither a page's WebSocket connections nor the kind of each request (a script,
+  an image), which Chaya tells from its headers and address, so a rule for one kind can miss; and a tracker hidden
+  behind the site's own name (CNAME cloaking) is judged by that name, on both apps. It can be turned off everywhere or for one site. Chaya for Windows does all of this too: the same lists but
+  AdGuard's Mobile Ads (made for phones), the same scriptlets, video-ad emptying and guard, a click (a middle click
+  included) standing in for a tap. On Windows, a page whose own rules forbid requests to addresses it does not name
+  (its Content-Security-Policy's `connect-src`) runs no scriptlets, as they cannot ask Chaya which apply; there a new
+  window or a navigation that follows any click goes through, since Chaya cannot see what was clicked, while one
+  with no click is still stopped. A frame's own navigations are not judged on Windows, only the page's and the new
+  windows any frame opens; what a frame loads is still blocked by the lists.
 
 ## What Chaya does not do
 
@@ -59,7 +95,11 @@ These are deliberate scope decisions, not open bugs.
 - **Parakeet for every language.** *Make subtitles* on the phone with Parakeet hears English, Russian, Ukrainian and
   22 more European languages only; for others (Hindi, Chinese, Japanese, Arabic…) choose Tiny or Base, or a service
   with your key. Parakeet is a 671 MB download, needs about 1 GB of free memory while it listens, and adds about
-  20 MB to the app for each of its two processor types (sherpa-onnx's ONNX Runtime).
+  20 MB to the app (sherpa-onnx's ONNX Runtime).
+- **Gemini Transcribe and your own service, untried with a real key in tests.** On both apps, Chaya's tests check
+  what is sent to Gemini Transcribe and read back answers in the form Google documents, against a local server; no
+  test reaches Google. Your own service must answer OpenAI's `/audio/transcriptions` with `verbose_json`; one that gives only text,
+  with no times to place the lines by, is said to have answered in the wrong form. Who is speaking is not asked for.
 - **Carrying on mid-piece, and more than one video per lane.** Making subtitles carries on from the last whole
   five-minute piece heard, so a stop loses up to five minutes of listening. The phone listens to one video at a time
   and the services to one between them; others wait their turn. Android 15 stops background work of this kind after
@@ -69,7 +109,9 @@ These are deliberate scope decisions, not open bugs.
   Tiny or Base model (a phone's memory and battery), which mishear more than Windows' larger ones, and a long video
   is listened to five minutes at a time, so a word said across the cut can be lost. A stream kept only in the cache
   is saved as an MP4 first. The phone keeps one language of subtitles per video; translations sit beside them.
-- **Joining HEVC or AV1 pictures.** Only H.264 is joined for now, so those qualities are not offered.
+- **Joining split tracks beyond MP4 and WebM.** On the phone, Chaya joins H.264, HEVC, and AV1 pictures with AAC sound
+  into MP4 (via Media3's `Mp4Muxer`), and VP8/VP9 pictures with Opus or Vorbis sound into WebM (via Android's
+  `MediaMuxer`). Picture-only HLS or DASH manifests are not joined on the phone yet.
 - **More than 50 tabs, or more than four in memory.** Up to 50 tabs can be open. Only the four shown
   most recently keep their page in memory; the others keep their address and history and load
   again when shown, as Chrome's do. Tabs come back after Android closes the app, but a page's own
@@ -87,9 +129,9 @@ These are deliberate scope decisions, not open bugs.
   as for a download ("name.en.srt"), but never over a subtitle file Chaya didn't write: when one of that name is
   already there, Chaya leaves it and says so, and the person renames or moves it to have Chaya make its own. A
   folder Windows does not let Chaya write to can't hold them.
-- **What uBlock Origin does beyond its lists.** Its scriptlets and procedural filters are not
-  applied, so ads a site serves from its own servers inside the video (YouTube's, for one) still
-  play, and some pages keep an empty space where an ad was.
+- **What uBlock Origin does beyond what Chaya runs.** Its HTML filtering, a few of its scriptlets and the procedural
+  filters lists write for every site (which uBlock does not apply either) are not applied, so some ads a site serves from its own servers
+  inside the video can still play, and some pages keep an empty space where an ad was.
 
 ## Your responsibility
 

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
@@ -132,10 +133,10 @@ class PlatformSheetTest {
         show(found(best, medium, sound), onChoose = { chosen += it })
 
         composeRule.onNodeWithText("Save 1080p").performClick()
-        composeRule.onNodeWithText("720p").performClick()
+        composeRule.onNodeWithText("720p").performScrollTo().performClick()
         composeRule.onNodeWithText("MP4 · ≈ 22.0 MB").assertIsDisplayed()
         composeRule.onNodeWithText("Save 720p").performClick()
-        composeRule.onNodeWithText("Audio").performClick()
+        composeRule.onNodeWithText("Audio").performScrollTo().performClick()
         composeRule.onNodeWithText("Save audio").performClick()
 
         assertEquals(listOf(best, medium, sound), chosen)

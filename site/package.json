@@ -1,0 +1,11 @@
+{
+  "name": "chaya-site",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Chaya's website: one page to download Chaya for Android and Windows.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "./build.sh"
+  }
+}

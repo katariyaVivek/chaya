@@ -231,8 +231,8 @@ class PlatformLinksTest {
 
     @Test
     fun `a video none of whose formats can be saved is explained`() = runTest {
-        // Only an AV1 picture, which the join cannot carry yet, and no sound to offer on its own.
-        val links = PlatformLinks(backgroundScope, finder { media(av1Picture()) })
+        // Only an unsupported picture codec, which the join cannot carry, and no sound to offer on its own.
+        val links = PlatformLinks(backgroundScope, finder { media(unjoinablePicture()) })
         links.look(video)
         runCurrent()
 
@@ -245,7 +245,7 @@ class PlatformLinksTest {
             backgroundScope,
             finder {
                 media(
-                    av1Picture(),
+                    unjoinablePicture(),
                     PlatformFormatFixtures.format(id = "140", ext = "m4a", vcodec = "none", acodec = "mp4a.40.2"),
                 )
             },
@@ -254,6 +254,32 @@ class PlatformLinksTest {
         runCurrent()
 
         assertEquals(listOf("Audio only"), (links.state.value as LinkState.Found).choices.map { it.label })
+    }
+
+    @Test
+    fun `AV1 MP4 and VP9 WebM tracks are offered through the default join predicate`() = runTest {
+        val links = PlatformLinks(
+            backgroundScope,
+            finder {
+                media(
+                    PlatformFormatFixtures.format(
+                        id = "401", ext = "mp4", width = 3840, height = 2160, vcodec = "av01.0.12M.08", acodec = "none",
+                    ),
+                    PlatformFormatFixtures.format(
+                        id = "271", ext = "webm", width = 2560, height = 1440, vcodec = "vp09.00.50.08", acodec = "none",
+                    ),
+                    PlatformFormatFixtures.format(id = "140", ext = "m4a", vcodec = "none", acodec = "mp4a.40.2"),
+                    PlatformFormatFixtures.format(id = "251", ext = "webm", vcodec = "none", acodec = "opus"),
+                )
+            },
+        )
+        links.look(video)
+        runCurrent()
+
+        val found = links.state.value as LinkState.Found
+        assertEquals(listOf("2160p", "1440p", "Audio only"), found.choices.map { it.label })
+        assertEquals("mp4", found.choices[0].savedAs)
+        assertEquals("webm", found.choices[1].savedAs)
     }
 
     @Test
@@ -308,8 +334,8 @@ class PlatformLinksTest {
         id = id, ext = "mp4", width = width, height = height, vcodec = "avc1.42001E", acodec = "mp4a.40.2",
     )
 
-    private fun av1Picture() = PlatformFormatFixtures.format(
-        id = "av1", ext = "mp4", width = 1920, height = 1080, vcodec = "av01.0.08M.08", acodec = "none",
+    private fun unjoinablePicture() = PlatformFormatFixtures.format(
+        id = "theora", ext = "mp4", width = 1920, height = 1080, vcodec = "theora", acodec = "none",
     )
 
     private fun media(vararg formats: PlatformFormat, title: String = "A video", live: Boolean = false) = PlatformMedia(
@@ -384,5 +410,34 @@ class PlatformLinksTest {
         links.look(post)
         assertTrue(links.state.value is LinkState.FoundPost)
         assertEquals("the post came back from memory, not a new lookup", 2, finder.urls.size)
+    }
+
+    @Test
+    fun `other sites are ignored by default for passive browsing and looked up when allowOther is true`() = runTest {
+        val vimeo = "https://vimeo.com/123456789"
+        var shouldFail = true
+        val finder = FakeFinder { _, _ ->
+            if (shouldFail) throw PlatformException(PlatformException.Kind.NETWORK)
+            media(complete("1080", 1920, 1080), title = "Coastal Fog Timelapse")
+        }
+        val links = PlatformLinks(backgroundScope, finder)
+
+        assertFalse("passive lookup ignores non-five-site links", links.look(vimeo))
+        assertEquals(LinkState.Idle, links.state.value)
+        assertTrue(finder.urls.isEmpty())
+
+        assertTrue("explicit lookup accepts non-five-site links", links.look(vimeo, allowOther = true))
+        runCurrent()
+        val failed = links.state.value as LinkState.Failed
+        assertEquals(Platform.OTHER, failed.match.platform)
+        assertEquals("vimeo.com", failed.match.siteName)
+
+        shouldFail = false
+        links.retry()
+        runCurrent()
+        val found = links.state.value as LinkState.Found
+        assertEquals(Platform.OTHER, found.match.platform)
+        assertEquals("vimeo.com", found.match.siteName)
+        assertEquals("Coastal Fog Timelapse", found.media.title)
     }
 }

@@ -2,6 +2,7 @@ package com.chaya.app.home
 
 import com.chaya.app.library.SavedCard
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ContentPaste
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.compose.foundation.Image
@@ -66,7 +67,8 @@ import com.chaya.app.downloads.displayTitle
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryItem
-import com.chaya.app.library.playsInChaya
+import com.chaya.app.library.SavedOpenTarget
+import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCover
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.player.clockOf
@@ -82,6 +84,8 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     onPlace: (Place) -> Unit,
     onPlay: (Long) -> Unit,
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    onOpenZip: (Long) -> Unit = {},
     /** Chaya's settings, from the header's circle: Home is where they are. */
     onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = viewModel(),
@@ -97,9 +101,40 @@ fun HomeScreen(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    /** As the Library opens a saved thing: a video in Chaya's player, anything else in the app that opens it. */
-    fun open(task: DownloadTask) {
-        if (playsInChaya(task)) onPlay(task.id) else viewModel.open(task) { message(it) }
+    HomeContent(
+        shelf = shelf,
+        files = viewModel.files,
+        onPlace = onPlace,
+        onPlay = onPlay,
+        onViewPictures = onViewPictures,
+        onOpenZip = onOpenZip,
+        onOpenExternal = { task -> viewModel.open(task, ::message) },
+        onShare = { task -> viewModel.share(listOf(task), ::message) },
+        onOpenSettings = onOpenSettings,
+        snackbarHostState = snackbarHostState,
+    )
+}
+
+@Composable
+internal fun HomeContent(
+    shelf: HomeShelf,
+    files: LibraryFiles?,
+    onPlace: (Place) -> Unit,
+    onPlay: (Long) -> Unit,
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    onOpenZip: (Long) -> Unit = {},
+    onOpenExternal: (DownloadTask) -> Unit = {},
+    onShare: (DownloadTask) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+) {
+    fun openTarget(target: SavedOpenTarget) {
+        when (target) {
+            is SavedOpenTarget.Player -> onPlay(target.taskId)
+            is SavedOpenTarget.Pictures -> onViewPictures(target.taskId, target.post)
+            is SavedOpenTarget.Zip -> onOpenZip(target.taskId)
+            is SavedOpenTarget.External -> onOpenExternal(target.task)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -109,23 +144,20 @@ fun HomeScreen(
                 Hero(
                     task = hero,
                     watched = shelf.heroWatched,
-                    files = viewModel.files,
-                    onPlay = { open(hero) },
-                    onShare = { viewModel.share(listOf(hero)) { message(it) } },
+                    files = files,
+                    onPlay = { openTarget(openTargetOf(hero)) },
+                    onShare = { onShare(hero) },
                     onOpenSettings = onOpenSettings,
                 )
             } else {
-                Welcome(onOpenSettings)
+                Welcome(onOpenSettings, onPaste = PagesToOpen::paste)
             }
             if (shelf.recent.isNotEmpty()) {
                 Recent(
                     items = shelf.recent,
-                    files = viewModel.files,
+                    files = files,
                     onSeeAll = { onPlace(Place.LIBRARY) },
-                    onItem = { item ->
-                        // A post's files are seen together in the Library's viewer; anything else opens
-                        if (item is LibraryItem.Single) open(item.task) else onPlace(Place.LIBRARY)
-                    },
+                    onItem = { item -> openTarget(openTargetOf(item)) },
                 )
             }
             // Room for Chaya's bar over the foot of the page
@@ -138,11 +170,11 @@ fun HomeScreen(
         ChayaBar(
             place = Place.HOME,
             middle = BarMiddle.Browse,
-            action = BarAction.Go,
+            action = BarAction.Paste,
             progress = shelf.progress,
             onPlace = onPlace,
-            // A blank tab in Browse, its address field ready: where a link is pasted or words searched for
-            onAction = PagesToOpen::openBlankTab,
+            // What was copied, in Browse: Browse in the bar's middle already goes there, so the circle pastes
+            onAction = PagesToOpen::paste,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -153,7 +185,7 @@ fun HomeScreen(
 private fun Hero(
     task: DownloadTask,
     watched: Watched?,
-    files: LibraryFiles,
+    files: LibraryFiles?,
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -175,15 +207,7 @@ private fun Hero(
         // The page's own ground over the top (for Chaya's name) and the foot (for the video's), clear between
         Box(
             Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to ground.copy(alpha = 0.55f),
-                    0.24f to ground.copy(alpha = 0f),
-                    0.48f to ground.copy(alpha = 0.25f),
-                    0.78f to ground.copy(alpha = 0.92f),
-                    // The page's own ground well before the foot, so the picture has no edge where it ends
-                    0.8f to ground,
-                    1f to ground,
-                ),
+                Brush.verticalGradient(*HeroShade.map { (at, alpha) -> at to ground.copy(alpha = alpha) }.toTypedArray()),
             ),
         )
         TopRow(onOpenSettings)
@@ -240,9 +264,28 @@ private fun Hero(
     }
 }
 
-/** With nothing saved yet: what Chaya is for, and the way to start, which is the bar's + (one way, not two). */
+/**
+ * How much of the page's ground lies over Home's picture, from its top (0) to its foot (1). The header (Chaya and
+ * Settings, the top ~13%) sits on at least 75% of it: at 55% fading out by a quarter of the way down, a bright frame
+ * such as colour bars showed through the words. Clear in the middle, then the ground again well before the foot, so
+ * the picture has no edge where it ends.
+ */
+internal val HeroShade = listOf(
+    0f to 0.9f,
+    0.14f to 0.75f,
+    0.3f to 0f,
+    0.48f to 0.25f,
+    0.78f to 0.92f,
+    0.8f to 1f,
+    1f to 1f,
+)
+
+/**
+ * With nothing saved yet: what Chaya is for, and Paste a link, named in words: the bar's circle does the same, but an
+ * icon alone left people without a first step.
+ */
 @Composable
-private fun Welcome(onOpenSettings: () -> Unit) {
+internal fun Welcome(onOpenSettings: () -> Unit, onPaste: () -> Unit) {
     Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
         TopRow(onOpenSettings)
         Column(
@@ -255,11 +298,24 @@ private fun Welcome(onOpenSettings: () -> Unit) {
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Tap + and paste a link from YouTube, Instagram, TikTok, X or Pinterest, or go to any page " +
-                    "with a video on it.",
+                text = "Copy a link from YouTube, Instagram, TikTok, X or Pinterest and paste it here, or browse to " +
+                    "any page with a video on it.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Button(
+                onClick = onPaste,
+                modifier = Modifier.height(50.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Paste a link", style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }
@@ -283,7 +339,7 @@ private fun TopRow(onOpenSettings: () -> Unit) {
 
 /** "Recently saved": the Library's newest, in a row, with "See all" for the rest. */
 @Composable
-private fun Recent(items: List<LibraryItem>, files: LibraryFiles, onSeeAll: () -> Unit, onItem: (LibraryItem) -> Unit) {
+private fun Recent(items: List<LibraryItem>, files: LibraryFiles?, onSeeAll: () -> Unit, onItem: (LibraryItem) -> Unit) {
     Column(modifier = Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),

@@ -149,15 +149,24 @@ export function samePlace(a, b) {
 }
 
 /**
- * The Library's tab in the title bar, as a browser's downloads page is a tab of its own: `closed`; `open`, in the
- * strip while a page or Home is shown; or `shown`. `show` opens it or comes back to it; `leave` goes to another place
- * and leaves it in the strip; `close` closes it.
- * @param {'closed' | 'open' | 'shown'} now
- * @param {'show' | 'leave' | 'close'} event
+ * Whether the strip of tabs shows: only over a page, as Browse's own tabs. Home and the Library are places in the
+ * sidebar, not tabs, and the player and the viewer cover the page they were opened over.
+ * @param {{ tabs: number, browsing: boolean, library?: boolean, covered?: boolean }} view
  */
-export function libraryTabAfter(now, event) {
-  if (event === 'show') return 'shown';
-  if (event === 'close') return 'closed';
-  if (event === 'leave') return now === 'shown' ? 'open' : now;
-  return now;
+export function stripShown({ tabs, browsing, library = false, covered = false }) {
+  return tabs > 0 && placeOf({ browsing, library }) === 'browse' && !covered;
+}
+
+/**
+ * The tab strip's control that has the keys, as the tab it is in and whether it is the tab's close button, to give
+ * them back once the strip is drawn again; null when none has them. Null too when the window's own page does not
+ * have the keys: the page beside it is another webview, and a tab's name changing as it loads must not take the keys
+ * from what the person is typing there.
+ * @param {{ activeElement: Element | null, hasFocus(): boolean }} doc
+ * @param {Element} strip
+ */
+export function stripFocus(doc, strip) {
+  const at = doc.activeElement;
+  if (!at || !doc.hasFocus() || !strip.contains(at)) return null;
+  return { id: at.closest('.tab')?.dataset.id, close: at.classList.contains('tab__close') };
 }

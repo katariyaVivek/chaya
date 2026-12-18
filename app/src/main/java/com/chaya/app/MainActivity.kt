@@ -24,15 +24,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // Not again after a rotation: the same share would open its sheet a second time.
-        if (savedInstanceState == null) takeSharedLink(intent)
+        if (savedInstanceState == null) {
+            takeSharedLink(intent)
+            takeOpenedDownload(intent)
+        }
         (application as ChayaApplication).checkEngineSoon()
         setContent {
             val mode by (application as ChayaApplication).themeSettings.mode.collectAsState()
             val dark = mode.isDark(isSystemInDarkTheme())
             val navController = rememberNavController()
-            // The player is dark in either theme: its picture is the light
-            val playing = navController.currentBackStackEntryAsState().value?.destination?.route == Screen.Player.route
-            val darkBars = dark || playing
+            // The player and picture viewer are dark in either theme: their picture is the light
+            val route = navController.currentBackStackEntryAsState().value?.destination?.route
+            val darkBars = dark || Screen.usesDarkBars(route)
             // The bars' icons follow the app's choice, not the phone's, or they vanish on a light screen.
             DisposableEffect(darkBars) {
                 enableEdgeToEdge(
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         takeSharedLink(intent)
+        takeOpenedDownload(intent)
     }
 
     /**
@@ -70,6 +74,12 @@ class MainActivity : ComponentActivity() {
     }
 
     /** "Share > Chaya" from another app hands over text, usually with a link in it. */
+    /** A "Download complete" notification tapped: its download is opened once the screens are up. */
+    private fun takeOpenedDownload(intent: Intent?) {
+        val id = intent?.getLongExtra(OpenedDownloads.EXTRA_DOWNLOAD_ID, -1L) ?: return
+        if (id >= 0) OpenedDownloads.offer(id)
+    }
+
     private fun takeSharedLink(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let(SharedLinks::offer)

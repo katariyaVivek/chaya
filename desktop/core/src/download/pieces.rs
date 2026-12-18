@@ -12,14 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use reqwest::header::{CONTENT_RANGE, RANGE};
+use reqwest::header::RANGE;
 use reqwest::Client;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::error::DownloadError;
-use super::http::{until_stopped, Outcome, Progress, Source};
+use super::http::{self, until_stopped, Outcome, Progress, Source};
 
 pub const PIECE: u64 = 10 * 1024 * 1024;
 pub const AT_ONCE: usize = 3;
@@ -41,10 +41,11 @@ impl Layout {
 
 /// Whether `source` is on a server that is faster in pieces.
 pub fn wanted(source: &Source) -> bool {
-    url::Url::parse(&source.url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .is_some_and(|host| host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
+    url::Url::parse(&source.url).is_ok_and(|url| is_googlevideo(&url))
+}
+
+pub(super) fn is_googlevideo(url: &url::Url) -> bool {
+    url.domain().is_some_and(|host| host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
 }
 
 /// How it went: the file is whole, it was stopped, or the server would not serve pieces (the `.part` file then
@@ -73,8 +74,15 @@ pub async fn fetch(
     let Layout { total, piece, at_once } = layout;
     let log = log_path(part);
     let count = total.div_ceil(piece);
-    let mut whole = whole_pieces(part, &log, piece).await;
-    whole.retain(|i| *i < count);
+    let mut whole = whole_pieces(part, &log, layout).await?;
+    // Keep a log even before the first piece has arrived. From now on the length no longer says what arrived.
+    if !tokio::fs::try_exists(&log).await.map_err(io)? {
+        let mut file = OpenOptions::new().create_new(true).write(true).open(&log).await.map_err(io)?;
+        for i in &whole {
+            file.write_all(format!("{i}\n").as_bytes()).await.map_err(io)?;
+        }
+        file.sync_all().await.map_err(io)?;
+    }
     // The file at its full length, so each piece can be written at its place.
     let file = OpenOptions::new().create(true).write(true).truncate(false).open(part).await.map_err(io)?;
     file.set_len(total).await.map_err(io)?;
@@ -87,43 +95,58 @@ pub async fn fetch(
     let mut running = FuturesUnordered::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(200));
     let mut stop_signal = stop.clone();
+    let (stop_pieces, piece_stop) = watch::channel(false);
     on_progress(Progress { done: arrived.load(Ordering::Relaxed), total: Some(total) });
 
-    loop {
+    let result = loop {
         while running.len() < at_once {
             let Some(i) = waiting.pop() else { break };
             let (start, end) = range(i);
             let (client, source, part, arrived) = (client.clone(), source.clone(), part.to_path_buf(), arrived.clone());
-            running.push(async move { (i, fetch_piece(&client, &source, &part, (start, end, total), &arrived).await) });
+            let stop = piece_stop.clone();
+            running.push(async move {
+                (i, fetch_piece(&client, &source, &part, (start, end, total), &arrived, stop).await)
+            });
         }
         if running.is_empty() {
-            break;
+            break Ok(Outcome::Done);
         }
         tokio::select! {
             Some((i, result)) = running.next() => match result {
                 Ok(()) => {
+                    if let Err(error) = note_whole(&log, i).await {
+                        break Err(PieceError::Failed(error));
+                    }
                     whole.insert(i);
-                    note_whole(&log, i).await?;
                 }
-                Err(PieceError::Refused) => {
-                    drop(running);
-                    keep_leading_pieces(part, &log, &whole, piece).await?;
-                    return Ok(PieceOutcome::NoPieces);
-                }
-                Err(PieceError::Failed(error)) => return Err(error),
+                Err(error) => break Err(error),
             },
             _ = ticker.tick() => on_progress(Progress { done: arrived.load(Ordering::Relaxed), total: Some(total) }),
-            _ = until_stopped(&mut stop_signal) => return Ok(PieceOutcome::Finished(Outcome::Stopped)),
+            _ = until_stopped(&mut stop_signal) => break Ok(Outcome::Stopped),
         }
+    };
+    // Let writes already in progress finish before any fallback or fresh address can touch the file.
+    let _ = stop_pieces.send(true);
+    while running.next().await.is_some() {}
+    match result {
+        Ok(Outcome::Done) => {
+            on_progress(Progress { done: total, total: Some(total) });
+            http::remove(&log).await?;
+            Ok(PieceOutcome::Finished(Outcome::Done))
+        }
+        Ok(Outcome::Stopped) | Err(PieceError::Stopped) => Ok(PieceOutcome::Finished(Outcome::Stopped)),
+        Err(PieceError::Refused) => {
+            keep_leading_pieces(part, &log, &whole, piece).await?;
+            Ok(PieceOutcome::NoPieces)
+        }
+        Err(PieceError::Failed(error)) => Err(error),
     }
-    on_progress(Progress { done: total, total: Some(total) });
-    let _ = tokio::fs::remove_file(&log).await;
-    Ok(PieceOutcome::Finished(Outcome::Done))
 }
 
 enum PieceError {
     /// The server answered with something other than the piece.
     Refused,
+    Stopped,
     Failed(DownloadError),
 }
 
@@ -134,15 +157,19 @@ async fn fetch_piece(
     part: &Path,
     piece: (u64, u64, u64),
     arrived: &AtomicU64,
+    mut stop: watch::Receiver<bool>,
 ) -> Result<(), PieceError> {
     let mut tries = 0;
     loop {
         let mut written = 0;
-        match fetch_piece_once(client, source, part, piece, arrived, &mut written).await {
+        match fetch_piece_once(client, source, part, piece, arrived, &mut written, &mut stop).await {
             Err(PieceError::Failed(DownloadError::Network)) if tries < 2 => {
                 tries += 1;
                 arrived.fetch_sub(written, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_secs(1 + 2 * tries)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1 + 2 * tries)) => {}
+                    _ = until_stopped(&mut stop) => return Err(PieceError::Stopped),
+                }
             }
             Err(error) => {
                 arrived.fetch_sub(written, Ordering::Relaxed);
@@ -161,26 +188,27 @@ async fn fetch_piece_once(
     (start, end, total): (u64, u64, u64),
     arrived: &AtomicU64,
     written: &mut u64,
+    stop: &mut watch::Receiver<bool>,
 ) -> Result<(), PieceError> {
     let failed = |e: &reqwest::Error| PieceError::Failed(DownloadError::from_http(e));
     let mut request = client.get(&source.url).header(RANGE, format!("bytes={start}-{end}"));
     for (name, value) in &source.headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request.send().await.map_err(|e| failed(&e))?;
+    let response = tokio::select! {
+        biased;
+        _ = until_stopped(stop) => return Err(PieceError::Stopped),
+        response = request.send() => response.map_err(|e| failed(&e))?,
+    };
     match response.status().as_u16() {
         206 => {}
-        // A refusal is the address's, not the pieces': it fails the download, for Retry to look it up again.
+        // The address was refused, so another request for the same file will not help.
         status @ (401 | 403 | 404 | 410 | 429) => return Err(PieceError::Failed(DownloadError::Http(status))),
         _ => return Err(PieceError::Refused),
     }
     // "bytes start-end/total": the piece asked for, of a file as long as expected. A size yt-dlp only estimated
     // is caught here, and the file then comes the ordinary way.
-    let answered = response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(|v| {
-        let (range, length) = v.strip_prefix("bytes ")?.split_once('/')?;
-        Some((range.split_once('-')?.0.parse::<u64>().ok()?, length.parse::<u64>().ok()?))
-    });
-    if answered != Some((start, total)) {
+    if http::byte_range(response.headers()) != Some((start, end, Some(total))) {
         return Err(PieceError::Refused);
     }
 
@@ -188,8 +216,20 @@ async fn fetch_piece_once(
     file.seek(SeekFrom::Start(start)).await.map_err(|e| PieceError::Failed(io(e)))?;
     let mut body = response.bytes_stream();
     let length = end - start + 1;
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.map_err(|_| PieceError::Failed(DownloadError::Network))?;
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = until_stopped(stop) => {
+                file.flush().await.map_err(|e| PieceError::Failed(io(e)))?;
+                return Err(PieceError::Stopped);
+            }
+            chunk = body.next() => chunk,
+        };
+        let Some(chunk) = chunk else { break };
+        let Ok(chunk) = chunk else {
+            file.flush().await.map_err(|e| PieceError::Failed(io(e)))?;
+            return Err(PieceError::Failed(DownloadError::Network));
+        };
         let room = (length - *written).min(chunk.len() as u64) as usize;
         file.write_all(&chunk[..room]).await.map_err(|e| PieceError::Failed(io(e)))?;
         *written += room as u64;
@@ -204,12 +244,25 @@ async fn fetch_piece_once(
 
 /// The pieces already whole: those the log lists, or for a `.part` file from an ordinary download, the whole
 /// pieces at its start.
-async fn whole_pieces(part: &Path, log: &Path, piece: u64) -> BTreeSet<u64> {
-    if let Ok(text) = tokio::fs::read_to_string(log).await {
-        return text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+async fn whole_pieces(part: &Path, log: &Path, layout: Layout) -> Result<BTreeSet<u64>, DownloadError> {
+    let Layout { total, piece, .. } = layout;
+    let length = match tokio::fs::metadata(part).await {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(io(e)),
+    };
+    match tokio::fs::read_to_string(log).await {
+        Ok(text) => Ok(logged_pieces(&text)
+            .into_iter()
+            .filter(|i| *i < total.div_ceil(piece) && (i + 1).saturating_mul(piece).min(total) <= length)
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((0..(length.min(total) / piece)).collect()),
+        Err(e) => Err(io(e)),
     }
-    let length = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
-    (0..length / piece).collect()
+}
+
+pub(super) fn logged_pieces(text: &str) -> BTreeSet<u64> {
+    text.lines().filter_map(|l| l.trim().parse().ok()).collect()
 }
 
 /// Notes a whole piece, before anything else depends on it.
@@ -224,8 +277,7 @@ async fn keep_leading_pieces(part: &Path, log: &Path, whole: &BTreeSet<u64>, pie
     let leading = (0..).take_while(|i| whole.contains(i)).count() as u64;
     let file = OpenOptions::new().write(true).open(part).await.map_err(io)?;
     file.set_len(leading * piece).await.map_err(io)?;
-    let _ = tokio::fs::remove_file(log).await;
-    Ok(())
+    http::remove(log).await
 }
 
 fn io(error: std::io::Error) -> DownloadError {
@@ -392,6 +444,8 @@ mod tests {
         .await;
 
         assert_eq!(result, Err(DownloadError::Http(403)));
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 300_000);
+        assert_eq!(std::fs::read_to_string(log_path(&part)).unwrap(), "", "no pieces arrived");
     }
 
     #[tokio::test(flavor = "multi_thread")]

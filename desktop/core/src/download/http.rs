@@ -6,6 +6,7 @@
 //! the `.part` file as it is; the caller decides whether to keep it.
 
 use std::collections::BTreeMap;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use reqwest::header::{HeaderMap, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::watch;
 
 use super::error::DownloadError;
@@ -30,6 +31,16 @@ pub struct Source {
     /// The size the site gave, which decides whether a file is fetched in pieces.
     #[serde(default)]
     pub expected_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_size: Option<u64>,
+    /// The encode's last-modified time (YouTube's lmt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The lookup made this track start over. A 416 alone cannot finish that transfer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarted_after_lookup: bool,
     /// A stream: its pieces are what is fetched (`stream`). For HLS, `url` is its playlist.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stream: bool,
@@ -40,6 +51,77 @@ pub struct Source {
     /// asked for each time the download starts (`Manager::set_session`) and never kept with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session: bool,
+}
+
+impl Source {
+    pub(super) fn same_track(&self, fresh: &Self) -> bool {
+        self.format_id.is_some()
+            && self.format_id == fresh.format_id
+            && self.exact_size.is_some()
+            && self.exact_size == fresh.exact_size
+            && self.version.is_some()
+            && self.version == fresh.version
+    }
+}
+
+/// Checks the last 64 KiB actually written (the file may have room for pieces that haven't arrived).
+pub(super) async fn spot_check(client: &Client, source: &Source, path: &Path) -> bool {
+    const CHECK_BYTES: u64 = 64 * 1024;
+    let Some(total) = source.exact_size else { return false };
+    let Ok(mut file) = tokio::fs::File::open(path).await else { return false };
+    let Ok(meta) = file.metadata().await else { return false };
+    let log = pieces::log_path(path);
+    let range = match tokio::fs::read_to_string(log).await {
+        Ok(text) => {
+            let whole = pieces::logged_pieces(&text);
+            let Some(last) = whole.last().copied().filter(|i| *i < total.div_ceil(pieces::PIECE)) else {
+                return false;
+            };
+            let end = ((last + 1).saturating_mul(pieces::PIECE)).min(total);
+            let mut first = last;
+            // A short final piece can share the check with the end of the piece before it, if both arrived.
+            if end - last * pieces::PIECE < CHECK_BYTES && last.checked_sub(1).is_some_and(|i| whole.contains(&i)) {
+                first -= 1;
+            }
+            (first * pieces::PIECE, end)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, meta.len()),
+        Err(_) => return false,
+    };
+    let (first, end) = range;
+    if first >= end || end > total || end > meta.len() {
+        return false;
+    }
+    let start = first.max(end.saturating_sub(CHECK_BYTES));
+    let mut saved = vec![0; (end - start) as usize];
+    if file.seek(SeekFrom::Start(start)).await.is_err() || file.read_exact(&mut saved).await.is_err() {
+        return false;
+    }
+    let mut request = client.get(&source.url);
+    for (name, value) in &source.headers {
+        if !name.eq_ignore_ascii_case("range") {
+            request = request.header(name.as_str(), value.as_str());
+        }
+    }
+    let Ok(response) = request.header(RANGE, format!("bytes={start}-{}", end - 1)).send().await else {
+        return false;
+    };
+    let exact_range = byte_range(response.headers()).is_some_and(|(first, last, length)| {
+        first == start && last == end - 1 && length.is_none_or(|length| length == total)
+    });
+    if response.status().as_u16() != 206 || !exact_range {
+        return false;
+    }
+    let mut body = response.bytes_stream();
+    let mut checked = 0;
+    while let Some(chunk) = body.next().await {
+        let Ok(chunk) = chunk else { return false };
+        if saved.get(checked..checked + chunk.len()) != Some(chunk.as_ref()) {
+            return false;
+        }
+        checked += chunk.len();
+    }
+    checked == saved.len()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +153,7 @@ pub async fn fetch(
         return stream::fetch(client, source, part, stop, on_progress).await;
     }
     // YouTube's servers send one request at about the speed of playback; several pieces at once go faster.
-    if let Some(total) = source.expected_size.filter(|_| pieces::wanted(source)) {
+    if let Some(total) = source.expected_size.filter(|total| *total > 0 && pieces::wanted(source)) {
         match pieces::fetch(client, source, part, pieces::Layout::for_file(total), stop, on_progress).await? {
             PieceOutcome::Finished(outcome) => return Ok(outcome),
             // The server would not serve pieces: the rest comes the ordinary way.
@@ -120,6 +202,12 @@ async fn fetch_once(
         return Ok(Outcome::Stopped);
     }
     let have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    let log = pieces::log_path(part);
+    let has_pieces = match tokio::fs::metadata(&log).await {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(DownloadError::from_io(&e)),
+    };
     let mut request = client.get(&source.url);
     for (name, value) in &source.headers {
         request = request.header(name.as_str(), value.as_str());
@@ -136,10 +224,11 @@ async fn fetch_once(
     let (start, total) = match status {
         206 => match content_range(response.headers()) {
             // Continuing where the file stops.
-            Some((start, total)) if start == have => (have, total),
+            Some((start, total)) if start == have && !has_pieces => (have, total),
             // A range the request did not ask for: start the file again rather than piece it together wrong.
             _ => {
                 remove(part).await?;
+                remove(&log).await?;
                 return Err(DownloadError::Incomplete);
             }
         },
@@ -147,11 +236,12 @@ async fn fetch_once(
         200 => (0, content_length(response.headers())),
         // Nothing left to send: the file may already be whole.
         416 if have > 0 => {
-            if content_range_total(response.headers()) == Some(have) {
+            if !has_pieces && !source.restarted_after_lookup && content_range_total(response.headers()) == Some(have) {
                 on_progress(Progress { done: have, total: Some(have) });
                 return Ok(Outcome::Done);
             }
             remove(part).await?;
+            remove(&log).await?;
             return Err(DownloadError::Incomplete);
         }
         _ => return Err(DownloadError::Http(status)),
@@ -166,6 +256,9 @@ async fn fetch_once(
         .open(part)
         .await
         .map_err(|e| DownloadError::from_io(&e))?;
+    if has_pieces {
+        remove(&log).await?;
+    }
     let mut file = BufWriter::with_capacity(256 * 1024, file);
     let mut done = start;
     on_progress(Progress { done, total });
@@ -201,7 +294,7 @@ async fn fetch_once(
     }
 }
 
-async fn remove(part: &Path) -> Result<(), DownloadError> {
+pub(super) async fn remove(part: &Path) -> Result<(), DownloadError> {
     match tokio::fs::remove_file(part).await {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(DownloadError::from_io(&e)),
         _ => Ok(()),
@@ -214,16 +307,24 @@ fn content_length(headers: &HeaderMap) -> Option<u64> {
 
 /// "bytes 100-999/1000" → (100, Some(1000)); a total of "*" is unknown.
 fn content_range(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
+    byte_range(headers).map(|(start, _, total)| (start, total))
+}
+
+pub(super) fn byte_range(headers: &HeaderMap) -> Option<(u64, u64, Option<u64>)> {
     let value = headers.get(CONTENT_RANGE)?.to_str().ok()?.trim();
     let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
-    let start = range.split_once('-')?.0.trim().parse().ok()?;
-    Some((start, total.trim().parse().ok()))
+    let (start, end) = range.split_once('-')?;
+    let total = match total.trim() {
+        "*" => None,
+        total => Some(total.parse().ok()?),
+    };
+    Some((start.trim().parse().ok()?, end.trim().parse().ok()?, total))
 }
 
 /// "bytes */1000" → 1000, as a 416 answer gives it.
 fn content_range_total(headers: &HeaderMap) -> Option<u64> {
     let value = headers.get(CONTENT_RANGE)?.to_str().ok()?;
-    value.rsplit_once('/')?.1.trim().parse().ok()
+    value.trim().strip_prefix("bytes */")?.parse().ok()
 }
 
 #[cfg(test)]
@@ -246,6 +347,66 @@ mod tests {
         let mut seen = Vec::new();
         let result = fetch(&Client::new(), &source, part, &stop, &mut |p| seen.push(p)).await;
         (result, seen)
+    }
+
+    #[tokio::test]
+    async fn a_416_for_a_preallocated_file_does_not_mean_the_pieces_are_whole() {
+        let content = body(150_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("clip.mp4.part");
+        std::fs::write(&part, vec![0; content.len()]).unwrap();
+        std::fs::write(pieces::log_path(&part), "").unwrap();
+
+        let (result, _) = run(&server, &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        assert!(!pieces::log_path(&part).exists());
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=150000-"), "the server answers this with 416");
+        assert!(!requests[1].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn a_416_alone_cannot_finish_a_track_that_restarted_after_lookup() {
+        let content = body(10_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("clip.mp4.part");
+        std::fs::write(&part, vec![0; content.len()]).unwrap();
+        let source = Source { url: server.url("/fresh"), restarted_after_lookup: true, ..Source::default() };
+        let (_tx, stop) = watch::channel(false);
+
+        let result = fetch(&Client::new(), &source, &part, &stop, &mut |_| {}).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=10000-"));
+        assert!(!requests[1].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn a_spot_check_reads_the_last_logged_piece_even_when_the_file_has_holes() {
+        let size = (3 * pieces::PIECE) as usize;
+        let content = body(size);
+        let mut partial = vec![0; size];
+        let piece = pieces::PIECE as usize;
+        partial[piece..2 * piece].copy_from_slice(&content[piece..2 * piece]);
+        let server = TestServer::start(content, Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("clip.mp4.part");
+        std::fs::write(&part, partial).unwrap();
+        std::fs::write(pieces::log_path(&part), "1\n").unwrap();
+        let source = Source { url: server.url("/fresh"), exact_size: Some(size as u64), ..Source::default() };
+
+        assert!(spot_check(&Client::new(), &source, &part).await);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("range: bytes=20905984-20971519"));
     }
 
     #[tokio::test]

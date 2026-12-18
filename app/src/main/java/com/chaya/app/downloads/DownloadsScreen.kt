@@ -1,7 +1,14 @@
 package com.chaya.app.downloads
 
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Tune
 import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.ScrollBars
+import com.chaya.app.ui.components.slidingBar
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,8 +43,10 @@ import androidx.compose.material.icons.Icons
 // of the AutoMirrored one so LTR/RTL layouts mirror the glyph correctly.
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -47,12 +56,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -80,10 +87,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -105,31 +121,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.runtime.produceState
 import com.chaya.app.history.SearchField
+import com.chaya.app.speech.Making
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.subtitles.SubtitlePipelineStage
+import com.chaya.app.subtitles.Translating
+import com.chaya.app.subtitles.pipelineLanguageName
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryFilter
 import com.chaya.app.library.LibraryGrid
 import com.chaya.app.library.LibraryIntents
 import com.chaya.app.library.LibraryItem
-import com.chaya.app.library.PictureViewer
+import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.SourceSite
-import com.chaya.app.library.ViewerPage
-import com.chaya.app.library.ZipItem
-import com.chaya.app.library.ZipView
-import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
-import com.chaya.app.library.playsInChaya
+import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.unfinishedCount
-import java.io.File
 
 @Composable
 fun DownloadsScreen(
@@ -137,11 +152,19 @@ fun DownloadsScreen(
     onPlay: (Long) -> Unit,
     /** A saved video plays in Chaya's player from a time (milliseconds). */
     onPlayAt: (Long, Long) -> Unit = { id, _ -> onPlay(id) },
+    /** A saved picture, or a multi-file post, opens in Chaya's picture viewer. */
+    onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    /** A saved ZIP opens in Chaya's ZIP viewer. */
+    onOpenZip: (Long) -> Unit = {},
     /** Chaya's places, at the Library's foot (Stage); none where the Library is shown on its own (tests). */
     onPlace: ((Place) -> Unit)? = null,
+    /** Settings, as Home's header has it. */
+    onOpenSettings: (() -> Unit)? = null,
     viewModel: DownloadsViewModel = viewModel()
 ) {
     val tasks by viewModel.downloads.collectAsState()
+    val speechStates by viewModel.speechStates.collectAsState()
+    val translationStates by viewModel.translationStates.collectAsState()
     val hidden by viewModel.pendingDeletes.collectAsState()
     val grid by viewModel.grid.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -178,6 +201,8 @@ fun DownloadsScreen(
     DownloadsContent(
         onPlace = onPlace,
         tasks = shown,
+        speechStates = speechStates,
+        translationStates = translationStates,
         grid = grid,
         onGridChange = viewModel::setGrid,
         files = viewModel.files,
@@ -191,14 +216,16 @@ fun DownloadsScreen(
             open = { task -> viewModel.open(task, ::message) },
             play = onPlay,
             playAt = onPlayAt,
+            viewPictures = onViewPictures,
+            openZip = onOpenZip,
             saveAsFile = viewModel::saveAsFile,
             share = { chosen -> viewModel.share(chosen, ::message) },
-            openFile = { file, mime -> viewModel.openFile(file, mime, ::message) },
-            shareFile = { file, mime -> viewModel.shareFile(file, mime, ::message) },
-            saveFile = { file, name, mime -> viewModel.saveFile(file, name, mime, ::message) },
+            stopPipeline = viewModel::stopPipeline,
+            retryPipeline = viewModel::retryPipeline,
         ),
         menu = DownloadsMenu(
             onAddVideo = { runCatching { pickVideo.launch(arrayOf("video/*", "audio/*")) }.onFailure { message("No app on this phone can pick a file") } },
+            onOpenSettings = onOpenSettings,
         ),
     )
 }
@@ -216,28 +243,30 @@ internal class DownloadActions(
     val play: (Long) -> Unit = {},
     /** Plays a saved video from a time (milliseconds): a line found by the search. */
     val playAt: (Long, Long) -> Unit = { _, _ -> },
+    /** Opens a saved picture or multi-file post in Chaya's picture viewer. */
+    val viewPictures: (Long, Boolean) -> Unit = { _, _ -> },
+    /** Opens a saved ZIP archive in Chaya's ZIP viewer. */
+    val openZip: (Long) -> Unit = {},
     val saveAsFile: (Long) -> Unit = {},
     val share: (List<DownloadTask>) -> Unit = {},
-    /** A file taken out of a ZIP: opened, shared or saved to the phone's folders. */
-    val openFile: (File, String) -> Unit = { _, _ -> },
-    val shareFile: (File, String) -> Unit = { _, _ -> },
-    val saveFile: (File, String, String) -> Unit = { _, _, _ -> },
+    val stopPipeline: (Long) -> Unit = {},
+    val retryPipeline: (Long) -> Unit = {},
 )
 
 /** How long typing must pause before what is said in the saved videos is searched. */
 private const val SEARCH_PAUSE_MS = 150L
 
 /**
- * What the header's own actions lead to beyond the Library itself. Settings (how Chaya looks, the AI and speech
- * models, Diagnostics) are Home's; Bookmarks and History are the browser's.
+ * What the header's own actions lead to beyond the Library itself: a video of the person's own, and Settings (how
+ * Chaya looks, the AI and speech models, Diagnostics), here as on Home, so changing one needs no trip there. Bookmarks
+ * and History are the browser's.
  */
 internal class DownloadsMenu(
     /** Opens the phone's picker to add a video of the person's own. */
     val onAddVideo: () -> Unit = {},
+    /** Opens Settings; none where the Library is shown on its own (tests). */
+    val onOpenSettings: (() -> Unit)? = null,
 )
-
-/** Pictures being looked at in the viewer, and which one first. */
-private class Viewing(val pages: List<ViewerPage>, val start: Int, val tasks: List<DownloadTask>)
 
 /**
  * The Downloads screen: the list, best for what is downloading, or the grid of what is done. Kind, site and
@@ -249,6 +278,8 @@ private class Viewing(val pages: List<ViewerPage>, val start: Int, val tasks: Li
 internal fun DownloadsContent(
     tasks: List<DownloadTask>,
     onPlace: ((Place) -> Unit)? = null,
+    speechStates: Map<Long, Making> = emptyMap(),
+    translationStates: Map<Long, Translating> = emptyMap(),
     grid: Boolean,
     onGridChange: (Boolean) -> Unit,
     files: LibraryFiles?,
@@ -268,10 +299,6 @@ internal fun DownloadsContent(
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(emptySet<String>()) }
-    var viewing by remember { mutableStateOf<Viewing?>(null) }
-    var zipTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var zipViewing by remember { mutableStateOf<Viewing?>(null) }
-    val scope = rememberCoroutineScope()
 
     val narrowed = LibraryFilter(kind, site, query)
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
@@ -299,66 +326,53 @@ internal fun DownloadsContent(
 
     BackHandler(enabled = choosing) { chosen = emptySet() }
 
-    fun pagesOf(pictures: List<DownloadTask>) = pictures.map { task ->
-        val video = kindOf(task) == FileKind.VIDEO
-        ViewerPage(
-            key = "task:${task.id}",
-            title = displayTitle(task),
-            // A video in a post shows a frame of itself, else the post's poster, under its play button.
-            model = if (video) task.thumbnailUrl else task.filePath?.let(::File) ?: task.thumbnailUrl,
-            isVideo = video,
-            load = if (video && files != null) suspend { files.frameFor(task) ?: task.thumbnailUrl } else null,
-        )
-    }
-
-    fun openItem(item: LibraryItem) {
-        val task = item.cover
-        when {
-            item is LibraryItem.Post -> viewing = Viewing(pagesOf(item.tasks), 0, item.tasks)
-            kindOf(task) == FileKind.PICTURE -> {
-                // A picture on its own swipes to the other pictures on their own, in the grid's order.
-                val pictures = items.filterIsInstance<LibraryItem.Single>().map { it.task }
-                    .filter { kindOf(it) == FileKind.PICTURE }
-                viewing = Viewing(pagesOf(pictures), pictures.indexOf(task).coerceAtLeast(0), pictures)
-            }
-            kindOf(task) == FileKind.ZIP && task.filePath != null -> zipTaskId = task.id
-            playsInChaya(task) -> actions.play(task.id)
-            else -> actions.open(task)
+    fun openTarget(target: SavedOpenTarget) {
+        when (target) {
+            is SavedOpenTarget.Player -> actions.play(target.taskId)
+            is SavedOpenTarget.Pictures -> actions.viewPictures(target.taskId, target.post)
+            is SavedOpenTarget.Zip -> actions.openZip(target.taskId)
+            is SavedOpenTarget.External -> actions.open(target.task)
         }
     }
 
-    fun openTask(task: DownloadTask) {
-        if (playsInChaya(task)) actions.play(task.id) else actions.open(task)
-    }
+    fun openItem(item: LibraryItem) = openTarget(openTargetOf(item))
+
+    fun openTask(task: DownloadTask) = openTarget(openTargetOf(task))
+
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val pinned = choosing || searching || (if (grid) items.isEmpty() else sections.isEmpty())
+    val bars = remember(grid, pinned, filter, narrowed, threshold) { ScrollBars(threshold) }
+    val visible = bars.visibleFraction()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            modifier = Modifier.systemBarsPadding().then(if (pinned) Modifier else Modifier.nestedScroll(bars)),
             topBar = {
-                if (choosing) {
-                    val picked = chosenItems.flatMap { it.tasks }
-                    TopAppBar(
-                        title = { Text("${chosen.size} chosen", style = MaterialTheme.typography.titleLarge) },
-                        navigationIcon = {
-                            IconButton(onClick = { chosen = emptySet() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Stop choosing")
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = { actions.share(picked.filter(LibraryIntents::canShare)) }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share chosen")
-                            }
-                            IconButton(onClick = {
-                                actions.delete(picked)
-                                chosen = emptySet()
-                            }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete chosen")
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                    )
-                } else {
-                    // The header every screen has. The Library is a place, so no Back: the bar leads elsewhere.
-                    Column {
+                Column(Modifier.slidingBar(visible)) {
+                    if (choosing) {
+                        val picked = chosenItems.flatMap { it.tasks }
+                        TopAppBar(
+                            title = { Text("${chosen.size} chosen", style = MaterialTheme.typography.titleLarge) },
+                            navigationIcon = {
+                                IconButton(onClick = { chosen = emptySet() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Stop choosing")
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { actions.share(picked.filter(LibraryIntents::canShare)) }) {
+                                    Icon(Icons.Default.Share, contentDescription = "Share chosen")
+                                }
+                                IconButton(onClick = {
+                                    actions.delete(picked)
+                                    chosen = emptySet()
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete chosen")
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                        )
+                    } else {
+                        // The header every screen has. The Library is a place, so no Back: the bar leads elsewhere.
                         ScreenHeader("Library") {
                             HeaderButton(
                                 Icons.Default.Search,
@@ -373,7 +387,9 @@ internal fun DownloadsContent(
                                 if (grid) "Show as list" else "Show as grid",
                                 onClick = { onGridChange(!grid) },
                             )
-                            HeaderButton(Icons.Default.LibraryAdd, "Add a video", onClick = menu.onAddVideo)
+                            // Its own videos, from the phone: not "Add a video", which read as a second way to save one
+                            HeaderButton(Icons.Default.LibraryAdd, "Import from this phone", onClick = menu.onAddVideo)
+                            menu.onOpenSettings?.let { HeaderButton(Icons.Default.Tune, "Settings", onClick = it) }
                         }
                         Text(
                             "${librarySummary(tasks)} · everything stays on this phone",
@@ -384,6 +400,10 @@ internal fun DownloadsContent(
                             modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
                         )
                     }
+                    if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
+                    if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
+                    if (!grid) FilterRow(selected = filter, onSelect = { filterIndex = it.ordinal })
+                    NarrowRow(kind = kind, site = site, onKind = { kind = it }, onSite = { site = it })
                 }
             },
             // Above Chaya's bar floating at the foot, which would cover it ("Deleted …" could not be read)
@@ -400,11 +420,6 @@ internal fun DownloadsContent(
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
-                if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
-                if (!grid) FilterRow(selected = filter, onSelect = { filterIndex = it.ordinal })
-                NarrowRow(kind = kind, site = site, onKind = { kind = it }, onSite = { site = it })
-
                 when {
                     grid && items.isEmpty() -> EmptyDownloads(
                         filter = DownloadFilter.DONE,
@@ -439,17 +454,22 @@ internal fun DownloadsContent(
                         sections.forEach { section ->
                             item(key = "section:${section.title}") { SectionLabel(section.title) }
                             items(section.items, key = { "task:${it.id}" }) { task ->
+                                val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
                                 SwipeableDownloadCard(
                                     task = task,
+                                    subtitleStage = subtitleStage,
                                     modifier = Modifier.animateItem(),
                                     onPause = { actions.pause(task.id) },
                                     onResume = { actions.resume(task.id) },
                                     onCancel = { actions.cancel(task.id) },
                                     onDelete = { actions.delete(listOf(task)) },
                                     onOpen = { actions.open(task) },
+                                    onView = { openTask(task) },
                                     onPlay = { actions.play(task.id) },
                                     onSaveAsFile = { actions.saveAsFile(task.id) },
                                     onShare = { actions.share(listOf(task)) },
+                                    onStopPipeline = { actions.stopPipeline(task.id) },
+                                    onRetryPipeline = { actions.retryPipeline(task.id) },
                                 )
                             }
                         }
@@ -469,77 +489,15 @@ internal fun DownloadsContent(
             )
         }
 
-        val zipTask = zipTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
-        if (zipTaskId != null && zipTask == null) zipTaskId = null
-        if (zipTask != null) {
-            val zipItems by produceState<List<ZipItem>?>(initialValue = null, zipTask.id) {
-                value = files?.zipItems(zipTask) ?: emptyList()
-            }
-            suspend fun fileOf(item: ZipItem) = files?.zipFile(zipTask, item)
-            fun withFile(item: ZipItem, use: (File) -> Unit) {
-                scope.launch {
-                    val file = fileOf(item)
-                    if (file != null) use(file) else snackbarHostState.showSnackbar("Couldn't take ${item.name} out of the ZIP")
-                }
-            }
-            ZipView(
-                title = displayTitle(zipTask),
-                items = zipItems,
-                fileFor = ::fileOf,
-                onClose = { zipTaskId = null },
-                onView = { item ->
-                    val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
-                    if (item.kind == FileKind.PICTURE) {
-                        zipViewing = Viewing(
-                            pictures.map { picture ->
-                                ViewerPage(key = picture.path, title = picture.name, model = null, load = { fileOf(picture) })
-                            },
-                            pictures.indexOf(item),
-                            emptyList(),
-                        )
-                    } else {
-                        withFile(item) { actions.openFile(it, LibraryIntents.mimeOf(item.name)) }
-                    }
-                },
-                onShare = { item -> withFile(item) { actions.shareFile(it, LibraryIntents.mimeOf(item.name)) } },
-                onSave = { item -> withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) } },
-            )
-            zipViewing?.let { shown ->
-                val pictures = zipItems.orEmpty().filter { it.kind == FileKind.PICTURE }
-                PictureViewer(
-                    pages = shown.pages,
-                    start = shown.start,
-                    onClose = { zipViewing = null },
-                    onShare = { index -> pictures.getOrNull(index)?.let { item -> withFile(item) { actions.shareFile(it, LibraryIntents.mimeOf(item.name)) } } },
-                    onPlay = {},
-                    onSave = { index ->
-                        pictures.getOrNull(index)?.let { item ->
-                            withFile(item) { actions.saveFile(it, item.name, LibraryIntents.mimeOf(item.name)) }
-                        }
-                    },
-                )
-            }
-        }
-
         if (onPlace != null && !choosing) {
             ChayaBar(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
-                action = BarAction.Go,
+                action = BarAction.Paste,
                 progress = remember(tasks) { HomeShelf.progressOf(tasks) },
                 onPlace = onPlace,
-                onAction = PagesToOpen::openBlankTab,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-
-        viewing?.let { shown ->
-            PictureViewer(
-                pages = shown.pages,
-                start = shown.start,
-                onClose = { viewing = null },
-                onShare = { index -> shown.tasks.getOrNull(index)?.let { actions.share(listOf(it)) } },
-                onPlay = { index -> shown.tasks.getOrNull(index)?.let(::openTask) },
+                onAction = PagesToOpen::paste,
+                modifier = Modifier.align(Alignment.BottomCenter).slidingBar(visible, bottom = true),
             )
         }
     }
@@ -550,7 +508,7 @@ private fun FilterRow(selected: DownloadFilter, onSelect: (DownloadFilter) -> Un
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DownloadFilter.entries.forEach { option ->
@@ -567,11 +525,13 @@ private fun NarrowRow(
     onKind: (FileKind?) -> Unit,
     onSite: (SourceSite?) -> Unit,
 ) {
+    val scroll = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            .fadingEnds(scroll)
+            .horizontalScroll(scroll)
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -588,6 +548,28 @@ private fun NarrowRow(
         }
     }
 }
+
+/**
+ * Fades a scrolling row's ends where more of it lies beyond them: "YouTube" cut off at the screen's edge read as the
+ * last choice, with nothing to say the row goes on.
+ */
+private fun Modifier.fadingEnds(scroll: ScrollState, width: Dp = 28.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val edge = width.toPx().coerceAtMost(size.width / 2)
+        if (scroll.canScrollForward) drawRect(
+            brush = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - edge, endX = size.width),
+            topLeft = Offset(size.width - edge, 0f),
+            size = Size(edge, size.height),
+            blendMode = BlendMode.DstIn,
+        )
+        if (scroll.canScrollBackward) drawRect(
+            brush = Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = edge),
+            size = Size(edge, size.height),
+            blendMode = BlendMode.DstIn,
+        )
+    }
 
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -670,18 +652,22 @@ private fun EmptyDownloads(
 @Composable
 private fun SwipeableDownloadCard(
     task: DownloadTask,
-    modifier: Modifier = Modifier,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
+    onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
-    onShare: () -> Unit = {}
+    modifier: Modifier = Modifier,
+    subtitleStage: SubtitleRowStage? = null,
+    onShare: () -> Unit = {},
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
     val currentDelete by rememberUpdatedState(onDelete)
-    val inFlight = task.state.isActive
+    val inFlight = task.state.isUnderway || subtitleStage?.inFlight == true
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -700,7 +686,21 @@ private fun SwipeableDownloadCard(
         enableDismissFromEndToStart = !inFlight,
         backgroundContent = { DeleteBackdrop() }
     ) {
-        DownloadCard(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare)
+        DownloadCard(
+            task = task,
+            subtitleStage = subtitleStage,
+            onPause = onPause,
+            onResume = onResume,
+            onCancel = onCancel,
+            onDelete = onDelete,
+            onOpen = onOpen,
+            onView = onView,
+            onPlay = onPlay,
+            onSaveAsFile = onSaveAsFile,
+            onShare = onShare,
+            onStopPipeline = onStopPipeline,
+            onRetryPipeline = onRetryPipeline,
+        )
     }
 }
 
@@ -726,17 +726,25 @@ private fun DeleteBackdrop() {
 @Composable
 private fun DownloadCard(
     task: DownloadTask,
+    subtitleStage: SubtitleRowStage? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
+    onView: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
-    // Videos, and streams that live only in Media3's cache, play in Chaya; anything else opens in another app.
-    val openAction = if (playsInChaya(task)) onPlay else onOpen
+    // Videos play in Chaya, pictures and ZIPs open in Chaya's built-in viewers, anything else opens externally.
+    val openAction = when (openTargetOf(task)) {
+        is SavedOpenTarget.Player -> onPlay
+        is SavedOpenTarget.Pictures, is SavedOpenTarget.Zip -> onView
+        is SavedOpenTarget.External -> onOpen
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -768,11 +776,25 @@ private fun DownloadCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
-                StateArea(task)
+                StateArea(task, subtitleStage)
             }
 
             Spacer(Modifier.width(4.dp))
-            ActionsRow(task, onPause, onResume, onCancel, onDelete, onOpen, onPlay, onSaveAsFile, onShare)
+            ActionsRow(
+                task = task,
+                onPause = onPause,
+                onResume = onResume,
+                onCancel = onCancel,
+                onDelete = onDelete,
+                onOpen = onOpen,
+                onPlay = onPlay,
+                onSaveAsFile = onSaveAsFile,
+                onShare = onShare,
+                onView = onView,
+                subtitleStage = subtitleStage,
+                onStopPipeline = onStopPipeline,
+                onRetryPipeline = onRetryPipeline,
+            )
         }
     }
 }
@@ -806,11 +828,93 @@ private fun DownloadThumb(task: DownloadTask) {
     }
 }
 
-/** Animated state area: progress while downloading, a status line otherwise. */
+/** Unified post-download subtitle stage displayed on a completed download row. */
+internal data class SubtitleRowStage(
+    val label: String,
+    val detail: String,
+    val fraction: Float?,
+    val failed: Boolean,
+    val inFlight: Boolean,
+)
+
+/** Derives the row's subtitle pipeline status when the download has finished and subtitle work is active or failed. */
+internal fun subtitleRowStage(
+    task: DownloadTask,
+    making: Making?,
+    translating: Translating?,
+): SubtitleRowStage? {
+    if (task.state != DownloadState.COMPLETED) return null
+    if (making != null && making.isWorking) {
+        return when (making) {
+            Making.Waiting -> SubtitleRowStage("Making subtitles", "Waiting…", null, failed = false, inFlight = true)
+            is Making.Fetching -> SubtitleRowStage(
+                label = "Making subtitles",
+                detail = "Fetching ${making.model.label}…",
+                fraction = if (making.total > 0) making.done.toFloat() / making.total else null,
+                failed = false,
+                inFlight = true,
+            )
+            is Making.Listening -> SubtitleRowStage(
+                label = "Making subtitles",
+                detail = "${making.percent}%",
+                fraction = making.percent / 100f,
+                failed = false,
+                inFlight = true,
+            )
+            else -> null
+        }
+    }
+    if (translating is Translating.Running) {
+        val lang = pipelineLanguageName(translating.to)
+        val frac = if (translating.total > 0) translating.done.toFloat() / translating.total else null
+        val detail = if (translating.total > 0) "${translating.done} of ${translating.total}" else "Starting…"
+        return SubtitleRowStage("Translating into $lang", detail, frac, failed = false, inFlight = true)
+    }
+    val pipeline = task.subtitlePipeline ?: return null
+    return when (pipeline.stage) {
+        SubtitlePipelineStage.PENDING -> SubtitleRowStage(
+            label = if (pipeline.makeSubtitles) "Making subtitles" else "Translating",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.TRANSCRIBING -> SubtitleRowStage(
+            label = "Making subtitles",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.TRANSLATING -> SubtitleRowStage(
+            label = pipeline.targetLanguage?.let { "Translating into ${pipelineLanguageName(it)}" } ?: "Translating",
+            detail = "Starting…",
+            fraction = null,
+            failed = false,
+            inFlight = true,
+        )
+        SubtitlePipelineStage.FAILED -> SubtitleRowStage(
+            label = "Failed",
+            detail = pipeline.error?.takeIf { it.isNotBlank() } ?: "Couldn't finish subtitles",
+            fraction = null,
+            failed = true,
+            inFlight = false,
+        )
+        SubtitlePipelineStage.DONE, SubtitlePipelineStage.STOPPED -> null
+    }
+}
+
+/** Animated state area: progress while downloading or running subtitles, a status line otherwise. */
 @Composable
-private fun StateArea(task: DownloadTask) {
+private fun StateArea(task: DownloadTask, subtitleStage: SubtitleRowStage? = null) {
+    val key = when {
+        task.state == DownloadState.DOWNLOADING -> "downloading"
+        subtitleStage?.inFlight == true -> "subtitles-running"
+        subtitleStage?.failed == true -> "subtitles-failed"
+        else -> task.state.name
+    }
     AnimatedContent(
-        targetState = task.state,
+        targetState = key,
         transitionSpec = {
             (fadeIn(ChayaMotion.tweenShort()) +
                     slideInVertically(ChayaMotion.tweenShort()) { it / 2 }) togetherWith
@@ -818,11 +922,87 @@ private fun StateArea(task: DownloadTask) {
                     slideOutVertically(ChayaMotion.tweenShort()) { -it / 2 })
         },
         label = "stateArea"
-    ) { state ->
-        when (state) {
-            DownloadState.DOWNLOADING -> ProgressBlock(task)
-            else -> StateLine(task, state)
+    ) { mode ->
+        when (mode) {
+            "downloading" -> ProgressBlock(task)
+            "subtitles-running" -> if (subtitleStage != null) SubtitleProgressBlock(subtitleStage) else StateLine(task, task.state)
+            "subtitles-failed" -> if (subtitleStage != null) SubtitleFailedLine(subtitleStage) else StateLine(task, task.state)
+            else -> StateLine(task, task.state)
         }
+    }
+}
+
+@Composable
+private fun SubtitleProgressBlock(stage: SubtitleRowStage) {
+    val fraction by animateFloatAsState(
+        targetValue = (stage.fraction ?: 0f).coerceIn(0f, 1f),
+        animationSpec = ChayaMotion.tweenStandard(),
+        label = "subtitleProgressFraction",
+    )
+    val barModifier = Modifier
+        .fillMaxWidth()
+        .height(5.dp)
+        .clip(CircleShape)
+
+    Column {
+        if (stage.fraction != null) {
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = barModifier,
+                color = LocalChayaColors.current.signal,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = barModifier,
+                color = LocalChayaColors.current.signal,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stage.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stage.detail,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleFailedLine(stage: SubtitleRowStage) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.error)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = "${stage.label} · ${stage.detail}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 
@@ -873,6 +1053,16 @@ private fun ProgressBlock(task: DownloadTask) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        if (progress.rate.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = progress.rate,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -883,12 +1073,13 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     val dotColor = when (state) {
         DownloadState.COMPLETED -> extended.success
         DownloadState.FAILED -> MaterialTheme.colorScheme.error
-        DownloadState.PAUSED -> MaterialTheme.colorScheme.tertiary
+        DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
     }
 
     val label = when (state) {
         DownloadState.QUEUED -> "Waiting to start"
+        DownloadState.WAITING_FOR_NETWORK -> "Waiting for connection · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.PAUSED -> "Paused · ${formatFileSize(task.downloadedBytes)}"
         DownloadState.COMPLETED -> completedLine(task)
         DownloadState.FAILED -> task.error?.userMessage?.takeIf { it.isNotBlank() }?.let { "Failed · $it" }
@@ -931,13 +1122,18 @@ internal fun ActionsRow(
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onSaveAsFile: () -> Unit = {},
-    onShare: () -> Unit = {}
+    onShare: () -> Unit = {},
+    onView: () -> Unit = onOpen,
+    subtitleStage: SubtitleRowStage? = null,
+    onStopPipeline: () -> Unit = {},
+    onRetryPipeline: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
     // Cancel is the only way out of a queued download, so it is the primary action there.
     val menuItems: List<Pair<String, () -> Unit>> = when {
-        task.state == DownloadState.DOWNLOADING -> listOf("Cancel" to onCancel)
+        task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+            listOf("Cancel" to onCancel)
         task.state == DownloadState.QUEUED -> emptyList()
         // A stream that lives only in the cache plays here; saving it makes a file other apps can open.
         task.canSaveAsFile -> listOf("Save as MP4" to onSaveAsFile, "Delete" to onDelete)
@@ -946,24 +1142,26 @@ internal fun ActionsRow(
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        when (task.state) {
-            DownloadState.DOWNLOADING -> PrimaryAction(Icons.Default.Pause, "Pause", onPause)
-            DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
-            DownloadState.PAUSED, DownloadState.CANCELLED ->
+        when {
+            subtitleStage?.inFlight == true -> PrimaryAction(Icons.Default.Close, "Stop", onStopPipeline)
+            subtitleStage?.failed == true -> PrimaryAction(Icons.Default.Refresh, "Try again", onRetryPipeline, highlighted = true)
+            task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
+                PrimaryAction(Icons.Default.Pause, "Pause", onPause)
+            task.state == DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
+            task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED ->
                 PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
-            DownloadState.FAILED -> {
-                // Retry only when the classified error says it could help
-                // (pointless for 404s, denied links, full disks).
-                if (task.error?.retryable != false) {
+            task.state == DownloadState.FAILED -> {
+                // Retry only when it could help (pointless for 404s; a denied link is worth trying again
+                // when it was looked up from a link, since a fresh lookup gives a new address).
+                if (task.canTryAgain) {
                     PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
                 }
             }
-            DownloadState.COMPLETED -> {
-                if (playsInChaya(task)) {
-                    PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
-                } else {
-                    PrimaryAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onOpen, highlighted = true)
-                }
+            task.state == DownloadState.COMPLETED -> when (openTargetOf(task)) {
+                is SavedOpenTarget.Player -> PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
+                is SavedOpenTarget.Pictures -> PrimaryAction(Icons.Default.Collections, "View", onView, highlighted = true)
+                is SavedOpenTarget.Zip -> PrimaryAction(Icons.Default.FolderZip, "View", onView, highlighted = true)
+                is SavedOpenTarget.External -> PrimaryAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onOpen, highlighted = true)
             }
         }
 
@@ -999,19 +1197,28 @@ private fun PrimaryAction(
     onClick: () -> Unit,
     highlighted: Boolean = false
 ) {
-    FilledTonalIconButton(
+    val containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer
+    else MaterialTheme.colorScheme.surfaceContainerHigh
+    val contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
+    else MaterialTheme.colorScheme.onSurfaceVariant
+    IconButton(
         onClick = onClick,
-        modifier = Modifier
-            .size(36.dp)
-            .pressScale(0.9f),
-        colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        modifier = Modifier.size(MinTouchTarget).pressScale(0.9f),
     ) {
-        Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(containerColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

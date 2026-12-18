@@ -9,18 +9,22 @@ import com.chaya.app.adblock.FilterLists
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.diagnostics.CrashReporter
 import com.chaya.app.diagnostics.EventLog
+import com.chaya.app.download.AndroidNetworkMonitor
 import com.chaya.app.download.CompletionNotices
 import com.chaya.app.download.DownloadManager
+import com.chaya.app.download.NetworkMonitor
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.EngineUpdater
 import com.chaya.app.platform.PlatformEngine
 import com.chaya.app.platform.ProfileLister
+import com.chaya.app.platform.LinkRelookup
 import com.chaya.app.platform.WebViewSignIn
 import com.chaya.app.ui.theme.ThemeSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,6 +62,29 @@ class ChayaApplication : Application() {
 
     /** The open tabs on disk, so they come back after Android closes the app. */
     val tabStore: com.chaya.app.browser.TabStore by lazy { com.chaya.app.browser.TabStore(File(filesDir, "tabs")) }
+
+    /** Last chosen paste-time subtitle translation language and recent picks. */
+    val subtitlePipelinePreferences: com.chaya.app.subtitles.SubtitlePipelinePreferences by lazy {
+        com.chaya.app.subtitles.SubtitlePipelinePreferences.from(this)
+    }
+
+    /** Advances each download's persisted post-download subtitle pipeline (transcribe -> translate). */
+    val subtitlePipelineCoordinator: com.chaya.app.subtitles.SubtitlePipelineCoordinator by lazy {
+        com.chaya.app.subtitles.SubtitlePipelineCoordinator(
+            scope = appScope,
+            downloads = downloadManager.downloads,
+            speechStates = { speech.states },
+            translationStates = { translations.states },
+            loadSubtitles = subtitles::load,
+            awaitSubtitles = downloadManager::awaitSubtitles,
+            startSpeech = { id, engine, length -> speech.start(id, engine, length) },
+            stopSpeech = { id -> speech.stop(id) },
+            startTranslation = { id, title, to -> translations.start(id, title, to) },
+            stopTranslation = { id -> translations.stop(id) },
+            updatePipeline = downloadManager::updateSubtitlePipeline,
+            defaultEngine = { com.chaya.app.subtitles.SubtitlePipelineCoordinator.preferredOnPhoneEngine(speechModels) },
+        )
+    }
 
     /** Settings › AI model: the service chosen and its keys, sealed with a key in the Android Keystore. */
     val aiKeys: com.chaya.app.ai.AiKeys by lazy { com.chaya.app.ai.AiKeys.from(this) }
@@ -104,6 +131,7 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.Whisper.transcribe(file, model.dtw, samples, language, listener)
             },
             keep = { id, language, lines -> subtitles.write(id, "$id.$language.srt", com.chaya.app.subtitles.Subtitles.toSrt(lines)) },
+            keepWords = { id, words -> subtitles.saveWords(id, words) },
             stopListening = com.chaya.app.speech.Whisper::stop,
             stopCloud = { cloudListener.cancel() },
             listenParakeet = { folder, samples, heard, stopped ->
@@ -117,13 +145,21 @@ class ChayaApplication : Application() {
                 com.chaya.app.speech.SpeechService.finished(this, id, task?.title ?: task?.fileName ?: "Subtitles", ended)
             },
             done = com.chaya.app.speech.Parakeet::release,
-            listenCloud = { speech, samples, language ->
-                // The service's own address, with the key saved for it under AI model
-                val settings = com.chaya.app.ai.AiSettings(service = speech.service)
-                when (val endpoint = aiKeys.endpoint(settings)) {
+            listenCloud = listen@{ speech, samples, language ->
+                // The service's own address, with the key saved for it under AI model; or the person's own service, as
+                // it is set up now
+                val own = aiKeys.ownSpeech
+                val endpoint = if (speech == com.chaya.app.speech.CloudSpeech.OWN) {
+                    if (!own.ready) return@listen com.chaya.app.speech.CloudHeard.Failed("Set up your service under ${com.chaya.app.settings.Directions.AI_MODEL} first.")
+                    aiKeys.ownSpeechEndpoint(own)
+                } else {
+                    aiKeys.endpoint(com.chaya.app.ai.AiSettings(service = speech.service))
+                }
+                val model = if (speech == com.chaya.app.speech.CloudSpeech.OWN) own.model.orEmpty().trim() else speech.model
+                when (endpoint) {
                     is com.chaya.app.ai.AiResult.Failed ->
                         com.chaya.app.speech.CloudHeard.Failed(endpoint.error.message(speech.label))
-                    is com.chaya.app.ai.AiResult.Done -> when (val heard = cloudListener.transcribe(endpoint.value, speech, samples, language)) {
+                    is com.chaya.app.ai.AiResult.Done -> when (val heard = cloudListener.transcribe(endpoint.value, speech, samples, language, model)) {
                         is com.chaya.app.ai.AiResult.Done -> com.chaya.app.speech.CloudHeard.Said(heard.value)
                         is com.chaya.app.ai.AiResult.Failed -> com.chaya.app.speech.CloudHeard.Failed(heard.error.message(speech.label))
                     }
@@ -164,6 +200,9 @@ class ChayaApplication : Application() {
     /** Which finished downloads still need their "complete" notification; one for the whole process. */
     val completionNotices = CompletionNotices(appStartedAt = System.currentTimeMillis())
 
+    /** Process-scoped connectivity monitor for auto-resuming interrupted downloads. */
+    val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(this, appScope) }
+
     /** Blocks ads and trackers in the browser; reads its lists when the browser first shows. */
     val adBlocker: AdBlocker by lazy { AdBlocker(AdBlockSettings.from(this), FilterLists.from(this)) }
 
@@ -196,10 +235,17 @@ class ChayaApplication : Application() {
             this, dao, eventLog = eventLog,
             archiveLister = ProfileLister(platformEngine, WebViewSignIn(this)),
             subtitles = subtitles,
+            relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
+            networkMonitor = networkMonitor,
         )
-        // Restore persisted downloads from Room
+        // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
+        // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).
         appScope.launch {
             downloadManager.restore()
+            downloadManager.downloads.first { tasks ->
+                tasks.any { it.subtitlePipeline?.isInFlight == true }
+            }
+            subtitlePipelineCoordinator.start()
         }
     }
 

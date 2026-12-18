@@ -33,6 +33,8 @@ sealed interface LinkState {
         override val match: PlatformMatch,
         override val media: PlatformMedia,
         val choices: List<PlatformChoice>,
+        /** Whether this lookup used the browser's sign-in; a downloaded video's refresh uses it only then. */
+        val usedSignIn: Boolean = false,
     ) : Answer {
         val best: PlatformChoice get() = choices.first()
     }
@@ -41,6 +43,7 @@ sealed interface LinkState {
     data class FoundPost(
         override val match: PlatformMatch,
         override val media: PlatformMedia,
+        val usedSignIn: Boolean = false,
     ) : Answer {
         val items: List<PostItem> get() = media.items
     }
@@ -86,6 +89,7 @@ class PlatformLinks(
     private val finder: LinkFinder,
     private val signIn: SignIn = SignIn.None,
     private val matcher: (String) -> PlatformMatch? = PlatformMatcher::match,
+    private val anyMatcher: (String) -> PlatformMatch? = PlatformMatcher::matchAny,
     private val canJoin: (PlatformFormat) -> Boolean = { Mp4Merger.canJoinPicture(it.videoCodec) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -102,12 +106,13 @@ class PlatformLinks(
     private val remembered = LinkedHashMap<String, Remembered>()
 
     /**
-     * Looks up [url] if it is a link to one video on a supported site; anything else clears the state.
-     * The same video already being looked up or answered is left alone unless [force] asks to try again.
-     * [useSignIn] retries with the browser's signed-in session. Returns whether [url] is a supported link.
+     * Looks up [url] if it is a link to one video on a supported site (or any valid `http`/`https` link when
+     * [allowOther] is true); anything else clears the state. The same video already being looked up or answered is
+     * left alone unless [force] asks to try again. [useSignIn] retries with the browser's signed-in session. Returns
+     * whether [url] matched for lookup.
      */
-    fun look(url: String, force: Boolean = false, useSignIn: Boolean = false): Boolean {
-        val match = matcher(url)
+    fun look(url: String, force: Boolean = false, useSignIn: Boolean = false, allowOther: Boolean = false): Boolean {
+        val match = matcher(url) ?: if (allowOther) anyMatcher(url) else null
         if (match == null) {
             clear()
             return false
@@ -140,7 +145,7 @@ class PlatformLinks(
     fun freshAnswer(): LinkState.Answer? {
         val answer = _state.value as? LinkState.Answer ?: return null
         if (!isStale(answer)) return answer
-        look(answer.match.url, force = true)
+        look(answer.match.url, force = true, allowOther = answer.match.platform == Platform.OTHER)
         return null
     }
 
@@ -150,7 +155,7 @@ class PlatformLinks(
     /** Asks again about the current link, for a failure the person chooses to retry. */
     fun retry(useSignIn: Boolean = false) {
         val match = _state.value.match ?: return
-        look(match.url, force = true, useSignIn = useSignIn)
+        look(match.url, force = true, useSignIn = useSignIn, allowOther = match.platform == Platform.OTHER)
     }
 
     /** Forgets the current link and stops looking it up. */
@@ -166,8 +171,8 @@ class PlatformLinks(
             val media = finder.find(match.url, cookies)
             val choices = FormatSelector.choices(media, canJoin)
             when {
-                media.items.isNotEmpty() -> LinkState.FoundPost(match, media).also { remember(it) }
-                choices.isNotEmpty() -> LinkState.Found(match, media, choices).also { remember(it) }
+                media.items.isNotEmpty() -> LinkState.FoundPost(match, media, cookies != null).also { remember(it) }
+                choices.isNotEmpty() -> LinkState.Found(match, media, choices, cookies != null).also { remember(it) }
                 media.isLive -> failed(match, PlatformException.Kind.LIVE)
                 else -> failed(match, PlatformException.Kind.NO_FORMAT)
             }

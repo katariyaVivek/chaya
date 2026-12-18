@@ -1,0 +1,893 @@
+package com.chaya.app.download
+
+import android.content.Context
+import androidx.room.Room
+import com.chaya.app.database.ChayaDatabase
+import com.chaya.app.database.DownloadDao
+import com.chaya.app.database.DownloadEntity
+import com.chaya.app.model.DetectedMedia
+import com.chaya.app.model.DetectionSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The paths the model of a download's runs (docs/models/download-refresh) found through work that waits and then acts
+ * without checking that the download is still in the run it started in: a new download's first store, the step from
+ * a finished picture to its sound, and the join. Each test replays one path against the real manager and a real Room
+ * database, with a scripted downloader whose callbacks the test fires, late ones included.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DownloadManagerRacesTest {
+
+    private lateinit var context: Context
+    private lateinit var db: ChayaDatabase
+    private lateinit var rows: DownloadDao
+    private lateinit var dao: HeldInsertDao
+    private val downloader = RaceDownloader()
+    private val merger = RaceMerger()
+    private val managers = mutableListOf<DownloadManager>()
+    private lateinit var manager: DownloadManager
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        File(context.filesDir, "downloads").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        rows = db.downloadDao()
+        dao = HeldInsertDao(rows)
+        manager = newManager()
+    }
+
+    @After
+    fun tearDown() {
+        dao.releaseInsert()
+        dao.releaseUpdates()
+        runBlocking { managers.forEach { it.drainBackgroundWork() } }
+        db.close()
+        File(context.filesDir, "downloads").deleteRecursively()
+    }
+
+    private fun newManager(freeBytes: (File) -> Long = { Long.MAX_VALUE }, relookup: Relookup? = null) =
+        DownloadManager(context, dao, downloader, freeBytes = freeBytes, merger = merger, relookup = relookup)
+            .also { managers += it }
+            // What Room holds for the download at the moment each transfer starts: what a restart would resume from.
+            .also { downloader.stored = { runBlocking { rows.getById(1)?.url } } }
+
+    // ---- a new download, while its row is first stored ---- //
+
+    @Test
+    fun `a new download is listed only once it is stored`() = runBlocking {
+        manager.restore()
+        dao.holdInsert()
+
+        manager.startDownload(request(withSound = false))
+        dao.awaitInsertEntered()
+        delay(SETTLE_MS)
+
+        assertTrue("listed before its row exists", manager.downloads.value.isEmpty())
+        dao.releaseInsert()
+        awaitTask { it.state == DownloadState.DOWNLOADING }
+        assertNotNull(rows.getById(1))
+    }
+
+    @Test
+    fun `removed as soon as it is listed, a new download fetches nothing more and does not come back`() = runBlocking {
+        manager.restore()
+        dao.holdInsert()
+        manager.startDownload(request(withSound = false))
+
+        actAsSoonAsListed { manager.deleteTask(1) }
+        delay(SETTLE_MS)
+
+        assertNothingStartedAfterTheLastCancel()
+        assertNull("its row is back, so a restart lists it again", rows.getById(1))
+    }
+
+    @Test
+    fun `paused as soon as it is listed, a new download fetches nothing more and is stored paused`() = runBlocking {
+        manager.restore()
+        dao.holdInsert()
+        manager.startDownload(request(withSound = false))
+
+        actAsSoonAsListed { manager.pauseDownload(1) }
+        delay(SETTLE_MS)
+
+        assertNothingStartedAfterTheLastCancel()
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.PAUSED, rows.getById(1)!!.state)
+    }
+
+    @Test
+    fun `a file from a page, paused as soon as it is listed, fetches nothing more and is stored paused`() = runBlocking {
+        manager.restore()
+        dao.holdInsert()
+        manager.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
+
+        actAsSoonAsListed { manager.pauseDownload(1) }
+        delay(SETTLE_MS)
+
+        assertNothingStartedAfterTheLastCancel()
+        assertEquals(DownloadState.PAUSED, rows.getById(1)!!.state)
+    }
+
+    @Test
+    fun `a download refused for want of space, removed as soon as it is listed, does not come back`() = runBlocking {
+        val full = newManager(freeBytes = { 0L })
+        full.restore()
+        dao.holdInsert()
+        full.startDownload(request(withSound = false))
+
+        actAsSoonAsListed(full) { full.deleteTask(1) }
+        delay(SETTLE_MS)
+
+        assertNull("its row is back, so a restart lists it again", rows.getById(1))
+    }
+
+    @Test
+    fun `the download service is asked for once a new download is listed`() = runBlocking {
+        val app = shadowOf(RuntimeEnvironment.getApplication())
+        manager.restore()
+        dao.holdInsert()
+        manager.startDownload(request(withSound = false))
+        dao.awaitInsertEntered()
+        // Asked for before anything is listed, the service would find nothing to show and could stop itself.
+        generateSequence { app.nextStartedService }.count()
+
+        dao.releaseInsert()
+        awaitTask { it.state == DownloadState.DOWNLOADING }
+        delay(SETTLE_MS)
+
+        assertEquals(DownloadService::class.java.name, app.nextStartedService?.component?.className)
+    }
+
+    /**
+     * Acts on the new download at the first moment the person could: once it is listed. Before the fix it was listed
+     * while its row was still being stored, so [act] ran then and the store went on after it; now it is listed only once
+     * stored and started.
+     */
+    private suspend fun actAsSoonAsListed(target: DownloadManager = manager, act: () -> Unit) {
+        dao.awaitInsertEntered()
+        delay(SETTLE_MS)
+        if (target.downloads.value.isNotEmpty()) {
+            // The person's pause or removal reaches Room first, then the held insert: the order that brought a row back.
+            val before = dao.otherWrites.get()
+            act()
+            withTimeout(TIMEOUT_MS) { while (dao.otherWrites.get() == before) delay(10) }
+            dao.releaseInsert()
+        } else {
+            dao.releaseInsert()
+            awaitTask(target) { true }
+            act()
+        }
+    }
+
+    private fun assertNothingStartedAfterTheLastCancel() {
+        val events = downloader.events.toList()
+        val after = events.drop(events.lastIndexOf("cancel") + 1)
+        assertTrue("fetched after the person's pause or removal: $events", after.none { it.startsWith("start") })
+    }
+
+    // ---- the step from a finished picture to its sound ---- //
+
+    @Test
+    fun `a picture's success from before a pause and resume does not start the sound beside the resumed picture`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request())
+        val picture = awaitStart(1)
+        picture.saveFile.parentFile?.mkdirs()
+        picture.saveFile.writeBytes(VIDEO) // every byte is here; the success has not been reported yet
+
+        manager.pauseDownload(1)
+        awaitTask { it.state == DownloadState.PAUSED }
+        manager.resumeDownload(1)
+        val resumed = awaitStart(2)
+        assertEquals(VIDEO_URL, resumed.url)
+        assertEquals(VIDEO.size.toLong(), resumed.fromBytes)
+
+        // The first transfer's success, too late to see the pause.
+        picture.onComplete(Result.success(picture.saveFile))
+        delay(SETTLE_MS)
+        assertEquals("the sound waits for the resumed picture: ${downloader.events}", 2, downloader.starts.size)
+
+        // Nothing is left of the picture to send (the server answers 416 for a whole file): it is done.
+        resumed.onComplete(Result.success(resumed.saveFile))
+        val sound = awaitStart(3)
+        assertEquals(AUDIO_URL, sound.url)
+        downloader.finish(sound, AUDIO)
+
+        val done = awaitTask { it.state != DownloadState.DOWNLOADING }
+        assertEquals(DownloadState.COMPLETED, done.state)
+        assertEquals("joined ${VIDEO.size} + ${AUDIO.size}", File(done.filePath!!).readText())
+    }
+
+    // ---- the join ---- //
+
+    /**
+     * A download joining its first picture and sound, paused, then looked up again by the second of two Try again taps,
+     * whose work was held (at its space check) until now: both tracks are another file, so they start over. Returns the
+     * manager, the held join, and the fresh picture's transfer.
+     */
+    private suspend fun joinOvertakenByLookup(): Triple<DownloadManager, CountDownLatch, RaceDownloader.Start> {
+        val spaceChecks = AtomicInteger()
+        val bothTapped = CountDownLatch(1)
+        val secondTap = CountDownLatch(1)
+        val lookups = AtomicInteger()
+        val looked = newManager(
+            freeBytes = {
+                when (spaceChecks.incrementAndGet()) {
+                    2 -> bothTapped.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    3 -> secondTap.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                }
+                Long.MAX_VALUE
+            },
+            relookup = { _, _ -> if (lookups.incrementAndGet() == 1) FIRST_LOOKUP else SECOND_LOOKUP },
+        )
+        looked.restore()
+        looked.startDownload(request())
+        awaitStart(1).onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitTask(looked) { it.state == DownloadState.FAILED }
+
+        val join = CountDownLatch(1)
+        merger.hold = join
+        // Both taps find it failed: neither tap's work can go on until both have been made.
+        looked.resumeDownload(1)
+        looked.resumeDownload(1)
+        bothTapped.countDown()
+        val picture = awaitStart(2)
+        assertEquals(FIRST_LOOKUP.picture.url, picture.url)
+        downloader.finish(picture, VIDEO)
+        downloader.finish(awaitStart(3), AUDIO)
+        awaitTask(looked) { it.step == DownloadStep.Joining }
+        // The old join has its tracks open before anything happens to them.
+        withTimeout(TIMEOUT_MS) { while (merger.reads.isEmpty()) delay(10) }
+
+        looked.pauseDownload(1)
+        secondTap.countDown()
+        val fresh = awaitStart(4)
+        assertEquals(SECOND_LOOKUP.picture.url, fresh.url)
+        return Triple(looked, join, fresh)
+    }
+
+    @Test
+    fun `a join from before a pause does not finish a download that has since been looked up again`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
+
+        join.countDown()
+        awaitJoinsEnded(1)
+        assertEquals("the old join finished it", DownloadState.DOWNLOADING, looked.downloads.value.single().state)
+
+        downloader.finish(fresh, FRESH_VIDEO)
+        downloader.finish(awaitStart(5), FRESH_AUDIO)
+        val done = awaitTask(looked) { it.state == DownloadState.COMPLETED }
+        assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+    }
+
+    @Test
+    fun `fresh tracks that finish while an old join runs are joined themselves, not replaced by the old join`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
+        downloader.finish(fresh, FRESH_VIDEO)
+        downloader.finish(awaitStart(5), FRESH_AUDIO)
+        delay(SETTLE_MS)
+
+        join.countDown()
+        val done = awaitTask(looked) { it.state != DownloadState.DOWNLOADING }
+
+        assertEquals(DownloadState.COMPLETED, done.state)
+        assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+        assertEquals(
+            "the old join read the old tracks; the fresh ones got a join of their own",
+            listOf("joined ${VIDEO.size} + ${AUDIO.size}", "joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}"),
+            merger.reads.toList(),
+        )
+    }
+
+    @Test
+    fun `an old join that fails does not fail a download that has since been looked up again`() = runBlocking {
+        val (looked, join, fresh) = joinOvertakenByLookup()
+        merger.failNext = CombineException("the old files went away")
+
+        join.countDown()
+        awaitJoinsEnded(1)
+        assertEquals(DownloadState.DOWNLOADING, looked.downloads.value.single().state)
+
+        downloader.finish(fresh, FRESH_VIDEO)
+        downloader.finish(awaitStart(5), FRESH_AUDIO)
+        val done = awaitTask(looked) { it.state == DownloadState.COMPLETED }
+        assertEquals("joined ${FRESH_VIDEO.size} + ${FRESH_AUDIO.size}", File(done.filePath!!).readText())
+    }
+
+    private suspend fun awaitJoinsEnded(count: Int) {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (merger.ended.get() < count && System.currentTimeMillis() < deadline) delay(20)
+        assertEquals(count, merger.ended.get())
+        delay(SETTLE_MS)
+    }
+
+    // ---- what Room holds when fresh addresses are handed over ---- //
+
+    /**
+     * Two taps of Resume on a paused download, both made before either goes on; the second is held after it has
+     * waited for a hand-over and before it takes the download. The first resumes, is refused, and its refresh hands
+     * the fresh address over in memory while Room's writes are held; then the person pauses and the second tap goes on.
+     */
+    @Test
+    fun `two taps of Resume do not fetch a fresh address before Room holds it`() = runBlocking {
+        val taps = TwoTaps()
+        val resumed = newManager(freeBytes = taps.space, relookup = { _, _ -> FRESH_ONE })
+        resumed.restore()
+        resumed.startDownload(request(withSound = false))
+        awaitStart(1)
+        resumed.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        resumed.beforeResumeTakes = taps.holdSecond
+        taps.tapTwice { resumed.resumeDownload(1) }
+        taps.awaitSecondHeld()
+        val expired = awaitStart(2)
+        assertEquals(VIDEO_URL, expired.url)
+
+        dao.holdUpdates { true }
+        expired.onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        awaitTask(resumed) { it.url == FRESH_ONE.picture.url }
+        resumed.pauseDownload(1)
+        taps.releaseSecond()
+        delay(SETTLE_MS)
+        dao.releaseUpdates()
+
+        val fresh = awaitStart(3)
+        assertEquals(FRESH_ONE.picture.url, fresh.url)
+        assertEquals("fetched before Room held its address; a restart resumes these bytes from the old one", fresh.url, fresh.stored)
+    }
+
+    /**
+     * The same with Try again: the first tap's lookup hands the fresh address over, the person pauses, and the second
+     * tap's own lookup finds nothing, so it goes on with the address the download has.
+     */
+    @Test
+    fun `two taps of Try again do not fetch a fresh address before Room holds it`() = runBlocking {
+        val taps = TwoTaps()
+        val lookups = AtomicInteger()
+        val retried = newManager(
+            freeBytes = taps.space,
+            relookup = { _, _ ->
+                // The first tap's lookup answers once the second tap is past its wait for a hand-over.
+                if (lookups.incrementAndGet() == 1) FRESH_ONE.also { taps.awaitSecondHeld() } else null
+            },
+        )
+        retried.restore()
+        retried.startDownload(request(withSound = false))
+        awaitStart(1).onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitRow { it.state == DownloadState.FAILED }
+
+        retried.beforeResumeTakes = taps.holdSecond
+        dao.holdUpdates { true }
+        taps.tapTwice { retried.resumeDownload(1) }
+        taps.awaitSecondHeld()
+        awaitTask(retried) { it.url == FRESH_ONE.picture.url }
+        retried.pauseDownload(1)
+        taps.releaseSecond()
+        delay(SETTLE_MS)
+        dao.releaseUpdates()
+
+        val fresh = awaitStart(2)
+        assertEquals(FRESH_ONE.picture.url, fresh.url)
+        assertEquals("fetched before Room held its address; a restart resumes these bytes from the old one", fresh.url, fresh.stored)
+    }
+
+    @Test
+    fun `a tap that finds no space does not put back the address another tap replaced`() = runBlocking {
+        val checks = AtomicInteger()
+        val bothTapped = CountDownLatch(1)
+        val secondAnswers = CountDownLatch(1)
+        val looked = newManager(
+            freeBytes = {
+                when (checks.incrementAndGet()) {
+                    2 -> bothTapped.await(TIMEOUT_MS, TimeUnit.MILLISECONDS).let { Long.MAX_VALUE }
+                    3 -> secondAnswers.await(TIMEOUT_MS, TimeUnit.MILLISECONDS).let { 0L } // the phone is full now
+                    else -> Long.MAX_VALUE
+                }
+            },
+            relookup = { _, _ -> FRESH_ONE },
+        )
+        looked.restore()
+        looked.startDownload(request(withSound = false))
+        awaitStart(1)
+        looked.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        // Both taps read the paused download; the second's space check answers only once the first is fetching fresh.
+        looked.resumeDownload(1)
+        looked.resumeDownload(1)
+        bothTapped.countDown()
+        awaitStart(2).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        assertEquals(FRESH_ONE.picture.url, awaitStart(3).url)
+        secondAnswers.countDown()
+        delay(SETTLE_MS)
+
+        val now = looked.downloads.value.single()
+        assertEquals("the second tap put its old copy back", FRESH_ONE.picture.url, now.url)
+        assertEquals(DownloadState.DOWNLOADING, now.state)
+        assertEquals(FRESH_ONE.picture.url, rows.getById(1)!!.url)
+    }
+
+    @Test
+    fun `a failure's late write does not put the expired address back`() = runBlocking {
+        val lookups = AtomicInteger()
+        val looked = newManager(relookup = { _, _ -> if (lookups.incrementAndGet() == 1) null else FRESH_ONE })
+        looked.restore()
+        looked.startDownload(request(withSound = false))
+        val first = awaitStart(1)
+
+        // Refused, and the automatic lookup finds nothing: it fails, and its write to Room is held.
+        dao.holdUpdates { it == DownloadState.FAILED }
+        first.onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        awaitTask(looked) { it.state == DownloadState.FAILED }
+        dao.awaitUpdateHeld()
+
+        looked.resumeDownload(1) // Try again: looked up, and the fresh address handed over
+        withTimeout(TIMEOUT_MS) { while (lookups.get() < 2) delay(10) }
+        delay(SETTLE_MS)
+        dao.releaseUpdates()
+
+        val fresh = awaitStart(2)
+        assertEquals(FRESH_ONE.picture.url, fresh.url)
+        downloader.write(fresh, FRESH_PREFIX)
+        assertStoredAndRestoredWith(FRESH_ONE.picture)
+        assertResumedAfterTheRestartFrom(FRESH_ONE.picture.url)
+    }
+
+    @Test
+    fun `a pause's late write does not put the expired address back`() = runBlocking {
+        val looked = newManager(relookup = { _, _ -> FRESH_ONE })
+        looked.restore()
+        looked.startDownload(request(withSound = false))
+        awaitStart(1)
+
+        dao.holdUpdates { it == DownloadState.PAUSED }
+        looked.pauseDownload(1)
+        dao.awaitUpdateHeld()
+        looked.resumeDownload(1)
+        val expired = awaitStart(2)
+        assertEquals(VIDEO_URL, expired.url)
+        expired.onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        awaitTask(looked) { it.url == FRESH_ONE.picture.url }
+        delay(SETTLE_MS)
+        dao.releaseUpdates()
+
+        val fresh = awaitStart(3)
+        assertEquals(FRESH_ONE.picture.url, fresh.url)
+        downloader.write(fresh, FRESH_PREFIX)
+        assertStoredAndRestoredWith(FRESH_ONE.picture)
+
+        assertResumedAfterTheRestartFrom(FRESH_ONE.picture.url)
+    }
+
+    /** Resumed after the restart, it goes on from the address its bytes came from, after them. */
+    private suspend fun assertResumedAfterTheRestartFrom(url: String) {
+        val before = downloader.starts.size
+        managers.last().resumeDownload(1)
+        val after = awaitStart(before + 1)
+        assertEquals(url, after.url)
+        assertEquals(FRESH_PREFIX.size.toLong(), after.fromBytes)
+    }
+
+    @Test
+    fun `a cancel's late write does not undo a download finished since`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request(withSound = false))
+        awaitStart(1)
+
+        dao.holdUpdates { it == DownloadState.CANCELLED }
+        manager.cancelDownload(1)
+        dao.awaitUpdateHeld()
+        manager.resumeDownload(1)
+        downloader.finish(awaitStart(2), VIDEO)
+        awaitTask { it.state == DownloadState.COMPLETED }
+        delay(SETTLE_MS)
+        dao.releaseUpdates()
+        delay(SETTLE_MS)
+
+        assertEquals("a restart lists a finished download as cancelled", DownloadState.COMPLETED, rows.getById(1)!!.state)
+    }
+
+    /**
+     * The second of two taps of Resume reaches the lock while the first tap's run is going and its fresh address is
+     * not stored yet. It stops there, as it did before it could wait: waiting, it would resume the download after a
+     * cancel that came later.
+     */
+    @Test
+    fun `a second tap that finds the first tap's run going does not resume after a later cancel`() = runBlocking {
+        val taps = TwoTaps()
+        val resumed = newManager(freeBytes = taps.space, relookup = { _, _ -> FRESH_ONE })
+        resumed.restore()
+        resumed.startDownload(request(withSound = false))
+        awaitStart(1)
+        resumed.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        resumed.beforeResumeTakes = taps.holdSecond
+        taps.tapTwice { resumed.resumeDownload(1) }
+        taps.awaitSecondHeld()
+        dao.holdUpdates { true }
+        awaitStart(2).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        awaitTask(resumed) { it.url == FRESH_ONE.picture.url }
+        taps.releaseSecond() // it finds the first tap's run downloading
+        delay(SETTLE_MS)
+
+        resumed.cancelDownload(1)
+        dao.releaseUpdates()
+        delay(SETTLE_MS)
+
+        assertNothingStartedAfterTheLastCancel()
+        assertEquals(DownloadState.CANCELLED, resumed.downloads.value.single().state)
+    }
+
+    @Test
+    fun `two taps of Resume where one finds no space leave a download a restart can resume`() = runBlocking {
+        val checks = AtomicInteger()
+        val secondGoes = CountDownLatch(1)
+        val looked = newManager(
+            freeBytes = {
+                when (checks.incrementAndGet()) {
+                    2 -> 0L // the first tap finds the phone full
+                    3 -> secondGoes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS).let { Long.MAX_VALUE }
+                    else -> Long.MAX_VALUE
+                }
+            },
+        )
+        looked.restore()
+        looked.startDownload(request(withSound = false))
+        awaitStart(1)
+        looked.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+
+        looked.resumeDownload(1)
+        looked.resumeDownload(1)
+        awaitRow { it.state == DownloadState.FAILED } // no space: failed, with nothing to try again
+        secondGoes.countDown() // the other tap finds room and resumes it
+        awaitStart(2)
+        delay(SETTLE_MS)
+
+        val restarted = newManager()
+        restarted.restore()
+        assertEquals("a restart lists it failed, with no Resume or Try again", DownloadState.PAUSED, restarted.downloads.value.single().state)
+    }
+
+    @Test
+    fun `a cancel as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { cancelDownload(1) }
+
+    @Test
+    fun `a pause as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { pauseDownload(1) }
+
+    /**
+     * A file from a page whose server suggests a name: its success arrives while the person's pause or cancel stops the
+     * transfer, so the file takes the server's name. Whatever the download ends as, what it records is the file there.
+     */
+    private fun cancelledOrPausedAsTheFileArrives(act: DownloadManager.() -> Unit) = runBlocking {
+        manager.restore()
+        manager.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
+        val transfer = awaitStart(1)
+        transfer.onMeta?.invoke("Server name.mp4")
+        transfer.saveFile.parentFile?.mkdirs()
+        transfer.saveFile.writeBytes(VIDEO)
+        downloader.onCancel = { transfer.onComplete(Result.success(transfer.saveFile)) }
+
+        manager.act()
+        delay(SETTLE_MS)
+
+        val path = manager.downloads.value.single().filePath!!
+        assertEquals("Server name.mp4", File(path).name)
+        assertTrue("the download records a file that is not there", File(path).isFile)
+        assertEquals(path, rows.getById(1)!!.filePath)
+    }
+
+    /**
+     * Once Room's writes have settled it holds [fresh]'s address and identity, downloading; a restart lists the
+     * download with them, paused.
+     */
+    private suspend fun assertStoredAndRestoredWith(fresh: FreshTrack) {
+        delay(SETTLE_MS)
+        val row = rows.getById(1)!!
+        assertEquals("Room holds another address than the bytes being fetched", fresh.url, row.url)
+        assertEquals(DownloadState.DOWNLOADING, row.state)
+
+        val restarted = newManager(relookup = { _, _ -> FRESH_ONE })
+        restarted.restore()
+        val restored = restarted.downloads.value.single()
+        assertEquals(fresh.url, restored.url)
+        assertEquals(fresh.identity, restored.lookup?.picture)
+        assertEquals(DownloadState.PAUSED, restored.state)
+    }
+
+    private suspend fun awaitRow(predicate: (DownloadEntity) -> Boolean) {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (rows.getById(1)?.let(predicate) == true) return
+            delay(20)
+        }
+        throw AssertionError("Room never got there: ${rows.getById(1)}")
+    }
+
+    /**
+     * Two taps of Resume or Try again on one download, both made before either goes on (the first tap's space check
+     * waits for the second tap). The second to reach [DownloadManager.beforeResumeTakes], its wait for a hand-over
+     * done and the download's lock not yet taken, is held there until [releaseSecond].
+     */
+    private class TwoTaps {
+        @Volatile
+        private var armed = false
+        private val checks = AtomicInteger()
+        private val tapped = CountDownLatch(1)
+        private val takes = AtomicInteger()
+        private val secondHeld = CountDownLatch(1)
+        private val secondGoes = CountDownLatch(1)
+
+        val space: (File) -> Long = {
+            if (armed && checks.incrementAndGet() == 1) tapped.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            Long.MAX_VALUE
+        }
+
+        val holdSecond: (Long) -> Unit = {
+            if (takes.incrementAndGet() == 2) {
+                secondHeld.countDown()
+                secondGoes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+
+        fun tapTwice(tap: () -> Unit) {
+            armed = true
+            tap()
+            tap()
+            tapped.countDown()
+        }
+
+        fun awaitSecondHeld() = assertTrue("the second tap never came", secondHeld.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+        fun releaseSecond() = secondGoes.countDown()
+    }
+
+    // ---- fixtures ---- //
+
+    private fun request(withSound: Boolean = true) = DownloadRequest(
+        url = VIDEO_URL,
+        headers = mapOf("User-Agent" to "UA/video"),
+        audioUrl = AUDIO_URL.takeIf { withSound },
+        audioHeaders = if (withSound) mapOf("User-Agent" to "UA/audio") else emptyMap(),
+        pageUrl = PAGE,
+        fileName = "Me at the zoo (240p).mp4",
+        mimeType = "video/mp4",
+        title = "Me at the zoo",
+        expectedBytes = 500L,
+        lookup = LookupSource(PAGE),
+    )
+
+    private suspend fun awaitTask(
+        target: DownloadManager = manager,
+        predicate: (DownloadTask) -> Boolean,
+    ): DownloadTask {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            target.downloads.value.firstOrNull(predicate)?.let { return it }
+            delay(20)
+        }
+        throw AssertionError("The task never got there. Tasks now: ${target.downloads.value}; ${downloader.events}")
+    }
+
+    /** The [n]th transfer the manager started, once it has. */
+    private suspend fun awaitStart(n: Int): RaceDownloader.Start {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            downloader.starts.getOrNull(n - 1)?.let { return it }
+            delay(20)
+        }
+        throw AssertionError("Expected $n transfers but saw ${downloader.events}")
+    }
+
+    private companion object {
+        const val TIMEOUT_MS = 10_000L
+        const val SETTLE_MS = 300L
+        const val PAGE = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+        const val VIDEO_URL = "https://cdn.example/video"
+        const val AUDIO_URL = "https://cdn.example/audio"
+        val VIDEO = ByteArray(400) { 1 }
+        val AUDIO = ByteArray(100) { 2 }
+        val FRESH_VIDEO = ByteArray(300) { 3 }
+        val FRESH_AUDIO = ByteArray(50) { 4 }
+        val FIRST_LOOKUP = FreshTracks(
+            FreshTrack("https://cdn.example/video-1", mapOf("User-Agent" to "UA"), TrackIdentity("137", 400L, "1")),
+            FreshTrack("https://cdn.example/audio-1", mapOf("User-Agent" to "UA"), TrackIdentity("140", 100L, "1")),
+        )
+        val FRESH_PREFIX = ByteArray(120) { 5 }
+        val FRESH_ONE = FreshTracks(
+            FreshTrack("https://cdn.example/video-fresh", mapOf("User-Agent" to "UA"), TrackIdentity("18", 400L, "2")),
+            null,
+        )
+        val SECOND_LOOKUP = FreshTracks(
+            FreshTrack("https://cdn.example/video-2", mapOf("User-Agent" to "UA"), TrackIdentity("137", 300L, "2")),
+            FreshTrack("https://cdn.example/audio-2", mapOf("User-Agent" to "UA"), TrackIdentity("140", 50L, "2")),
+        )
+    }
+}
+
+/** Room's own DAO, except that a test can hold the next insert until it lets it go, and see other writes arrive. */
+private class HeldInsertDao(private val real: DownloadDao) : DownloadDao by real {
+    @Volatile
+    private var hold: CompletableDeferred<Unit>? = null
+    private val entered = CompletableDeferred<Unit>()
+
+    fun holdInsert() {
+        hold = CompletableDeferred()
+    }
+
+    fun releaseInsert() {
+        hold?.complete(Unit)
+    }
+
+    suspend fun awaitInsertEntered() = withTimeout(10_000L) { entered.await() }
+
+    /** Writes other than inserts that have reached Room. */
+    val otherWrites = AtomicInteger()
+
+    @Volatile
+    private var updateHold: Pair<(DownloadState) -> Boolean, CompletableDeferred<Unit>>? = null
+    private val updatesHeld = AtomicInteger()
+
+    /** Holds every update of a row, or of its state, to a state [which] matches, from now until [releaseUpdates]. */
+    fun holdUpdates(which: (DownloadState) -> Boolean) {
+        updateHold = which to CompletableDeferred()
+    }
+
+    fun releaseUpdates() {
+        updateHold?.second?.complete(Unit)
+        updateHold = null
+    }
+
+    suspend fun awaitUpdateHeld() = withTimeout(10_000L) { while (updatesHeld.get() == 0) delay(10) }
+
+    override suspend fun insert(task: DownloadEntity) {
+        hold?.let {
+            entered.complete(Unit)
+            it.await()
+        }
+        real.insert(task)
+    }
+
+    private suspend fun maybeHold(state: DownloadState) {
+        updateHold?.takeIf { (which, _) -> which(state) }?.let { (_, gate) ->
+            updatesHeld.incrementAndGet()
+            gate.await()
+        }
+    }
+
+    override suspend fun update(task: DownloadEntity) {
+        maybeHold(task.state)
+        real.update(task)
+        otherWrites.incrementAndGet()
+    }
+
+    override suspend fun updateState(id: Long, state: DownloadState, now: Long) {
+        maybeHold(state)
+        real.updateState(id, state, now)
+        otherWrites.incrementAndGet()
+    }
+
+    override suspend fun delete(id: Long) {
+        real.delete(id)
+        otherWrites.incrementAndGet()
+    }
+}
+
+/** Records every transfer and cancel the manager asks for, in order; nothing happens until a test fires a callback. */
+private class RaceDownloader : MediaDownloader {
+
+    class Start(
+        val url: String,
+        /** The address Room held for the download when this transfer started. */
+        val stored: String?,
+        val onMeta: ((String?) -> Unit)?,
+        val saveFile: File,
+        val fromBytes: Long,
+        val onProgress: (Long, Long?) -> Unit,
+        val onComplete: (Result<File>) -> Unit,
+    )
+
+    val starts = CopyOnWriteArrayList<Start>()
+
+    @Volatile
+    var stored: () -> String? = { null }
+
+    /** "start <url>" and "cancel", in the order they were asked for. */
+    val events = CopyOnWriteArrayList<String>()
+
+    override fun start(
+        taskId: Long,
+        url: String,
+        saveFile: File,
+        userAgent: String?,
+        cookies: String?,
+        referer: String?,
+        fromBytes: Long,
+        onMeta: ((suggestedName: String?) -> Unit)?,
+        onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
+        onComplete: (Result<File>) -> Unit,
+    ) {
+        events += "start $url"
+        starts += Start(url, stored(), onMeta, saveFile, fromBytes, onProgress, onComplete)
+    }
+
+    /** Runs once, inside the next cancel: what arrives from the transfer as it is being stopped. */
+    @Volatile
+    var onCancel: (() -> Unit)? = null
+
+    override fun cancel(taskId: Long) {
+        events += "cancel"
+        onCancel?.also { onCancel = null }?.invoke()
+    }
+
+    /** Writes [bytes] the way a transfer that is still running would have, and reports them. */
+    fun write(start: Start, bytes: ByteArray) {
+        start.saveFile.parentFile?.mkdirs()
+        start.saveFile.writeBytes(bytes)
+        start.onProgress(bytes.size.toLong(), null)
+    }
+
+    /** Writes [bytes] the way a finished transfer would have, then reports success. */
+    fun finish(start: Start, bytes: ByteArray) {
+        start.saveFile.parentFile?.mkdirs()
+        if (start.fromBytes > 0) start.saveFile.appendBytes(bytes) else start.saveFile.writeBytes(bytes)
+        start.onProgress(start.saveFile.length(), start.saveFile.length())
+        start.onComplete(Result.success(start.saveFile))
+    }
+}
+
+/**
+ * Stands in for the muxer: it reads the tracks as they are when it starts (as the real one holds them open), a join
+ * can be held, and the next join can be made to fail.
+ */
+private class RaceMerger : MediaMerger {
+    @Volatile
+    var hold: CountDownLatch? = null
+
+    @Volatile
+    var failNext: Exception? = null
+    val ended = AtomicInteger()
+
+    /** What each join read, in order, recorded as soon as it starts. */
+    val reads = CopyOnWriteArrayList<String>()
+
+    override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
+        val read = "joined ${picture.length()} + ${sound.length()}"
+        reads += read
+        try {
+            hold?.await(10, TimeUnit.SECONDS)
+            failNext?.let {
+                failNext = null
+                throw it
+            }
+            output.writeText(read)
+        } finally {
+            ended.incrementAndGet()
+        }
+    }
+}

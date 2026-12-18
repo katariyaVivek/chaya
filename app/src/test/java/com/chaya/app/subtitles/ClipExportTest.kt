@@ -1,15 +1,25 @@
 package com.chaya.app.subtitles
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import com.chaya.app.ui.player.ClipEditor
 import com.chaya.app.ui.player.ExportKind
 import com.chaya.app.ui.player.ExportPanel
 import com.chaya.app.ui.player.Exporting
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -85,18 +95,239 @@ class ClipExportTest {
 
     @Test
     fun `the panel saves what is chosen, at the size chosen, and offers Share once it is made`() {
-        val asked = mutableListOf<Pair<ExportKind, Int?>>()
-        var state by androidx.compose.runtime.mutableStateOf<Exporting>(Exporting.Idle)
+        val asked = mutableListOf<Triple<ExportKind, Int?, CaptionLook>>()
+        var state by mutableStateOf<Exporting>(Exporting.Idle)
         composeRule.setContent {
-            ExportPanel(hasSubtitles = true, state = state, onExport = { k, s -> asked += k to s }, onStop = {}, onShare = { _, _ -> }, onSave = { _, _ -> })
+            ExportPanel(
+                hasSubtitles = true,
+                hasWords = true,
+                state = state,
+                onExport = { k, s, l -> asked += Triple(k, s, l) },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
         }
+        composeRule.onNodeWithText("STYLE").assertExists()
         composeRule.onNodeWithText("25 MB").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
-        composeRule.onNodeWithText("Subtitles (SRT)").performClick()
+        composeRule.onNodeWithText("Highlight").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
-        assertEquals(listOf(ExportKind.WITH_SUBTITLES to 25, ExportKind.SRT to null), asked)
+        composeRule.onNodeWithText("Subtitles (SRT)").performClick()
+        composeRule.onNodeWithText("STYLE").assertDoesNotExist()
+        composeRule.onNodeWithText("Save clip").performClick()
+        assertEquals(
+            listOf(
+                Triple(ExportKind.WITH_SUBTITLES, 25, CaptionLook.BOX),
+                Triple(ExportKind.WITH_SUBTITLES, 25, CaptionLook.HIGHLIGHT),
+                Triple(ExportKind.SRT, null, CaptionLook.HIGHLIGHT),
+            ),
+            asked,
+        )
         state = Exporting.Done(File("A walk - Clip 1.mp4"), "video/mp4")
         composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("Save to phone").assertExists()
+        composeRule.onNodeWithText("Save clip").assertDoesNotExist()
         composeRule.onNodeWithText("A walk - Clip 1.mp4").assertExists()
+    }
+
+    @Test
+    fun `switching export format, style, or size clears a finished export and restores Save clip`() {
+        var state by mutableStateOf<Exporting>(Exporting.Done(File("Clip 1.mp4"), "video/mp4"))
+        var invalidations = 0
+        composeRule.setContent {
+            ExportPanel(
+                hasSubtitles = true,
+                hasWords = true,
+                state = state,
+                onExport = { _, _, _ -> },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+                onOptionsChanged = {
+                    invalidations++
+                    state = Exporting.Idle
+                },
+            )
+        }
+        // Tapping the already-selected format chip does not invalidate the finished export.
+        composeRule.onNodeWithText("Video with subtitles").performClick()
+        assertEquals(0, invalidations)
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("Save clip").assertDoesNotExist()
+
+        // Switching caption style chip invalidates Done and restores Save clip.
+        composeRule.onNodeWithText("Highlight").performClick()
+        assertEquals(1, invalidations)
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+
+        // Switching size chip invalidates Done and restores Save clip.
+        state = Exporting.Done(File("Clip 1.mp4"), "video/mp4")
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("10 MB").performClick()
+        assertEquals(2, invalidations)
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+        composeRule.onNodeWithText("Save to phone").assertDoesNotExist()
+
+        // Switching format chip invalidates Done as well.
+        state = Exporting.Done(File("Clip 1.mp4"), "video/mp4")
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("Subtitles (SRT)").performClick()
+        assertEquals(3, invalidations)
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+
+        // Failed state shows the error and Save clip as the single ink action.
+        state = Exporting.Failed("Couldn't write the clip.")
+        composeRule.onNodeWithText("Couldn't write the clip.").assertExists()
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+    }
+
+    @Test
+    fun `clip editor omits Save pill, invalidates stale export on name edit, flushes on export, and auto-saves after debounce`() {
+        val initial = Clip(id = 1, name = "Clip 1", start = 12_000L, end = 31_000L)
+        val persisted = mutableListOf<Clip>()
+        val exported = mutableListOf<String>()
+        var state by mutableStateOf<Exporting>(Exporting.Done(File("Clip 1.mp4"), "video/mp4"))
+
+        composeRule.setContent {
+            ClipEditor(
+                clip = initial,
+                durationMs = 60_000L,
+                atMs = 15_000L,
+                edges = emptyList<Long>() to emptyList(),
+                videoId = 1L,
+                file = null,
+                onPlay = {},
+                onSeek = {},
+                onChange = { persisted += it },
+                onEdit = { state = Exporting.Idle },
+                onDelete = {},
+                onDismiss = {},
+                extra = { cut, flush ->
+                    ExportPanel(
+                        hasSubtitles = true,
+                        state = state,
+                        onOptionsChanged = { state = Exporting.Idle },
+                        onExport = { _, _, _ ->
+                            flush()
+                            exported += cut.name
+                        },
+                        onStop = {},
+                        onShare = { _, _ -> },
+                        onSave = { _, _ -> },
+                    )
+                },
+            )
+        }
+
+        // No redundant Save ink pill; Play, Delete, Saved, and Share (while Done) are shown.
+        composeRule.onNodeWithText("Save").assertDoesNotExist()
+        composeRule.onNodeWithText("Play").assertExists()
+        composeRule.onNodeWithText("Delete").assertExists()
+        composeRule.onNodeWithText("Saved").assertExists()
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithText("Save clip").assertDoesNotExist()
+
+        // Editing the name immediately invalidates Exporting.Done and restores Save clip.
+        composeRule.onNodeWithContentDescription("The clip's name").performTextReplacement("The best bit")
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+
+        // Exporting immediately flushes the pending name edit before running export.
+        composeRule.onNodeWithText("Save clip").performScrollTo().performClick()
+        assertEquals(listOf("The best bit"), persisted.map { it.name })
+        assertEquals(listOf("The best bit"), exported)
+
+        // Further name edits auto-save after the debounce window without tapping any save button.
+        composeRule.onNodeWithContentDescription("The clip's name").performTextReplacement("Final cut")
+        composeRule.mainClock.advanceTimeBy(450L)
+        composeRule.waitForIdle()
+        assertEquals(listOf("The best bit", "Final cut"), persisted.map { it.name })
+    }
+
+    @Test
+    fun `clip editor invalidates stale export and persists trim changes when a timeline handle drag completes`() {
+        val initial = Clip(id = 2, name = "Trim me", start = 10_000L, end = 20_000L)
+        val persisted = mutableListOf<Clip>()
+        var state by mutableStateOf<Exporting>(Exporting.Done(File("Trim me.mp4"), "video/mp4"))
+        val window = Clips.window(initial, 60_000L)
+        val startFraction = (initial.start - window.first).toFloat() / (window.last - window.first)
+
+        composeRule.setContent {
+            ClipEditor(
+                clip = initial,
+                durationMs = 60_000L,
+                atMs = 12_000L,
+                edges = emptyList<Long>() to emptyList(),
+                videoId = 1L,
+                file = null,
+                onPlay = {},
+                onSeek = {},
+                onChange = { persisted += it },
+                onEdit = { state = Exporting.Idle },
+                onDelete = {},
+                onDismiss = {},
+                extra = { _, _ ->
+                    ExportPanel(
+                        hasSubtitles = false,
+                        state = state,
+                        onOptionsChanged = { state = Exporting.Idle },
+                        onExport = { _, _, _ -> },
+                        onStop = {},
+                        onShare = { _, _ -> },
+                        onSave = { _, _ -> },
+                    )
+                },
+            )
+        }
+
+        composeRule.onNodeWithText("Share").assertExists()
+        composeRule.onNodeWithContentDescription("Clip timeline").performTouchInput {
+            val handleX = width * startFraction
+            val targetX = (handleX + width * 0.12f).coerceAtMost(width * 0.9f)
+            swipe(start = Offset(handleX, centerY), end = Offset(targetX, centerY), durationMillis = 150L)
+        }
+        composeRule.waitForIdle()
+
+        // Stale Done state was cleared and the trimmed clip was persisted on drag end.
+        composeRule.onNodeWithText("Save clip").assertExists()
+        composeRule.onNodeWithText("Share").assertDoesNotExist()
+        assertTrue("Expected trim drag to persist updated clip", persisted.isNotEmpty())
+        assertNotEquals(initial.start, persisted.last().start)
+        assertTrue(persisted.last().start > initial.start)
+    }
+
+    @Test
+    fun `the panel shows all seven styles with saved words and only static styles with note without words`() {
+        var hasWords by mutableStateOf(true)
+        composeRule.setContent {
+            ExportPanel(
+                hasSubtitles = true,
+                hasWords = hasWords,
+                state = Exporting.Idle,
+                onExport = { _, _, _ -> },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
+        }
+        CaptionLook.entries.forEach { look ->
+            composeRule.onNodeWithText(look.label).assertExists()
+        }
+        composeRule.onNodeWithText("Word styles need subtitles made by Chaya.").assertDoesNotExist()
+
+        hasWords = false
+        composeRule.waitForIdle()
+        CaptionLook.staticLooks.forEach { look ->
+            composeRule.onNodeWithText(look.label).assertExists()
+        }
+        listOf("Highlight", "Karaoke", "Pop", "One at a time").forEach { label ->
+            composeRule.onNodeWithText(label).assertDoesNotExist()
+        }
+        composeRule.onNodeWithText("Word styles need subtitles made by Chaya.").assertExists()
     }
 }

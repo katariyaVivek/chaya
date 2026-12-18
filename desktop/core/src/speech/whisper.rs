@@ -118,7 +118,7 @@ pub enum Stage {
     Listening { percent: u8, on: Device },
 }
 
-/// Where whisper.cpp listens.
+/// Where the sound is listened to: by whisper.cpp on this PC, or by a service it was sent to (`cloud`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Device {
@@ -127,6 +127,8 @@ pub enum Device {
     GraphicsCard,
     /// The processor, once the graphics card had failed.
     ProcessorAfterCard,
+    /// A service the person chose, sent the sound.
+    Service,
 }
 
 /// The file in the speech folder that keeps what the Vulkan build said when it last failed.
@@ -276,7 +278,7 @@ fn uses_card(line: &str) -> bool {
 /// Runs `command` until it ends (true when it succeeded) or `stop` turns true (`SpeechError::Stopped`), handing each
 /// line it writes, to either stream, to `on_line`. Both are read to their end, whatever bytes they carry: a stream
 /// left unread fills, and the program writing to it waits for ever.
-async fn run(
+pub(super) async fn run(
     mut command: Command,
     stop: &watch::Receiver<bool>,
     on_line: &mut (dyn FnMut(&str) + Send),
@@ -347,6 +349,7 @@ pub fn parse(json: &str) -> Result<Transcript, SpeechError> {
         .replace(": inf", ": null");
     let root: Value = serde_json::from_str(&cleaned).map_err(|_| SpeechError::Unreadable)?;
     let language = root["result"]["language"].as_str().unwrap_or("").to_string();
+    let unspaced = super::lines::is_unspaced(&language);
     let segments = root["transcription"].as_array().ok_or(SpeechError::Unreadable)?;
     let offset = |v: &Value, end: &str| v["offsets"][end].as_u64();
     // Whether every word has a DTW time.
@@ -365,14 +368,18 @@ pub fn parse(json: &str) -> Result<Transcript, SpeechError> {
                 timed &= dtw.is_some();
                 let (start, end) = (dtw.unwrap_or(from), dtw.unwrap_or(to));
                 let p = token["p"].as_f64().unwrap_or(0.0) as f32;
-                match words.last_mut() {
-                    // A piece of the word before: no space in front of it.
-                    Some(word) if !text.starts_with(' ') => {
-                        word.text.push_str(text);
-                        word.end = word.end.max(end);
-                        word.p = word.p.min(p);
+                if unspaced {
+                    push_unspaced_token(&mut words, text, start, end, p);
+                } else {
+                    match words.last_mut() {
+                        // A piece of the word before: no space in front of it.
+                        Some(word) if !text.starts_with(' ') => {
+                            word.text.push_str(text);
+                            word.end = word.end.max(end);
+                            word.p = word.p.min(p);
+                        }
+                        _ => words.push(Word { text: text.trim_start().to_string(), start, end, p }),
                     }
-                    _ => words.push(Word { text: text.trim_start().to_string(), start, end, p }),
                 }
             }
             words.retain(|w| !w.text.trim().is_empty());
@@ -389,6 +396,51 @@ pub fn parse(json: &str) -> Result<Transcript, SpeechError> {
     }
     drop_repeats(&mut segments);
     Ok(Transcript { language, segments })
+}
+
+/// Appends one whisper.cpp token for a language written without spaces: each non-punctuation token becomes its own
+/// `Word`, while contiguous ASCII words, trailing punctuation, opening brackets/quotes, and incomplete UTF-8 pieces
+/// merge with their neighbour. Existing spaces around embedded Latin words or numbers are kept on the new token.
+fn push_unspaced_token(words: &mut Vec<Word>, text: &str, start: u64, end: u64, p: f32) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let has_leading_space = text.starts_with(char::is_whitespace);
+    let is_trailing_punct =
+        trimmed.chars().all(|c| !c.is_alphanumeric() && !c.is_whitespace() && !super::lines::is_opening_punct(c));
+    let is_ascii_cont = |c: char| c.is_ascii_alphanumeric() || matches!(c, '\'' | '-');
+    let next_first = trimmed.chars().next();
+    let merge = match words.last() {
+        None => false,
+        Some(prev) => {
+            let prev_trimmed = prev.text.trim();
+            let prev_last = prev_trimmed.chars().last();
+            let incomplete_utf8 = text.contains('\u{FFFD}') || prev.text.ends_with('\u{FFFD}');
+            let prev_is_opening = !prev_trimmed.is_empty() && prev_trimmed.chars().all(super::lines::is_opening_punct);
+            let ascii_pair = !has_leading_space
+                && prev_last.is_some_and(is_ascii_cont)
+                && (next_first.is_some_and(is_ascii_cont)
+                    || (next_first == Some('.') && trimmed.chars().nth(1).is_some_and(|c| c.is_ascii_digit())));
+            incomplete_utf8 || is_trailing_punct || prev_is_opening || ascii_pair
+        }
+    };
+    if merge {
+        if let Some(word) = words.last_mut() {
+            let piece = if is_trailing_punct { trimmed } else { text };
+            word.text.push_str(piece);
+            word.end = word.end.max(end);
+            word.p = word.p.min(p);
+        }
+    } else {
+        let keep_space = has_leading_space
+            && words.last().is_some_and(|prev| {
+                prev.text.trim().chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
+                    || next_first.is_some_and(|c| c.is_ascii_alphanumeric())
+            });
+        let stored = if keep_space { format!(" {trimmed}") } else { trimmed.to_string() };
+        words.push(Word { text: stored, start, end, p });
+    }
 }
 
 /// Leaves out a segment that says just what the one before said: whisper.cpp, stuck, says one line over and over.
@@ -684,6 +736,37 @@ mod tests {
         assert_eq!(heard_until("[00:00:00.000 --> 00:00:02.500]  "), Some(2_500));
         assert_eq!(heard_until("whisper_print_progress_callback: progress =  42%"), None);
         assert_eq!(heard_until("[BLANK_AUDIO]"), None);
+    }
+
+    #[test]
+    fn unspaced_tokens_keep_boundaries_while_merging_ascii_punctuation_and_incomplete_utf8() {
+        let json = serde_json::json!({
+            "result": { "language": "zh" },
+            "transcription": [{
+                "offsets": { "from": 0, "to": 3000 },
+                "text": " 我用 ChatGPT 写了代码，对吧？",
+                "tokens": [
+                    { "text": " 我", "offsets": { "from": 0, "to": 200 }, "p": 0.9, "t_dtw": 0 },
+                    { "text": "用", "offsets": { "from": 200, "to": 400 }, "p": 0.9, "t_dtw": 20 },
+                    { "text": " Chat", "offsets": { "from": 400, "to": 700 }, "p": 0.85, "t_dtw": 40 },
+                    { "text": "GPT", "offsets": { "from": 700, "to": 900 }, "p": 0.8, "t_dtw": 70 },
+                    { "text": " 写", "offsets": { "from": 900, "to": 1100 }, "p": 0.9, "t_dtw": 90 },
+                    { "text": "了", "offsets": { "from": 1100, "to": 1300 }, "p": 0.9, "t_dtw": 110 },
+                    { "text": "代码", "offsets": { "from": 1300, "to": 1600 }, "p": 0.9, "t_dtw": 130 },
+                    { "text": "，", "offsets": { "from": 1600, "to": 1700 }, "p": 0.9, "t_dtw": 160 },
+                    { "text": "对", "offsets": { "from": 2000, "to": 2200 }, "p": 0.9, "t_dtw": 200 },
+                    { "text": "\u{FFFD}", "offsets": { "from": 2200, "to": 2300 }, "p": 0.5, "t_dtw": 220 },
+                    { "text": "吧", "offsets": { "from": 2300, "to": 2500 }, "p": 0.9, "t_dtw": 230 },
+                    { "text": "？", "offsets": { "from": 2500, "to": 2600 }, "p": 0.9, "t_dtw": 250 }
+                ]
+            }]
+        });
+        let transcript = parse(&json.to_string()).unwrap();
+        let words: Vec<&str> = transcript.segments[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["我", "用", " ChatGPT", " 写", "了", "代码，", "对\u{FFFD}吧？"]);
+        let lines = transcript.lines();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "我用 ChatGPT 写了代码，对\u{FFFD}吧？");
     }
 
     #[test]

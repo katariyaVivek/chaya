@@ -15,6 +15,7 @@
   var stringify = JSON.stringify;
   var isTop = window.top === window;
   var MAX_ITEMS = 200;
+  var SNIFF_BYTES = 4096;
   var MAX_BODY_BYTES = 2 * 1024 * 1024;
 
   var found = [];
@@ -83,6 +84,159 @@
       type === 'binary/octet-stream' || type === 'application/json';
   }
 
+  function hasBoundedContentLength(length) {
+    if (length === null || length === undefined || length === '') return false;
+    var n = Number(length);
+    return isFinite(n) && n >= 0 && n <= MAX_BODY_BYTES;
+  }
+
+  function cancelReader(reader) {
+    try {
+      var p = reader.cancel();
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function readBoundedText(response, maxBytes) {
+    var length = response.headers && response.headers.get('Content-Length');
+    if (length && Number(length) > maxBytes) return Promise.reject(new Error('too large'));
+    var clone = response.clone();
+    if (clone.body && typeof clone.body.getReader === 'function' && typeof TextDecoder === 'function') {
+      var reader = clone.body.getReader();
+      var decoder = new TextDecoder();
+      var total = 0;
+      var text = '';
+      return new Promise(function (resolve, reject) {
+        function step() {
+          reader.read().then(function (result) {
+            if (result.done) {
+              text += decoder.decode();
+              resolve(text);
+              return;
+            }
+            var value = result.value;
+            var size = value ? value.byteLength : 0;
+            total += size;
+            if (total > maxBytes) {
+              cancelReader(reader);
+              reject(new Error('too large'));
+              return;
+            }
+            if (size) text += decoder.decode(value, { stream: true });
+            step();
+          }, function (err) {
+            cancelReader(reader);
+            reject(err);
+          });
+        }
+        step();
+      });
+    }
+    if (hasBoundedContentLength(length)) {
+      return clone.text();
+    }
+    return Promise.reject(new Error('unbounded'));
+  }
+
+  function sniffResponse(response) {
+    var length = response.headers && response.headers.get('Content-Length');
+    if (length && Number(length) > MAX_BODY_BYTES) return Promise.resolve(null);
+    var clone = response.clone();
+    if (clone.body && typeof clone.body.getReader === 'function' && typeof TextDecoder === 'function') {
+      var reader = clone.body.getReader();
+      var prefixDecoder = new TextDecoder();
+      var fullDecoder = new TextDecoder();
+      var totalBytes = 0;
+      var prefixBytes = 0;
+      var prefixText = '';
+      var fullText = '';
+      var kind = null;
+      var decided = false;
+
+      return new Promise(function (resolve) {
+        function step() {
+          reader.read().then(function (res) {
+            if (res.done) {
+              if (!decided) {
+                prefixText += prefixDecoder.decode();
+                kind = kindOfBody(prefixText);
+              }
+              if (kind === 'hls') {
+                fullText += fullDecoder.decode();
+                resolve({ kind: 'hls', text: fullText });
+              } else if (kind === 'dash') {
+                resolve({ kind: 'dash', text: '' });
+              } else {
+                resolve(null);
+              }
+              return;
+            }
+
+            var value = res.value;
+            var size = value ? value.byteLength : 0;
+            totalBytes += size;
+
+            if (!decided) {
+              if (size > 0 && prefixBytes < SNIFF_BYTES) {
+                var take = Math.min(size, SNIFF_BYTES - prefixBytes);
+                var slice = take < size ? value.subarray(0, take) : value;
+                prefixBytes += take;
+                prefixText += prefixDecoder.decode(slice, { stream: true });
+              }
+              if (totalBytes <= MAX_BODY_BYTES && size > 0) {
+                fullText += fullDecoder.decode(value, { stream: true });
+              }
+              if (prefixBytes >= SNIFF_BYTES) {
+                prefixText += prefixDecoder.decode();
+                kind = kindOfBody(prefixText);
+                decided = true;
+                if (kind === 'dash') {
+                  cancelReader(reader);
+                  resolve({ kind: 'dash', text: '' });
+                  return;
+                }
+                if (kind !== 'hls') {
+                  cancelReader(reader);
+                  resolve(null);
+                  return;
+                }
+                if (totalBytes > MAX_BODY_BYTES) {
+                  cancelReader(reader);
+                  resolve({ kind: 'hls', text: null });
+                  return;
+                }
+              }
+              step();
+              return;
+            }
+
+            if (totalBytes > MAX_BODY_BYTES) {
+              cancelReader(reader);
+              resolve({ kind: 'hls', text: null });
+              return;
+            }
+            if (size > 0) {
+              fullText += fullDecoder.decode(value, { stream: true });
+            }
+            step();
+          }, function () {
+            cancelReader(reader);
+            resolve(null);
+          });
+        }
+        step();
+      });
+    }
+
+    if (hasBoundedContentLength(length)) {
+      return clone.text().then(function (text) {
+        var byBody = kindOfBody(text);
+        return byBody ? { kind: byBody, text: text } : null;
+      }, function () { return null; });
+    }
+    return Promise.resolve(null);
+  }
+
   function keep(item) {
     if (foundUrls[item.url] || found.length >= MAX_ITEMS) return;
     foundUrls[item.url] = true;
@@ -135,24 +289,97 @@
   // ── What the page's players show and fetch ──────────────────────────────────────────────
 
   var players = [];
+  var observedShadowRoots = typeof WeakSet === 'function' ? new WeakSet() : null;
+  var pendingRoots = typeof Set === 'function' ? new Set() : [];
+  var metaPending = false;
 
-  function scanRoot(root) {
-    if (!root || !root.querySelectorAll) return;
+  function hasObservedShadow(root) {
+    return observedShadowRoots ? observedShadowRoots.has(root) : !!root.__chayaShadowObserved;
+  }
+
+  function markObservedShadow(root) {
+    if (observedShadowRoots) observedShadowRoots.add(root);
+    else root.__chayaShadowObserved = true;
+  }
+
+  function queueRoot(node) {
+    if (!node) return;
+    if (node.nodeType !== 1 && node.nodeType !== 9 && node.nodeType !== 11) return;
+    if (typeof Set === 'function') {
+      pendingRoots.add(node);
+    } else if (pendingRoots.indexOf(node) < 0) {
+      pendingRoots.push(node);
+    }
+    scheduleScan();
+  }
+
+  function drainPendingRoots() {
+    var list;
+    if (typeof Set === 'function') {
+      list = Array.from(pendingRoots);
+      pendingRoots.clear();
+    } else {
+      list = pendingRoots;
+      pendingRoots = [];
+    }
+    return list;
+  }
+
+  function inspectMediaEl(el) {
+    if (el.tagName !== 'SOURCE' && players.indexOf(el) < 0) players.push(el);
+    var src = el.currentSrc || el.src || el.getAttribute('src');
+    if (src && isHttp(absolute(src))) {
+      var typeAttr = el.getAttribute('type') || '';
+      report(src, el.tagName.toLowerCase(), extensionKind(src) || kindOfType(typeAttr) || 'file', typeAttr);
+    }
+    if (el.shadowRoot) {
+      observeShadowRoot(el.shadowRoot);
+      scanSubtree(el.shadowRoot);
+    }
+  }
+
+  function scanSubtree(root) {
+    if (!root) return;
+    if (root.nodeType === 1) {
+      if (root.isConnected === false) return;
+      var tag = root.tagName;
+      if (tag === 'VIDEO' || tag === 'AUDIO' || (tag === 'SOURCE' && root.hasAttribute('src'))) {
+        inspectMediaEl(root);
+      }
+      if (root.shadowRoot) {
+        observeShadowRoot(root.shadowRoot);
+        scanSubtree(root.shadowRoot);
+      }
+    }
+    if (!root.querySelectorAll) return;
     var els = root.querySelectorAll('video, audio, source[src]');
     for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.tagName !== 'SOURCE' && players.indexOf(el) < 0) players.push(el);
-      var src = el.currentSrc || el.src || el.getAttribute('src');
-      if (src && isHttp(absolute(src))) {
-        var typeAttr = el.getAttribute('type') || '';
-        report(src, el.tagName.toLowerCase(), extensionKind(src) || kindOfType(typeAttr) || 'file', typeAttr);
+      inspectMediaEl(els[i]);
+    }
+  }
+
+  function observeShadowRoot(root) {
+    if (!root || hasObservedShadow(root)) return;
+    markObservedShadow(root);
+    if (window.MutationObserver) {
+      try {
+        new MutationObserver(handleMutations).observe(root, {
+          childList: true, subtree: true, attributes: true, attributeFilter: ['src']
+        });
+      } catch (e) {}
+    }
+  }
+
+  if (window.Element && Element.prototype && typeof Element.prototype.attachShadow === 'function') {
+    var originalAttachShadow = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      var root = originalAttachShadow.apply(this, arguments);
+      if (root && (root.mode === 'open' || (init && init.mode === 'open'))) {
+        observeShadowRoot(root);
+        queueRoot(root);
       }
-      if (el.shadowRoot) scanRoot(el.shadowRoot);
-    }
-    var hosts = root.querySelectorAll('*');
-    for (var h = 0; h < hosts.length && h < 5000; h++) {
-      if (hosts[h].shadowRoot) scanRoot(hosts[h].shadowRoot);
-    }
+      return root;
+    };
   }
 
   function scanMeta() {
@@ -164,25 +391,86 @@
     });
   }
 
+  function initialWalk(root) {
+    if (!root) return;
+    scanSubtree(root);
+    if (root.querySelectorAll) {
+      var hosts = root.querySelectorAll('*');
+      for (var h = 0; h < hosts.length && h < 5000; h++) {
+        var sr = hosts[h].shadowRoot;
+        if (sr && !hasObservedShadow(sr)) {
+          observeShadowRoot(sr);
+          initialWalk(sr);
+        }
+      }
+    }
+    if (root === document && isTop) scanMeta();
+  }
+
   var scanTimer = null;
   function scheduleScan() {
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = null;
-      try { scanRoot(document); if (isTop) scanMeta(); } catch (e) {}
+      var roots = drainPendingRoots();
+      for (var i = 0; i < roots.length; i++) {
+        try { scanSubtree(roots[i]); } catch (e) {}
+      }
+      if (metaPending) {
+        metaPending = false;
+        try { if (isTop) scanMeta(); } catch (e) {}
+      }
     }, 300);
   }
 
+  function handleMutations(records) {
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec) continue;
+      if (rec.type === 'attributes') {
+        if (rec.target && rec.target.nodeType === 1) queueRoot(rec.target);
+        continue;
+      }
+      if (rec.type === 'childList') {
+        if (isTop && rec.target && rec.target.tagName === 'HEAD') {
+          metaPending = true;
+          scheduleScan();
+        }
+        var added = rec.addedNodes;
+        if (added) {
+          for (var a = 0; a < added.length; a++) {
+            var node = added[a];
+            if (node && node.nodeType === 1) {
+              queueRoot(node);
+              if (isTop && (node.tagName === 'META' || node.tagName === 'HEAD')) {
+                metaPending = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  var watching = false;
   function watch() {
-    if (!document.documentElement || !window.MutationObserver) return;
-    new MutationObserver(scheduleScan).observe(document.documentElement, {
-      childList: true, subtree: true, attributes: true, attributeFilter: ['src']
-    });
-    scheduleScan();
+    if (!watching && document.documentElement && window.MutationObserver) {
+      watching = true;
+      new MutationObserver(handleMutations).observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['src']
+      });
+    }
+    try { initialWalk(document); } catch (e) {}
   }
   if (document.documentElement) watch();
-  else document.addEventListener('DOMContentLoaded', watch, { once: true });
-  ['play', 'loadedmetadata'].forEach(function (type) { document.addEventListener(type, scheduleScan, true); });
+  if (document.readyState === 'loading' || !document.documentElement) {
+    document.addEventListener('DOMContentLoaded', watch, { once: true });
+  }
+  ['play', 'loadedmetadata'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (e && e.target && e.target.nodeType === 1) queueRoot(e.target);
+    }, true);
+  });
   if (isTop) {
     window.addEventListener('load', askFrames);
     askFrames();
@@ -220,14 +508,14 @@
             var type = response.headers && response.headers.get('Content-Type');
             var byType = byName || kindOfType(type);
             if (byType === 'hls') {
-              reportPlaylist(url, 'fetch', type, response.clone().text());
+              reportPlaylist(url, 'fetch', type, readBoundedText(response, MAX_BODY_BYTES));
             } else if (byType) {
               report(url, 'fetch', byType, type);
-            } else if (response.ok && bodyWorthReading(type, response.headers.get('Content-Length'))) {
-              response.clone().text().then(function (text) {
-                var byBody = kindOfBody(text);
-                if (byBody === 'hls' && isImagePlaylist(text)) return;
-                if (byBody) report(url, 'fetch', byBody, '');
+            } else if (response.ok && bodyWorthReading(type, response.headers && response.headers.get('Content-Length'))) {
+              sniffResponse(response).then(function (sniffed) {
+                if (!sniffed) return;
+                if (sniffed.kind === 'hls' && sniffed.text !== null && isImagePlaylist(sniffed.text)) return;
+                report(url, 'fetch', sniffed.kind, '');
               }, function () {});
             }
           } catch (e) {}
@@ -314,9 +602,16 @@
       configurable: false,
       value: function () {
         var shown = [];
-        for (var i = 0; i < players.length && shown.length < 16; i++) {
-          try { if (players[i].isConnected) shown.push(playerMeta(players[i])); } catch (e) {}
+        var connected = [];
+        for (var i = 0; i < players.length; i++) {
+          var p = players[i];
+          if (p.isConnected === false) continue;
+          connected.push(p);
+          if (shown.length < 16) {
+            try { if (p.isConnected) shown.push(playerMeta(p)); } catch (e) {}
+          }
         }
+        players = connected;
         return stringify({
           items: found,
           meta: {

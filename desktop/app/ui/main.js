@@ -17,6 +17,7 @@ import {
   isRunning,
   progressWords,
   noticeOf,
+  savedWith,
   keyOf,
   gifTooLong,
   looksFor,
@@ -29,12 +30,17 @@ import {
 import { lineSearch } from './search.js';
 import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
+import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
 import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel } from './panels.js';
+import { deleteWords } from './subtitle-files.js';
+import { modalStack, focusableIn } from './modals.js';
+import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, libraryTabAfter } from './shell.js';
+import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
+import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -48,9 +54,9 @@ const SETTINGS_KEY = 'chaya.appearance';
 
 function loadAppearance() {
   try {
-    return { theme: 'system', motion: 'system', ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+    return parseAppearance(localStorage.getItem(SETTINGS_KEY));
   } catch {
-    return { theme: 'system', motion: 'system' };
+    return { ...DEFAULT_APPEARANCE };
   }
 }
 
@@ -62,7 +68,27 @@ function saveAppearance(appearance) {
   }
 }
 
-function applyAppearance({ theme, motion }) {
+function syncShortcutHints(shortcuts) {
+  const muted = Boolean(document.getElementById('player-video')?.muted);
+  const labels = playerShortcutLabels(shortcuts, muted);
+  for (const [id, text] of [
+    ['player-mute', labels.mute],
+    ['player-cc', labels.cc],
+    ['player-full', labels.full],
+    ['cut-start', labels.cutStart],
+    ['cut-end', labels.cutEnd],
+  ]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.setAttribute('aria-label', text.label);
+    el.title = text.title;
+  }
+  const speedButton = document.getElementById('player-speed-button');
+  if (speedButton) speedButton.title = labels.speed.title;
+}
+
+function applyAppearance({ theme, motion, shortcuts }) {
+  const shortcutsMode = normalizeShortcuts(shortcuts);
   setTheme(theme);
   setMotion(motion);
   // The window's frame and its menu are Windows' own; tell them which theme to draw. null follows Windows.
@@ -72,6 +98,8 @@ function applyAppearance({ theme, motion }) {
     .catch(() => {});
   document.querySelectorAll('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
   document.querySelectorAll('[data-motion-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.motionChoice === motion)));
+  document.querySelectorAll('[data-shortcuts-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.shortcutsChoice === shortcutsMode)));
+  syncShortcutHints(shortcutsMode);
 }
 
 const appearance = loadAppearance();
@@ -88,7 +116,11 @@ const updateInstall = document.getElementById('update-install');
 function showUpdate(update) {
   if (!update) return;
   updateBox.hidden = false;
+  drawJumps();
   updateText.textContent = `Chaya ${update.version} is ready. It installs in a few seconds, and Chaya opens again.`;
+  updateInstall.hidden = false;
+  updateInstall.disabled = false;
+  updateInstall.textContent = 'Update and restart';
   document.getElementById('settings-button').classList.add('has-update');
 }
 
@@ -102,7 +134,9 @@ updateInstall.addEventListener('click', () => {
   updateInstall.textContent = 'Updating…';
   tauri.core.invoke('install_update').catch((message) => {
     updateText.textContent = String(message);
-    updateInstall.hidden = true;
+    updateInstall.hidden = false;
+    updateInstall.disabled = false;
+    updateInstall.textContent = 'Try again';
   });
 });
 
@@ -140,7 +174,7 @@ if (appWindow) {
   captionMax.addEventListener('click', () => clearTimeout(resting));
 }
 
-for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion']]) {
+for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'], ['shortcutsChoice', 'shortcuts']]) {
   document.querySelectorAll(`[data-${key}-choice]`).forEach((button) =>
     button.addEventListener('click', () => {
       appearance[key] = button.dataset[attr];
@@ -160,26 +194,59 @@ const panels = onePanel((name, open) => {
 
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
+const mainLandmark = document.querySelector('main.main');
+const modals = modalStack({
+  background: [document.getElementById('side'), mainLandmark],
+  header: document.querySelector('header.top'),
+  fallback: () => {
+    for (const el of [address, document.getElementById('downloads-find'), document.getElementById('downloads-add')]) {
+      if (el && el.isConnected && el.offsetParent !== null && !el.disabled) return el;
+    }
+    return focusableIn(mainLandmark)[0] ?? document.getElementById('place-home');
+  },
+  suspended: () => panels.open === 'settings',
+});
+document.addEventListener('keydown', (e) => modals.handleKeydown(e), true);
+
+let settingsOpener = null;
 function showSettings(open) {
   panels.set('settings', open);
 }
 function drawSettings(open) {
+  if (open) {
+    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   drawPanel(settingsPanel, open);
+  drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
-  fitSettings();
-  // Whether Ollama or LM Studio has started since.
-  if (open) loadAi();
+  // Whether Ollama or LM Studio has started since, and the services a key was saved for since, which can listen.
+  if (open) {
+    loadAi();
+    loadSpeech();
+  } else if (settingsOpener) {
+    const back = settingsOpener;
+    settingsOpener = null;
+    if (settingsPanel.contains(document.activeElement) || document.activeElement === document.body || modals.size > 0) {
+      if (back.isConnected && back.offsetParent !== null && !back.closest?.('[inert]')) back.focus();
+      else modals.focusTop();
+    }
+  }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
 }
-/** The panel ends inside the window wherever its button is (lower while browsing, beside the address bar), and
- * scrolls the rest. */
-function fitSettings() {
-  if (panels.open !== 'settings') return;
-  settingsPanel.style.maxHeight = `${Math.max(160, window.innerHeight - settingsPanel.getBoundingClientRect().top - 12)}px`;
+/** A group the panel isn't showing (Subtitles before the engine has started, Update with nothing to update) isn't
+ * offered at its head. */
+function drawJumps() {
+  for (const jump of settingsPanel.querySelectorAll('[data-jump]')) {
+    jump.hidden = document.getElementById(jump.dataset.jump)?.hidden ?? true;
+  }
 }
-window.addEventListener('resize', fitSettings);
 settingsButton.addEventListener('click', () => panels.toggle('settings'));
+document.getElementById('settings-close').addEventListener('click', () => showSettings(false));
+settingsPanel.querySelector('.settings__jump').addEventListener('click', (e) => {
+  const to = e.target.closest('[data-jump]');
+  if (to) document.getElementById(to.dataset.jump)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
 document.addEventListener('click', (e) => {
   // A choice in the panel can draw the panel again, taking the button clicked out of the page: still inside.
   if (panels.open === 'settings' && e.target.isConnected && !e.target.closest('.settings')) showSettings(false);
@@ -200,13 +267,26 @@ function hostOf(url) {
   }
 }
 
-/** A video or post is looked up; anything else (a page, an account, words to search for) opens in the page. */
-function show(link, text) {
+/** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
+function show(link, text, { fallbackToPage = true } = {}) {
   if (link.kind === 'media' || link.kind === 'account') {
     if (link.kind === 'media') lookUp(link);
     else showAccount(link);
     // While a page is open the card is in the panel beside it, opened since the person asked for it.
     if (browsing) openMedia(true);
+  } else if (link.kind === 'web') {
+    const generic = {
+      kind: 'media',
+      platform: 'other',
+      id: link.url,
+      url: link.url,
+      site: hostOf(link.url),
+      lookingFor: 'video',
+    };
+    lookUp(generic, false, { fallbackToPage });
+    // When triggered explicitly without fallback (e.g. Ctrl+Alt+D Show), open the panel right away;
+    // otherwise wait until media is found so pasting a normal webpage while browsing doesn't flash the panel.
+    if (browsing && !fallbackToPage) openMedia(true);
   } else openPage(text);
 }
 
@@ -276,16 +356,19 @@ function forget() {
 const RETRYABLE = new Set(['network', 'engine', 'unknown', 'bot_check']);
 
 /** Looks a link to a video or post up, and shows what it can be saved as. */
-function lookUp(link, useSignIn = false) {
+function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {
   return showLookup({
     title: `${link.site} ${link.lookingFor}`,
     meta: link.url,
+    url: link.url,
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
     ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn }),
-    save: (choice) => tauri.core.invoke('download', { url: link.url, choice }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan }),
     again: () => lookUp(link),
     site: link.site,
+    fallbackToPage,
+    openWebpage: () => openPage(link.url, true),
     // Only when the person taps it: some sites limit accounts that download a lot.
     withSignIn: () => lookUp(link, true),
     // The site asks for its sign-in on its own page; once signed in there, that page is looked up again.
@@ -314,13 +397,21 @@ async function showLookup(lookup) {
     answer = { kind: 'failed', reason: 'engine', message: "The video finder couldn't start. Try again in a moment." };
   }
   if (ask !== looking) return;
-  if (answer.kind === 'found') showFound(card, lookup, answer);
-  else showFailed(card, lookup, answer);
+  if (answer.kind === 'found') {
+    showFound(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  } else if (answer.reason === 'unsupported' && lookup.fallbackToPage && lookup.url) {
+    forget();
+    openPage(lookup.url);
+  } else {
+    showFailed(card, lookup, answer);
+    if (browsing && lookup.fallbackToPage) openMedia(true);
+  }
 }
 
 function showFound(card, lookup, found) {
   card.querySelector('.card__title').textContent = found.title;
-  card.querySelector('.card__meta').textContent = found.author ?? '';
+  card.querySelector('.card__meta').textContent = [found.author, lookup.site].filter(Boolean).join(' · ');
   const length = card.querySelector('.poster__length');
   length.textContent = found.duration ?? '';
   length.hidden = !found.duration;
@@ -341,25 +432,107 @@ function showFound(card, lookup, found) {
     row.append(downloadButton(() => lookup.save('post'), 'Save all', state));
     parts.push(row);
   } else {
-    parts.push(...qualityPicker(found.choices, (choice) => lookup.save(choice.label), state));
+    parts.push(...qualityPicker(found.choices, (choice, subtitlePlan) => lookup.save(choice.label, subtitlePlan), state));
     if (found.moreLater) {
       parts.push(paragraph("Some of this video's qualities come in a form Chaya for Windows can't save yet.", 'card__note'));
     }
   }
   state.replaceChildren(...parts);
+  enhanceSelects(state);
 }
 
 /**
- * The qualities as one choice, then one Save for the one picked (Stage). Each quality keeps its own Save, so one
- * already saving or saved shows that again when it is picked again; only the picked one's is shown.
+ * The qualities as one choice, an inline Subtitles row for videos, then one Save for the one picked (Stage).
+ * Each quality keeps its own Save, so one already saving or saved shows that again when it is picked again;
+ * only the picked one's is shown.
  */
 function qualityPicker(choices, save, state) {
   const list = document.createElement('div');
   list.className = 'choices stagger';
   list.setAttribute('role', 'radiogroup');
   list.setAttribute('aria-label', 'Quality');
+
+  // Inline Subtitles row below quality radios and above the Save button (hidden for Audio only).
+  let makeSubtitles = Boolean(speech.settings?.everyDownload);
+  let targetLanguage = remembered('chaya.paste.translateTo', '');
+
+  const subtitlesBox = document.createElement('div');
+  subtitlesBox.className = 'paste-subs';
+
+  const topRow = document.createElement('div');
+  topRow.className = 'paste-subs__row';
+
+  const makeWrap = document.createElement('label');
+  makeWrap.className = 'paste-subs__toggle';
+  const makeInput = document.createElement('input');
+  makeInput.type = 'checkbox';
+  makeInput.className = 'paste-subs__check';
+  makeInput.checked = makeSubtitles;
+  const makeLabel = span('paste-subs__label', 'Make subtitles');
+  makeWrap.append(makeInput, makeLabel);
+
+  const translateWrap = document.createElement('div');
+  translateWrap.className = 'paste-subs__translate';
+  const translateId = `paste-translate-${Math.random().toString(36).slice(2, 8)}`;
+  const translateLabel = document.createElement('label');
+  translateLabel.className = 'paste-subs__translate-label';
+  translateLabel.htmlFor = translateId;
+  translateLabel.textContent = 'Translate into';
+  const translateSelect = document.createElement('select');
+  translateSelect.className = 'select paste-subs__select';
+  translateSelect.id = translateId;
+  const offOption = new Option('Off', '');
+  const own = (navigator.language || 'en').split('-')[0];
+  const ordered = [...new Set([own, ...LANGUAGES].filter((c) => LANGUAGES.includes(c)))];
+  const rest = ordered.slice(1).map((code) => [code, languageName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const options = ordered.length ? [[ordered[0], languageName(ordered[0])], ...rest] : [];
+  translateSelect.replaceChildren(offOption, ...options.map(([code, name]) => new Option(name, code)));
+  translateSelect.value = options.some(([code]) => code === targetLanguage) ? targetLanguage : '';
+  targetLanguage = translateSelect.value;
+  translateWrap.append(translateLabel, translateSelect);
+
+  topRow.append(makeWrap, translateWrap);
+
+  const aiNote = document.createElement('div');
+  aiNote.className = 'paste-subs__note';
+  const aiNoteText = span('', 'Translation needs an AI model. ');
+  const aiSettingsLink = document.createElement('button');
+  aiSettingsLink.type = 'button';
+  aiSettingsLink.className = 'paste-subs__link';
+  aiSettingsLink.textContent = 'Settings';
+  aiSettingsLink.addEventListener('click', () => {
+    showSettings(true);
+    document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  });
+  aiNote.append(aiNoteText, aiSettingsLink);
+
+  subtitlesBox.append(topRow, aiNote);
+
   const saves = document.createElement('div');
   saves.className = 'card__save';
+  const caption = document.createElement('p');
+  caption.className = 'paste-subs__caption';
+
+  let pickedChoice = choices[0];
+  function syncSubtitlesUi() {
+    const audioOnly = isAudioChoice(pickedChoice);
+    subtitlesBox.hidden = audioOnly;
+    aiNote.hidden = audioOnly || !targetLanguage || Boolean(translator);
+    const text = audioOnly ? '' : pipelineCaption({ makeSubtitles, targetLanguage, languageName });
+    caption.textContent = text;
+    caption.hidden = !text;
+  }
+
+  makeInput.addEventListener('change', () => {
+    makeSubtitles = makeInput.checked;
+    syncSubtitlesUi();
+  });
+  translateSelect.addEventListener('change', () => {
+    targetLanguage = translateSelect.value;
+    remember('chaya.paste.translateTo', targetLanguage);
+    syncSubtitlesUi();
+  });
+
   const radios = choices.map((choice, i) => {
     const radio = document.createElement('button');
     radio.type = 'button';
@@ -368,16 +541,22 @@ function qualityPicker(choices, save, state) {
     radio.append(span('choice__ring', ''), span('choice__label', choice.label), span('choice__detail num', choice.detail));
     radio.addEventListener('click', () => pick(i));
     list.append(radio);
-    const button = downloadButton(() => save(choice), `Save ${choice.label}`, state);
+    const button = downloadButton(
+      () => save(choice, buildSubtitlePlan({ choice, makeSubtitles, targetLanguage })),
+      `Save ${choice.label}`,
+      state,
+    );
     saves.append(button);
     return { radio, button };
   });
   function pick(at, focus = false) {
+    pickedChoice = choices[at];
     radios.forEach(({ radio, button }, i) => {
       radio.setAttribute('aria-checked', String(i === at));
       radio.tabIndex = i === at ? 0 : -1;
       button.hidden = i !== at;
     });
+    syncSubtitlesUi();
     if (focus) radios[at].radio.focus();
   }
   // A radio group's keys: the arrows move the choice, as Windows' own do
@@ -389,7 +568,7 @@ function qualityPicker(choices, save, state) {
     pick((at + step + radios.length) % radios.length, true);
   });
   pick(Math.max(0, firstPick(choices)));
-  return [list, saves];
+  return [list, subtitlesBox, saves, caption];
 }
 
 function showFailed(card, lookup, failed) {
@@ -402,6 +581,7 @@ function showFailed(card, lookup, failed) {
   if (RETRYABLE.has(failed.reason)) actions.append(pill('Try again', () => lookup.again()));
   if (failed.signIn === 'use' && lookup.withSignIn) {
     actions.append(pill('Use my sign-in', () => lookup.withSignIn(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `This uses the ${lookup.site} account you're signed in to in Chaya's browser. Some sites limit accounts ` +
         'that download a lot, so it is only done when you ask.',
@@ -411,12 +591,14 @@ function showFailed(card, lookup, failed) {
   }
   if (failed.signIn === 'signInFirst' && lookup.signInFirst) {
     actions.append(pill(`Sign in to ${lookup.site}`, () => lookup.signInFirst(), true));
+    if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
     state.append(actions, paragraph(
       `Sign in to ${lookup.site} in Chaya's browser. Once you're signed in, this link is looked up there again.`,
       'card__note',
     ));
     return;
   }
+  if (lookup.openWebpage) actions.append(pill('Open webpage', () => lookup.openWebpage()));
   if (actions.childElementCount) state.append(actions);
 }
 
@@ -487,6 +669,7 @@ showMark();
 
 /** How making each video's subtitles is getting on (`speech.rs`'s JobView), by download. */
 const speechJobs = new Map();
+const pipelineStates = new Map();
 /** The Download buttons on show, each with the downloads it started (a post's "Save all" starts several). */
 const buttons = new Set();
 /** Set while a button follows the app's events, so it does not send them back as clicks. */
@@ -654,6 +837,36 @@ function showLibrary() {
 
 const ROW_ICON = { video: 'i-video', audio: 'i-audio', picture: 'i-post', archive: 'i-zip' };
 
+/** Rows taken off the list, or downloads cancelled, waiting out their Undo (notices.js, afterUndo): hidden till then. */
+const leaving = new Map();
+/** How long Undo can take a ✕ back: less than a notice stays up, so it is there to press. */
+const UNDO_MS = 6000;
+
+/** The row's ✕, with a notice saying what it did and Undo; done once the notice's moment is over. */
+function removeLater(id) {
+  const task = tasks.get(id);
+  if (!task || leaving.has(id)) return;
+  const completed = task.state === 'completed';
+  let toast = null;
+  const pending = afterUndo(() => {
+    leaving.delete(id);
+    if (toast) dismiss(toast);
+    tauri.core.invoke(completed ? 'remove_download' : 'cancel_download', { id }).catch(() => renderRow(id));
+  }, UNDO_MS);
+  leaving.set(id, pending);
+  renderRow(id);
+  toast = noticeFor(null, {
+    text: completed ? `Took “${task.fileName}” off the list` : `Cancelled “${task.fileName}”`,
+    detail: completed ? 'The file stays where it is.' : 'What arrived is deleted.',
+    action: 'Undo',
+    onAction: () => {
+      if (!pending.undo()) return;
+      leaving.delete(id);
+      renderRow(id);
+    },
+  });
+}
+
 function renderRow(id) {
   const task = tasks.get(id);
   let row = downloadList.querySelector(`[data-id="${id}"]`);
@@ -665,10 +878,7 @@ function renderRow(id) {
       if (tasks.get(id)?.state === 'completed') openSaved(id);
     });
     row.querySelector('.row__main').addEventListener('click', () => mainAction(id));
-    row.querySelector('.row__close').addEventListener('click', () => {
-      const state = tasks.get(id)?.state;
-      tauri.core.invoke(state === 'completed' ? 'remove_download' : 'cancel_download', { id });
-    });
+    row.querySelector('.row__close').addEventListener('click', () => removeLater(id));
     // Newest first, as the app lists them.
     const newer = [...downloadList.children].find((r) => Number(r.dataset.id) < id);
     downloadList.insertBefore(row, newer ?? null);
@@ -681,23 +891,40 @@ function renderRow(id) {
     const img = row.querySelector('.row__thumb img');
     showCover(img, task, () => img.removeAttribute('src'));
   }
-  row.dataset.state = task.state;
+  const subStage = rowSubtitleStage({
+    task,
+    speechJob: speechJobs.get(task.id),
+    translateJob: translateJobs.get(task.id),
+    pipeline: pipelineStates.get(task.id),
+    speechText,
+    translatingText,
+    languageName,
+  });
+  row.dataset.state = subStage?.active ? 'downloading' : subStage?.failed ? 'failed' : task.state;
   row.querySelector('.row__title').textContent = task.fileName;
-  row.querySelector('.row__meta').textContent = metaOf(task);
+  row.querySelector('.row__meta').textContent = subStage ? subStage.text : metaOf(task);
   const share = shareOf(task);
-  const percent = share === null ? null : Math.min(99, Math.floor(share * 100));
+  const percent = subStage
+    ? subStage.percent
+    : share === null
+      ? null
+      : Math.min(99, Math.floor(share * 100));
   row.querySelector('.row__pct').textContent =
-    (task.state === 'downloading' || task.state === 'paused') && percent !== null ? `${percent}%` : '';
+    (subStage?.active || task.state === 'downloading' || task.state === 'paused') && percent !== null
+      ? `${percent}%`
+      : '';
   row.querySelector('.row__bar > span').style.setProperty('--p', String(percent ?? 0));
 
   const main = row.querySelector('.row__main');
-  const action = {
-    downloading: ['i-pause', 'Pause'],
-    queued: ['i-pause', 'Pause'],
-    paused: ['i-play', 'Resume'],
-    completed: ['i-folder', 'Show in folder'],
-    failed: task.retryable ? ['i-retry', 'Try again'] : null,
-  }[task.state];
+  const action = subStage?.action
+    ? [subStage.action[0], subStage.action[1]]
+    : {
+        downloading: ['i-pause', 'Pause'],
+        queued: ['i-pause', 'Pause'],
+        paused: ['i-play', 'Resume'],
+        completed: ['i-folder', 'Show in folder'],
+        failed: task.retryable ? ['i-retry', 'Try again'] : null,
+      }[task.state];
   main.hidden = !action;
   if (action) {
     main.querySelector('use').setAttribute('href', `#${action[0]}`);
@@ -712,15 +939,34 @@ function renderRow(id) {
   showEmpty();
 }
 
+function fileActionFailed(message) {
+  noticeFor(null, { text: String(message), detail: '', failed: true });
+}
+
 function mainAction(id) {
+  const task = tasks.get(id);
+  const subStage = rowSubtitleStage({
+    task,
+    speechJob: speechJobs.get(id),
+    translateJob: translateJobs.get(id),
+    pipeline: pipelineStates.get(id),
+    speechText,
+    translatingText,
+    languageName,
+  });
+  if (subStage?.action?.[2]) {
+    tauri.core.invoke(subStage.action[2], { id });
+    return;
+  }
   const command = {
     downloading: 'pause_download',
     queued: 'pause_download',
     paused: 'resume_download',
     completed: 'show_download',
     failed: 'retry_download',
-  }[tasks.get(id)?.state];
-  if (command) tauri.core.invoke(command, { id });
+  }[task?.state];
+  if (command === 'show_download') tauri.core.invoke(command, { id }).catch(fileActionFailed);
+  else if (command) tauri.core.invoke(command, { id });
 }
 
 function metaOf(task) {
@@ -839,6 +1085,7 @@ function inLibrary() {
 }
 
 function keeps(task) {
+  if (leaving.has(task.id)) return false;
   if (!inLibrary()) return underWay(task);
   if (narrowing.kind && task.kind !== narrowing.kind) return false;
   if (narrowing.site && task.site !== narrowing.site) return false;
@@ -878,7 +1125,7 @@ function showNarrowing() {
   const saidIn = [...tasks.values()].some((t) => t.state === 'completed' && (t.kind === 'video' || t.kind === 'audio'));
   findField.hidden = tasks.size < 2 && !narrowing.words && !saidIn;
   const kept = [...tasks.values()].filter(keeps).length;
-  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0;
+  downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0 || said.failed;
   // The grid holds what was saved: offered once something has been.
   viewSwitch.hidden = ![...tasks.values()].some((t) => t.state === 'completed');
   showView(viewSwitch.hidden ? 'list' : view, false);
@@ -1335,18 +1582,27 @@ const viewerNext = document.getElementById('viewer-next');
 let viewing = { ids: [], at: 0 };
 
 function openViewer(ids, at = 0) {
+  const opener = document.activeElement;
   viewing = { ids, at };
   viewer.hidden = false;
   // Over a page, the page would be drawn over the viewer: it hides while the viewer is open.
   showPageView();
   showViewerPage();
-  document.getElementById('viewer-close').focus();
+  if (viewer.hidden) return;
+  modals.push({
+    id: 'viewer',
+    container: viewer,
+    initialFocus: () => document.getElementById('viewer-close'),
+    opener,
+  });
 }
 
-function closeViewer() {
+function closeViewer({ restore = true } = {}) {
+  if (viewer.hidden) return null;
   viewer.hidden = true;
   viewerFrame.replaceChildren();
   showPageView();
+  return modals.pop('viewer', { restore });
 }
 
 function showViewerPage() {
@@ -1380,9 +1636,9 @@ function stepViewer(by) {
 
 viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
-document.getElementById('viewer-close').addEventListener('click', closeViewer);
+document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
-  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] });
+  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] }).catch(fileActionFailed);
 });
 viewer.addEventListener('keydown', (e) => {
   // The viewer's own keys; the window's (Ctrl+L, the tab keys) wait until it is closed.
@@ -1410,6 +1666,7 @@ const playerLines = document.getElementById('player-lines');
 const playerLinesHead = document.getElementById('player-lines-head');
 const playerSubtitles = document.getElementById('player-subtitles');
 const playerSpeed = document.getElementById('player-speed');
+const playerSpeedBox = playerSpeed.closest('.player__speed');
 const playerSpeedButton = document.getElementById('player-speed-button');
 const playerSpeedPanel = document.getElementById('player-speed-panel');
 const playerResumed = document.getElementById('player-resumed');
@@ -1417,6 +1674,9 @@ const playerProblem = document.getElementById('player-problem');
 const playerPlay = document.getElementById('player-play');
 const playerMute = document.getElementById('player-mute');
 const playerCc = document.getElementById('player-cc');
+const playerClipButton = document.getElementById('player-clip-button');
+const playerControlsRow = document.querySelector('#player-controls .controls__row');
+const clipTransportExtras = document.getElementById('clip-transport-extras');
 const playerTime = document.getElementById('player-time');
 const playerSeek = document.getElementById('player-seek');
 const playerHover = document.getElementById('player-hover');
@@ -1424,7 +1684,6 @@ const playerTabs = document.getElementById('player-tabs');
 const playerNone = document.getElementById('player-none');
 const playerMakeBox = document.getElementById('player-make-box');
 const playerMaking = document.getElementById('player-making');
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const TABS = {
   transcript: ['tab-transcript', 'panel-transcript'],
   highlights: ['tab-highlights', 'panel-highlights'],
@@ -1463,7 +1722,7 @@ let captionsOn = remembered('chaya.player.captions', 'on') === 'on';
 function openSaved(id) {
   const task = tasks.get(id);
   if (task?.kind === 'video' || task?.kind === 'audio') openPlayer(id);
-  else tauri.core.invoke('open_download', { id });
+  else tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
 }
 
 /** "1:05", or "1:02:05" past an hour. */
@@ -1488,7 +1747,7 @@ function languageName(code) {
 async function openPlayer(id, from = null) {
   const task = tasks.get(id);
   if (!task) return;
-  if (!viewer.hidden) closeViewer();
+  const inheritedOpener = !viewer.hidden ? closeViewer({ restore: false }) : undefined;
   playing = { id, tracks: [], shown: null, line: null, savedAt: 0, clips: [], anchor: null, pick: null, cut: null, until: null, view: null, peaks: null, synced: null, chapters: [] };
   document.getElementById('player-title').textContent = task.title || task.fileName;
   // Back to the place it was opened over (the player is a layer, not a place)
@@ -1531,24 +1790,27 @@ async function openPlayer(id, from = null) {
   playerVideo.muted = remembered('chaya.player.muted', 'no') === 'yes';
   showControls();
   showPosition();
-  playerVideo.focus();
+  modals.push({
+    id: 'player',
+    container: player,
+    initialFocus: () => playerVideo,
+    coversHeader: () => player.classList.contains('player--full'),
+    opener: inheritedOpener,
+  });
 
   markChapters();
-  const [tracks, start, made, highlights, clips, chapters] = await Promise.all([
+  const [tracks, state] = await Promise.all([
     tauri.core.invoke('video_subtitles', { id }).catch(() => []),
-    tauri.core.invoke('playback_start', { id }).catch(() => 0),
-    tauri.core.invoke('made_subtitles', { id }).catch(() => null),
-    tauri.core.invoke('video_highlights', { id }).catch(() => null),
-    tauri.core.invoke('video_clips', { id }).catch(() => []),
-    tauri.core.invoke('video_chapters', { id }).catch(() => []),
+    tauri.core.invoke('video_player_state', { id }).catch(() => null),
   ]);
   if (playing?.id !== id) return;
-  playing.chapters = chapters;
+  const start = state?.start ?? 0;
+  playing.chapters = state?.chapters ?? [];
   markChapters();
   playing.tracks = tracks;
-  playing.made = made;
-  playing.highlights = highlights;
-  playing.clips = clips;
+  playing.made = state?.made ?? null;
+  playing.highlights = state?.highlights ?? null;
+  playing.clips = state?.clips ?? [];
   const wanted = from ? from.language : remembered('chaya.player.subtitles', '');
   showSubtitles(tracks.find((t) => t.language === wanted) ?? tracks[0] ?? null);
   whenReady(() => {
@@ -1606,7 +1868,7 @@ function showFacts() {
 
 function closePlayer() {
   if (!playing) return;
-  closeExport();
+  closeExport({ restore: false });
   // Home's hero follows: the video just closed is the one to carry on with now
   keepPosition(true)?.then(showHome);
   playing = null;
@@ -1615,6 +1877,7 @@ function closePlayer() {
   dropFrames();
   player.classList.remove('player--full', 'player--idle');
   openSpeeds(false);
+  syncClipControls();
   player.hidden = true;
   playerVideo.pause();
   playerVideo.removeAttribute('src');
@@ -1622,6 +1885,7 @@ function closePlayer() {
   playerLines.replaceChildren();
   showPageView();
   showExports();
+  modals.pop('player');
 }
 
 /** Tells the app where playback is, at most every few seconds unless `now`. */
@@ -1808,9 +2072,9 @@ function togglePlay() {
 function showMuted() {
   const muted = playerVideo.muted;
   playerMute.querySelector('use').setAttribute('href', muted ? '#i-muted' : '#i-sound');
-  const label = muted ? 'Sound on (M)' : 'Mute (M)';
+  const { label, title } = playerShortcutLabels(appearance.shortcuts, muted).mute;
   playerMute.setAttribute('aria-label', label);
-  playerMute.title = label;
+  playerMute.title = title;
 }
 
 /** The fraction of the video at the pointer's place on the seek bar. */
@@ -1892,6 +2156,14 @@ function showSpeeds() {
   refill(playerSpeed, buttons);
   playerSpeedButton.textContent = `${rate}×`;
   playerSpeedButton.setAttribute('aria-label', `Speed, ${rate}×`);
+}
+
+function stepSpeed(delta) {
+  const current = playerVideo.playbackRate || Number(remembered('chaya.player.speed', '1')) || 1;
+  const next = nextSpeed(current, delta);
+  playerVideo.playbackRate = next;
+  remember('chaya.player.speed', String(next));
+  showSpeeds();
 }
 
 /** Fills a group of choices again, the focus staying on the chosen one if it was in the group. */
@@ -1986,12 +2258,69 @@ function showSubtitles(track) {
   showTiming();
   showPick();
   showSecond();
+  showDelete();
   showMaking();
   showTranslate();
   showHighlights();
   showClips();
   followLine();
 }
+
+// ── Deleting a language ──
+//
+// The language shown, deleted from next to the video (a Spanish original no longer wanted once it is translated into
+// English); asked first. A file the person made next to their own video stays (`delete_subtitles` says so).
+
+const playerDelete = document.getElementById('player-delete');
+const playerDeleteAsk = document.getElementById('player-delete-ask');
+
+function showDelete() {
+  const { tracks, shown } = playing;
+  document.getElementById('player-delete-box').hidden = !shown;
+  playerDeleteAsk.hidden = true;
+  playerDelete.hidden = false;
+  if (!shown) return;
+  const words = deleteWords(
+    shown.language,
+    tracks.filter((t) => t !== shown).map((t) => t.language),
+    languageName,
+  );
+  playerDelete.textContent = words.button;
+  document.getElementById('player-delete-note').textContent = words.ask;
+}
+
+playerDelete.addEventListener('click', () => {
+  playerDelete.hidden = true;
+  playerDeleteAsk.hidden = false;
+  document.getElementById('player-delete-no').focus();
+});
+
+document.getElementById('player-delete-no').addEventListener('click', () => {
+  playerDeleteAsk.hidden = true;
+  playerDelete.hidden = false;
+  playerDelete.focus();
+});
+
+document.getElementById('player-delete-yes').addEventListener('click', async () => {
+  const id = playing?.id;
+  const language = playing?.shown?.language ?? null;
+  if (id == null) return;
+  let refused = null;
+  const tracks = await tauri.core.invoke('delete_subtitles', { id, language }).catch((e) => {
+    refused = String(e);
+    return null;
+  });
+  if (playing?.id !== id) return;
+  if (refused) {
+    document.getElementById('player-delete-note').textContent = refused;
+    return;
+  }
+  // What was shown second is shown on its own now, when there is one
+  const next = playing.second?.language;
+  playing.tracks = tracks;
+  showSubtitles(tracks.find((t) => t.language === next) ?? tracks[0] ?? null);
+  if (playing.shown) remember('chaya.player.subtitles', playing.shown.language ?? '');
+});
 
 // ── Two languages at once ──
 //
@@ -2104,7 +2433,8 @@ function showSecond() {
       );
       const choice = (label, options, key) => {
         const seg = document.createElement('div');
-        seg.className = 'seg';
+        // Wraps: Sans, Serif, Display and Mono on one row are wider than the panel in the narrowest window.
+        seg.className = 'seg seg--wrap';
         seg.setAttribute('role', 'group');
         seg.setAttribute('aria-label', `${languageName(t.language)}: ${label}`);
         seg.append(
@@ -2260,6 +2590,10 @@ playerVideo.addEventListener('dblclick', (e) => {
 
 function fullWindow(on = !player.classList.contains('player--full')) {
   player.classList.toggle('player--full', on);
+  openSpeeds(false);
+  syncClipControls();
+  if (on && panels.open === 'settings') showSettings(false);
+  modals.sync();
   showControls();
   showExports();
 }
@@ -2327,11 +2661,11 @@ for (const open of ['player-open', 'player-problem-open']) {
   document.getElementById(open).addEventListener('click', () => {
     const id = playing?.id;
     playerVideo.pause();
-    if (id !== undefined) tauri.core.invoke('open_download', { id });
+    if (id !== undefined) tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
   });
 }
 document.getElementById('player-folder').addEventListener('click', () => {
-  if (playing) tauri.core.invoke('show_download', { id: playing.id });
+  if (playing) tauri.core.invoke('show_download', { id: playing.id }).catch(fileActionFailed);
 });
 // The player's own keys, wherever the focus is while it is open; the window's (Ctrl+L, the tab keys) wait until it is
 // closed. Taken before anything else hears them.
@@ -2339,6 +2673,15 @@ document.addEventListener(
   'keydown',
   (e) => {
     if (player.hidden) return;
+    // While Settings is open over the player, let Settings handle navigation and let Escape close Settings first.
+    if (panels.open === 'settings') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        showSettings(false);
+      }
+      return;
+    }
     e.stopPropagation();
     // The Export dialog, while it is open, has the keys to itself.
     if (!exportBox.hidden) {
@@ -2380,14 +2723,19 @@ document.addEventListener(
       goChapter(e.key === 'ArrowRight' ? 1 : -1);
     } else if (e.ctrlKey || e.altKey || e.metaKey) {
       // Not the player's.
-    } else if (key === 'f') {
-      fullWindow();
-    } else if (key === 'm') {
-      playerMute.click();
-    } else if (key === 'c' && playing?.tracks.length) {
-      setCaptions(!captionsOn);
-    } else if ((key === 'i' || key === 'o') && cutClip()) {
-      edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+    } else if (allowSingleKeyShortcut(e, appearance.shortcuts)) {
+      if (key === 'f') {
+        fullWindow();
+      } else if (key === 'm') {
+        playerMute.click();
+      } else if (key === 'c' && playing?.tracks.length) {
+        setCaptions(!captionsOn);
+      } else if ((key === 'i' || key === 'o') && cutClip()) {
+        edgeAtPlayhead(key === 'i' ? 'start' : 'end', e.shiftKey);
+      } else if (e.key === '<' || e.key === '>') {
+        e.preventDefault();
+        stepSpeed(e.key === '>' ? 1 : -1);
+      }
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
       togglePlay();
@@ -2410,7 +2758,9 @@ tauri?.event.listen('download', ({ payload }) => {
 //
 // whisper.cpp listens to a saved video on this PC and its subtitles are saved next to it (`speech.rs`). Make subtitles
 // is in the player's bar; Settings › Speech recognition picks the model, the language spoken, and whether every
-// download gets subtitles. How each is getting on is in its row and over the player.
+// download gets subtitles. A service can listen instead (`cloud`): Groq, OpenAI or Gemini once their key is saved under
+// AI model, or the person's own at an address they give; it is sent the sound. How each is getting on is in its row
+// and over the player.
 
 const speechBox = document.getElementById('settings-speech');
 const speechModels = document.getElementById('speech-models');
@@ -2418,13 +2768,18 @@ const speechLanguage = document.getElementById('speech-language');
 const speechEvery = document.getElementById('speech-every');
 const speechCard = document.getElementById('speech-card');
 const speechUsed = document.getElementById('speech-used');
+const speechSent = document.getElementById('speech-sent');
+const speechOwnAddress = document.getElementById('speech-own-address');
+const speechOwnModel = document.getElementById('speech-own-model');
+const speechOwnKey = document.getElementById('speech-own-key');
+const speechOwnNote = document.getElementById('speech-own-note');
 // Whisper's languages most people here will want, named in English by the window; the rest are detected.
 const LANGUAGES = ['ar', 'bn', 'cs', 'da', 'de', 'el', 'en', 'es', 'fa', 'fi', 'fr', 'gu', 'he', 'hi', 'hu', 'id', 'it',
   'ja', 'ko', 'mr', 'ms', 'nl', 'no', 'pa', 'pl', 'pt', 'ro', 'ru', 'sv', 'ta', 'te', 'th', 'tr', 'uk', 'ur', 'vi', 'zh'];
 
 /** What the app says of speech recognition: whether it is here, and on a graphics card, the person's choices, the
  * models. */
-let speech = { available: false, card: false, settings: null, models: [] };
+let speech = { available: false, card: false, settings: null, models: [], clouds: [], ownKey: false };
 
 async function loadSpeech() {
   const status = await tauri.core.invoke('speech_status').catch(() => null);
@@ -2435,11 +2790,15 @@ async function loadSpeech() {
   showMaking();
 }
 
-/** Where whisper.cpp is listening, as the making card says it. */
+/** Where whisper.cpp is listening, as the making card says it; a service, by its name and model. */
 const LISTENING_ON = {
   graphicsCard: ' on the graphics card',
   processorAfterCard: ' on the processor (the graphics card couldn’t run this model)',
 };
+
+function listeningOn(job) {
+  return job.on === 'service' ? (job.model ? ` with ${job.model}` : '') : LISTENING_ON[job.on] ?? '';
+}
 
 function speechText(job) {
   switch (job.state) {
@@ -2451,13 +2810,13 @@ function speechText(job) {
       return 'Making subtitles · Reading the sound';
     case 'listening': {
       const left = secondsLeft(speechPace.get(job.id), Date.now(), job.percent);
-      return `Making subtitles${LISTENING_ON[job.on] ?? ''} · ${listeningWords(job.percent, left, timeLeft)}`;
+      return `Making subtitles${listeningOn(job)} · ${listeningWords(job.percent, left, timeLeft)}`;
     }
     case 'done': {
       // Where it listened and how long it took, so the graphics card and the processor can be compared.
-      const where = job.on === 'graphicsCard' ? 'on the graphics card' : 'on the processor';
+      const where = { graphicsCard: ' on the graphics card', service: '' }[job.on] ?? ' on the processor';
       const by = job.model ? ` with ${job.model}` : '';
-      const made = job.seconds == null ? `Subtitles made${by}` : `Subtitles made${by} ${where} in ${timeLeft(job.seconds)}`;
+      const made = job.seconds == null ? `Subtitles made${by}` : `Subtitles made${by}${where} in ${timeLeft(job.seconds)}`;
       return job.on === 'processorAfterCard' ? `${made}. The graphics card couldn’t run this model.` : made;
     }
     default:
@@ -2467,6 +2826,7 @@ function speechText(job) {
 
 function showSpeechSettings() {
   speechBox.hidden = !speech.available;
+  drawJumps();
   if (!speech.available) return;
   const { settings } = speech;
   speechUsed.textContent = speech.used ? `Models on this PC: ${fileSize(speech.used)}` : 'No models on this PC yet';
@@ -2477,7 +2837,7 @@ function showSpeechSettings() {
       const pick = document.createElement('button');
       pick.type = 'button';
       pick.className = 'model__pick';
-      const inUse = model.id === settings.model;
+      const inUse = model.id === settings.model && !serviceInUse();
       pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
       name.append(span('', model.name));
@@ -2489,7 +2849,7 @@ function showSpeechSettings() {
       const where = model.fetched ? '' : model.arrived ? 'the rest when next used' : 'downloaded when first used';
       meta.append(span('num', size), ...[where, model.note].filter(Boolean).map((part) => ` · ${part}`));
       pick.append(name, meta);
-      pick.addEventListener('click', () => saveSpeech({ model: model.id }));
+      pick.addEventListener('click', () => saveSpeech({ model: model.id, service: null }));
       li.append(pick);
       if (model.fetched || model.arrived) {
         const room = fileSize(model.fetched ? model.size : model.arrived);
@@ -2506,6 +2866,36 @@ function showSpeechSettings() {
       return li;
     }),
   );
+  // The services that can listen instead: each one a key is saved for, and the person's own once it is set up
+  const clouds = speech.clouds.filter((cloud) => cloud.ready);
+  speechModels.append(
+    ...clouds.map((cloud) => {
+      const li = document.createElement('li');
+      li.className = 'model';
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'model__pick';
+      const inUse = cloud.id === serviceInUse()?.id;
+      pick.setAttribute('aria-pressed', String(inUse));
+      const name = span('model__name', '');
+      name.append(span('', cloud.id === 'own' ? ownHost() ?? cloud.name : cloud.name));
+      if (inUse) name.append(span('model__tag model__tag--use', 'In use'));
+      name.append(span('model__tag', 'Sent the sound'));
+      const meta = span('model__meta', '');
+      meta.append(span('', [cloud.model, cloud.price].filter(Boolean).join(' · ')));
+      pick.append(name, meta);
+      pick.addEventListener('click', () => saveSpeech({ service: cloud.id }));
+      li.append(pick);
+      return li;
+    }),
+  );
+  const chosen = serviceInUse();
+  speechSent.textContent = chosen
+    ? `The video’s sound is sent to ${chosen.id === 'own' ? ownHost() ?? 'your service' : chosen.name}${chosen.id === 'own' ? '' : ' with your key'} (${[chosen.model, chosen.price].filter(Boolean).join(', ')}).`
+    : clouds.length ? '' : 'Save a Groq, OpenAI or Gemini key under AI model to have them listen instead: far more accurate, in seconds, for a few cents.';
+  if (document.activeElement !== speechOwnAddress) speechOwnAddress.value = settings.ownAddress ?? '';
+  if (document.activeElement !== speechOwnModel) speechOwnModel.value = settings.ownModel ?? '';
+  speechOwnKey.placeholder = speech.ownKey ? 'Saved in Windows Credential Manager' : 'None';
   if (!speechLanguage.options.length) {
     const named = LANGUAGES.map((code) => [code, languageName(code)]).sort((a, b) => a[1].localeCompare(b[1]));
     speechLanguage.replaceChildren(
@@ -2526,8 +2916,59 @@ function showSpeechSettings() {
 function saveSpeech(change) {
   speech.settings = { ...speech.settings, ...change };
   showSpeechSettings();
-  tauri.core.invoke('set_speech', { settings: speech.settings }).catch(() => loadSpeech());
+  return tauri.core.invoke('set_speech', { settings: speech.settings }).catch(() => loadSpeech());
 }
+
+/** The service chosen to listen, while it can (a key saved for it, or the person's own set up); else this PC listens. */
+function serviceInUse() {
+  return speech.clouds.find((cloud) => cloud.id === speech.settings.service && cloud.ready) ?? null;
+}
+
+/** The person's own service, named by its host ("192.168.1.10"), or null while its address is not one. */
+function ownHost() {
+  try {
+    return new URL(speech.settings.ownAddress ?? '').hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+// The person's own service: its address and model saved as typed (then offered once both are there), its key kept in
+// Credential Manager, and *Test*, which sends it a second of silence.
+speechOwnAddress.addEventListener('change', async () => {
+  speechOwnNote.textContent = '';
+  await saveSpeech({ ownAddress: speechOwnAddress.value.trim() || null });
+  loadSpeech();
+});
+speechOwnModel.addEventListener('change', async () => {
+  speechOwnNote.textContent = '';
+  await saveSpeech({ ownModel: speechOwnModel.value.trim() || null });
+  loadSpeech();
+});
+document.getElementById('speech-own-key-save').addEventListener('click', async () => {
+  try {
+    if (speechOwnKey.value.trim()) await tauri.core.invoke('set_speech_key', { key: speechOwnKey.value });
+    else await tauri.core.invoke('forget_speech_key');
+    speechOwnKey.value = '';
+    speechOwnNote.textContent = '';
+    await loadSpeech();
+  } catch (message) {
+    speechOwnNote.textContent = String(message);
+  }
+});
+speechOwnKey.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('speech-own-key-save').click();
+});
+document.getElementById('speech-own-test').addEventListener('click', async () => {
+  const settings = { ...speech.settings, ownAddress: speechOwnAddress.value.trim() || null, ownModel: speechOwnModel.value.trim() || null };
+  speechOwnNote.textContent = 'Sending a second of silence…';
+  try {
+    const seconds = await tauri.core.invoke('test_speech_service', { settings });
+    speechOwnNote.textContent = `It answered in ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)} s. It’s ready.`;
+  } catch (message) {
+    speechOwnNote.textContent = String(message);
+  }
+});
 
 // ── Copied links ──
 //
@@ -2577,28 +3018,27 @@ tauri?.core.invoke('copied_link').then((view) => {
   showCopied();
 }).catch(() => (document.getElementById('settings-copied').hidden = true));
 
-/** The notice for the press being looked up, replaced by what comes of it. */
-let copiedNotice = null;
+/** The notice for the last press of the key, in place of the one before: what came of that press, or the next one. */
+const copiedNotice = noticeSlot((toast) => toast.remove());
 tauri?.event.listen('copied-link', ({ payload }) => {
-  copiedNotice?.remove();
-  copiedNotice = null;
+  copiedNotice(null);
   switch (payload.kind) {
     case 'nothing':
-      noticeFor(null, { text: 'Nothing to save', detail: 'Copy a link to a video or post, then press ' + (copied?.key ?? 'the key') + '.' });
+      copiedNotice(noticeFor(null, { text: 'Nothing to save', detail: 'Copy a link to a video or post, then press ' + (copied?.key ?? 'the key') + '.' }));
       break;
     case 'looking':
-      copiedNotice = noticeFor(null, { text: 'Looking up the copied link…', detail: payload.url });
+      copiedNotice(noticeFor(null, { text: 'Looking up the copied link…', detail: payload.url }));
       break;
     case 'saving':
-      noticeFor(null, {
+      copiedNotice(noticeFor(null, {
         text: `Saving “${payload.title}”`,
         detail: payload.choice === 'post' ? 'Every picture and video in it, to Downloads' : `${payload.choice}, to Downloads`,
-      });
+      }));
       break;
     case 'show':
       // As if pasted: the card says what the site wants, or offers the choices.
       address.value = payload.url;
-      recognise();
+      recognise({ fallbackToPage: false });
       break;
   }
 });
@@ -2720,7 +3160,7 @@ function setBrowsing(on) {
   } else {
     openMedia(false);
     addressForm.after(result);
-    notice.after(foundBox);
+    result.after(foundBox);
     foundBox.classList.remove('found--open');
   }
   if (!on) {
@@ -2799,64 +3239,54 @@ function showTabs(view) {
   }
 }
 
-/** The strip: the pages' tabs as the app last said them, then the Library's while it is open, as a browser's
- *  downloads page is a tab of its own. */
+/** The strip: the pages' tabs as the app last said them. Only pages are tabs: Home and the Library are places, in
+ *  the sidebar, which is the one way between them (the review found the Library a place, a tab and a layer at once). */
 function drawTabs() {
   const view = tabsNow;
-  const library = libraryTab !== 'closed';
-  tabstrip.hidden = view.tabs.length === 0 && !library;
+  const focused = stripFocus(document, tabList);
   placeBrowse.hidden = view.tabs.length === 0;
+  showStrip();
   const tabs = view.tabs.map((tab) => {
     const el = tabTemplate.content.firstElementChild.cloneNode(true);
+    const isActive = tab.id === view.active;
+    const name = tabName(tab);
     el.dataset.id = tab.id;
-    el.setAttribute('aria-selected', String(tab.id === view.active && libraryTab !== 'shown'));
+    el.classList.toggle('tab--active', isActive);
     el.classList.toggle('tab--loading', tab.loading);
     const title = el.querySelector('.tab__title');
-    title.textContent = tabName(tab);
-    title.title = tab.url ? `${tabName(tab)}\n${tab.url}` : tabName(tab);
+    title.textContent = name;
+    title.title = tab.url ? `${name}\n${tab.url}` : name;
+    if (isActive) title.setAttribute('aria-current', 'page');
+    else title.removeAttribute('aria-current');
     title.addEventListener('click', () => switchTab(tab.id));
     // A middle click closes a tab, as in any browser.
     el.addEventListener('auxclick', (e) => {
       if (e.button === 1) closeTab(tab.id);
     });
-    el.querySelector('.tab__close').addEventListener('click', () => closeTab(tab.id));
+    const close = el.querySelector('.tab__close');
+    close.setAttribute('aria-label', `Close ${name}`);
+    close.addEventListener('click', () => closeTab(tab.id));
     return el;
   });
-  if (library) tabs.push(libraryTabEl());
   tabList.replaceChildren(...tabs);
+  if (focused && !tabstrip.hidden) {
+    const same = focused.id ? tabs.find((el) => el.dataset.id === focused.id) : null;
+    const target =
+      (same && same.querySelector(focused.close ? '.tab__close' : '.tab__title')) ||
+      tabList.querySelector('.tab--active .tab__title') ||
+      document.getElementById('tab-new');
+    target?.focus();
+  }
 }
 
-/** The Library's tab: named, with the Library's own mark, and closed as any tab is. */
-function libraryTabEl() {
-  const el = tabTemplate.content.firstElementChild.cloneNode(true);
-  el.classList.add('tab--library');
-  el.setAttribute('aria-selected', String(libraryTab === 'shown'));
-  const title = el.querySelector('.tab__title');
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  icon.classList.add('tab__icon');
-  icon.setAttribute('aria-hidden', 'true');
-  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  use.setAttribute('href', '#i-library');
-  icon.append(use);
-  title.append(icon, 'Library');
-  title.title = 'Library: everything you have saved';
-  title.addEventListener('click', openLibrary);
-  el.addEventListener('auxclick', (e) => {
-    if (e.button === 1) closeLibrary();
-  });
-  el.querySelector('.tab__close').addEventListener('click', closeLibrary);
-  return el;
+/** The strip shows over a page only (shell.js, stripShown): not on Home, in the Library or over the player. */
+function showStrip() {
+  tabstrip.hidden = !stripShown({ tabs: tabsNow.tabs.length, browsing, library: inLibrary(), covered: !player.hidden || !viewer.hidden });
 }
 
 function openLibrary() {
   if (playing) closePlayer();
   showDownloads(true);
-}
-
-/** Closes the Library's tab, back to what it lay over: the page, or Home. */
-function closeLibrary() {
-  libraryTab = libraryTabAfter(libraryTab, 'close');
-  showDownloads(false);
 }
 
 /** Another tab is shown: the bar, the shield and what the page holds are that tab's now. */
@@ -2960,7 +3390,7 @@ function tabKey(name) {
     goHome();
   } else if (name === 'close-tab') {
     // The tab shown, never Chaya's own window.
-    if (inLibrary()) closeLibrary();
+    if (inLibrary()) showDownloads(false);
     else if (browsing && activeTab !== null) closeTab(activeTab);
   } else if (name === 'next-tab' || name === 'previous-tab') {
     cycleTabs(name === 'next-tab' ? 1 : -1);
@@ -2988,8 +3418,8 @@ let pageViews = 0;
 
 /** The narrowest a page is made to stand beside an open panel; narrower, a still picture of it stands in. */
 const NARROWEST_PAGE = 360;
-/** The room between the page and a panel beside it. */
-const PANEL_GAP = 8;
+/** The room between the page and the sheet beside it: none, the sheet's hairline edge meets the page. */
+const PANEL_GAP = 0;
 
 /** The panel open over the page, if one is. */
 function openPanel() {
@@ -3002,7 +3432,8 @@ function pageBounds() {
   const bounds = aboveToasts(boundsOf(pageEl));
   const panel = openPanel();
   if (!panel) return bounds;
-  const width = Math.min(bounds.width, panel.getBoundingClientRect().left - PANEL_GAP - bounds.x);
+  // Whole pixels, short of the sheet: a page a fraction wider covered its hairline edge.
+  const width = Math.min(bounds.width, Math.floor(panel.getBoundingClientRect().left - PANEL_GAP - bounds.x));
   return width >= NARROWEST_PAGE ? { ...bounds, width } : null;
 }
 
@@ -3021,6 +3452,7 @@ function aboveToasts(bounds) {
  * the page is hidden and a still picture of it stands in its place.
  */
 async function showPageView({ glide = false } = {}) {
+  showStrip();
   if (!browsing) return;
   const view = ++pageViews;
   const panel = openPanel();
@@ -3066,6 +3498,8 @@ function putPage(to, glide) {
   stopGlide();
   const from = pagePlaced;
   const ms = glide && from && !samePlace(from, to) ? motionMs() : 0;
+  // Where the page is going, for the tour to check that it leaves an open panel uncovered.
+  pageEl.dataset.placed = [to.x, to.y, to.width, to.height].map(Math.round).join(' ');
   if (!ms) {
     pagePlaced = to;
     tauri.core.invoke('place_page', { bounds: to });
@@ -3104,16 +3538,12 @@ function hidePageStill() {
   pageStill.removeAttribute('src');
 }
 
-/** The Library's tab (shell.js, libraryTabAfter): closed, open in the strip, or shown. */
-let libraryTab = 'closed';
-
-/** The Library, over Home or over a page, in a tab of its own. Its narrowing applies only while it is shown, so rows
- *  are narrowed again. */
+/** The Library, a place: shown over Home or over a page, which it leaves as it was. Its narrowing applies only while
+ *  it is shown, so rows are narrowed again. */
 function showDownloads(on) {
   if (on) openMedia(false);
-  libraryTab = libraryTabAfter(libraryTab, on ? 'show' : 'leave');
-  document.body.classList.toggle('showing-downloads', libraryTab === 'shown');
-  drawTabs();
+  document.body.classList.toggle('showing-downloads', on);
+  showStrip();
   showPlace();
   narrow({});
   showPageView();
@@ -3129,6 +3559,8 @@ function setLoading(loading) {
 
 function showNotice(text, action, onAction) {
   notice.querySelector('.notice__text').textContent = text;
+  // In the address field it can be cut short: the whole of it under the pointer
+  notice.title = text;
   const button = notice.querySelector('.notice__action');
   button.hidden = !action;
   button.textContent = action ?? '';
@@ -3142,6 +3574,8 @@ function showNotice(text, action, onAction) {
 function hideNotice() {
   notice.hidden = true;
 }
+// It is inside the address field's label: a click on its words is not a click into the field.
+notice.addEventListener('click', (e) => e.preventDefault());
 
 /** The page's address, in the address bar unless the person is typing there. */
 function pageAt(url) {
@@ -3166,7 +3600,6 @@ document.getElementById('page-forward').addEventListener('click', () => tauri.co
 pageReload.addEventListener('click', () =>
   tauri.core.invoke('page_action', { action: pageLoad.hasAttribute('data-loading') ? 'stop' : 'reload' }),
 );
-document.getElementById('page-home').addEventListener('click', goHome);
 
 tauri?.event.listen('page', ({ payload }) => {
   // Only the tab shown speaks to the bar; the others' titles and loading show in the strip.
@@ -3185,6 +3618,16 @@ tauri?.event.listen('page', ({ payload }) => {
       // Only once the tabs are full; otherwise it opens in a new tab.
       showNotice(`This page tried to open ${hostOf(payload.url)} in a new tab, but ten are open.`, 'Open it here', () => openPage(payload.url));
       break;
+    case 'blocked': {
+      // Chaya's guard stopped the page going, or opening a window, somewhere the person may not have meant.
+      const what = payload.popup ? 'a pop-up' : 'a redirect';
+      showNotice(`Blocked ${what} to ${hostOf(payload.url)}.`, 'Open', () =>
+        tauri.core
+          .invoke('open_blocked', { tab: payload.tab, url: payload.url, popup: payload.popup })
+          .catch((message) => showNotice(String(message))),
+      );
+      break;
+    }
     case 'saving':
       showNotice(`Saving ${payload.name} in Downloads.`, 'Show', () => showDownloads(true));
       break;
@@ -3219,7 +3662,7 @@ function lookUpFound(item) {
     finding: 'Finding its qualities…',
     noun: FOUND_NOUN[item.kind],
     ask: () => tauri.core.invoke('look_up_found', { url: item.url }),
-    save: (choice) => tauri.core.invoke('download_found', { url: item.url, choice }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download_found', { url: item.url, choice, subtitlePlan }),
     again: () => lookUpFound(item),
   });
 }
@@ -3375,7 +3818,7 @@ function offerMedia() {
 /** Whether the page keeps NARROWEST_PAGE beside the panel, as pageBounds would place it. */
 function roomForPanel() {
   const page = boundsOf(pageEl);
-  const width = parseFloat(getComputedStyle(mediaPanel).getPropertyValue('--found-width')) || 360;
+  const width = parseFloat(getComputedStyle(mediaPanel).getPropertyValue('--sheet-width')) || 360;
   return page.width - width - 2 * PANEL_GAP >= NARROWEST_PAGE;
 }
 
@@ -3394,6 +3837,13 @@ document.getElementById('found-panel-close').addEventListener('click', () => ope
 const shieldButton = document.getElementById('page-shield');
 const shieldPanel = document.getElementById('shield-panel');
 const shieldSite = document.getElementById('shield-site');
+// A panel can grow after the page has stepped aside for it: the ad blocker's widens when its count and lists arrive,
+// a moment after it opens, and the page then covered the panel's left edge and its Block ads buttons. The page steps
+// aside again whenever the open panel's size changes.
+const panelResized = () => {
+  if (browsing && openPanel()) showPageView({ glide: true });
+};
+for (const panel of [settingsPanel, shieldPanel, mediaPanel]) new ResizeObserver(panelResized).observe(panel);
 /** The ad blocker as last heard, for the panel's buttons. */
 let ads = null;
 
@@ -3488,11 +3938,12 @@ shieldPanel.querySelectorAll('[data-all-ads]').forEach((button) =>
 document.addEventListener('click', (e) => {
   if (panels.open === 'shield' && !e.target.closest('.shield')) openShield(false);
 });
+document.getElementById('shield-close').addEventListener('click', () => openShield(false));
 
 // ── Reading the address bar ─────────────────────────────────────────────────────────────────
 
 let asked = 0;
-async function recognise() {
+async function recognise({ fallbackToPage = true } = {}) {
   const text = address.value.trim();
   if (!text) {
     forget();
@@ -3501,9 +3952,10 @@ async function recognise() {
   const ask = ++asked;
   try {
     const link = await tauri.core.invoke('recognise_link', { text });
-    if (ask === asked) show(link, text);
+    if (ask === asked) show(link, text, { fallbackToPage });
   } catch (error) {
     console.error('recognise_link failed', error);
+    if (ask === asked) showProblem(text, "Chaya couldn't check this link. Try again.");
   }
 }
 
@@ -3520,6 +3972,8 @@ address.addEventListener('input', () => {
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'l') {
     e.preventDefault();
+    // The address is Home's and the page's, not the Library's: Ctrl+L goes back to it, as Ctrl+F goes to the Library.
+    if (inLibrary()) showDownloads(false);
     address.focus();
     address.select();
   } else if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f' && viewer.hidden && (!browsing || inLibrary())) {
@@ -3692,6 +4146,8 @@ document.getElementById('ai-key-save').addEventListener('click', async () => {
     await tauri.core.invoke('set_ai_key', { service: service.id, key: aiKey.value });
     sayAi('');
     await loadAi();
+    // Groq, OpenAI and Gemini can make subtitles with it now
+    loadSpeech();
   } catch (message) {
     sayAi(String(message));
   }
@@ -3801,9 +4257,12 @@ function translate(to = translateTo.value) {
 
 document.getElementById('player-translate').addEventListener('click', () => translate());
 translateTo.addEventListener('change', showTranslate);
-document.getElementById('player-translate-setup').addEventListener('click', () => {
+document.getElementById('player-translate-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 document.getElementById('player-translating-action').addEventListener('click', () => {
   const job = playing && translateJobs.get(playing.id);
@@ -3816,6 +4275,7 @@ tauri?.event.listen('translate', ({ payload: job }) => {
   const from = translateJobs.get(job.id)?.from;
   if (job.state === 'stopped') translateJobs.delete(job.id);
   else translateJobs.set(job.id, { ...job, from });
+  if (tasks.has(job.id)) renderRow(job.id);
   if (playing?.id !== job.id) return;
   showTranslate();
   // Done: listed with the video's other subtitles, and shown.
@@ -3824,6 +4284,19 @@ tauri?.event.listen('translate', ({ payload: job }) => {
     reloadSubtitles(job.id, job.language);
   }
 });
+tauri?.event.listen('pipeline', ({ payload: view }) => {
+  pipelineStates.set(view.id, view);
+  if (tasks.has(view.id)) renderRow(view.id);
+});
+tauri?.core
+  .invoke('pipeline_status')
+  .then((views) => {
+    for (const view of views) {
+      pipelineStates.set(view.id, view);
+      if (tasks.has(view.id)) renderRow(view.id);
+    }
+  })
+  .catch(() => {});
 tauri?.core.invoke('translations_status').then((jobs) => jobs.forEach((job) => translateJobs.set(job.id, job))).catch(() => {});
 loadTranslator();
 
@@ -3867,7 +4340,18 @@ function showHighlights() {
       add.className = 'card__act';
       add.dataset.add = String(i);
       add.addEventListener('click', () => addClips([{ name: h.title, start: h.start, end: h.end }]));
-      li.append(button, add);
+      // One the person doesn't want is taken out, so Add all to clips makes clips of the rest
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'icon-btn pressable highlight__remove';
+      remove.setAttribute('aria-label', `Remove the highlight “${h.title}”`);
+      remove.title = 'Remove this highlight';
+      remove.innerHTML = '<svg aria-hidden="true"><use href="#i-close"/></svg>';
+      remove.addEventListener('click', () => removeHighlight(h, i));
+      const acts = document.createElement('div');
+      acts.className = 'highlight__acts';
+      acts.append(add, remove);
+      li.append(button, acts);
       return li;
     }),
   );
@@ -3889,6 +4373,18 @@ function showHighlights() {
   else if (!translator) note.textContent = 'Highlights are found by your own AI model: a service you have a key for, or one on this PC.';
   else if (!note.dataset.kept) note.textContent = `In the ${languageName(shown.language)} subtitles, with ${translator}. Only their text and the video’s title are sent.`;
   delete note.dataset.kept;
+}
+
+/** Takes highlight `h` (the `i`th) out of the video's, kept so, and moves focus to the one in its place. */
+async function removeHighlight(h, i) {
+  const id = playing?.id;
+  if (id == null) return;
+  const left = await tauri.core.invoke('remove_highlight', { id, highlight: h }).catch(() => undefined);
+  if (left === undefined || playing?.id !== id) return;
+  playing.highlights = left;
+  showHighlights();
+  const next = playerHighlights.querySelectorAll('.highlight__remove');
+  (next[Math.min(i, next.length - 1)] ?? findButton).focus();
 }
 
 /** The highlights on the seek bar, each where it is in the video. */
@@ -3947,9 +4443,12 @@ findButton.addEventListener('click', async () => {
     if (playing?.id === id) showHighlights();
   }
 });
-document.getElementById('player-find-setup').addEventListener('click', () => {
+document.getElementById('player-find-setup').addEventListener('click', (e) => {
+  e.stopPropagation();
   showSettings(true);
   document.getElementById('settings-ai').scrollIntoView({ block: 'start' });
+  const target = focusableIn(document.getElementById('settings-ai'))[0] ?? document.getElementById('settings-close');
+  target?.focus();
 });
 
 document.getElementById('player-highlights-all').addEventListener('click', () => {
@@ -4237,12 +4736,28 @@ const cutClipEl = document.getElementById('cut-clip');
 const clipCardName = document.getElementById('clip-card-name');
 const clipPlay = document.getElementById('clip-play');
 
+/** Lends mute, speed and CC to `#clip-transport` while editing outside full window, and returns them otherwise. */
+function syncClipControls(clip = playing ? dragging?.clip ?? cutClip() : null) {
+  const lend = Boolean(clip) && !player.classList.contains('player--full');
+  const isLent = playerSpeedBox.parentElement === clipTransportExtras;
+  if (lend === isLent) return;
+  openSpeeds(false);
+  if (lend) {
+    clipTransportExtras.append(playerMute, playerSpeedBox, playerCc);
+  } else {
+    playerControlsRow.insertBefore(playerMute, playerTime);
+    playerControlsRow.insertBefore(playerSpeedBox, playerClipButton);
+    playerControlsRow.insertBefore(playerCc, playerClipButton);
+  }
+}
+
 function showEditing() {
   const clip = playing ? dragging?.clip ?? cutClip() : null;
   player.classList.toggle('player--editing', !!clip);
   for (const id of ['clip-transport', 'clip-card', 'player-clip-title']) document.getElementById(id).hidden = !clip;
   document.getElementById('player-export-top').textContent = clip ? 'Export clip' : 'Export';
   showBack();
+  syncClipControls(clip);
   // The name field is the timeline's own, lent to the card while a clip is edited
   if (!clip) {
     if (cutClipEl.parentElement !== cutBar) cutBar.prepend(cutClipEl);
@@ -4814,8 +5329,8 @@ function openExport() {
   } catch {
     kept = {};
   }
+  const opener = document.activeElement;
   exporting = {
-    back: document.activeElement,
     choice: firstChoice({
       clips: playing.clips,
       cut: playing.cut,
@@ -4835,15 +5350,20 @@ function openExport() {
   exportGo.disabled = false;
   exportBox.hidden = false;
   showExport();
-  exportGo.focus();
+  modals.push({
+    id: 'export',
+    root: exportBox,
+    container: exportSheet,
+    initialFocus: () => exportGo,
+    opener,
+  });
 }
 
-function closeExport() {
+function closeExport({ restore = true } = {}) {
   if (exportBox.hidden) return;
   exportBox.hidden = true;
-  const back = exporting?.back;
   exporting = null;
-  if (back instanceof HTMLElement && back.isConnected && !player.hidden) back.focus();
+  modals.pop('export', { restore });
 }
 
 /** Makes a change to what is chosen, and shows it. */
@@ -5082,39 +5602,24 @@ async function startExport() {
   }
 }
 
-/** The dialog's keys: Esc closes it, and Tab goes round inside it. */
+/** The dialog's keys: Esc closes it; Tab wrapping is handled by the shared modal focus manager. */
 function exportKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault();
     closeExport();
-  } else if (e.key === 'Tab') {
-    const stops = [...exportSheet.querySelectorAll('button')].filter((el) => !el.disabled && el.offsetParent !== null);
-    if (!stops.length) return;
-    const at = stops.indexOf(document.activeElement);
-    if (e.shiftKey && at <= 0) {
-      e.preventDefault();
-      stops.at(-1).focus();
-    } else if (!e.shiftKey && (at === -1 || at === stops.length - 1)) {
-      e.preventDefault();
-      stops[0].focus();
-    }
   } else if (e.ctrlKey && e.key.toLowerCase() === 'e') {
     e.preventDefault();
   }
 }
 
 playerExport.addEventListener('click', openExport);
-// Stage's bar over the player: Export and Translate, for the video as a whole; Clip, under the picture
+// Stage's bar over the player: Export, for the video as a whole; Clip, under the picture. Translate is the Subtitles
+// tab's own, where the translations it makes are chosen.
 document.getElementById('player-export-top').addEventListener('click', openExport);
-document.getElementById('player-translate-top').addEventListener('click', () => {
-  showTab('subtitles', true);
-  const box = document.getElementById('player-translate-box');
-  if (!box.hidden) box.scrollIntoView({ block: 'nearest' });
-});
 document.getElementById('player-clip-button').addEventListener('click', () => showTab('clips', true));
 exportGo.addEventListener('click', startExport);
-document.getElementById('export-close').addEventListener('click', closeExport);
-document.getElementById('export-cancel').addEventListener('click', closeExport);
+document.getElementById('export-close').addEventListener('click', () => closeExport());
+document.getElementById('export-cancel').addEventListener('click', () => closeExport());
 // A click beside the sheet closes it, as Esc does.
 exportBox.addEventListener('click', (e) => {
   if (e.target === exportBox) closeExport();
@@ -5166,7 +5671,13 @@ function exportChanged(job) {
   exportJobs.set(job.job, job);
   if (before?.state !== job.state) {
     const notice = noticeOf(job);
-    if (notice) noticeFor(job, notice);
+    if (notice && job.state === 'done') {
+      // One notice for the exports saved while it is up (savedWith): four used to stack over the transcript.
+      const earlier = [...toasts.querySelectorAll('.toast[data-saved]:not(.is-leaving)')];
+      const count = earlier.reduce((n, toast) => n + Number(toast.dataset.saved), 0);
+      for (const toast of earlier) toast.remove();
+      noticeFor(job, savedWith(notice, count)).dataset.saved = String(count + 1);
+    } else if (notice) noticeFor(job, notice);
   }
   showExports();
 }
@@ -5270,12 +5781,18 @@ function noticeFor(job, notice) {
   detail.hidden = !notice.detail;
   body.append(paragraph(notice.text, 'toast__text'), detail);
   toast.append(body);
-  if (job && notice.action) {
+  if (notice.action && (job || notice.onAction)) {
     const action = document.createElement('button');
     action.type = 'button';
     action.className = 'toast__action';
     action.textContent = notice.action;
-    action.addEventListener('click', () => (notice.failed ? retryExport(job.job, toast) : showExported(job.job, toast)));
+    action.addEventListener('click', () => {
+      if (notice.onAction) {
+        notice.onAction();
+        dismiss(toast);
+      } else if (notice.failed) retryExport(job.job, toast);
+      else showExported(job.job, toast);
+    });
     toast.append(action);
   }
   const close = document.createElement('button');

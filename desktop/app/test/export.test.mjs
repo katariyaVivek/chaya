@@ -18,6 +18,7 @@ import {
   encoderWords,
   progressWords,
   noticeOf,
+  savedWith,
   baseName,
   keyOf,
   isRunning,
@@ -349,4 +350,12 @@ test('an editor project for Premiere Pro is the same cuts, with the subtitles as
   assert.equal(firstChoice({ clips, tracks }).editor, 'fcpxml');
   const done = { job: 5, state: 'done', saveAs: 'xmeml', name: '3 clips', path: '/v/A walk - Clips.xml', encoder: null };
   assert.equal(noticeOf(done).detail, 'A walk - Clips.xml');
+});
+
+test('exports saved one after another share one notice, naming the newest, so they do not stack over the transcript', () => {
+  const done = { job: 7, id: 1, clip: 3, name: 'Under the trees', saveAs: 'video', state: 'done', percent: 100, path: 'C:\\Users\\me\\Downloads\\A walk - Under the trees.mp4', encoder: 'windows', message: null };
+  const notice = noticeOf(done);
+  assert.deepEqual(savedWith(notice, 0), notice, 'the first export saved: its own notice, as before');
+  assert.deepEqual(savedWith(notice, 3), { ...notice, text: 'Saved “Under the trees” and 3 more' });
+  assert.equal(savedWith(notice, 3).action, 'Show in folder', 'its folder is the newest export\'s, where the others are too');
 });

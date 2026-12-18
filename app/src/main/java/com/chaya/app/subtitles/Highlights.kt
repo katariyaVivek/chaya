@@ -144,6 +144,7 @@ data class FoundHighlights(val from: String, val model: String, val made: Long, 
 class HighlightStore(private val dir: File) {
     private fun file(id: Long) = File(dir, "$id.highlights.json")
 
+    @Synchronized
     fun load(id: Long): FoundHighlights? = runCatching {
         val json = JSONObject(file(id).takeIf { it.isFile }?.readText() ?: return null)
         val items = json.getJSONArray("items")
@@ -158,6 +159,26 @@ class HighlightStore(private val dir: File) {
         )
     }.getOrNull()
 
+    /**
+     * [highlight] taken out of download [id]'s, as the person asked: one they don't want made a clip. The highlights
+     * left, or null when none are (the file goes, so finding is offered again); nothing changes when it is not among
+     * them (found again meanwhile).
+     */
+    @Synchronized
+    fun remove(id: Long, highlight: Highlight): FoundHighlights? {
+        val found = load(id) ?: return null
+        val at = found.items.indexOf(highlight)
+        if (at < 0) return found
+        val left = found.copy(items = found.items.filterIndexed { i, _ -> i != at })
+        if (left.items.isEmpty()) {
+            file(id).delete()
+            return null
+        }
+        keep(id, left)
+        return left
+    }
+
+    @Synchronized
     fun keep(id: Long, found: FoundHighlights) {
         val json = JSONObject().put("from", found.from).put("model", found.model).put("made", found.made).put(
             "items",
@@ -170,11 +191,6 @@ class HighlightStore(private val dir: File) {
                 }
             },
         )
-        runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "${file(id).name}.part")
-            partial.writeText(json.toString())
-            if (!partial.renameTo(file(id))) partial.delete()
-        }
+        writeTextAtomically(file(id), json.toString())
     }
 }

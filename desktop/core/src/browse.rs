@@ -98,6 +98,7 @@ pub fn page_download(url: &str, page_url: &str, page_title: &str, folder: &Path,
         file_name: names::file_name(&title, None, &ext),
         title,
         page_url: page_url.to_string(),
+        lookup_from: None,
         choice: match kind {
             Kind::Video => "Video",
             Kind::Audio => "Audio",
@@ -152,6 +153,7 @@ pub fn found_download(found: &Found, page_url: &str, folder: &Path, streams: boo
     Some(NewDownload {
         title: found.name.clone(),
         page_url: page_url.to_string(),
+        lookup_from: None,
         choice: choice.to_string(),
         kind,
         file_name: names::file_name(&found.name, None, &ext),

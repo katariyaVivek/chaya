@@ -73,6 +73,17 @@ class DownloadsActionsTest {
     }
 
     @Test
+    fun `waiting for network offers pause, and cancel from the menu`() {
+        val fired = render(DownloadState.WAITING_FOR_NETWORK)
+
+        composeRule.onNodeWithContentDescription("Pause").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Pause").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("pause", "cancel"), fired)
+    }
+
+    @Test
     fun `queued offers cancel directly and no menu`() {
         val fired = render(DownloadState.QUEUED)
 
@@ -117,13 +128,48 @@ class DownloadsActionsTest {
     }
 
     @Test
-    fun `a completed picture opens in another app`() {
+    fun `a completed picture opens in Chaya's picture viewer`() {
         val fired = mutableListOf<String>()
         composeRule.setContent {
             ActionsRow(
                 task = task(DownloadState.COMPLETED).copy(fileName = "a.jpg", mimeType = "image/jpeg", filePath = "/tmp/a.jpg"),
                 onPause = {}, onResume = {}, onCancel = {}, onDelete = {},
-                onOpen = { fired += "open" }, onPlay = { fired += "play" },
+                onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
+            )
+        }
+        composeRule.onNodeWithContentDescription("View").performClick()
+        assertEquals(listOf("view"), fired)
+        assertEquals(0, composeRule.onAllNodesWithContentDescription("Open").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a completed ZIP opens in Chaya's ZIP viewer`() {
+        val fired = mutableListOf<String>()
+        composeRule.setContent {
+            ActionsRow(
+                task = task(DownloadState.COMPLETED).copy(
+                    fileName = "archive.zip",
+                    mimeType = "application/zip",
+                    filePath = "/tmp/archive.zip",
+                    url = "chaya-archive://x/someone",
+                ),
+                onPause = {}, onResume = {}, onCancel = {}, onDelete = {},
+                onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
+            )
+        }
+        composeRule.onNodeWithContentDescription("View").performClick()
+        assertEquals(listOf("view"), fired)
+        assertEquals(0, composeRule.onAllNodesWithContentDescription("Open").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `a completed audio file opens in another app`() {
+        val fired = mutableListOf<String>()
+        composeRule.setContent {
+            ActionsRow(
+                task = task(DownloadState.COMPLETED).copy(fileName = "song.m4a", mimeType = "audio/mp4", filePath = "/tmp/song.m4a"),
+                onPause = {}, onResume = {}, onCancel = {}, onDelete = {},
+                onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
             )
         }
         composeRule.onNodeWithContentDescription("Open").performClick()

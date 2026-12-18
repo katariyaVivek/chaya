@@ -1,15 +1,24 @@
 package com.chaya.app.platform
 
 import com.chaya.app.download.DownloadRequest
+import com.chaya.app.download.LookupSource
+import com.chaya.app.download.TrackIdentity
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
 import com.chaya.app.subtitles.Subtitles
+import java.util.Locale
 
 /**
  * What the download manager needs to save this choice. A streaming manifest (HLS, DASH) is not a request:
  * those go through the stream downloader instead.
  */
-fun PlatformChoice.toDownloadRequest(media: PlatformMedia, pageUrl: String? = null): DownloadRequest {
+fun PlatformChoice.toDownloadRequest(
+    media: PlatformMedia,
+    pageUrl: String? = null,
+    usedSignIn: Boolean = false,
+    subtitlePipeline: SubtitlePipeline? = null,
+): DownloadRequest {
     require(file.isDirectFile) { "A streaming manifest is not a plain file" }
     val title = media.title.trim().ifEmpty { "Video" }
     val extension = savedExtension()
@@ -34,6 +43,10 @@ fun PlatformChoice.toDownloadRequest(media: PlatformMedia, pageUrl: String? = nu
         subtitles = if (isAudioOnly) null else media.subtitlesToSave(file.url, file.headers),
         // A talk or an album saved as sound alone still plays in Chaya, chapter by chapter
         chapters = media.chapters,
+        lookup = (pageUrl ?: media.pageUrl)?.let {
+            LookupSource(it, usedSignIn, label, file.identity(), audioToMerge?.identity())
+        },
+        subtitlePipeline = if (isAudioOnly) null else subtitlePipeline,
     )
 }
 
@@ -44,11 +57,10 @@ fun PlatformChoice.toDownloadRequest(media: PlatformMedia, pageUrl: String? = nu
 fun PlatformMedia.subtitlesToSave(fileUrl: String, headers: Map<String, String>): SubtitleSource? =
     Subtitles.toSave(subtitles, language, headers)?.let { it.copy(headers = SubtitleStore.headersFor(it.url, fileUrl, it.headers)) }
 
-/** Joined tracks always become MP4; a ready-made file keeps the container it came in. */
-internal fun PlatformChoice.savedExtension(): String {
-    if (needsMerge) return "mp4"
-    return file.ext?.lowercase()?.takeIf { it.isNotEmpty() } ?: if (isAudioOnly) "m4a" else "mp4"
-}
+/** Joined tracks become MP4 or WebM according to their codec; a ready-made file keeps the container it came in. */
+internal fun PlatformChoice.savedExtension(): String =
+    savedAs?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        ?: if (isAudioOnly) "m4a" else "mp4"
 
 internal fun mimeTypeFor(extension: String, audioOnly: Boolean): String = when (extension) {
     "m4a" -> "audio/mp4"
@@ -63,7 +75,13 @@ internal fun mimeTypeFor(extension: String, audioOnly: Boolean): String = when (
  * What the download manager needs to save item [number] (from 1) of a post with [count] items: the file as the
  * site serves it, named "Title (2 of 5).jpg", or just "Title.jpg" when the post has one item.
  */
-fun PostItem.toDownloadRequest(media: PlatformMedia, number: Int, count: Int, pageUrl: String? = null): DownloadRequest {
+fun PostItem.toDownloadRequest(
+    media: PlatformMedia,
+    number: Int,
+    count: Int,
+    pageUrl: String? = null,
+    usedSignIn: Boolean = false,
+): DownloadRequest {
     val title = media.title.trim().ifEmpty { "Post" }
     val named = if (count > 1) "$title ($number of $count)" else title
     val extension = ext.lowercase().takeIf { it.isNotEmpty() } ?: if (isVideo) "mp4" else "jpg"
@@ -79,6 +97,9 @@ fun PostItem.toDownloadRequest(media: PlatformMedia, number: Int, count: Int, pa
         thumbnailUrl = if (isVideo) media.thumbnailUrl else url,
         // The post's address and title: its files share it, so the library shows them as one tile.
         groupKey = if (count > 1) groupKeyOf(page, title) else null,
+        lookup = page?.let {
+            LookupSource(it, usedSignIn, LinkRelookup.itemChoice(number - 1), TrackIdentity(version = TrackIdentity.versionOf(url)))
+        },
     )
 }
 

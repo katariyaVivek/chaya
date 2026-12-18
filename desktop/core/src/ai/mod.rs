@@ -205,8 +205,16 @@ impl Endpoint {
 
     /// A client for it: a program on this PC or the network is reached directly, never through the PC's proxy.
     pub fn client(&self) -> Client {
+        self.client_for(Duration::from_secs(180))
+    }
+
+    /// The same, its requests allowed `timeout` each (a piece of sound sent and its words read back).
+    pub fn client_for(&self, timeout: Duration) -> Client {
         let local = self.address.host_str().is_some_and(on_this_network);
-        let builder = Client::builder().timeout(Duration::from_secs(180)).connect_timeout(Duration::from_secs(10));
+        let builder = Client::builder()
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none());
         let builder = if local { builder.no_proxy() } else { builder };
         builder.build().unwrap_or_default()
     }
@@ -238,7 +246,7 @@ fn on_this_network(host: &str) -> bool {
 }
 
 /// What a failed answer means.
-async fn failure(response: Response) -> AiError {
+pub(crate) async fn failure(response: Response) -> AiError {
     let status = response.status().as_u16();
     let retry = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
     let body: Value = response.json().await.unwrap_or(Value::Null);
@@ -443,7 +451,7 @@ mod tests {
             Answer::status(401, r#"{"error": {"type": "authentication_error", "message": "invalid x-api-key"}}"#);
         let limited = Answer {
             status: 429,
-            headers: vec![("Retry-After", "20")],
+            headers: vec![("Retry-After".into(), "20".into())],
             body: r#"{"error": {"message": "Rate limit reached"}}"#.into(),
         };
         for (service, path) in [("openai", "/v1/chat/completions"), ("anthropic", "/v1/messages")] {
@@ -578,6 +586,29 @@ mod tests {
         ] {
             let message = error.message("Groq");
             assert!(message.ends_with('.') && message.len() > 20, "{error:?}: {message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed_and_never_forward_keys() {
+        for status in [307u16, 302] {
+            let target = StandIn::answering(|_| Answer::ok(r#"{"data": []}"#));
+            let location = target.url("/stolen");
+            let source = StandIn::answering(move |_| Answer::redirect(status, location.clone()));
+
+            let anthropic = at(&source, "anthropic", Some("chaya-canary-anthropic-key"));
+            assert_eq!(models(&anthropic).await, Err(AiError::Status(status)), "anthropic models {status}");
+            assert_eq!(ask(&anthropic, &question()).await, Err(AiError::Status(status)), "anthropic ask {status}");
+
+            let openai = at(&source, "openai", Some("chaya-canary-openai-key"));
+            assert_eq!(ask(&openai, &question()).await, Err(AiError::Status(status)), "openai ask {status}");
+
+            assert_eq!(source.sent().len(), 3, "source saw all requests for {status}");
+            assert!(
+                target.sent().is_empty(),
+                "redirect target must receive zero requests for {status}, got: {:?}",
+                target.sent()
+            );
         }
     }
 }

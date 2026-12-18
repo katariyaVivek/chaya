@@ -34,3 +34,6 @@ desktop/app/dist/
 desktop/app/node_modules/
 desktop/app/src-tauri/gen/
 desktop/app/src-tauri/engine/
+
+# Chaya's website, put together by site/build.sh
+site/_site/

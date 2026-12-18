@@ -67,14 +67,28 @@
 
 <header class="top" data-tauri-drag-region="deep">
   <nav class="tabstrip" id="tabstrip" aria-label="Tabs" hidden>
-    <div class="tabstrip__tabs" role="tablist"></div>
+    <ul class="tabstrip__tabs"></ul>
     <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
   </nav>
   <div class="settings">
-    <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Appearance" aria-expanded="false" aria-controls="settings-panel">
+    <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
       <svg><use href="#i-settings"/></svg>
     </button>
-    <div class="settings__panel glass" id="settings-panel" data-tauri-drag-region="false" hidden>
+    <!-- The window's one side sheet (app.css, .sheet), as the ad blocker's and what the page holds are -->
+    <div class="sheet" id="settings-panel" role="region" aria-labelledby="settings-title" data-tauri-drag-region="false" hidden>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="settings-title">Settings</h2>
+        <button class="icon-btn pressable" type="button" id="settings-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+      </div>
+      <!-- Each group in reach as the panel opens: it is long, and the player's setup links go straight to theirs -->
+      <nav class="settings__jump" aria-label="Go to">
+        <button class="chip" type="button" data-jump="settings-look">Look</button>
+        <button class="chip" type="button" data-jump="settings-speech">Subtitles</button>
+        <button class="chip" type="button" data-jump="settings-copied">Copied links</button>
+        <button class="chip" type="button" data-jump="settings-ai">AI model</button>
+        <button class="chip" type="button" data-jump="settings-update">Update</button>
+      </nav>
+      <h2 class="settings__section" id="settings-look">Look</h2>
       <p class="settings__label">Theme</p>
       <div class="seg" role="group" aria-label="Theme">
         <button type="button" data-theme-choice="day">Day</button>
@@ -86,7 +100,13 @@
         <button type="button" data-motion-choice="system">Same as Windows</button>
         <button type="button" data-motion-choice="reduce">Reduced</button>
       </div>
+      <p class="settings__label" id="settings-shortcuts-label">Single-key shortcuts</p>
+      <div class="seg" role="group" aria-labelledby="settings-shortcuts-label">
+        <button type="button" data-shortcuts-choice="on">On</button>
+        <button type="button" data-shortcuts-choice="off">Off</button>
+      </div>
       <div class="settings__speech" id="settings-speech" hidden>
+        <h2 class="settings__section">Subtitles</h2>
         <p class="settings__label" id="speech-model-label">Speech recognition</p>
         <ul class="models" id="speech-models" aria-labelledby="speech-model-label"></ul>
         <p class="settings__note text-sm muted" id="speech-used" aria-live="polite"></p>
@@ -104,17 +124,39 @@
             <button type="button" data-card="false">Processor</button>
           </div>
         </div>
-        <p class="settings__credit">Chaya listens on this PC; nothing is uploaded. A model is fetched once, from Hugging Face, the first time it's used.</p>
+        <p class="settings__note text-sm muted" id="speech-sent" aria-live="polite"></p>
+        <p class="settings__label" id="speech-own-label">Your own subtitle service</p>
+        <p class="settings__note text-sm muted">Any service that answers OpenAI’s /audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key under AI model.</p>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-address">Address</label>
+          <input class="field" id="speech-own-address" type="url" spellcheck="false" autocomplete="off" placeholder="https://…/v1">
+        </div>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-model">Model</label>
+          <div class="ai__row">
+            <input class="field" id="speech-own-model" spellcheck="false" autocomplete="off" placeholder="whisper-large-v3">
+            <button class="pill glass pressable" type="button" id="speech-own-test">Test</button>
+          </div>
+        </div>
+        <div class="ai__part">
+          <label class="settings__label" for="speech-own-key">Key, if it takes one</label>
+          <div class="ai__row">
+            <input class="field" id="speech-own-key" type="password" spellcheck="false" autocomplete="off">
+            <button class="pill glass pressable" type="button" id="speech-own-key-save">Save</button>
+          </div>
+        </div>
+        <p class="settings__note text-sm" id="speech-own-note" aria-live="polite"></p>
+        <p class="settings__credit">Chaya listens on this PC unless you choose a service, which is sent the video’s sound. A model is fetched once, from Hugging Face, the first time it’s used.</p>
       </div>
       <div class="settings__copied" id="settings-copied">
-        <p class="settings__label" id="copied-label">Copied links</p>
+        <h2 class="settings__section" id="copied-label">Copied links</h2>
         <div class="seg" role="group" aria-labelledby="copied-label" id="copied-on">
           <button type="button" data-copied="false">Off</button>
           <button type="button" data-copied="true"><span class="num" id="copied-key">Ctrl+Alt+D</span> saves them</button>
         </div>
         <div id="copied-quality-box" hidden>
           <p class="settings__label" id="copied-quality-label">At</p>
-          <div class="seg" role="group" aria-labelledby="copied-quality-label" id="copied-quality">
+          <div class="seg seg--wrap" role="group" aria-labelledby="copied-quality-label" id="copied-quality">
             <button type="button" data-wanted="best">Best</button>
             <button type="button" data-wanted="upTo1080">Up to 1080p</button>
             <button type="button" data-wanted="upTo720">Up to 720p</button>
@@ -125,7 +167,8 @@
         <p class="settings__credit">Copy a link to a video or post anywhere, press the key, and Chaya saves it without coming to the front. What you copied is read only when you press it.</p>
       </div>
       <div class="settings__ai" id="settings-ai">
-        <label class="settings__label" for="ai-service">AI model</label>
+        <h2 class="settings__section">AI model</h2>
+        <label class="settings__label" for="ai-service">Service</label>
         <select class="select" id="ai-service"></select>
         <div class="ai__part" id="ai-address-box" hidden>
           <label class="settings__label" for="ai-address">Address</label>
@@ -151,8 +194,8 @@
         <p class="settings__credit">Nothing is sent until you use it to translate or find highlights, and then only a video's subtitles and title, only to this service. Keys are kept in Windows Credential Manager.</p>
       </div>
       <div class="settings__update" id="settings-update" hidden>
-        <p class="settings__label">Update</p>
-        <p class="settings__note" id="update-text"></p>
+        <h2 class="settings__section">Update</h2>
+        <p class="settings__note" id="update-text" aria-live="polite"></p>
         <button class="pill pill--primary pressable" type="button" id="update-install">Update and restart</button>
       </div>
       <p class="settings__credit"><span id="app-version"></span> Titles are set in Cabinet Grotesk by Indian Type Foundry.</p>
@@ -172,12 +215,14 @@
       <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg><use href="#i-back"/></svg></button>
       <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg><use href="#i-forward"/></svg></button>
       <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg><use href="#i-retry"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-home" aria-label="Home" title="Home"><svg><use href="#i-home"/></svg></button>
     </div>
     <label class="urlbar__field glass" for="address">
       <svg class="urlbar__icon"><use href="#i-link"/></svg>
-      <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-describedby="address-hint">
+      <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <span class="kbd" id="address-hint">Ctrl L</span>
+      <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
+           between it and the page -->
+      <span class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></span>
     </label>
     <div class="page-nav" data-browsing hidden>
       <div class="media">
@@ -185,7 +230,11 @@
       </div>
       <div class="shield">
         <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
-        <div class="settings__panel shield__panel glass" id="shield-panel" hidden>
+        <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" hidden>
+          <div class="sheet__head">
+            <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
+            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+          </div>
           <p class="shield__status" id="shield-status" role="status"></p>
           <p class="settings__label" id="shield-site-label">On this site</p>
           <div class="seg" role="group" aria-labelledby="shield-site-label" id="shield-site">
@@ -204,8 +253,6 @@
   </form>
 
   <section class="result" id="result" aria-live="polite"></section>
-
-  <p class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></p>
 
   <section class="found" id="found" aria-label="Found on this page" hidden>
     <ul class="found__list"></ul>
@@ -231,11 +278,11 @@
   <div class="page-frame" data-browsing hidden>
     <span class="page-load" id="page-load" aria-hidden="true"></span>
     <div class="page" id="page"><img class="page__still" id="page-still" alt="" hidden></div>
-    <!-- Stage's "Found on this page": beside the page, which steps aside for it (main.js, pageBounds). It holds the
-         page's own video, looked up, and what its players load (main.js, setBrowsing). -->
-    <aside class="found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
-      <div class="found-panel__head">
-        <h2 class="found-panel__title" id="found-panel-title">Found on this page</h2>
+    <!-- Stage's "Found on this page", in the side sheet, which the page steps aside for (main.js, pageBounds). It
+         holds the page's own video, looked up, and what its players load (main.js, setBrowsing). -->
+    <aside class="sheet found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="found-panel-title">Found on this page</h2>
         <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
       </div>
       <div class="found-panel__body" id="found-panel-body"></div>
@@ -272,7 +319,8 @@
     </div>
     <!-- The lines said in the videos that hold the words in the find box (search.js) -->
     <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
-      <h2 class="list__head" id="lines-head">Said in your videos · <span class="lines__summary"></span></h2>
+      <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary"></span></h2>
+      <p class="lines__error" role="status" hidden></p>
       <ul class="lines__list"></ul>
     </section>
     <p class="downloads__none" id="downloads-none" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
@@ -341,10 +389,10 @@
 </template>
 
 <template id="tab-template">
-  <div class="tab" role="tab" aria-selected="false">
+  <li class="tab">
     <button class="tab__title" type="button"></button>
-    <button class="tab__close" type="button" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg><use href="#i-close"/></svg></button>
-  </div>
+    <button class="tab__close" type="button" aria-label="Close tab" title="Close tab (Ctrl+W)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+  </li>
 </template>
 
 <template id="found-template">
@@ -395,7 +443,6 @@
     <p class="player__clip-title" id="player-clip-title" hidden><b id="player-clip-name"></b><span id="player-clip-from"></span></p>
     <button class="icon-btn pressable player__wide" type="button" id="player-open" aria-label="Open in another app" title="Open in another app"><svg><use href="#i-open"/></svg></button>
     <button class="icon-btn pressable player__wide" type="button" id="player-folder" aria-label="Show in folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
-    <button class="player__action pressable" type="button" id="player-translate-top">Translate</button>
     <button class="player__action player__action--strong pressable" type="button" id="player-export-top" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden>Export</button>
   </div>
   <div class="player__body">
@@ -430,13 +477,13 @@
         <span class="controls__chapter" id="player-chapter" title="Ctrl+← and Ctrl+→ go between chapters" hidden></span>
         <span class="controls__gap"></span>
         <div class="player__speed">
-          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" title="Speed">1×</button>
+          <button class="controls__btn controls__speed num" type="button" id="player-speed-button" aria-expanded="false" aria-controls="player-speed-panel" title="Speed (< / >)">1×</button>
           <div class="settings__panel player__speed-panel" id="player-speed-panel" hidden>
             <p class="settings__label">Speed</p>
             <div class="seg" role="group" aria-label="Speed" id="player-speed"></div>
           </div>
         </div>
-        <button class="controls__btn controls__text" type="button" id="player-cc" title="Subtitles (C)" aria-pressed="true" hidden>Subtitles</button>
+        <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
         <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
         <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg><use href="#i-expand"/></svg></button>
       </div>
@@ -446,6 +493,7 @@
       <button class="clip-transport__btn pressable" type="button" id="clip-start" aria-label="Back to the clip's start" title="Back to the clip's start"><svg><use href="#i-start"/></svg></button>
       <button class="clip-transport__play pressable" type="button" id="clip-play" aria-label="Play clip" title="Play clip"><svg><use href="#i-play"/></svg></button>
       <p class="clip-transport__span"><b id="clip-length"></b><span id="clip-where"></span></p>
+      <div class="clip-transport__extras" id="clip-transport-extras"></div>
     </div>
     <div class="player__about">
       <h1 class="player__heading" id="player-title"></h1>
@@ -490,8 +538,8 @@
         <div class="cut__over">
           <div class="cut__sweep" id="cut-sweep" hidden></div>
           <div class="cut__region" id="cut-region" hidden>
-            <span class="cut__edge cut__edge--start" id="cut-start" role="slider" tabindex="0" aria-label="Clip start (I)" title="Clip start: drag, or press I at the playhead"></span>
-            <span class="cut__edge cut__edge--end" id="cut-end" role="slider" tabindex="0" aria-label="Clip end (O)" title="Clip end: drag, or press O at the playhead"></span>
+            <span class="cut__edge cut__edge--start" id="cut-start" role="slider" tabindex="0" aria-label="Clip start (I)" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00.0" title="Clip start: drag, or press I at the playhead"></span>
+            <span class="cut__edge cut__edge--end" id="cut-end" role="slider" tabindex="0" aria-label="Clip end (O)" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0:00.0" title="Clip end: drag, or press O at the playhead"></span>
           </div>
           <span class="cut__hover num" id="cut-hover" hidden></span>
           <span class="cut__head" id="cut-head" hidden></span>
@@ -611,6 +659,17 @@
         </div>
         <div class="tabpanel__part" id="player-versions" hidden></div>
         <div class="tabpanel__part" id="player-styles" hidden></div>
+        <!-- The language shown, deleted from next to the video: asked first -->
+        <div class="tabpanel__part" id="player-delete-box" hidden>
+          <button class="ai__link" type="button" id="player-delete"></button>
+          <div id="player-delete-ask" hidden>
+            <p class="tabpanel__note" id="player-delete-note"></p>
+            <div class="ai__row">
+              <button class="pill glass pressable" type="button" id="player-delete-yes">Delete</button>
+              <button class="pill glass pressable" type="button" id="player-delete-no">Keep</button>
+            </div>
+          </div>
+        </div>
         <div class="tabpanel__make" id="player-make-box" hidden>
           <p class="settings__label">Made on this PC</p>
           <p class="tabpanel__note" id="player-make-note"></p>

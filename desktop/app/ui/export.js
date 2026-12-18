@@ -282,6 +282,12 @@ export function noticeOf(job) {
   return null;
 }
 
+/** The notice for an export saved while `earlier` notices of exports saved are still up: one notice for them all,
+ *  naming the newest, so four exports leave one notice over the transcript instead of four stacked on it. */
+export function savedWith(notice, earlier) {
+  return earlier > 0 ? { ...notice, text: `${notice.text} and ${earlier} more` } : notice;
+}
+
 /** Why a GIF can't be made of these clips (one is longer than a minute), or null. */
 export function gifTooLong(clips) {
   const long = clips.find((c) => c.end - c.start > LONGEST_GIF);

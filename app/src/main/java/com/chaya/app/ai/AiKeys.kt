@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import com.chaya.app.speech.OwnSpeech
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -86,6 +87,11 @@ class AiKeys(private val prefs: SharedPreferences, private val lock: KeyLock) {
             value.service?.let { putString(SETTINGS_FOR + it, value.toJson()) }
         }
 
+    /** The person's own subtitle service: its address and model (its key is kept under [OwnSpeech.ID]). */
+    var ownSpeech: OwnSpeech
+        get() = OwnSpeech.fromJson(prefs.getString(OWN_SPEECH, null))
+        set(value) = prefs.edit { putString(OWN_SPEECH, value.toJson()) }
+
     /** What was last chosen with [service]: its model and address; null when it was never used. */
     fun settingsFor(service: String): AiSettings? =
         prefs.getString(SETTINGS_FOR + service, null)?.let(AiSettings::fromJson)?.takeIf { it.service == service }
@@ -101,7 +107,7 @@ class AiKeys(private val prefs: SharedPreferences, private val lock: KeyLock) {
 
     /** Keeps `key` for `service` in place of any before it; why not, in words, when it doesn't look like one. */
     fun setKey(service: String, key: String): String? {
-        AiService.find(service)?.takeIf { it.key } ?: return "This service takes no key."
+        if (service != OwnSpeech.ID) AiService.find(service)?.takeIf { it.key } ?: return "This service takes no key."
         val trimmed = key.trim()
         if (trimmed.isEmpty() || trimmed.length > 4096 || trimmed.any(Char::isWhitespace)) {
             return "That doesn't look like a key. Paste it again."
@@ -121,12 +127,20 @@ class AiKeys(private val prefs: SharedPreferences, private val lock: KeyLock) {
     fun endpoint(settings: AiSettings = this.settings): AiResult<Endpoint> =
         Endpoint.of(settings, settings.service?.let(::key))
 
+    /**
+     * The person's own subtitle service, with its key if one is kept: an address as the AI model's own must be (https,
+     * or http on the local network); a key it may do without.
+     */
+    fun ownSpeechEndpoint(own: OwnSpeech = ownSpeech): AiResult<Endpoint> =
+        Endpoint.of(AiSettings(service = AiService.CUSTOM, address = own.address), key(OwnSpeech.ID))
+
     companion object {
         /** The preferences file, named in the backup rules. */
         const val FILE = "chaya_ai"
         private const val SETTINGS = "settings"
         private const val SETTINGS_FOR = "settings."
         private const val KEY_PREFIX = "key."
+        private const val OWN_SPEECH = "speech"
 
         fun from(context: Context) = AiKeys(context.getSharedPreferences(FILE, Context.MODE_PRIVATE), KeystoreLock())
     }

@@ -1,7 +1,36 @@
 //! One network rule, such as `||ads.example.com/banner^$script,third-party`, after parsing, and the sites a rule
 //! is limited to.
 
+use std::sync::{Arc, OnceLock};
+
+use regex::{Regex, RegexBuilder};
+
 use super::{kind, PageContext, Request};
+
+/// A rule written as a regular expression (`/^https?:\/\/[a-z]{8}\.com\//`), compiled the first time a request
+/// reaches it: most are never tried, since a rule is looked up by a word of its address or by the sites it is for.
+pub(crate) struct RegexRule {
+    pub source: String,
+    match_case: bool,
+    compiled: OnceLock<Option<Regex>>,
+}
+
+impl RegexRule {
+    pub fn new(source: &str, match_case: bool) -> RegexRule {
+        RegexRule { source: source.to_string(), match_case, compiled: OnceLock::new() }
+    }
+
+    /// Whether the expression matches `url`; one this engine cannot read (lists write JavaScript's, and Rust's
+    /// refuses look-arounds and back-references) matches nothing.
+    pub fn is_match(&self, url: &str) -> bool {
+        self.compiled
+            .get_or_init(|| {
+                RegexBuilder::new(&self.source).case_insensitive(!self.match_case).size_limit(1 << 20).build().ok()
+            })
+            .as_ref()
+            .is_some_and(|re| re.is_match(url))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct NetworkFilter {
@@ -23,11 +52,21 @@ pub(crate) struct NetworkFilter {
     pub third_party: Option<bool>,
     pub domains: Option<DomainConstraint>,
     pub important: bool,
+    /// `$denyallow=a.com|b.com`: the rule leaves requests to these hosts (and under them) alone.
+    pub deny_allow: Option<Vec<String>>,
+    /// `$to=a.com|~b.com`: the rule applies only to requests to these hosts.
+    pub to: Option<DomainConstraint>,
+    /// `$redirect=noop.js`: what a blocked request gets instead (see `resources`); None for an empty answer.
+    pub redirect: Option<String>,
+    /// A rule written as a regular expression; its pattern is then unused.
+    pub regex: Option<Arc<RegexRule>>,
 }
 
 impl NetworkFilter {
     pub fn matches(&self, request: &Request<'_>, page: &PageContext) -> bool {
-        self.applies(request, page) && self.matches_address(if self.match_case { request.url } else { request.lower })
+        self.applies(request, page)
+            && self.matches_target(request)
+            && self.matches_address(if self.match_case { request.url } else { request.lower })
     }
 
     /// Whether the rule's options allow it for this request on this page, its address aside.
@@ -45,15 +84,32 @@ impl NetworkFilter {
         self.domains.as_ref().is_none_or(|d| d.allows(&page.host, &page.site))
     }
 
+    /// Whether `$denyallow` and `$to` let the rule apply to a request to this host.
+    pub fn matches_target(&self, request: &Request<'_>) -> bool {
+        if self.deny_allow.is_none() && self.to.is_none() {
+            return true;
+        }
+        let host = request.host;
+        if let Some(deny) = &self.deny_allow {
+            if deny.iter().any(|d| covers(d, host, "")) {
+                return false;
+            }
+        }
+        self.to.as_ref().is_none_or(|to| to.allows(host, request.site()))
+    }
+
     /// Whether the address matches the pattern, honouring the anchors.
     pub fn matches_address(&self, url: &str) -> bool {
+        if let Some(regex) = &self.regex {
+            return regex.is_match(url);
+        }
         let url = url.as_bytes();
         if self.host_anchored {
             let Some(host_start) = find(url, b"://").map(|i| i + 3) else { return false };
             let host_end = host_end_of(url, host_start);
             let mut start = host_start;
             while start < host_end {
-                if self.match_from(url, 0, start) {
+                if self.match_from(url, start) {
                     return true;
                 }
                 match url[start..host_end].iter().position(|&c| c == b'.') {
@@ -64,54 +120,72 @@ impl NetworkFilter {
             return false;
         }
         if self.start_anchored {
-            return self.match_from(url, 0, 0);
+            return self.match_from(url, 0);
         }
         let pattern = self.pattern.as_bytes();
         let Some(&first) = pattern.first() else { return true };
         // Unanchored: try every place the pattern's first plain character appears.
         if first == b'*' || first == b'^' {
-            return (0..=url.len()).any(|start| self.match_from(url, 0, start));
+            return (0..=url.len()).any(|start| self.match_from(url, start));
         }
-        (0..url.len()).any(|start| url[start] == first && self.match_from(url, 0, start))
+        (0..url.len()).any(|start| url[start] == first && self.match_from(url, start))
     }
 
-    fn match_from(&self, url: &[u8], pattern_index: usize, url_index: usize) -> bool {
+    fn match_from(&self, url: &[u8], url_index: usize) -> bool {
         let pattern = self.pattern.as_bytes();
-        let (mut i, mut j) = (pattern_index, url_index);
-        while i < pattern.len() {
-            match pattern[i] {
-                b'*' => {
-                    let mut next = i;
-                    while next < pattern.len() && pattern[next] == b'*' {
-                        next += 1;
-                    }
-                    if next == pattern.len() {
-                        return true;
-                    }
-                    return (j..=url.len()).any(|from| self.match_from(url, next, from));
-                }
-                b'^' => {
-                    if j == url.len() {
-                        // A separator may also be the end of the address.
-                        i += 1;
+        let mut i = 0;
+        let mut j = url_index;
+        let mut star_i: Option<usize> = None;
+        let mut star_j = 0;
+
+        loop {
+            if i < pattern.len() {
+                match pattern[i] {
+                    b'*' => {
+                        while i < pattern.len() && pattern[i] == b'*' {
+                            i += 1;
+                        }
+                        if i == pattern.len() {
+                            return true;
+                        }
+                        star_i = Some(i);
+                        star_j = j;
                         continue;
                     }
-                    if !is_separator(url[j]) {
-                        return false;
+                    b'^' => {
+                        if j == url.len() {
+                            // A separator may also be the end of the address.
+                            i += 1;
+                            continue;
+                        }
+                        if is_separator(url[j]) {
+                            i += 1;
+                            j += 1;
+                            continue;
+                        }
                     }
-                    i += 1;
-                    j += 1;
+                    c => {
+                        if j < url.len() && url[j] == c {
+                            i += 1;
+                            j += 1;
+                            continue;
+                        }
+                    }
                 }
-                c => {
-                    if j >= url.len() || url[j] != c {
-                        return false;
-                    }
-                    i += 1;
-                    j += 1;
+            } else if !self.end_anchored || j == url.len() {
+                return true;
+            }
+
+            if let Some(si) = star_i {
+                if star_j < url.len() {
+                    star_j += 1;
+                    j = star_j;
+                    i = si;
+                    continue;
                 }
             }
+            return false;
         }
-        !self.end_anchored || j == url.len()
     }
 }
 
@@ -133,7 +207,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// ending (`example.*` for example.com, example.co.uk...).
 #[derive(Clone)]
 pub(crate) struct DomainConstraint {
-    include: Vec<String>,
+    /// The sites named (a host, or `name.*` for every site of that name); empty when the rule names only exclusions.
+    pub include: Vec<String>,
     exclude: Vec<String>,
 }
 

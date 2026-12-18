@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Sintel — Lumen</title>
+<style>
+@font-face { font-family: 'Geist'; src: url('/app/design/fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; color: #111; font-family: 'Geist', sans-serif; overflow: hidden; }
+header { height: 60px; display: flex; align-items: center; gap: 28px; padding: 0 28px; border-bottom: 1px solid #eee; }
+.logo { font-weight: 700; font-size: 22px; letter-spacing: -0.03em; display: flex; align-items: center; gap: 8px; }
+.logo i { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, #3b6cff, #8a5cff); display: inline-block; }
+.search { flex: 1; max-width: 560px; height: 38px; border-radius: 19px; background: #f2f2f4; display: flex; align-items: center; padding: 0 16px; color: #888; font-size: 14px; }
+nav { display: flex; gap: 20px; font-size: 14px; color: #444; }
+.avatar { margin-left: auto; width: 32px; height: 32px; border-radius: 50%; background: url('/media/pics/p1025.jpg') center/cover; }
+main { display: grid; grid-template-columns: 1fr 360px; gap: 28px; padding: 24px 28px; }
+.player { position: relative; aspect-ratio: 16 / 9; border-radius: 14px; overflow: hidden; background: #000 url('/media/sintel_10.jpg') center/cover; }
+.player .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(transparent, rgb(0 0 0 / 0.6)); }
+.player .track { position: absolute; left: 18px; right: 18px; bottom: 40px; height: 4px; border-radius: 2px; background: rgb(255 255 255 / 0.3); }
+.player .track b { position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: #fff; border-radius: 2px; }
+.player .ctl { position: absolute; left: 18px; bottom: 12px; color: #fff; font-size: 13px; display: flex; gap: 16px; align-items: center; }
+.player .ctl svg { width: 16px; height: 16px; fill: #fff; }
+h1 { font-size: 22px; margin: 16px 0 8px; letter-spacing: -0.01em; }
+.chan { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.chan .pic { width: 40px; height: 40px; border-radius: 50%; background: url('/media/sintel_33.jpg') center/cover; }
+.chan b { display: block; }
+.chan small { color: #777; }
+.sub { margin-left: 16px; background: #111; color: #fff; border-radius: 18px; padding: 9px 16px; font-size: 13px; font-weight: 600; }
+.acts { margin-left: auto; display: flex; gap: 8px; }
+.acts span { background: #f2f2f4; border-radius: 18px; padding: 9px 14px; font-size: 13px; }
+.desc { margin-top: 14px; background: #f5f5f7; border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.5; color: #333; }
+aside h3 { font-size: 15px; margin: 0 0 12px; }
+.up { display: flex; gap: 10px; margin-bottom: 12px; }
+.up .th { width: 160px; flex: none; aspect-ratio: 16/9; border-radius: 8px; background-size: cover; background-position: center; }
+.up b { font-size: 13px; display: block; line-height: 1.3; }
+.up small { font-size: 12px; color: #777; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><i></i>lumen</div>
+  <div class="search">Search films, creators, music</div>
+  <nav><span>Films</span><span>Shorts</span><span>Music</span><span>Live</span></nav>
+  <div class="avatar"></div>
+</header>
+<main>
+  <section>
+    <div class="player"><div class="bar"></div><div class="track"><b></b></div>
+      <div class="ctl"><svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg><span>5:38 / 14:48</span></div></div>
+    <h1>Sintel — Official Short Film</h1>
+    <div class="chan"><div class="pic"></div><div><b>Blender Studio</b><small>1.2M followers</small></div><span class="sub">Follow</span>
+      <div class="acts"><span>♥ 84K</span><span>Share</span><span>Save</span></div></div>
+    <div class="desc"><b>12M views · 2010</b><br>A lonely young woman, Sintel, helps and befriends a dragon, whom she calls Scales. But when he is kidnapped by an adult dragon, Sintel decides to embark on a dangerous quest to find her lost friend.</div>
+  </section>
+  <aside>
+    <h3>Up next</h3>
+    <div class="up"><div class="th" style="background-image:url('/media/tos_131.jpg')"></div><div><b>Tears of Steel</b><small>Blender Studio · 8.1M views</small></div></div>
+    <div class="up"><div class="th" style="background-image:url('/media/sintel_05.jpg')"></div><div><b>Into the snow — making of</b><small>Blender Studio · 640K views</small></div></div>
+    <div class="up"><div class="th" style="background-image:url('/media/sintel_19.jpg')"></div><div><b>The desert scene, shot by shot</b><small>Frame by Frame · 210K views</small></div></div>
+    <div class="up"><div class="th" style="background-image:url('/media/tos_330.jpg')"></div><div><b>Lab notes: building the robot hand</b><small>VFX Weekly · 98K views</small></div></div>
+    <div class="up"><div class="th" style="background-image:url('/media/sintel_23.jpg')"></div><div><b>Scales, the dragon, explained</b><small>Story Room · 1.1M views</small></div></div>
+  </aside>
+</main>
+</body>
+</html>

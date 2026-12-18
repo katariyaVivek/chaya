@@ -22,10 +22,42 @@ data class Translation(
     fun sameAs(other: Translation) = from == other.from && to == other.to && model == other.model
 }
 
-/** A video's translations, and which is shown under the original (none: the original alone). */
-data class VideoTranslations(val versions: List<Translation> = emptyList(), val shown: Int? = null) {
+/** Where a translation shown with the video goes: under each line of the original, or in its place. */
+enum class TranslationPlace { UNDER, INSTEAD }
+
+/**
+ * What the captions on the video say: their [lines], with a line [under] each or nothing (null). [ownWords] is whether
+ * the lines are the original's own words, which its word timings belong to; a translation in their place is not.
+ */
+data class Captions(val lines: List<SubtitleLine>, val under: List<String?>?, val ownWords: Boolean = true)
+
+/**
+ * A video's translations, which is shown with the video (none: the original alone), and where it goes ([place], kept
+ * for the next one chosen when none is).
+ */
+data class VideoTranslations(
+    val versions: List<Translation> = emptyList(),
+    val shown: Int? = null,
+    val place: TranslationPlace = TranslationPlace.UNDER,
+) {
     /** The version shown, when there is one and it fits [lineCount] (the original's lines, which a fix may change). */
     fun shown(lineCount: Int): Translation? = shown?.let { versions.getOrNull(it) }?.takeIf { it.lines.size == lineCount }
+
+    /**
+     * The captions for the original's [lines]: alone, with the shown version under each line, or the shown version in
+     * their place (a line not translated yet keeps its own words).
+     */
+    fun captions(lines: List<SubtitleLine>): Captions {
+        val version = shown(lines.size) ?: return Captions(lines, null)
+        return when (place) {
+            TranslationPlace.UNDER -> Captions(lines, version.lines)
+            TranslationPlace.INSTEAD -> Captions(
+                lines.mapIndexed { i, line -> version.lines[i]?.takeIf { it.isNotBlank() }?.let { line.copy(text = it) } ?: line },
+                under = null,
+                ownWords = false,
+            )
+        }
+    }
 }
 
 /**
@@ -65,14 +97,22 @@ class TranslationStore(private val dir: File) {
             file(id).delete()
             return VideoTranslations()
         }
-        return write(id, VideoTranslations(versions, shown))
+        return write(id, now.copy(versions = versions, shown = shown))
     }
 
-    /** Shows version [index] under the original, or none. */
+    /** Shows version [index] with the video, or none. */
     @Synchronized
     fun show(id: Long, index: Int?): VideoTranslations {
         val now = load(id)
         return write(id, now.copy(shown = index?.takeIf { it in now.versions.indices }))
+    }
+
+    /** Puts the version shown under the original or in its place, from now on. */
+    @Synchronized
+    fun place(id: Long, place: TranslationPlace): VideoTranslations {
+        val now = load(id)
+        if (now.versions.isEmpty()) return now
+        return write(id, now.copy(place = place))
     }
 
     /** Line [line] of version [index] put right by the person, as the original's lines are. */
@@ -104,18 +144,14 @@ class TranslationStore(private val dir: File) {
         load(id).versions.firstOrNull { it.from == from && it.to == to && it.model == model }
 
     private fun write(id: Long, translations: VideoTranslations): VideoTranslations {
-        runCatching {
-            dir.mkdirs()
-            val partial = File(dir, "${file(id).name}.part")
-            partial.writeText(toJson(translations).toString())
-            if (!partial.renameTo(file(id))) partial.delete()
-        }
+        writeTextAtomically(file(id), toJson(translations).toString())
         return translations
     }
 
     companion object {
         fun toJson(translations: VideoTranslations): JSONObject = JSONObject().apply {
             translations.shown?.let { put("shown", it) }
+            if (translations.place == TranslationPlace.INSTEAD) put("place", "instead")
             put("versions", JSONArray().apply {
                 translations.versions.forEach { t ->
                     put(
@@ -141,7 +177,24 @@ class TranslationStore(private val dir: File) {
                 )
             }
             val shown = if (json.has("shown")) json.optInt("shown").takeIf { it in versions.indices } else null
-            return VideoTranslations(versions, shown)
+            val place = if (json.optString("place") == "instead") TranslationPlace.INSTEAD else TranslationPlace.UNDER
+            return VideoTranslations(versions, shown, place)
         }
     }
+}
+
+/**
+ * *Keep only English*: version [index] of download [id]'s translations made its subtitles, the original deleted. Each
+ * line keeps its timing and takes the translation's words; the version itself leaves the list (it is the subtitles
+ * now), and the other versions stay, line for line beside the same lines. Word timings go, as they were the original
+ * words'. Only a whole version can be kept this way. The subtitles after; null when nothing changed.
+ */
+fun keepOnlyTranslation(subtitles: SubtitleStore, translations: TranslationStore, id: Long, index: Int): SavedSubtitles? {
+    val saved = subtitles.load(id) ?: return null
+    val version = translations.load(id).versions.getOrNull(index) ?: return null
+    if (!version.whole || version.lines.size != saved.lines.size) return null
+    val lines = saved.lines.mapIndexed { i, line -> line.copy(text = version.lines[i].orEmpty().trim().ifEmpty { line.text }) }
+    if (!subtitles.replace(id, version.to, lines)) return null
+    translations.remove(id, index)
+    return subtitles.load(id)
 }

@@ -39,7 +39,7 @@ body {
   app-region: drag;
   -webkit-app-region: drag;
 }
-.top button, .top .settings__panel { app-region: no-drag; -webkit-app-region: no-drag; }
+.top button, .top .sheet { app-region: no-drag; -webkit-app-region: no-drag; }
 /* Above the player and the viewer (50), so their tabs, Home and Settings stay at hand; below a full-window player (60) */
 .top { position: relative; z-index: 55; }
 .top .tabstrip { margin-right: auto; }
@@ -162,10 +162,13 @@ body.railed .side__place { width: var(--control-height); }
  */
 .downloads.downloads--quiet { display: none; }
 body:not(.showing-downloads) :is(#downloads-view, #downloads-find-field, #downloads-narrow, #downloads-add, #downloads-lines, #downloads-empty, #grid-running, .list__head[data-saved]) { display: none; }
-body.showing-downloads:not(.browsing) :is(.urlbar, .result, .notice, .found) { display: none; }
-body:not(.browsing) .main { max-width: 1200px; }
-body:not(.browsing):not(.showing-downloads) .urlbar { width: 100%; max-width: 760px; justify-self: center; }
-body.showing-downloads:not(.browsing) .main { padding-top: var(--space-4); }
+/* The Library is a place of its own, the same over Home or over a page: the page's bar, and what the page did
+   ("Blocked a redirect to …", in the bar), are Browse's */
+body.showing-downloads :is(.urlbar, .result, .found) { display: none; }
+body:is(:not(.browsing), .showing-downloads) .main { max-width: 1200px; }
+/* Home's address runs the column's width, edge to edge with the picture and the shelf under it */
+body:not(.browsing):not(.showing-downloads) .urlbar { width: 100%; }
+body.showing-downloads .main { padding-top: var(--space-4); }
 
 /*
  * Home's hero (Stage): the video to carry on with, or the newest saved, filling the top. The picture always lies
@@ -253,22 +256,72 @@ body.maximized .caption__restore { display: inline; }
 
 .settings, .shield { position: relative; }
 
-.settings__panel {
-  position: absolute;
-  top: calc(100% + var(--space-1));
+/*
+ * The window's one side sheet. Settings, the ad blocker and what the page holds each open as this column at the
+ * window's right edge: one width, from under the title bar (under the bar, over a page) to the window's foot, its
+ * name and ✕ at its head, scrolling under them. Over a page the page narrows to meet its edge (main.js,
+ * pageBounds), so the hairline under the bar runs on along its top; elsewhere it lies over what is there. They were a
+ * dropdown under the gear, a dropdown under the shield and a card beside the page, each its own width and height,
+ * with the window's ground showing in strips around them.
+ * The ground, not glass: over Home's picture, a page, a video or a picture, any of which can be anything, glass let
+ * its colours run through the sheet's words.
+ */
+:root { --sheet-width: 360px; --sheet-top: var(--titlebar-height); }
+body.browsing:not(.showing-downloads) { --sheet-top: calc(var(--titlebar-height) + var(--bar-row)); }
+/* The player and the viewer cover the bar: there it hangs from the title bar again */
+body.browsing:has(.player:not([hidden]), .viewer:not([hidden])) { --sheet-top: var(--titlebar-height); }
+.sheet {
+  position: fixed;
+  top: var(--sheet-top);
   right: 0;
+  bottom: 0;
   z-index: 10;
   display: grid;
+  /* One column, never wider than the sheet: an auto column grew to fit a row that would not wrap, and every group
+     ran past the sheet's right edge, cut off ("Same as Windows", "Delete") */
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: var(--space-1);
-  width: max-content;
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
+  box-sizing: border-box;
+  width: min(var(--sheet-width), calc(100vw - var(--side-width)));
+  padding: 0 var(--space-2) var(--space-3);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  box-shadow: var(--shadow);
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-/* Over the page's picture, which can be anything, glass can't keep a panel's words readable: it gets the ground */
-body.browsing .settings__panel { background: var(--bg); }
-/* Over a playing video or a picture likewise */
-body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { background: var(--bg); }
+.sheet[hidden] { display: none; }
+.sheet__head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  height: var(--space-6);
+  margin-right: calc(var(--space-1) * -1);
+  background: var(--bg);
+}
+.sheet__title { margin: 0; font: 600 var(--text-md) / var(--leading-md) var(--font-ui); }
+/* A choice of two in the sheet shares its width evenly */
+.sheet .seg button { flex: 1 1 auto; white-space: nowrap; }
+/* A group gone to from the head's chips lands under the head, not behind it */
+.sheet > * { scroll-margin-top: calc(var(--space-6) + var(--space-1)); }
+/* Notices come up beside the open sheet, not over its foot */
+body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100vw - var(--side-width)) + var(--space-2)); }
+/* The settings fall into groups, each under its name: Look, Subtitles, Copied links, AI model, Update */
+.settings__section {
+  margin: var(--space-2) 0 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+  font: 600 var(--text-md) / var(--leading-md) var(--font-ui);
+  justify-self: stretch;
+}
+/* The groups' names at the panel's head, each going to its group */
+.settings__jump { display: flex; flex-wrap: wrap; gap: var(--space-1); max-width: 44ch; }
 .settings__label { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .settings__label:not(:first-child) { margin-top: var(--space-1); }
 .shield__status { max-width: 32ch; margin: 0; font-size: var(--text-md); line-height: var(--leading-md); }
@@ -287,9 +340,6 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
   background: var(--accent);
 }
 .settings__credit { max-width: 32ch; margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
-
-/* The settings are taller than a small window: they scroll inside it */
-#settings-panel { box-sizing: border-box; max-height: calc(100vh - var(--titlebar-height) - var(--space-2)); overflow-y: auto; }
 
 /* Settings › Speech recognition: the models, one chosen, each saying whether it is on this PC */
 .settings__speech { display: grid; gap: var(--space-1); max-width: 360px; }
@@ -348,7 +398,8 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
 }
 .field::placeholder { color: var(--muted); }
 .field:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.settings__ai, .ai__part { display: grid; gap: var(--space-1); }
+/* Copied links spaced as AI model is: its label "At" sat flush against the row above it */
+.settings__ai, .settings__copied, #copied-quality-box, .ai__part { display: grid; gap: var(--space-1); }
 .ai__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); }
 #ai-note:empty { display: none; }
 #ai-note { color: var(--text); }
@@ -486,6 +537,99 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
 .choice__detail { margin-left: auto; color: var(--muted); font-size: var(--text-sm); }
 .card__save { display: grid; justify-items: start; }
 .card__error { margin: 0; color: var(--text); font-size: var(--text-sm); }
+
+/* Paste-time Subtitles row: Make subtitles toggle + Translate into picker, using only design tokens */
+.paste-subs {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--wash);
+}
+.paste-subs[hidden] { display: none; }
+.paste-subs__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+}
+.paste-subs__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text);
+}
+.paste-subs__check {
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--wash-strong);
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out), border-color var(--dur-hover) var(--ease-out);
+}
+.paste-subs__check::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
+}
+.paste-subs__check:checked {
+  background: var(--text);
+  border-color: var(--text);
+}
+.paste-subs__check:checked::after {
+  transform: translateX(14px);
+  background: var(--bg);
+}
+.paste-subs__check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.paste-subs__translate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.paste-subs__translate-label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.paste-subs__note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.paste-subs__note[hidden] { display: none; }
+.paste-subs__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.paste-subs__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.paste-subs__caption {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.paste-subs__caption[hidden] { display: none; }
 
 @media (max-width: 640px) {
   .card--media { grid-template-columns: minmax(0, 1fr); }
@@ -660,7 +804,9 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
   padding: 0 var(--space-2) var(--space-2);
 }
 /* The picture, and under it the clip being trimmed */
-.player__main { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-1); min-height: 0; }
+/* One column, the width the body gives it: an auto column grew to fit the controls in a narrow window, and the
+   video, its controls and its title ran under the panel beside it */
+.player__main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; gap: var(--space-1); min-height: 0; }
 .player__stage {
   position: relative;
   display: grid;
@@ -808,7 +954,24 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
   pointer-events: none;
 }
 .player__speed { position: relative; }
-.player__speed-panel { top: auto; bottom: calc(100% + var(--space-1)); background: var(--bg); color: var(--text); }
+.player__speed-panel {
+  position: absolute;
+  top: auto;
+  bottom: calc(100% + var(--space-1));
+  right: 0;
+  z-index: 10;
+  display: grid;
+  gap: var(--space-1);
+  width: max-content;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
+}
+.player__speed-panel[hidden] { display: none; }
 
 .player__note {
   position: absolute;
@@ -837,6 +1000,9 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
 /* The panel beside the video: tabs, one shown at a time */
 .player__panel {
   display: grid;
+  /* One column, never wider than the panel: its auto column grew to fit the tabs in the narrowest window, and the
+     whole panel ran past the window's right edge */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr);
   gap: var(--space-1);
   min-height: 0;
@@ -866,6 +1032,8 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
 .tabs__tab {
   position: relative;
   height: var(--space-4);
+  /* Not the button's own 6px: at the panel's narrowest (280px) the four names fit only with less */
+  padding: 0 var(--space-half);
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -878,6 +1046,8 @@ body:has(.player:not([hidden]), .viewer:not([hidden])) .settings__panel { backgr
 .tabs__tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .tabpanel {
   display: grid;
+  /* One column, never wider than the panel (as the side sheet's) */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--space-1);
   min-height: 0;
@@ -1020,6 +1190,15 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player:not(.player--full) :is(.controls__text, .controls__speed) { height: 36px; padding: 0 12px; background: var(--wash-strong); font-weight: 600; }
 .player:not(.player--full) .controls__btn[aria-pressed="false"] { opacity: 1; background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 .player--full #player-clip-button { display: none; }
+/* A narrow window has no room for the bar's one row (about 490px; the video's column is 360px in the smallest
+   window), and its last buttons ran under the panel: the time and the seek bar take a row of their own, above */
+@media (max-width: 900px) {
+  .player:not(.player--full) .controls { flex-wrap: wrap; row-gap: var(--space-half); }
+  .player:not(.player--full) .controls__time { order: -2; margin-left: var(--space-1); }
+  .player:not(.player--full) .controls__seek { order: -1; }
+  .player:not(.player--full) .controls::after { content: ''; order: 0; flex-basis: 100%; }
+  .player:not(.player--full) :is(.player__speed) { margin-left: auto; }
+}
 /* The track in the window's own colours: played in ink, highlights in Stage's amber, chapters cut through */
 .player:not(.player--full) .controls__seek::before { background: var(--wash-strong); }
 .player:not(.player--full) .controls__buffered { background: var(--wash-strong); }
@@ -1101,10 +1280,13 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 
 /*
  * The window gives the page its whole width, and keeps the bar and the page on one screen. The bar is one row of
- * controls (56px with its spacing), and nothing ever sits between it and the page: what the page holds opens from
- * the bar, so the page never moves once it shows.
+ * controls (`--bar-row`, 56px with its spacing): Back, Forward and Reload, the address, then what is the page's (what
+ * it holds, the ad blocker). Nothing ever sits between it and the page, and nothing of the window's is in it: the
+ * settings are the title bar's, on every screen. What the page did is said inside the address field, at its end.
+ * The bar, its first button and the tabs above it start at one edge, the sidebar's plus `--space-3`.
  */
-body.browsing .main {
+:root { --bar-row: calc(var(--control-height) + var(--space-1) * 2); }
+body.browsing:not(.showing-downloads) .main {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -1113,25 +1295,16 @@ body.browsing .main {
   overflow: hidden;
 }
 body.browsing .urlbar__field { height: var(--control-height); }
-/* While browsing, the settings sit at the end of the bar's row, under the title bar's buttons */
-body.browsing .settings {
-  position: absolute;
-  top: calc(var(--titlebar-height) + var(--space-1));
-  right: var(--space-3);
-  z-index: 6;
-}
-/* Over the player or the viewer, whose own bar is where that would be, it is back in the title bar */
-body.browsing:has(.player:not([hidden]), .viewer:not([hidden])) .settings { position: relative; top: auto; right: auto; }
-body.browsing .urlbar { margin-right: calc(var(--control-height) + var(--space-half)); }
-body.browsing .main > * { flex: none; }
-body.browsing .downloads { margin-top: 0; overflow-y: auto; }
+body.browsing:not(.showing-downloads) .main > * { flex: none; }
 body.browsing:not(.showing-downloads) .downloads { display: none; }
 body.browsing.showing-downloads .page-frame { display: none; }
 
-/* Above what follows it, so the ad blocker's panel, drawn inside the bar's own layer, is too. */
-body.browsing .urlbar { z-index: 5; display: flex; align-items: center; gap: var(--space-1); }
+/* Above the page's frame, which follows it, so the ad blocker's sheet, drawn in the bar's own layer, is too */
+body.browsing:not(.showing-downloads) .urlbar { z-index: 5; display: flex; align-items: center; gap: var(--space-1); }
 body.browsing .urlbar__field { flex: 1; min-width: 0; }
 body.browsing .urlbar__icon { display: none; }
+/* The address is the page's own, so its key hint goes: it is for Home's empty field */
+body.browsing .urlbar__field .kbd { display: none; }
 .page-nav { display: flex; gap: var(--space-half); }
 
 .page-shield { position: relative; }
@@ -1192,17 +1365,30 @@ body.browsing .urlbar__icon { display: none; }
   transition-duration: var(--dur-enter);
 }
 
-/* What the page did that the person should know: a window held back, a download taken over */
+/*
+ * What the page did that the person should know: a window held back, a download taken over. Said inside the address
+ * field, at its end, as a chip: the bar stays one row and the page never moves for it. It steps away while the person
+ * types an address.
+ */
 .notice {
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 60%;
+  height: 28px;
   margin: 0;
+  padding: 0 var(--space-1) 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--wash);
   color: var(--muted);
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
+  cursor: default;
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
+.urlbar__input:focus ~ .notice { display: none; }
 .notice__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice__action {
   flex: none;
@@ -1222,40 +1408,7 @@ body.browsing .urlbar__icon { display: none; }
 /* Something new on the page that the person hasn't opened yet: the accent edge, as on the one primary control */
 .page-media--new { border-color: var(--accent-edge); animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both; }
 .page-media[aria-expanded="true"] { background-image: linear-gradient(var(--wash-strong), var(--wash-strong)); }
-/*
- * Stage's "Found on this page": a sheet beside the page, which steps aside for it (main.js, pageBounds, with the
- * same 8 px between). Where the window is too narrow for both, it lies over a still picture of the page, so it is
- * solid: the ground under its glass.
- */
-.found-panel {
-  --found-width: 340px;
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  box-sizing: border-box;
-  width: min(var(--found-width), calc(100% - 16px));
-  max-height: calc(100% - 16px);
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: linear-gradient(var(--surface), var(--surface)), var(--bg);
-  box-shadow: var(--shadow);
-  animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
-}
-.found-panel[hidden] { display: none; }
-.found-panel__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); margin-right: calc(var(--space-1) * -1); }
-.found-panel__title {
-  margin: 0;
-  color: var(--muted);
-  font: 600 12px / 16px var(--font-ui);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
+/* Stage's "Found on this page", in the side sheet: the page's own video, looked up, and what its players load */
 .found-panel__body { display: grid; gap: var(--space-2); }
 /* Inside the panel a card is its content: the picture across the top, then its name, its qualities and Save */
 .found-panel .card { grid-template-columns: minmax(0, 1fr); padding: 0; border: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -1316,7 +1469,7 @@ body.showing-downloads .found { display: none !important; }
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
 .tabstrip[hidden] { display: none; }
-.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; overflow: hidden; }
+.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; margin: 0; padding: 0; overflow: hidden; list-style: none; }
 .tab {
   display: flex;
   align-items: center;
@@ -1328,7 +1481,7 @@ body.showing-downloads .found { display: none !important; }
   transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
 .tab:hover { background: var(--wash); color: var(--text); }
-.tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.tab--active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .tab__title {
   flex: 1;
   min-width: 0;
@@ -1372,7 +1525,7 @@ body.showing-downloads .found { display: none !important; }
 .player__second { display: block; margin-top: 2px; color: var(--muted); }
 /* The Subtitles tab's parts, and a language's colours as swatches */
 .tabpanel__part { display: grid; gap: var(--space-1); }
-.styles__lang { display: grid; gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-md); background: var(--wash); }
+.styles__lang { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding: var(--space-1); border-radius: var(--radius-md); background: var(--wash); }
 .styles__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .swatch {
   width: 24px;
@@ -1433,7 +1586,7 @@ body.showing-downloads .found { display: none !important; }
 
 /* A highlight's Add to clips, and a clip's own actions, at the card's corner */
 .highlights > li { position: relative; }
-.highlights .highlight { padding-right: calc(var(--space-8) + var(--space-4)); }
+.highlights .highlight { padding-right: calc(var(--space-8) + var(--space-4) + 28px); }
 .card__act {
   position: absolute;
   top: var(--space-1);
@@ -1449,6 +1602,11 @@ body.showing-downloads .found { display: none !important; }
 .card__act:hover { background: var(--wash-strong); }
 .card__act:disabled { color: var(--muted); cursor: default; background: transparent; }
 .card__act:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* A highlight's Add to clips and its remove, side by side at the card's corner */
+.highlight__acts { position: absolute; top: var(--space-1); right: var(--space-1); display: flex; align-items: center; gap: 4px; }
+.highlight__acts .card__act { position: static; }
+.highlights .highlight__remove { width: 24px; height: 24px; }
+.highlights .highlight__remove svg { width: 16px; height: 16px; }
 .highlight[aria-pressed="true"] { border-color: var(--accent-edge); background: var(--surface); box-shadow: var(--shadow); }
 
 /* The timeline, as an editor has it: dark under the picture in both themes, a ruler, then the tracks (picture, lines,
@@ -1617,7 +1775,7 @@ body.showing-downloads .found { display: none !important; }
   box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.25), var(--accent-glow);
 }
 .cut__sweep { position: absolute; top: 0; bottom: 0; border-inline: 1px dashed var(--accent); background: rgb(var(--accent-rgb) / 0.1); }
-.cut__edge { position: absolute; top: 0; bottom: 0; width: 16px; pointer-events: auto; cursor: ew-resize; }
+.cut__edge { position: absolute; top: 0; bottom: 0; width: 24px; min-width: 24px; min-height: 24px; pointer-events: auto; cursor: ew-resize; }
 .cut__edge::after {
   content: '';
   position: absolute;
@@ -1630,8 +1788,8 @@ body.showing-downloads .found { display: none !important; }
   box-shadow: 0 0 0 2px var(--editor);
   transform: translate(-50%, -50%);
 }
-.cut__edge--start { left: -9px; }
-.cut__edge--end { right: -9px; }
+.cut__edge--start { left: -13px; }
+.cut__edge--end { right: -13px; }
 .cut__edge:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .cut__head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
 /* Its marker on the ruler, pointing down */
@@ -1874,6 +2032,9 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .lines { display: grid; gap: var(--space-1); }
 .lines[hidden] { display: none; }
 .lines .list__head { margin: 0; }
+.lines__summary:not(:empty)::before { content: ' · '; }
+.lines__error { margin: 0; color: var(--muted); font-size: var(--text-md); line-height: var(--leading-md); }
+.lines__error[hidden] { display: none; }
 .lines__list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .lines__video { display: grid; gap: var(--space-half); }
 .lines__title { margin: 0; padding: 0 var(--space-1); font: 600 var(--text-md) / var(--leading-md) var(--font-ui); color: var(--text); }
@@ -1957,7 +2118,7 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .player__clip-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--text-md); text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .player__clip-title[hidden] { display: none; }
 .player__clip-title span { color: var(--muted); }
-.player--editing:not(.player--full) :is(.player__gap, #player-translate-top) { display: none; }
+.player--editing:not(.player--full) .player__gap { display: none; }
 
 .player--editing:not(.player--full) .player__body {
   grid-template-columns: minmax(0, 1fr) clamp(260px, 26vw, 360px);
@@ -1972,8 +2133,8 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .player--editing:not(.player--full) :is(#player-controls, .player__about, #cut-play) { display: none; }
 .player--editing:not(.player--full) .player__panel > :is(.tabs, .tabpanel) { display: none; }
 
-/* Back to the clip's start, play it, and how long it is and where */
-.clip-transport { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
+/* Back to the clip's start, play it, how long it is and where, plus lent mute, speed and CC controls */
+.clip-transport { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-2); }
 .clip-transport[hidden], .player--full .clip-transport { display: none; }
 .clip-transport__btn, .clip-transport__play {
   display: grid;
@@ -1992,6 +2153,14 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .clip-transport__play svg { width: 18px; height: 18px; }
 .clip-transport__span { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
 .clip-transport__span b { color: var(--text); font: 700 22px / 1 var(--font-ui); letter-spacing: -0.02em; }
+.clip-transport__extras { display: flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
+.clip-transport__extras > * { order: 0; flex-shrink: 0; }
+.clip-transport__extras .controls__btn { height: 36px; min-width: 36px; background: var(--wash-strong); }
+.clip-transport__extras .controls__btn:hover,
+.clip-transport__extras .controls__btn[aria-expanded="true"] { background: var(--wash-strong); box-shadow: var(--shadow); }
+.clip-transport__extras .controls__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.clip-transport__extras .controls__btn svg { width: 18px; height: 18px; }
+.clip-transport__extras .controls__btn[aria-pressed="false"] { background: none; }
 
 /* The clip beside the picture: its name (the timeline's own field), then what is said in it */
 .clip-card {

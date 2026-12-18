@@ -4,10 +4,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -21,11 +25,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.home.Place
+import com.chaya.app.library.CachedLibraryFiles
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
-import com.chaya.app.library.VIEWER_TITLE_TAG
 import com.chaya.app.library.ZipItem
 import com.chaya.app.subtitles.LineSearch
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,7 +41,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * The Downloads screen as a library: list and grid, kind, site and title, a post's pictures in the viewer,
@@ -93,9 +102,11 @@ class DownloadsLibraryTest {
         ZipItem("b.mp4", "b.mp4", 20, FileKind.VIDEO),
     )
 
-    private val files = object : LibraryFiles {
+    private fun libraryFiles(
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
+    ) = object : LibraryFiles {
         override suspend fun frameFor(task: DownloadTask): File? = null
-        override suspend fun zipItems(task: DownloadTask) = zipEntries
+        override suspend fun zipItems(task: DownloadTask) = loadZip(task)
         override suspend fun zipFile(task: DownloadTask, item: ZipItem) = File(dir, item.name).apply { writeText(item.name) }
         override fun forget(task: DownloadTask) = Unit
     }
@@ -104,11 +115,10 @@ class DownloadsLibraryTest {
         open = { events += "open ${it.id}" },
         play = { events += "play $it" },
         playAt = { id, at -> events += "play $id at $at" },
+        viewPictures = { id, post -> events += "pictures $id post=$post" },
+        openZip = { id -> events += "zip $id" },
         delete = { chosen -> events += "delete ${chosen.map { it.id }}" },
         share = { chosen -> events += "share ${chosen.map { it.id }}" },
-        openFile = { file, mime -> events += "open file ${file.name} $mime" },
-        shareFile = { file, _ -> events += "share file ${file.name}" },
-        saveFile = { file, name, _ -> events += "save file ${file.name} as $name" },
     )
 
     private fun show(
@@ -116,7 +126,10 @@ class DownloadsLibraryTest {
         tasks: List<DownloadTask> = all,
         searchLines: (suspend (String, List<DownloadTask>, Set<Long>) -> LineSearch.Results)? = null,
         menu: DownloadsMenu = DownloadsMenu(),
+        onPlace: ((Place) -> Unit)? = null,
+        loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
     ) {
+        val fakeFiles = libraryFiles(loadZip)
         composeRule.setContent {
             var grid by remember { mutableStateOf(startInGrid) }
             DownloadsContent(
@@ -126,12 +139,35 @@ class DownloadsLibraryTest {
                     grid = it
                     events += "grid $it"
                 },
-                files = files,
+                files = fakeFiles,
                 actions = actions,
                 menu = menu,
+                onPlace = onPlace,
                 searchLines = searchLines,
             )
         }
+    }
+
+    @Test
+    fun `scrolling the grid moves the filters and navigation with the title`() = checkScrolling(true)
+
+    @Test
+    fun `scrolling the list moves the filters and navigation with the title`() = checkScrolling(false)
+
+    private fun checkScrolling(grid: Boolean) {
+        show(startInGrid = grid, tasks = (1L..80L).map { zoo.copy(id = it, title = "Clip $it") }, onPlace = {})
+        val search = composeRule.onNodeWithContentDescription("Search downloads")
+        val videos = composeRule.onNodeWithText("Videos")
+        val home = composeRule.onNodeWithContentDescription("Home")
+        search.assertIsDisplayed()
+        composeRule.onRoot().performTouchInput { swipeUp(startY = height * 0.8f, endY = height * 0.4f) }
+        search.assertIsNotDisplayed()
+        videos.assertIsNotDisplayed()
+        home.assertIsNotDisplayed()
+        composeRule.onRoot().performTouchInput { swipeDown(startY = height * 0.4f, endY = height * 0.5f) }
+        search.assertIsDisplayed()
+        videos.assertIsDisplayed()
+        home.assertIsDisplayed()
     }
 
     @Test
@@ -160,15 +196,18 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `the header offers to add a video of the person's own, and has no Back, the Library being a place`() {
-        show(menu = DownloadsMenu(onAddVideo = { events += "add a video" }))
+    fun `the header imports a video from the phone and opens Settings, and has no Back, the Library being a place`() {
+        show(menu = DownloadsMenu(onAddVideo = { events += "import" }, onOpenSettings = { events += "settings" }))
 
         composeRule.onNodeWithText("Library").assertExists()
         composeRule.onNodeWithContentDescription("Back").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("More").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Add a video").performClick()
+        // Not "Add a video", which read as a second way to save one beside the bar's Paste a link
+        composeRule.onNodeWithContentDescription("Add a video").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Import from this phone").performClick()
+        composeRule.onNodeWithContentDescription("Settings").performClick()
 
-        assertEquals(listOf("add a video"), events)
+        assertEquals(listOf("import", "settings"), events)
     }
 
     @Test
@@ -234,29 +273,21 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `a post's tile opens the viewer at its first picture, and swipes inside the post`() {
+    fun `a post's tile routes to the picture viewer in post mode`() {
         show()
 
         composeRule.onNodeWithContentDescription("Sunset, 3 files").performClick()
 
-        composeRule.onNodeWithText("1 of 3").assertExists()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("Sunset (1 of 3)")
-        composeRule.onNodeWithContentDescription("Share").performClick()
-        assertEquals(listOf("share [2]"), events)
-
-        composeRule.onNodeWithContentDescription("Close").performClick()
-        composeRule.onAllNodesWithText("1 of 3").assertCountEquals(0)
+        assertEquals(listOf("pictures 2 post=true"), events)
     }
 
     @Test
-    fun `a picture on its own opens at its place among the other pictures on their own`() {
+    fun `a picture on its own routes to the picture viewer in single mode`() {
         show()
 
         composeRule.onNodeWithContentDescription("Cat").performClick()
 
-        // Newest first: Dog, then Cat.
-        composeRule.onNodeWithText("2 of 2").assertExists()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("Cat")
+        assertEquals(listOf("pictures 5 post=false"), events)
     }
 
     @Test
@@ -269,13 +300,26 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `in the list too, a saved video plays in Chaya's player and a picture opens in another app`() {
-        show(startInGrid = false, tasks = listOf(zoo, cat))
+    fun `in the list too, videos play, pictures and ZIPs open in-app viewers, and audio opens externally`() {
+        val song = task(9, "A song", "A song.m4a", "audio/mp4", "https://www.tiktok.com/@a/video/9")
+        show(startInGrid = false, tasks = listOf(zoo, sunset[1], cat, zip, song))
 
         composeRule.onNodeWithText("Me at the zoo").performClick()
+        composeRule.onNodeWithText("Sunset (2 of 3)").performClick()
         composeRule.onNodeWithText("Cat").performClick()
+        composeRule.onNodeWithText("Everything @someone posted").performClick()
+        composeRule.onNodeWithText("A song").performClick()
 
-        assertEquals(listOf("play 1", "open 5"), events)
+        assertEquals(
+            listOf(
+                "play 1",
+                "pictures 3 post=true",
+                "pictures 5 post=false",
+                "zip 7",
+                "open 9",
+            ),
+            events,
+        )
     }
 
     @Test
@@ -296,24 +340,38 @@ class DownloadsLibraryTest {
     }
 
     @Test
-    fun `an account's ZIP opens to show what it holds, one file at a time`() {
+    fun `an account's ZIP in the grid routes to the ZIP viewer`() {
         show()
 
         composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
-        composeRule.onNodeWithText("2 files").assertExists()
 
-        composeRule.onNodeWithContentDescription("b.mp4").performClick()
-        composeRule.waitUntil(5_000) { events.isNotEmpty() }
-        assertTrue(events.last(), events.last().startsWith("open file b.mp4 "))
+        assertEquals(listOf("zip 7"), events)
+    }
 
-        composeRule.onNodeWithContentDescription("b.mp4").performTouchInput { longClick() }
-        composeRule.onNodeWithText("Save to phone").performClick()
-        composeRule.waitUntil(5_000) { events.size == 2 }
-        assertEquals("save file b.mp4 as b.mp4", events.last())
+    @Test
+    fun `CachedLibraryFiles zipItems fails when the archive is missing or corrupt and succeeds when valid`() = runBlocking {
+        val realFiles = CachedLibraryFiles(ApplicationProvider.getApplicationContext())
 
-        composeRule.onNodeWithContentDescription("a.jpg").performClick()
-        composeRule.onNodeWithTag(VIEWER_TITLE_TAG).assertTextEquals("a.jpg")
-        composeRule.onNodeWithContentDescription("Save to phone").assertExists()
+        // Missing file on disk
+        val missingResult = realFiles.zipItems(zip)
+        assertTrue(missingResult.isFailure)
+        assertTrue(missingResult.exceptionOrNull() is FileNotFoundException)
+
+        // Corrupt file on disk
+        val zipFile = File(zip.filePath!!)
+        zipFile.writeText("not a valid zip archive")
+        val corruptResult = realFiles.zipItems(zip)
+        assertTrue(corruptResult.isFailure)
+
+        // Valid archive on disk
+        ZipOutputStream(zipFile.outputStream()).use { out ->
+            out.putNextEntry(ZipEntry("photo.jpg"))
+            out.write(byteArrayOf(1, 2, 3))
+            out.closeEntry()
+        }
+        val okResult = realFiles.zipItems(zip)
+        assertTrue(okResult.isSuccess)
+        assertEquals(listOf("photo.jpg"), okResult.getOrThrow().map { it.name })
     }
 
     @Test

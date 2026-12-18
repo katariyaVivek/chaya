@@ -205,6 +205,7 @@ class ChayaDatabaseMigrationTest {
                     requestHeaders = cursor.getString(0),
                     audioUrl = cursor.getString(1),
                     audioRequestHeaders = cursor.getString(2),
+                    lookupUrl = "https://site.example/watch",
                 )
                 val task = entity.toTask()
 
@@ -260,6 +261,176 @@ class ChayaDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun `migrate 7 to 8 gives a download that came from a link its source and leaves a plain file without one`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            // Row 1: a plain file saved from a page. Row 2: a picture and sound the engine found for a link.
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://site.example/page' WHERE id = 1")
+            db.execSQL(
+                "UPDATE downloads SET pageUrl = 'https://www.youtube.com/watch?v=abc', " +
+                    "audio_url = 'https://cdn.example/audio', request_headers = 'User-Agent: UA' WHERE id = 2",
+            )
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query(
+                "SELECT id, lookup_url, lookup_sign_in, lookup_choice, picture_format_id, picture_exact_size, " +
+                    "picture_version, sound_format_id, sound_exact_size, sound_version FROM downloads ORDER BY id",
+            ).use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertTrue("a plain file has nothing to look up", cursor.isNull(1))
+                assertTrue(cursor.moveToNext())
+                assertEquals("https://www.youtube.com/watch?v=abc", cursor.getString(1))
+                assertEquals(0, cursor.getInt(2))
+                // No picture size and not audio: found again as "Video". Nothing says which file it was, so no identity.
+                assertEquals("Video", cursor.getString(3))
+                (4..9).forEach { assertTrue(cursor.isNull(it)) }
+            }
+            db.query("SELECT fileName, downloaded_bytes FROM downloads WHERE id = 2").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("b.mp4", cursor.getString(0))
+                assertEquals(100L, cursor.getLong(1))
+            }
+        }
+    }
+
+    @Test
+    fun `migrate 7 to 8 gives an item of a post no lookup, since a lookup finds posts by item and not by quality`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            db.execSQL(
+                "UPDATE downloads SET pageUrl = 'https://www.instagram.com/p/abc/', mimeType = 'image/jpeg', " +
+                    "request_headers = 'Referer: https://www.instagram.com/' WHERE id = 1",
+            )
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query("SELECT lookup_url, lookup_choice FROM downloads WHERE id = 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue(cursor.isNull(0))
+                assertTrue(cursor.isNull(1))
+            }
+        }
+    }
+
+    @Test
+    fun `migrate 7 to 8 keeps the picture size or the sound-only kind as the choice to find again`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+        ) { db ->
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://p/1', audio_url = 'a', quality_height = 720 WHERE id = 1")
+            db.execSQL("UPDATE downloads SET pageUrl = 'https://p/2', audio_url = 'a', mimeType = 'audio/mp4' WHERE id = 2")
+
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.query("SELECT lookup_choice FROM downloads ORDER BY id").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("720p", cursor.getString(0))
+                assertTrue(cursor.moveToNext())
+                assertEquals("Audio only", cursor.getString(0))
+            }
+        }
+    }
+
+    @Test
+    fun `a task's lookup source and track identities survive being stored and read back`() {
+        val lookup = com.chaya.app.download.LookupSource(
+            url = "https://www.youtube.com/watch?v=abc",
+            usedSignIn = true,
+            choice = "720p",
+            picture = com.chaya.app.download.TrackIdentity("137", 1234L, "1700000000"),
+            sound = com.chaya.app.download.TrackIdentity("140", 99L, "1700000001"),
+        )
+        val task = com.chaya.app.download.DownloadTask(
+            id = 1, url = "u", pageUrl = "p", fileName = "a.mp4", mimeType = null, audioUrl = "a", lookup = lookup,
+        )
+
+        val back = DownloadEntity.fromTask(task).toTask()
+
+        assertEquals(lookup, back.lookup)
+        assertTrue(back.hasOwnRequest)
+        assertNull(DownloadEntity.fromTask(task.copy(lookup = null)).toTask().lookup)
+    }
+
+    @Test
+    fun `a denied address is offered another try only for a download looked up from a link`() {
+        val denied = DownloadError.HttpStatus(403)
+        val plain = com.chaya.app.download.DownloadTask(id = 1, url = "u", pageUrl = null, fileName = "a", mimeType = null, error = denied)
+        val looked = plain.copy(lookup = com.chaya.app.download.LookupSource("https://www.youtube.com/watch?v=abc"))
+
+        assertFalse(plain.canTryAgain)
+        assertTrue(looked.canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.HttpStatus(401)).canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.RefusedAgain).canTryAgain)
+        // Other final errors stay final, and other failures keep their button either way.
+        assertFalse(looked.copy(error = DownloadError.HttpStatus(404)).canTryAgain)
+        assertFalse(looked.copy(error = DownloadError.UnsupportedFormat).canTryAgain)
+        assertTrue(looked.copy(error = DownloadError.StorageFull).canTryAgain)
+        assertTrue(plain.copy(error = DownloadError.StorageFull).canTryAgain)
+        assertTrue(plain.copy(error = DownloadError.Network(RuntimeException("x"))).canTryAgain)
+    }
+
+    @Test
+    fun `migrate 8 to 9 preserves history and bookmarks and adds timestamp indexes`() {
+        val file = createV2Database()
+        try {
+            val context = RuntimeEnvironment.getApplication()
+            val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(file.absolutePath)
+                .callback(object : SupportSQLiteOpenHelper.Callback(9) {
+                    override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+            val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+            val db = helper.writableDatabase
+            ChayaDatabase.MIGRATION_2_3.migrate(db)
+            ChayaDatabase.MIGRATION_3_4.migrate(db)
+            ChayaDatabase.MIGRATION_4_5.migrate(db)
+            ChayaDatabase.MIGRATION_5_6.migrate(db)
+            ChayaDatabase.MIGRATION_6_7.migrate(db)
+            ChayaDatabase.MIGRATION_7_8.migrate(db)
+
+            db.execSQL("INSERT INTO history (url, title, visitedAt, visits) VALUES ('https://a.example/', 'A', 1000, 3)")
+            db.execSQL("INSERT INTO bookmarks (url, title, createdAt) VALUES ('https://b.example/', 'B', 2000)")
+
+            ChayaDatabase.MIGRATION_8_9.migrate(db)
+
+            db.query("SELECT url, title, visitedAt, visits FROM history").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://a.example/", cursor.getString(0))
+                assertEquals("A", cursor.getString(1))
+                assertEquals(1000L, cursor.getLong(2))
+                assertEquals(3, cursor.getInt(3))
+            }
+            db.query("SELECT url, title, createdAt FROM bookmarks").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("https://b.example/", cursor.getString(0))
+                assertEquals("B", cursor.getString(1))
+                assertEquals(2000L, cursor.getLong(2))
+            }
+            val indexes = buildSet {
+                db.query("SELECT name FROM sqlite_master WHERE type = 'index'").use { cursor ->
+                    while (cursor.moveToNext()) add(cursor.getString(0))
+                }
+            }
+            assertTrue("index_history_visitedAt" in indexes)
+            assertTrue("index_bookmarks_createdAt" in indexes)
+
+            db.close()
+            helper.close()
+        } finally {
+            file.parentFile?.deleteRecursively()
+        }
+    }
+
     /**
      * Room itself opens an old v2 file through the whole chain and checks every table against what the app
      * expects; a migration that left a table a different shape fails here, as it would on a phone.
@@ -270,7 +441,8 @@ class ChayaDatabaseMigrationTest {
         val database = Room.databaseBuilder(RuntimeEnvironment.getApplication(), ChayaDatabase::class.java, file.absolutePath)
             .addMigrations(
                 ChayaDatabase.MIGRATION_2_3, ChayaDatabase.MIGRATION_3_4, ChayaDatabase.MIGRATION_4_5,
-                ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7,
+                ChayaDatabase.MIGRATION_5_6, ChayaDatabase.MIGRATION_6_7, ChayaDatabase.MIGRATION_7_8,
+                ChayaDatabase.MIGRATION_8_9, ChayaDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
@@ -290,6 +462,16 @@ class ChayaDatabaseMigrationTest {
                 assertFalse(database.bookmarkDao().contains("https://a.example/"))
                 database.bookmarkDao().put(BookmarkEntity("https://a.example/", "A", 30))
                 assertTrue(database.bookmarkDao().isBookmarked("https://a.example/").first())
+
+                val indexes = buildSet {
+                    database.openHelper.readableDatabase
+                        .query("SELECT name FROM sqlite_master WHERE type = 'index'")
+                        .use { cursor ->
+                            while (cursor.moveToNext()) add(cursor.getString(0))
+                        }
+                }
+                assertTrue("index_history_visitedAt" in indexes)
+                assertTrue("index_bookmarks_createdAt" in indexes)
             }
         } finally {
             database.close()
@@ -329,6 +511,7 @@ class ChayaDatabaseMigrationTest {
             DownloadError.UnsupportedFormat,
             DownloadError.CouldNotCombine(RuntimeException("x")),
             DownloadError.Cancelled,
+            DownloadError.RefusedAgain,
             DownloadError.Unknown(RuntimeException("x")),
         )) {
             val (kind, code, message) = DownloadEntity.encodeError(original)
@@ -350,5 +533,51 @@ class ChayaDatabaseMigrationTest {
         assertNull(kind)
         assertNull(code)
         assertNull(message)
+    }
+
+    @Test
+    fun `migrate 9 to 10 adds nullable subtitle pipeline columns and preserves rows`() {
+        migratedFromV2(
+            ChayaDatabase.MIGRATION_2_3,
+            ChayaDatabase.MIGRATION_3_4,
+            ChayaDatabase.MIGRATION_4_5,
+            ChayaDatabase.MIGRATION_5_6,
+            ChayaDatabase.MIGRATION_6_7,
+            ChayaDatabase.MIGRATION_7_8,
+            ChayaDatabase.MIGRATION_8_9,
+            ChayaDatabase.MIGRATION_9_10,
+        ) { db ->
+            db.query(
+                "SELECT id, subtitle_make, subtitle_target_language, subtitle_stage, subtitle_error FROM downloads ORDER BY id",
+            ).use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1L, cursor.getLong(0))
+                assertTrue(cursor.isNull(1))
+                assertTrue(cursor.isNull(2))
+                assertTrue(cursor.isNull(3))
+                assertTrue(cursor.isNull(4))
+            }
+        }
+    }
+
+    @Test
+    fun `subtitle pipeline round-trips through DownloadEntity`() {
+        val pipeline = com.chaya.app.subtitles.SubtitlePipeline(
+            makeSubtitles = true,
+            targetLanguage = "es",
+            stage = com.chaya.app.subtitles.SubtitlePipelineStage.TRANSLATING,
+            error = null,
+        )
+        val task = com.chaya.app.download.DownloadTask(
+            id = 42L,
+            url = "https://example.com/v.mp4",
+            pageUrl = "https://example.com/watch?v=1",
+            fileName = "v.mp4",
+            mimeType = "video/mp4",
+            subtitlePipeline = pipeline,
+        )
+        val restored = DownloadEntity.fromTask(task).toTask()
+        assertEquals(pipeline, restored.subtitlePipeline)
     }
 }

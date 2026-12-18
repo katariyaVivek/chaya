@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chaya_core::ai::{Service, Settings};
@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{watch, Notify};
 
 use crate::ai::{self as person_ai, AiPlace};
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// A translation asked for: of download `id`'s subtitles in `from`, into `to` ("es"), whose name is `into`
 /// ("Spanish", for the model).
@@ -60,11 +60,50 @@ pub struct TranslateView {
     pub message: Option<String>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Translating {
+    /// Queues a translation for download `id` into `to` ("es", named `into`, "Spanish"). Deduplicates active jobs.
+    pub(crate) fn ask(
+        &self,
+        app: &AppHandle,
+        id: u64,
+        from: Option<String>,
+        to: String,
+        into: String,
+    ) -> Result<(), String> {
+        let to = subtitles::file_language(&to).ok_or("Chaya doesn't know that language.")?;
+        if from.as_deref() == Some(to.as_str()) {
+            return Err("These subtitles are already in that language.".into());
+        }
+        let into = into.trim().chars().take(60).collect::<String>();
+        {
+            let mut jobs = lock(&self.jobs);
+            let busy = jobs.waiting.iter().any(|w| w.id == id) || jobs.running.as_ref().is_some_and(|(r, _)| *r == id);
+            if busy {
+                return Ok(());
+            }
+            jobs.waiting.push_back(Wanted { id, from, to: to.clone(), into });
+        }
+        self.show(app, TranslateView { id, state: "waiting", language: to, ..TranslateView::default() });
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Stops translating download `id`, or removes it from the queue.
+    pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) {
+        let mut jobs = lock(&self.jobs);
+        if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
+            let _ = stop.send(true);
+            return;
+        }
+        let had = jobs.waiting.iter().any(|w| w.id == id) || jobs.views.contains_key(&id);
+        jobs.waiting.retain(|w| w.id != id);
+        jobs.views.remove(&id);
+        drop(jobs);
+        if had {
+            let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+        }
+    }
+
     fn show(&self, app: &AppHandle, view: TranslateView) {
         lock(&self.jobs).views.insert(view.id, view.clone());
         let _ = app.emit("translate", view);
@@ -85,13 +124,23 @@ impl Translating {
             let result = translating.translate(&app, &wanted, &stop).await;
             lock(&translating.jobs).running = None;
             match result {
-                Ok(view) => translating.show(&app, TranslateView { state: "done", ..view }),
+                Ok(view) => {
+                    translating.show(&app, TranslateView { state: "done", ..view });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, wanted.id, "done", None);
+                }
                 Err((TranslateError::Stopped, _)) => {
                     lock(&translating.jobs).views.remove(&wanted.id);
                     let _ = app.emit("translate", TranslateView { state: "stopped", ..base });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, wanted.id, "stopped", None);
                 }
                 Err((_, message)) => {
-                    translating.show(&app, TranslateView { state: "failed", message: Some(message), ..base })
+                    translating.show(&app, TranslateView { state: "failed", message: Some(message.clone()), ..base });
+                    app.state::<crate::pipeline::Pipeline>().on_translate_finished(
+                        &app,
+                        wanted.id,
+                        "failed",
+                        Some(message),
+                    );
                 }
             }
         }
@@ -105,22 +154,14 @@ impl Translating {
         stop: &watch::Receiver<bool>,
     ) -> Result<TranslateView, (TranslateError, String)> {
         let failed = |message: &str| (TranslateError::Incomplete(0), message.to_string());
-        let settings = Settings::load(&app.state::<AiPlace>().0);
-        let service = settings.service().ok_or_else(|| failed("Set up your AI model in Settings › AI model first."))?;
-        let model = settings.model.clone().filter(|m| !m.trim().is_empty());
-        let model = model.ok_or_else(|| failed("Choose a model in Settings › AI model first."))?;
-        let endpoint = person_ai::endpoint(&settings).map_err(|message| failed(&message))?;
-        let task = app.state::<Downloads>().manager.get(wanted.id).filter(|t| t.state == TaskState::Completed);
-        let task = task.ok_or_else(|| failed("This video isn't saved any more."))?;
-        let source = subtitles::tracks_for(&task.path).into_iter().find(|t| t.language == wanted.from);
-        let source = source.ok_or_else(|| failed("These subtitles aren't next to the video any more."))?;
-        let texts: Vec<String> = source.lines.iter().map(|l| l.text.clone()).collect();
+        let work =
+            person_ai::prepare_subtitles(app, wanted.id, wanted.from.as_deref()).map_err(|message| failed(&message))?;
+        let texts: Vec<String> = work.source.lines.iter().map(|l| l.text.clone()).collect();
 
-        let named = if service.id == "custom" { "The service" } else { service.name };
-        let label = label(service, &model);
+        let label = label(work.service, &work.model);
         let videos = app.state::<Videos>();
-        let same = |t: &&Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
-        let kept = videos.load(wanted.id).translations.iter().find(same).cloned();
+        let same = |t: &Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
+        let kept = videos.load_translations(wanted.id).into_iter().find(same);
         let made = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut translation = kept.filter(|t| t.lines.len() == texts.len()).unwrap_or(Translation {
             from: wanted.from.clone(),
@@ -141,9 +182,9 @@ impl Translating {
         };
         self.show(app, view(&translation.lines));
 
-        let job = Job { title: &task.title, lines: &texts, into: &wanted.into, model: model.trim() };
+        let job = Job { title: &work.task.title, lines: &texts, into: &wanted.into, model: work.model.trim() };
         let mut lines = std::mem::take(&mut translation.lines);
-        let result = translate::translate(&endpoint, &job, &mut lines, stop, &mut |done| {
+        let result = translate::translate(&work.endpoint, &job, &mut lines, stop, &mut |done| {
             let _ = videos.translated(wanted.id, &Translation { lines: done.to_vec(), ..translation.clone() });
             self.show(app, view(done));
         })
@@ -151,11 +192,11 @@ impl Translating {
         translation.lines = lines;
         let _ = videos.translated(wanted.id, &translation);
         result.map_err(|error| {
-            let message = error.message(named);
+            let message = error.message(work.named);
             (error, message)
         })?;
 
-        save(&videos, wanted.id, &task.path, task.is_own(), &source.lines, &translation)
+        save(&videos, wanted.id, &work.task.path, work.task.is_own(), &work.source.lines, &translation)
             .map_err(|message| failed(&message))?;
         Ok(view(&translation.lines))
     }
@@ -208,16 +249,12 @@ pub struct VersionView {
 /// Every translation of download `id`'s subtitles, a version for each language and model.
 #[tauri::command]
 pub fn video_translations(id: u64, videos: State<'_, Videos>) -> Vec<VersionView> {
-    let data = videos.load(id);
-    data.translations
-        .iter()
-        .map(|t| VersionView {
-            to: t.to.clone(),
-            from: t.from.clone(),
-            model: t.model.clone(),
-            made: t.made,
-            whole: t.is_whole(),
-            in_file: t.in_file,
+    videos
+        .load_translations(id)
+        .into_iter()
+        .map(|t| {
+            let whole = t.is_whole();
+            VersionView { to: t.to, from: t.from, model: t.model, made: t.made, whole, in_file: t.in_file }
         })
         .collect()
 }
@@ -236,9 +273,8 @@ pub fn use_translation(
         .get(id)
         .filter(|t| t.state == TaskState::Completed)
         .ok_or("This video isn't saved any more.")?;
-    let data = videos.load(id);
-    let translation = data
-        .translations
+    let translations = videos.load_translations(id);
+    let translation = translations
         .iter()
         .find(|t| t.to == to && t.model == model && t.is_whole())
         .ok_or("That version isn't whole. Translate again with that model.")?;
@@ -258,36 +294,14 @@ pub fn translate_video(
     app: AppHandle,
     translating: State<'_, Translating>,
 ) -> Result<(), String> {
-    let to = subtitles::file_language(&to).ok_or("Chaya doesn't know that language.")?;
-    if from.as_deref() == Some(to.as_str()) {
-        return Err("These subtitles are already in that language.".into());
-    }
-    let into = into.trim().chars().take(60).collect::<String>();
-    {
-        let mut jobs = lock(&translating.jobs);
-        let busy = jobs.waiting.iter().any(|w| w.id == id) || jobs.running.as_ref().is_some_and(|(r, _)| *r == id);
-        if busy {
-            return Ok(());
-        }
-        jobs.waiting.push_back(Wanted { id, from, to: to.clone(), into });
-    }
-    translating.show(&app, TranslateView { id, state: "waiting", language: to, ..TranslateView::default() });
-    translating.wake.notify_one();
-    Ok(())
+    translating.ask(&app, id, from, to, into)
 }
 
 /// Stops translating download `id`, or takes it out of the queue; what is translated is kept.
 #[tauri::command]
 pub fn stop_translation(id: u64, app: AppHandle, translating: State<'_, Translating>) {
-    let mut jobs = lock(&translating.jobs);
-    if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
-        let _ = stop.send(true);
-        return;
-    }
-    jobs.waiting.retain(|w| w.id != id);
-    jobs.views.remove(&id);
-    drop(jobs);
-    let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+    translating.stop_for(&app, id);
+    app.state::<crate::pipeline::Pipeline>().on_translate_finished(&app, id, "stopped", None);
 }
 
 /// How each video asked for is getting on, for a window opened again.

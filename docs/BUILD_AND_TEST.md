@@ -25,6 +25,24 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 ## Tests
 
+One command runs, for what a change touches, the checks CI runs, setting up first what they need (the Android SDK,
+the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles against) and giving one answer:
+
+```sh
+python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit
+python3 scripts/verify.py --list     # which areas, and why; runs nothing
+python3 scripts/verify.py --all      # every area
+python3 scripts/verify.py --setup    # only set up (a cloud environment's setup script runs this)
+```
+
+It picks the areas with CI's own path rules (a test checks they still match the workflows), retries a failing Android
+test class once and names it flaky if it then passes, keeps each check's output in `build/verify/<check>.log`, and the
+summary in `build/verify/summary.json`. On Linux it also compiles the Windows app (`cargo clippy --workspace`) with
+empty stand-ins for the `engine/` and `dist/` folders CI assembles on Windows; it removes them afterwards. Exit 0 is
+all passed, 1 a check failed, 2 a check could not run here.
+
+The suites one at a time:
+
 ```sh
 gradle testDebugUnitTest                      # JVM + Robolectric (no device)
 gradle testDebugUnitTest --tests 'com.chaya.app.download.*'
@@ -49,13 +67,15 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 |---|---|---|
 | `build.yml` | every PR and push to `main` | unit tests, then the debug APK and Android Lint (`lintDebug`). Kotlin warnings fail the build, and so does any Lint finding, warnings included, not listed in `app/lint-baseline.xml` (the report is uploaded as `lint-report`). Lint's checks for newer library and SDK versions are off: they would fail on the day of a release, not because of the change. Test-only changes skip the APK and Lint; a PR that changes only `desktop/`, its workflows, `docs/` or the root's Markdown skips the job altogether (skipped, so it never holds up a merge). A failing test prints its message, and the reports are uploaded. |
 | `build.yml` (manual) | *Run workflow* | also runs the instrumented tests on an emulator |
-| `build.yml` (push to `main`) | a merge that changes the phone's app, or *Run workflow* on `main` | once the build passes, the release APK signed with the release key, published on the `android-preview` pre-release as `Chaya-Android-preview.apk` (`releases/download/android-preview/Chaya-Android-preview.apk`), replaced each time. It installs as an update over a release; a pre-release is never the repository's latest |
-| `build.yml` (tag `v*`) | pushing a version tag | tests, signed release APK, GitHub Release |
+| `build.yml` (push to `main`) | a merge that changes the phone's app, or *Run workflow* on `main` | once the build passes, the release APKs signed with the release key, published on the `android-preview` pre-release as `Chaya-Android-preview.apk` for phones (`releases/download/android-preview/Chaya-Android-preview.apk`) and `Chaya-Android-preview-x86_64.apk` for emulators, replaced each time. It installs as an update over a release; a pre-release is never the repository's latest |
+| `build.yml` (tag `v*`) | pushing a version tag | waits for `build` (unit tests, scriptlet tests, and Android Lint, even on doc-only tag commits) to pass, then builds signed release APKs (`app-release.apk` for phones, `app-release-x86_64.apk` for emulators and Intel Chromebooks) and publishes the GitHub Release |
 | `engine.yml` | PRs touching the Python engine | pytest with the versions pinned in `app/build.gradle.kts` (`enginePackages`) |
 | `device-tests.yml` | `ui-check` label on a PR, or manual | `connectedDebugAndroidTest` in a cloud emulator |
 | `emulator-check.yml` | `ui-check` label on a PR, or manual | `walkthrough.py` drives the debug build and, beside it, the release build (R8-shrunk, debug-signed), including a link looked up by the engine; screenshots, screen text and logs are uploaded as `emulator-evidence-debug` and `-release`. If the emulator itself stops answering (adb refused, no app crash), the walkthrough leaves `evidence/emulator-gone` and the job walks through once more on a fresh emulator, keeping the first walk's evidence as `evidence-first-walk/`; any other failure fails at once |
-| `desktop.yml` | PRs touching `desktop/` | Chaya for Windows: `chaya-core` tests and the window's clip rules (`node --test`) on Linux, then lint, tests and the NSIS installer on Windows, uploaded as `chaya-windows-installer`; once the tour has seen it start, a PR's installer is also published on the `windows-test` prerelease (`Chaya-Windows-test-setup.exe`), replaced by the next PR's, to try a change before it is merged |
+| `desktop.yml` | PRs touching `desktop/`, pushes to `main`, or `windows-v*` tags | Chaya for Windows: `chaya-core` tests, packaging tests, format/clippy checks, and window tests (`node --test`) on Linux, plus lint, tests and the NSIS installer on Windows (`chaya-windows-installer`) and the Windows tour. Publishing (`windows-test` on PRs, `windows-preview` on `main`, and `windows-v*` releases) waits for all three (`core`, `windows`, and `tour`) to pass |
 | `desktop-design.yml` | PRs touching `desktop/design/` | the desktop design system's tests (`npm test`) |
+| `verify.yml` | PRs touching `scripts/` or a workflow | the verification kit's own tests (`scripts/tests`), including that its path rules still match the workflows' |
+| `site.yml` | PRs and pushes to `main` touching `site/`, `docs/media/`, `docs/releases/`, `docs/brand/chaya-icon.svg` or `desktop/design/` marks/fonts, plus releases | runs `npm test` and `site/build.sh` (locally: `cd site && npm test && npm run build`), then on `main` and releases stamps the newest releases and publishes to GitHub Pages |
 
 ## Chaya for Windows
 
@@ -72,11 +92,16 @@ and what Windows needs are in [`../desktop/README.md`](../desktop/README.md).
 2. **Local release builds:** copy `keystore.properties.example` to `keystore.properties`
    (gitignored) and fill it in. Without it, release builds fall back to debug signing, for
    checking only; never distribute that APK.
+   A release APK is built for one processor type (`gradle assembleRelease -Pchaya.abis=arm64-v8a`; `x86_64`
+   for emulators and Intel Chromebooks): each type adds about 43 MB of native code, and a phone needs only its own.
+   Without `-Pchaya.abis`, as for debug builds, tests and the emulator checks, an APK carries both.
 3. **CI releases:** set the repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`
    and `KEY_PASSWORD`, then push a tag (`git tag v0.4.0 && git push origin v0.4.0`). The tag must name
    `versionName` (raise `versionCode` with it). What changed goes in `docs/releases/android-VERSION.md`, which
    becomes the release's notes. Without git, publish a release on GitHub's website with the new tag on `main`;
-   the workflow adds the APK and the notes to it, and keeps it the repository's latest.
+   the workflow waits for the full `build` job (unit tests, scriptlet tests, and Android Lint) to pass before
+   building and adding the two signed APKs, `SHA256SUMS.txt`, build provenance attestations and the notes to the
+   release, and keeps it the repository's latest.
 
 ### Chaya for Windows
 
@@ -95,8 +120,9 @@ Releases are `windows-v*` tags; the phone's stay `v*`, and stay the repository's
    changed in `docs/releases/windows-VERSION.md`, merge, then tag main:
    `git tag windows-v0.1.0 origin/main && git push origin windows-v0.1.0`. Without git, publish a release on
    GitHub's website with the new tag `windows-v0.1.0` on `main` (leave *Set as the latest release* off; the
-   workflow puts it back on the phone's release if it was left on). The Desktop workflow builds and
-   tours it, publishes the installer on the tag's release page, and refreshes `latest.json` on the
+   workflow puts it back on the phone's release if it was left on). The Desktop workflow runs the full `core`
+   test and lint suite alongside the Windows build and tour, and once all three pass publishes the installer,
+   `SHA256SUMS.txt` and build provenance attestations on the tag's release page and refreshes `latest.json` on the
    `windows-latest` release, which every copy of Chaya for Windows reads at most once a day.
 3. **Signing with a certificate** (SignPath Foundation's free certificate for open-source projects). It is off
    until the repository variable `SIGNPATH_ORGANIZATION_ID` is set; until then the installer is unsigned and
@@ -121,6 +147,21 @@ Releases are `windows-v*` tags; the phone's stay `v*`, and stay the repository's
      signatures* lists both files and their signer), tours the signed installer, and publishes nothing (the
      `windows-preview` build is left as it was). If SignPath refuses a request, the signing request's page in
      SignPath, linked from the step's log, says why.
+
+### Verifying a release
+
+Every `v*` (Android) and `windows-v*` (Windows) release publishes `SHA256SUMS.txt` and OIDC-backed GitHub build
+provenance attestations (`actions/attest-build-provenance`).
+
+```sh
+# Android (in the folder containing the APK and SHA256SUMS.txt)
+sha256sum -c --ignore-missing SHA256SUMS.txt
+gh attestation verify app-release.apk --repo katariyaVivek/chaya
+
+# Windows (PowerShell for checksum, or GitHub CLI for provenance)
+Get-FileHash Chaya-Windows-VERSION-setup.exe -Algorithm SHA256
+gh attestation verify Chaya-Windows-VERSION-setup.exe --repo katariyaVivek/chaya
+```
 
 Chaya ships as a direct APK through GitHub Releases. The Play Store is deferred: a media downloader
 is close to its copyrighted-content policy, and the diagnostics assume no Play Services.

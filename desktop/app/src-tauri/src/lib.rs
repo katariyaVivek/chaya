@@ -10,6 +10,7 @@ mod export;
 mod fix;
 mod highlights;
 mod own;
+mod pipeline;
 mod search;
 mod speech;
 mod translate;
@@ -17,27 +18,32 @@ mod update;
 mod window;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chaya_core::chapters::Chapter;
 use chaya_core::download::archive::{Account, ListRequest, Lister};
 use chaya_core::download::error::DownloadError;
 use chaya_core::download::join::Joiner;
-use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, TaskView};
-use chaya_core::download::plan::plan;
+use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, Task, TaskView};
+use chaya_core::download::plan::{fresh, plan};
 use chaya_core::engine::{AnswerCache, Engine};
 use chaya_core::library;
 use chaya_core::links::{self, Link};
 use chaya_core::lookup::{Lookup, SignIn};
-use chaya_core::media::{Failure, FailureKind, Format, Media};
-use chaya_core::session::{self, CookieFile};
+use chaya_core::media::{Failure, FailureKind, Format, LookupFrom, Media};
+use chaya_core::session::{self, CookieFile, SessionCookie};
 use chaya_core::subtitles::{self, Track};
 use chaya_core::video::Videos;
 use chaya_core::{serve, video};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_opener::OpenerExt;
+
+/// Locks `mutex`, recovering the inner value if a thread panicked while holding it.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the address bar holds: a video or post, an account, another page, or words.
 #[tauri::command]
@@ -52,18 +58,31 @@ struct Lookups {
     answers: Arc<Mutex<AnswerCache>>,
 }
 
+enum Answer {
+    Reuse,
+    Replace,
+    Refresh,
+}
+
 impl Lookups {
     /// What the engine found at `url`: a kept answer when there is one and `fresh` is false.
     async fn media(&self, url: String, fresh: bool) -> Result<Media, Failure> {
-        self.answer(url.clone(), fresh, move |engine| engine.look_up(&url)).await
+        let answer = if fresh { Answer::Replace } else { Answer::Reuse };
+        self.answer(url.clone(), answer, move |engine| engine.look_up(&url)).await
     }
 
-    /// What the engine found at the address of a stream found on the page at `referer`, kept as `url`'s answer.
     /// What the engine found at `url` with the person's sign-in for its site, which they chose; the cookie file is
     /// deleted as soon as the lookup ends. The answer is kept as `url`'s, for the download that follows.
     async fn signed_in_media(&self, url: String, cookies: CookieFile) -> Result<Media, Failure> {
-        self.answer(url.clone(), true, move |engine| {
-            let media = engine.look_up_signed_in(&url, cookies.path());
+        self.signed_in_answer(url, cookies, Answer::Replace).await
+    }
+
+    async fn signed_in_answer(&self, url: String, cookies: CookieFile, answer: Answer) -> Result<Media, Failure> {
+        self.answer(url.clone(), answer, move |engine| {
+            let media = engine.look_up_signed_in(&url, cookies.path()).map(|mut media| {
+                media.lookup_from = Some(LookupFrom::Link { sign_in: true });
+                media
+            });
             drop(cookies);
             media
         })
@@ -72,12 +91,22 @@ impl Lookups {
 
     /// With `cookies`, the browser's sign-in for the stream (`session::CookieFile`), kept until this returns.
     async fn stream_media(&self, url: String, referer: String, cookies: Option<CookieFile>) -> Result<Media, Failure> {
-        let key = url.clone();
-        self.answer(key, false, move |engine| {
-            let media = engine.look_up_stream(&url, &referer, cookies.as_ref().map(CookieFile::path));
-            // The file is deleted here, as soon as the lookup ends, whether it worked or not.
-            drop(cookies);
-            media
+        self.stream_answer(url, referer, cookies, Answer::Reuse).await
+    }
+
+    async fn stream_answer(
+        &self,
+        url: String,
+        referer: String,
+        cookies: Option<CookieFile>,
+        answer: Answer,
+    ) -> Result<Media, Failure> {
+        // The same playlist can be opened on different pages, or with and without the browser's cookies.
+        let key = format!("stream {} {url} {referer}", cookies.is_some());
+        self.answer(key, answer, move |engine| {
+            let mut media = engine.look_up_stream(&url, &referer, cookies.as_ref().map(CookieFile::path))?;
+            media.lookup_from = Some(LookupFrom::Stream { url, referer, sign_in: cookies.is_some() });
+            Ok(media)
         })
         .await
     }
@@ -85,21 +114,23 @@ impl Lookups {
     async fn answer(
         &self,
         url: String,
-        fresh: bool,
+        answer: Answer,
         look: impl FnOnce(&Engine) -> Result<Media, Failure> + Send + 'static,
     ) -> Result<Media, Failure> {
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
-            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let _turn = lock(&turn);
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
-            if !fresh {
-                if let Some(media) = answers.lock().unwrap_or_else(PoisonError::into_inner).get(&url, Instant::now()) {
+            if matches!(answer, Answer::Reuse) {
+                if let Some(media) = lock(&answers).get(&url, Instant::now()) {
                     return Ok(media);
                 }
             }
             let media = look(&engine)?;
-            answers.lock().unwrap_or_else(PoisonError::into_inner).put(&url, media.clone(), Instant::now());
+            if !matches!(answer, Answer::Refresh) {
+                lock(&answers).put(&url, media.clone(), Instant::now());
+            }
             Ok(media)
         })
         .await
@@ -122,18 +153,12 @@ async fn look_up(
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
 ) -> Result<Lookup, ()> {
-    let Some(link) = links::match_media(&url) else {
+    let Some(link) = links::match_any_media(&url) else {
         return Ok(Lookup::failed(FailureKind::Unsupported));
     };
     let use_sign_in = use_sign_in.unwrap_or(false);
     let answer = if use_sign_in {
-        let cookies = browser::site_sign_in(&app, link.platform).await;
-        // Signed out since the offer was made: the site asks for a sign-in again.
-        let file = session::is_signed_in(link.platform, &cookies)
-            .then(|| app.path().app_cache_dir().ok())
-            .flatten()
-            .and_then(|dir| CookieFile::write(&dir.join("sign-in"), &cookies, "").ok().flatten());
-        match file {
+        match sign_in_for_lookup(&app, link.platform).await {
             Some(file) => lookups.signed_in_media(link.url, file).await,
             None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
         }
@@ -149,6 +174,15 @@ async fn look_up(
             Lookup::failed_with(&failure, SignIn::after(link.platform, failure.kind, use_sign_in, signed_in))
         }
     })
+}
+
+async fn sign_in_for_lookup(app: &AppHandle, platform: links::Platform) -> Option<CookieFile> {
+    let cookies = browser::site_sign_in(app, platform).await;
+    if !session::is_signed_in(platform, &cookies) {
+        return None;
+    }
+    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    CookieFile::write(&folder, &cookies, "").ok().flatten()
 }
 
 struct Downloads {
@@ -175,29 +209,45 @@ impl Downloads {
 async fn download(
     url: String,
     choice: String,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<TaskView>, String> {
-    let link = links::match_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
+    let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
     let media = lookups.media(link.url.clone(), false).await.map_err(|f| f.kind.message().to_string())?;
-    save_media(&media, &choice, &link.url, &downloads, &videos)
+    save_media_with_pipeline(&media, &choice, &link.url, subtitle_plan, &downloads, &videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
 }
 
 /// Starts saving `choice` of `media`, looked up at `url`: what the Download button and the copied-link key both do.
 /// `None` when there is no such choice, or not one the app can save.
 fn save_media(media: &Media, choice: &str, url: &str, downloads: &Downloads, videos: &Videos) -> Option<Vec<TaskView>> {
+    save_media_with_pipeline(media, choice, url, None, downloads, videos)
+}
+
+fn save_media_with_pipeline(
+    media: &Media,
+    choice: &str,
+    url: &str,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
+    downloads: &Downloads,
+    videos: &Videos,
+) -> Option<Vec<TaskView>> {
     let plans = plan(media, choice, url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)?;
+    let pipeline = subtitle_plan.map(pipeline::SubtitlePlanInput::into_pipeline);
     Some(
         plans
             .into_iter()
             .map(|p| {
                 let video = p.kind == Kind::Video;
                 let task = downloads.manager.add(p);
-                // A video's chapters, for its seek bar and timeline; the sound alone has neither.
+                // A video's chapters and paste-time subtitle pipeline; audio-only and pictures have neither.
                 if video {
                     let _ = videos.keep_chapters(task.id, &media.chapters);
+                    if let Some(plan) = pipeline.clone() {
+                        let _ = videos.set_pipeline(task.id, Some(plan));
+                    }
                 }
                 TaskView::from(&task)
             })
@@ -333,16 +383,62 @@ fn video_subtitles(id: u64, downloads: State<'_, Downloads>) -> Vec<Track> {
     downloads.manager.get(id).map(|task| subtitles::tracks_for(&task.path)).unwrap_or_default()
 }
 
+/// Deletes saved video `id`'s subtitles in `language` (None: the file that names no language), as the person asked in
+/// the Subtitles tab; a file they made next to their own video stays. The tracks left.
+#[tauri::command]
+fn delete_subtitles(
+    id: u64,
+    language: Option<String>,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+) -> Result<Vec<Track>, String> {
+    let task = downloads.manager.get(id).ok_or("This video isn't saved any more.")?;
+    let own = task.is_own();
+    let done = subtitles::delete_language(&task.path, language.as_deref(), |path| videos.may_delete(id, path, own))
+        .map_err(|_| "Chaya couldn't delete those subtitles. Is the file open in another program?".to_string())?;
+    let _ = videos.deleted_subtitles(id, language.as_deref(), &done.deleted);
+    if done.deleted.is_empty() && !done.left.is_empty() {
+        return Err(
+            "Those subtitles are your own file, so Chaya leaves them. Delete the file yourself to remove them.".into(),
+        );
+    }
+    Ok(subtitles::tracks_for(&task.path))
+}
+
+/// Everything the player needs from `videos/{id}.json` when a video opens, from one compact metadata read.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerState {
+    start: f64,
+    made: Option<speech::MadeView>,
+    highlights: Option<chaya_core::video::Highlights>,
+    clips: Vec<chaya_core::clips::Clip>,
+    chapters: Vec<Chapter>,
+}
+
+/// Resume position, made-subtitles summary, highlights, clips, and chapters for saved video `id` in one metadata read.
+#[tauri::command]
+fn video_player_state(id: u64, videos: State<'_, Videos>) -> PlayerState {
+    let data = videos.load_metadata(id);
+    PlayerState {
+        start: data.resume_at(),
+        made: speech::made_from_meta(&data),
+        highlights: data.highlights,
+        clips: data.clips,
+        chapters: data.chapters,
+    }
+}
+
 /// Where playback of saved video `id` starts: where it stopped last time, or the start (`video::VideoData`).
 #[tauri::command]
 fn playback_start(id: u64, videos: State<'_, Videos>) -> f64 {
-    videos.load(id).resume_at()
+    videos.load_metadata(id).resume_at()
 }
 
 /// The chapters of saved video `id`, as the site named them when it was saved: none for most.
 #[tauri::command]
 fn video_chapters(id: u64, videos: State<'_, Videos>) -> Vec<Chapter> {
-    videos.load(id).chapters
+    videos.load_metadata(id).chapters
 }
 
 /// Keeps `jpeg` (base64) as saved video `id`'s poster: a frame the window took from it, for the list and the grid.
@@ -398,38 +494,85 @@ fn resume_download(id: u64, downloads: State<'_, Downloads>) {
 
 /// What Chaya kept about a download (`video`) goes with it: its number may be given to another download.
 #[tauri::command]
-fn cancel_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn cancel_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.cancel(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 #[tauri::command]
-fn remove_download(id: u64, downloads: State<'_, Downloads>, videos: State<'_, Videos>) {
+fn remove_download(
+    id: u64,
+    downloads: State<'_, Downloads>,
+    videos: State<'_, Videos>,
+    speaking: State<'_, speech::Speaking>,
+) {
     downloads.manager.remove(id);
     videos.forget(id);
+    speaking.forget(id);
 }
 
 /// Tries a failed download again. The sites' addresses expire, so the link is looked up again first for a
 /// fresh one (both halves' for a joined download); if that lookup fails, the old addresses are tried.
 #[tauri::command]
-async fn retry_download(id: u64, lookups: State<'_, Lookups>, downloads: State<'_, Downloads>) -> Result<(), ()> {
-    let Some(task) = downloads.manager.get(id) else { return Ok(()) };
-    // An account's ZIP carries on from its folder; there is no link to look up again.
-    if task.account.is_some() {
-        downloads.manager.retry(id, None);
-        return Ok(());
-    }
-    let fresh: Option<Fresh> = match lookups.media(task.page_url.clone(), true).await {
-        Ok(media) => {
-            let choice = if task.group.is_some() { chaya_core::download::plan::WHOLE_POST } else { &task.choice };
-            plan(&media, choice, &task.page_url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)
-                .and_then(|plans| plans.into_iter().find(|p| p.choice == task.choice))
-                .map(|p| Fresh { source: p.source, sound: p.sound, subtitles: p.subtitles })
+fn retry_download(id: u64, downloads: State<'_, Downloads>) {
+    downloads.manager.retry(id);
+}
+
+async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fresh> {
+    let lookups = app.state::<Lookups>();
+    let media = match task.lookup_from()? {
+        LookupFrom::Link { sign_in } => {
+            let link = links::match_any_media(&task.page_url)?;
+            if sign_in {
+                let file = sign_in_for_lookup(&app, link.platform).await?;
+                lookups.signed_in_answer(link.url, file, Answer::Refresh).await
+            } else {
+                // The new answer belongs to this download. The card still has the answer it showed.
+                lookups.answer(link.url.clone(), Answer::Refresh, move |engine| engine.look_up(&link.url)).await
+            }
         }
-        Err(_) => None,
-    };
-    downloads.manager.retry(id, fresh);
-    Ok(())
+        LookupFrom::Stream { url, referer, sign_in } => {
+            let cookies = if sign_in { Some(sign_in_for_stream(&app, &url).await?) } else { None };
+            lookups.stream_answer(url, referer, cookies, Answer::Refresh).await
+        }
+    }
+    .ok()?;
+    fresh(&media, &task, |_| joins, joins)
+}
+
+/// Reads only the cookies the browser sends to this stream, even when its original tab has closed.
+async fn sign_in_for_stream(app: &AppHandle, url: &str) -> Option<CookieFile> {
+    let url = Url::parse(url).ok().filter(|url| matches!(url.scheme(), "http" | "https"))?;
+    let folder = app.path().app_cache_dir().ok()?.join("sign-in");
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let webview = app.webviews().into_iter().find(|(label, _)| label.starts_with("page-")).map(|(_, view)| view);
+        let webview = webview.or_else(|| app.get_webview("main"))?;
+        let host = url.host_str()?.to_string();
+        let cookies = webview
+            .cookies_for_url(url)
+            .ok()?
+            .iter()
+            .map(|c| SessionCookie {
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                secure: c.secure().unwrap_or(false),
+                http_only: c.http_only().unwrap_or(false),
+                expires: c.expires_datetime().map(|t| t.unix_timestamp()),
+                ..SessionCookie::default()
+            })
+            .collect::<Vec<_>>();
+        CookieFile::write(&folder, &cookies, &host).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere).
@@ -512,6 +655,8 @@ pub fn run() {
             app.manage(speech::Speaking::new(app.path().app_data_dir()?.join("speech"), &engine_dir, client.clone()));
             tauri::async_runtime::spawn(speech::Speaking::work(app.handle().clone()));
             app.manage(translate::Translating::default());
+            app.manage(Videos::in_folder(app.path().app_data_dir()?.join(video::FOLDER)));
+            app.manage(pipeline::Pipeline);
             app.manage(highlights::Finding::default());
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
@@ -524,9 +669,9 @@ pub fn run() {
                 client,
                 tauri::async_runtime::handle().inner().clone(),
                 Box::new(move |event| {
-                    // A video just saved gets its subtitles made, when the person asked that of every download.
+                    // A video just saved runs its paste-time subtitle pipeline (or `every_download` when none was set).
                     if let Event::Changed(task) = &event {
-                        handle.state::<speech::Speaking>().downloaded(&handle, task);
+                        handle.state::<pipeline::Pipeline>().on_download_changed(&handle, task);
                     }
                     let _ = handle.emit("download", DownloadEvent::from(event));
                 }),
@@ -536,6 +681,8 @@ pub fn run() {
             manager.set_session(Some(Arc::new(move |url: &str| browser::session_headers(&browser, url))));
             let joiner = Joiner::find(&engine_dir);
             let joins = joiner.is_some();
+            let handle = app.handle().clone();
+            manager.set_refresh(Arc::new(move |task| Box::pin(refresh_download(handle.clone(), task, joins))));
             app.manage(clips::Ffmpeg(joiner.as_ref().map(|j| j.ffmpeg.clone())));
             manager.set_joiner(joiner);
             // gallery-dl keeps its own cache, apart from yt-dlp's.
@@ -547,7 +694,7 @@ pub fn run() {
             let folder =
                 app.path().download_dir().or_else(|_| app.path().home_dir().map(|home| home.join("Downloads")))?;
             app.manage(Downloads { manager, folder, joins });
-            app.manage(Videos::in_folder(app.path().app_data_dir()?.join(video::FOLDER)));
+            app.state::<pipeline::Pipeline>().restore(app.handle());
             app.manage(ai::AiPlace(app.path().app_data_dir()?.join("ai.json")));
             let tabs =
                 browser::Tabs::open(app.path().app_data_dir()?.join("tabs.json"), &app.state::<ads::Ads>().blocker);
@@ -583,6 +730,7 @@ pub fn run() {
             own::choose_own_videos,
             search::search_lines,
             video_subtitles,
+            video_player_state,
             playback_start,
             video_chapters,
             playback_stopped,
@@ -600,9 +748,11 @@ pub fn run() {
             translate::translator,
             translate::video_translations,
             translate::use_translation,
+            delete_subtitles,
             highlights::find_highlights,
             highlights::stop_highlights,
             highlights::video_highlights,
+            highlights::remove_highlight,
             clips::video_clips,
             clips::add_clips,
             clips::change_clip,
@@ -618,11 +768,18 @@ pub fn run() {
             fix::undo_subtitles,
             fix::subtitle_undos,
             speech::set_speech,
+            speech::set_speech_key,
+            speech::forget_speech_key,
+            speech::test_speech_service,
             speech::delete_speech_model,
             speech::make_subtitles,
             speech::made_subtitles,
             speech::stop_subtitles,
+            pipeline::pipeline_status,
+            pipeline::stop_pipeline,
+            pipeline::retry_pipeline,
             browser::open_page,
+            browser::open_blocked,
             browser::place_page,
             browser::show_page,
             browser::page_picture,
@@ -645,4 +802,30 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_acquires_unpoisoned_mutex() {
+        let mutex = Mutex::new(1);
+        *lock(&mutex) = 2;
+        assert_eq!(*lock(&mutex), 2);
+    }
+
+    #[test]
+    fn lock_recovers_poisoned_mutex() {
+        let mutex = Arc::new(Mutex::new(1));
+        let poisoned = mutex.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = poisoned.lock().unwrap();
+            *guard = 42;
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+        assert_eq!(*lock(&mutex), 42);
+    }
 }

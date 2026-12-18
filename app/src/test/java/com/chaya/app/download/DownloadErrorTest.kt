@@ -71,12 +71,12 @@ class DownloadErrorTest {
     }
 
     @Test
-    fun `full disk classifies as non-retryable storage error`() {
+    fun `full disk classifies as retryable storage error`() {
         val error = DownloadError.from(IOException("write failed: ENOSPC (No space left on device)"))
 
         assertEquals(DownloadError.StorageFull, error)
-        assertEquals("Not enough storage space", error.userMessage)
-        assertFalse(error.retryable)
+        assertEquals("Not enough storage space. Free up space and try again.", error.userMessage)
+        assertTrue(error.retryable)
     }
 
     @Test
@@ -112,5 +112,19 @@ class DownloadErrorTest {
 
         assertEquals(DownloadError.Cancelled, error)
         assertFalse(error.retryable)
+    }
+
+    @Test
+    fun `only a 401 or 403 is a denied address, and a second denial says so`() {
+        assertTrue(DownloadError.from(IOException("HTTP 403: Forbidden")).isDenied)
+        assertTrue(DownloadError.from(IOException("HTTP 401: Unauthorized")).isDenied)
+        assertFalse(DownloadError.from(IOException("HTTP 404: Not Found")).isDenied)
+        assertFalse(DownloadError.from(IOException("HTTP 503: Unavailable")).isDenied)
+        assertFalse(DownloadError.Network(IOException()).isDenied)
+
+        val again = DownloadError.from(RefusedAgainException())
+        assertEquals(DownloadError.RefusedAgain, again)
+        assertTrue(again.isDenied)
+        assertFalse(again.retryable)
     }
 }

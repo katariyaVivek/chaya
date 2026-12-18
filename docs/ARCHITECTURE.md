@@ -56,29 +56,81 @@ What the sheet shows:
 
 ## Ad blocking (`adblock/`)
 
-Android's WebView cannot run extensions, so Chaya blocks with uBlock Origin's base lists itself.
+Android's WebView cannot run extensions, so Chaya blocks with uBlock Origin's lists itself: EasyList and EasyPrivacy,
+shipped in the app, and, fetched, uBlock Origin's own lists (filters, badware, privacy, quick fixes, unbreak, with the
+sub-lists they `!#include`), Peter Lowe's list, IndianList, and AdGuard's Mobile Ads and Popups (their uBlock Origin
+builds). Beside the lists,
+which know ad hosts by name, Chaya has defences of its own that need no name: a guard against pop-ups and redirects,
+and video ads emptied on every site.
 
 - `adblock/engine/` is plain Kotlin with no Android in it. `FilterEngine` reads the Adblock Plus
-  format of EasyList and EasyPrivacy. Bare `||host^` rules (nine in ten) go in a set, looked up by
-  the request's host and its parents. The other rules are indexed by one whole word of their
-  pattern and tried only on addresses containing it. Exceptions, `$important`, `$third-party`
-  (by registered name: OkHttp's public suffix list), `$domain`, kinds of request and page-wide
-  exceptions (`$document`, `$elemhide`, `$generichide`) are honoured. Regular expressions,
-  scriptlets, procedural selectors and rewriting options (`csp`, `removeparam`...) are skipped,
-  never half-applied. A request whose kind cannot be told only meets rules that name no kind.
+  format of the lists, with uBlock Origin's additions (about 200,000 rules). Bare `||host^` rules go in a set,
+  looked up by the request's host and its parents. The other rules are indexed by one whole word of their
+  pattern and tried only on addresses containing it; a rule with no such word, by the sites its `$domain` names;
+  the hundred or so left are tried on every request. Exceptions, `$important`, `$third-party`
+  (by registered name: OkHttp's public suffix list), `$domain`, `$denyallow`, `$to`, `$badfilter`, `$all`, kinds of
+  request, `$redirect` (Chaya's stand-ins, `RedirectResources`) and page-wide exceptions (`$document`, `$elemhide`,
+  `$generichide`) are honoured, and `$document` blocking rules keep the person from scam pages. A regular
+  expression rule applies when it has a word to index it by, or options that narrow it; one this phone's engine
+  reads differently from a browser's is skipped. uBlock's `!#if` sections are read as uBlock Origin on a phone reads
+  them (`ListConditions`). Rewriting options (`csp`, `removeparam`...) are skipped, never half-applied. Procedural
+  hiding (uBlock's `:has-text`, `:upward`, `:xpath`, `:matches-css`... and `#?#` rules) is kept by site
+  (`CosmeticRules.procedural`) and run in the page by the `chaya-hide` scriptlet, which looks again as the page
+  changes; a procedural rule for every site is not applied, as uBlock does not apply one, and a `:style` that could
+  load something is refused. A request whose kind cannot be told only meets rules that name no kind.
+  `shouldBlockNavigation` is uBlock's strict blocking: a page may not go to a host the lists block for every kind
+  of request, to an ad pop-up, or to a page a `$document` rule blocks.
+- `ScriptletRules` keeps the lists' scriptlets (`##+js(...)`), by site (and for a `site>>` rule, the frames of
+  that site's pages), with their exceptions. The `trusted-` ones are taken only from uBlock Origin's own lists, as
+  uBlock does. `assets/adblock/chaya_scriptlets.js` is Chaya's own implementation of the ones it carries (every
+  name in `ScriptletRules.NAMES`; a Node test checks none is missing): property traps, timer, event and
+  `window.open` defusers, JSON, XHR, fetch, XML (VAST) and stream playlist (`m3u-prune`) rewriting, JSONPath edits
+  in uBlock's dialect (`json-edit*`, `edit-inbound-object`, which uBlock's YouTube rules use on what the player
+  sends), cookie and storage values, link cleaning, and the ad-blocker-detector stand-ins. WebView runs it at the start of every
+  document (`addDocumentStartJavaScript`), before the page's scripts, and it asks `ChayaScriptlets` (a
+  `@JavascriptInterface` handing out only rules from the public lists) what the document's address gets. This is
+  what takes the ads out of YouTube's player data and stops pop-unders. Its tests run in Node (`app/src/test/js`).
+- Chaya's own three scriptlets run first in every document where ads are blocked (`AdBlockSession.BUILT_IN`).
+  `chaya-youtube` acts only on YouTube's sites: an ad that still starts in the player is run to its end and its
+  Skip button pressed, and the boxes ads leave in feeds and beside the video are hidden.
+  `chaya-video-ads` empties VAST and VMAP answers (a video ad server's) read through XMLHttpRequest or fetch, and
+  sets JW Player, Fluid Player, Playerjs and Plyr up without their ad settings; what it changes on every page keeps
+  looking like the browser's own to a page that checks. `chaya-guard` reports the link or form the person tapped
+  (`ChayaScriptlets.tap`): the link as it was when the finger went down, if the page swapped it, and no link for
+  an invisible one laid over the page (an ad's click-catcher), which then lets the next tap through.
+- `NavigationGuard` (one per WebView) decides from those taps what the person asked for. A page, or a new window,
+  may go to another site only on a tap on a link leading there (its address, the same page, or a link carrying
+  it, as `/out?url=` links do), or as a redirect within moments of a navigation the person asked for (a typed
+  address, a bookmark, a tapped link). The same site, the sites in the tab's history and well-known sign-in pages
+  always go. Anything else is stopped: quietly when no tap set it off, or with *Open* offered (`BlockedPage`, a
+  snackbar, once a minute per host) when one did. A tap report is believed only just after a real touch on the
+  view (`fingerOnPage`), so a page cannot vouch for its own pop-ups; an app's link (`intent:`, `market:`) opens
+  only when the tapped link was exactly it or redirected to it. A page sending itself to another site with no tap
+  counts as a redirect page (t.co's) only within a second of its document starting (`documentStarted`, from
+  `onPageStarted`); an ad's timer, or a meta refresh, that fires later is stopped. A sign-in page is let through
+  while the page is still on its way from what the person asked for.
 - `CosmeticRules` turns element-hiding rules into CSS. Rules for the site, and the few rules for
   every site that have no class or id to look up, go in the page script. The rest (about 13,000
   `.ad-banner`-style rules) are handed out by the classes and ids the page actually has: the script
   collects them as elements appear and asks `ChayaCosmetic` (a `@JavascriptInterface` that hands
   out only selectors from the public lists, so it needs no capability).
 - `AdBlocker` (one per app) holds the engine and `AdBlockSettings` (on/off, allowed sites).
-  `AdBlockSession` (one per WebView) knows the page shown, answers `shouldInterceptRequest` with an
-  empty 204 for a blocked request (before `MediaInterceptor`, so an ad is never offered for
-  download), refuses ad pop-ups and counts what it blocked. Pages themselves are never blocked.
-- `FilterLists` reads the lists shipped in `assets/adblock/`, or fresher copies fetched from
-  easylist.to once a week. All lists are fetched before any is replaced, and a copy that does not
-  look like a list is thrown away. The lists are read in the background when the browser first
-  shows (about a second); pages load unblocked until then.
+  `AdBlockSession` (one per WebView) knows the page shown, answers `shouldInterceptRequest` for a blocked request
+  (before `MediaInterceptor`, so an ad is never offered for download) with the stand-in its rule names, the
+  stand-in for Google's ad libraries (IMA, AdSense, GPT, Analytics) wherever they are blocked, or an empty 204,
+  judges navigations and windows with the lists and its `NavigationGuard`, and counts what it blocked. A page
+  the person typed or opened from a bookmark is never blocked. What sites' service workers fetch reaches no
+  WebViewClient, so `AdBlocker.watchServiceWorkers` registers a `ServiceWorkerClientCompat` when the browser
+  opens; `interceptForWorker` judges each request by the site the worker belongs to (its referrer).
+- `FilterLists` reads the lists shipped in `assets/adblock/`, or fresher copies fetched once a week (EasyList's
+  from easylist.to, IndianList from easylist-downloads.adblockplus.org, uBlock Origin's from
+  ublockorigin.github.io, Peter Lowe's from pgl.yoyo.org, AdGuard's from filters.adtidy.org). uBlock Origin's are
+  not shipped (they are GPLv3; Chaya is MIT), nor the others, so they
+  are fetched the first time the browser opens. A uBlock Origin list's `!#include` lines are fetched from beside it
+  (only a plain name, on the same server) and joined in, one level deep, as uBlock does; copies saved by a Chaya
+  that did not (`FORMAT` 1) are fetched again at once. All lists are fetched before any is replaced, and a copy, or
+  a sub-list, that does not look like a list keeps the old ones. The lists are read in the background when
+  the browser first shows (a second or two); pages load unblocked until then.
 
 ## Video sites (`platform/` and `src/main/python/chaya_engine`)
 
@@ -168,6 +220,15 @@ faster than APKs ship, so the app fetches newer releases itself.
   thrown away and both tracks kept, and a resume while it still runs lets it finish instead of
   starting a second. The card says which half is on its way (*Picture*, *Sound*), then *Joining
   picture and sound*. Only H.264 pictures are joined for now.
+- A download looked up from a link keeps a `LookupSource` (the link, whether the lookup used the sign-in, the choice
+  made, and per track a `TrackIdentity`: yt-dlp's `format_id`, exact `filesize`, and a googlevideo address's `lmt`;
+  an invented id or an estimated size is absent). After a first 401/403 (or on *Try again*) `DownloadManager`
+  asks `Relookup` (`LinkRelookup`) for the same format by id, and a track's saved bytes are kept only when old and
+  fresh identity are both whole and equal and `MediaDownloader.holdsSameBytes` (the last 64 KiB held, asked of the
+  fresh address, compared byte for byte) agrees; otherwise the track's file and piece log are deleted. A 416 counts
+  as "already whole" only without a piece log. A second denial ends in `DownloadError.RefusedAgain`;
+  `DownloadTask.canTryAgain` is what the screen asks. Tests: `DownloadManagerRefreshTest`,
+  `HttpDownloaderResumeTest`, `LinkRelookupTest`, `ChayaDatabaseMigrationTest` (7 to 8).
 - Failures are classified by `DownloadError` (network, HTTP status, storage full, unsupported,
   could not combine, …), which decides the message and whether *Retry* is offered. A 50 MB
   free-space check runs before starting.
@@ -188,6 +249,11 @@ faster than APKs ship, so the app fetches newer releases itself.
   from task IDs (`chaya_task_<id>`), so pause/resume/delete still work after the process dies.
   Pausing is per download (`setStopReason`); the manager itself is resumed at start-up, because
   without a `DownloadService` it starts paused.
+- A stream's requests (playlists, pieces, keys, and the manifest the quality picker reads) go through
+  `BrowserCookieHttpDataSource`, which follows redirects itself and asks the WebView's cookie store at every
+  hop for that address's own cookies, as the page would send them: a redirect or a piece on another site
+  gets that site's cookies, never the first one's, a Secure cookie goes only over HTTPS, and two streams at
+  once each send their own. User-Agent, Referer and Origin are kept by each stream's manifest origin.
 - `ManifestHelper` lists renditions for the quality picker: one entry per rendition, best
   preselected, sizes estimated when the duration is known.
 - **Streams are saved as MP4 files.** Media3 downloads a stream's pieces into its cache. When the
@@ -213,7 +279,11 @@ faster than APKs ship, so the app fetches newer releases itself.
   the cache through the cache, as above. Pictures, sound and ZIPs open as before (`playsInChaya`). Where
   playback stopped is kept per download (`PlaybackPositions`, `Watched`): the player starts there unless it
   was in the first 5 seconds or the last 10, Home leads with the video left part-way (*Continue · 4:12 of
-  12:40*), and deleting a download forgets it.
+  12:40*), and deleting a download forgets it. The layout is one value (`PlayerLayout`: `UPRIGHT`, `ACROSS`, `TALL`), from
+  the screen's shape and whether a tall video was put full screen; `PlayerTurn` says what full screen and Back do to the
+  phone. The rules behind the gestures and settings are pure and tested (`PlayerModes.kt`: a video's shape, the double
+  taps' streak, the speeds, the sleep timer); the speed (2× while the picture is held), Loop video and the sleep timer
+  are applied to the ExoPlayer from Compose state.
 - **Subtitles and the transcript** (`subtitles/`, a port of `chaya-core`'s `subtitles` with its tests): the engine
   lists a link's subtitles (`subtitles=True`), `Subtitles.pick` takes the language spoken as Windows does, and
   `DownloadManager` fetches them as the download starts, beside it and never in its way (`SubtitleStore`, by
@@ -229,7 +299,7 @@ faster than APKs ship, so the app fetches newer releases itself.
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
   for the videos the kind and site chips leave in view; `SaidRow` says how often the words are said and `SaidSheet`
   lists the lines, a tap playing from that time (`Screen.playerRoute(id, atMs)`).
-- **The person's own videos** (`download/OwnVideo.kt`): The Library header's *Add a video* opens the phone's picker
+- **The person's own videos** (`download/OwnVideo.kt`): The Library header's *Import from this phone* opens the picker
   (`OpenDocument`); `DownloadsViewModel.addOwnVideo` keeps the read permission and `DownloadManager.addOwnVideo` lists
   the file as a finished download whose address is `chaya-own:` plus the document's (`isOwn`, `ownUri`), playing
   through `exportedUri`. `deleteTask` only takes it out of Chaya and releases the permission; `CachedLibraryFiles`
@@ -244,7 +314,10 @@ faster than APKs ship, so the app fetches newer releases itself.
   keeps every line in step by its number. `TranslationJobs` runs one per video in the app's scope and reports
   `Translating` (one value: `Idle`, `Running`, `Failed`); `TranslationStore` keeps a version for each language and
   model in `12.translations.json`, written after every batch, and which is shown. The player's `TranslateSheet` starts,
-  stops and chooses; `SubtitleOverlay` and `Transcript` draw the version shown under the original.
+  stops and chooses; `Transcript` draws the version shown under the original, and `VideoTranslations.captions` puts it
+  under the original or in its place (`TranslationPlace`) for `SubtitleOverlay` and a clip's export.
+  `keepOnlyTranslation` makes a whole version the subtitles (`SubtitleStore.replace`), deleting the original and its
+  word timings.
 
 - **Highlights** (`subtitles/Highlights.kt`, a port of `chaya-core`'s `highlights`; `HighlightJobs.kt`): ranges of
   lines the model picks, checked and timed by their lines, kept in `12.highlights.json`. The player's `HighlightsSheet`
@@ -278,9 +351,13 @@ quietest moment, each window's timed tokens become words, and the language is gu
 highlights), keeping chapters and clips, so new ones can be made; `TranslationStore.remove` deletes one version;
 `SpeechModels.delete` frees a model. Translation asks for a sentence over several lines as a whole (`Translator.sentences`)
 and ends a full batch where a sentence does. An `Engine` is chosen per video: `OnPhone` (whisper.cpp or Parakeet) or `Cloud` (`CloudSpeech`: Groq's
-`whisper-large-v3` or OpenAI's `whisper-1` with the key saved under AI model, through `CloudListener`, which sends each
-piece as WAV to `/audio/transcriptions` and reads back `verbose_json` with word times into a `Transcript`, so the same
-`SpeechLines` cut it). `SpeechJobs` runs in the app's scope in two lanes (`Lane`): one video on the phone and one sent
+`whisper-large-v3`, OpenAI's `whisper-1` or Google's `gemini-transcribe-1` with the key saved under AI model, or
+`OWN`, the person's own address and model (`OwnSpeech`, kept by `AiKeys` with its key under `speech`), through
+`CloudListener`. Its `Wire` says how: `WHISPER` sends each piece as WAV to `/audio/transcriptions` and reads back
+`verbose_json` with word times; `GEMINI` puts the WAV, base64, in a request to Google's Interactions API
+(`/v1beta/interactions`, verbatim, word timestamps, `store: false`) and reads the `word_info` annotations, each word
+shown up to where the next starts so it keeps its punctuation, a segment to each sentence. Either way it becomes a
+`Transcript`, so the same `SpeechLines` cut it). `SpeechJobs` runs in the app's scope in two lanes (`Lane`): one video on the phone and one sent
 to a service at the same time, others waiting their turn (`Making`: `Idle`, `Waiting`, `Fetching`, `Listening`,
 `Failed`; `isWorking`). While any works, `SpeechService` (a data-sync foreground service with a partial wake lock) keeps
 the app running with a notification (`SpeechNotice`) and *Stop*. After each piece what was heard is kept as a `Partial`
@@ -299,11 +376,12 @@ models and runs *Test*; it is tested against MockWebServer. `AiKeys` keeps the c
 `chaya_ai` preferences, the key sealed with AES-GCM by a key made in the Android Keystore (`KeystoreLock`, checked on a
 device by `KeystoreLockTest`); `backup_rules.xml` and `data_extraction_rules.xml` leave that file out of backups and
 transfers. On the phone a model on a PC (Ollama, LM Studio) has no address of its own: the person gives the PC's.
-Settings › AI model is `AiModelScreen`, from the Library's ⋮.
+Settings › AI model is `AiModelScreen`, from Home's Settings; messages give the way there as
+`Directions.AI_MODEL`, and the player's subtitle card links to it.
 
 ## Storage (`database/`)
 
-Room, currently schema version 7. Every version change has an explicit migration; destructive
+Room, currently schema version 8. Every version change has an explicit migration; destructive
 migration is never used. Progress is kept in memory and only state changes are written.
 
 - `downloads`: one row per download. Since v7, `group_key` (the post's address and title) ties the
@@ -404,13 +482,12 @@ not another flag beside it.
 | Making a video's subtitles | `Idle`, `Waiting`, `Fetching` (the model, bytes of all), `Listening` (percent), `Failed` (its words) | `speech/SpeechJobs.kt` (`Making`) | Sealed type, one per video in a `StateFlow`; one video at a time on the phone and one at a service; how far each got kept on disk as a `Partial` |
 | An engine update check | `NOT_DUE`, `UP_TO_DATE`, `DOWNLOADED`, `REFUSED`, `FAILED` | `EngineUpdater.Outcome` | Enum |
 | Windows: a download | `Queued → Downloading ⇄ Paused → Completed \| Failed`, steps `Picture`, `Sound`, `Joining`, `Saving` | `desktop/core/src/download/manager.rs` | Rust enums, stored |
-| Windows: the panel open | none, Settings, the ad blocker's shield, what the page holds | `desktop/app/ui/panels.js` (`onePanel`), used by `main.js` | One value: opening a panel closes the one open; Escape closes it |
+| Windows: the panel open | none, Settings, the ad blocker's shield, what the page holds | `desktop/app/ui/panels.js` (`onePanel`), used by `main.js` | One value: opening a panel closes the one open; Escape or its ✕ closes it. Each is the one side sheet (`app.css`, `.sheet`), in one place at the window's right edge, which the page steps aside for |
 | Windows: "Found on this page" offered | the one address it last opened itself for, or was kept closed at (`''` with none) | `desktop/app/ui/found.js` (`offerFound`), kept in `main.js` as `foundOfferedFor` | It opens itself once per address with something to save on it, only with no other panel open and room for the page beside it (else the pill lights); closed, it stays closed there; leaving the page forgets it. Beside the page, which steps aside for it (`pageBounds`), never over it |
 | Windows: the player editing a clip | the clip chosen (`playing.cut`), or none | `desktop/app/ui/main.js` (`showEditing`, from `cutClip()`) | Not a state of its own: the player is the clip's editor while a clip is chosen (`player--editing`), and back or Esc lets the clip go first, then the player |
-| Phone: the place shown | `Home` (first), `Browse` (the browser), `Library` (Downloads), each over Home | `ui/navigation/ChayaNavHost.kt` (`go`), `home/HomeScreen.kt` (`Place`, `PlacesBar`) | The back stack's top, never a flag; Back from Browse or the Library is Home. A shared link, a page from History or Bookmarks, or Home's "+" brings Browse forward (`PlaceStep`: kept if shown, so the browser handling a link is not swapped for a new one; gone back to if behind; opened if not there); its pages live in `WebViewHolder`, so they are as they were left. The browser's bar has Home (Chaya's, not its start page, which is a new tab's) and the Library, which opens over the page; out of sight its pages are paused (`WebView.onPause`) |
+| Phone: the place shown | `Home` (first), `Browse` (the browser), `Library` (Downloads), each over Home | `ui/navigation/ChayaNavHost.kt` (`go`), `home/HomeScreen.kt` (`Place`, `PlacesBar`) | The back stack's top, never a flag; Back from Browse is Home, and from the Library it is the browser's page when the Library was opened from the browser (`Place.opensOver`), else Home. A shared link, a page from History or Bookmarks, or Home's "+" brings Browse forward (`PlaceStep`: kept if shown, so the browser handling a link is not swapped for a new one; gone back to if behind; opened if not there); its pages live in `WebViewHolder`, and the page state of the tab shown in a `BrowserViewModel` scoped to the activity, not the browser's screen, so they are as they were left even after the screen leaves the back stack. The browser's bar has Home (Chaya's, not its start page, which is a new tab's) and the Library, which opens over the page; out of sight its pages are paused (`WebView.onPause`) |
 | Phone: the player's layout | `UPRIGHT` (picture, name, lines, controls under), `ACROSS` (picture filling the screen, a slim row of controls over it that steps aside while playing) | `ui/player/PlayerLayout.kt`, used by `PlayerScreen` | From the screen's orientation, never stored; its full-screen button turns the phone (`turnTo`), and leaving the player lets it turn freely again. The activity handles rotation itself (`configChanges`), so turning does not restart the video |
-| Windows: the sidebar's place | `home`, `browse` (offered while any tab is open), `library` | `desktop/app/ui/shell.js` (`placeOf`, from `browsing` and `showing-downloads`; `railed` only for `browse`) | Worked out from the views, never stored; the Library comes first, over Home or a page; the player and viewer are layers over a place, not places |
-| Windows: the Library's tab | `closed`, `open` (in the title bar's strip while another place is shown), `shown` | `desktop/app/ui/shell.js` (`libraryTabAfter`), kept in `main.js` as `libraryTab` | One value; `showing-downloads` is `shown`. The sidebar's Library opens it, as a browser's downloads page is a tab; leaving it for a page or Home keeps it in the strip; its × or Ctrl+W closes it, back to what it lay over |
+| Windows: the sidebar's place | `home`, `browse` (offered while any tab is open), `library` | `desktop/app/ui/shell.js` (`placeOf`, from `browsing` and `showing-downloads`; `railed` only for `browse`) | Worked out from the views, never stored; the Library comes first, over Home or a page; the player and viewer are layers over a place, not places. The sidebar is the one way between places: only pages are tabs, and the strip shows only for `browse` (`stripShown`) |
 | Windows: Chaya's mark | `idle`, `saving` (with progress), `unknown` (a stream), `paused`, `offline`; a rise in `saved` settles it | `desktop/app/ui/mark-state.js` (`markState`, from all the downloads), drawn by `desktop/design/chaya-mark.js` | One value, worked out from the downloads each time they change; the drawing eases between states as a pure function of time |
 
 Kept apart on purpose, because they are layers rather than one state:
@@ -482,11 +559,22 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   the ranker and namer. A stream found on a page is looked up by the engine for its qualities, with the
   page as referrer (`--referer`); a video site's page is looked up as its link is.
 - **Ad blocking** (`chaya-core`'s `adblock`, `desktop/app/src-tauri/src/ads.rs`) is the phone's
-  `adblock/` ported to Rust, with its tests and the same lists. On Windows the page's WebView2 hands
-  each request to the app (`WebResourceRequested`), where the phone uses `shouldInterceptRequest`.
-  Where the phone's page script asks `ChayaCosmetic` for the CSS of the classes and ids it found, the
-  desktop's `hider.js` keeps them until the app asks, under a random name, and the app evaluates the CSS
-  back into the document: again no bridge.
+  `adblock/` ported to Rust, with its tests and the same lists (but AdGuard's Mobile Ads): `engine`
+  (`FilterEngine`), `scriptlets` (`ScriptletRules`, its `NAMES` checked against the Kotlin and the JS),
+  `resources` (`RedirectResources`, checked against the Kotlin) and `guard` (`NavigationGuard`). On Windows
+  the page's WebView2 hands each request to the app (`WebResourceRequested`), where the phone uses
+  `shouldInterceptRequest`; each top-level navigation (`NavigationStarting`) and new window
+  (`NewWindowRequested`) goes to the guard. WebView2 runs Chaya's handlers before wry's, which sets a navigation's
+  fate from Tauri's `on_navigation` alone, so `ads::Told` tells that callback what the guard stopped, and Tauri's
+  `on_new_window` whether a click started the window, which neither is told.
+  The phone's `chaya_scriptlets.js` runs in every frame at document start, wrapped in `bridge.js`, which
+  stands in for `ChayaScriptlets`: it asks with a synchronous request to `https://chaya.invalid/`, which
+  the webview answers itself, the tab's random key in the body (never the address, which the page's
+  timings show), through `XMLHttpRequest` as it was before the page's scripts ran. A page whose CSP
+  `connect-src` refuses it runs no scriptlets, and the guard, seeing no report from its top document,
+  lets a click's navigation through. Where the phone's page script asks `ChayaCosmetic` for the CSS of
+  the classes and ids it found, the desktop's `hider.js` keeps them until the app asks, under a random
+  name, and the app evaluates the CSS back into the document.
 - **The player** plays a saved video in the window, from `chaya-file://localhost/ID` with HTTP ranges
   (`chaya-core`'s `serve`). `subtitles` reads the SRT and VTT files next to a video into lines and a timeline
   of which line shows when, which the window draws over the video itself (not `<track>`, so two languages can
@@ -501,7 +589,14 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   by whisper.cpp's DTW (`-dtw`, with flash attention off); `speech::lines` cuts them into short lines by Vimpo's rules
   (sentence ends, pauses, then the best-scoring gap, with word lists per language), saved as "name.LANG.srt", and
   the words are kept in the video's file. The app runs one video at a time from a queue
-  and tells the window how each goes (`speech` events).
+  and tells the window how each goes (`speech` events). A service the person chose (`speech::cloud`, the phone's
+  `CloudSpeech` ported: `Cloud::{Groq, OpenAi, Gemini, Own}`, kept as `Settings::service`, with `own_address` and
+  `own_model`) listens instead: ffmpeg writes raw 16 kHz samples, sent five minutes at a time as WAV, to
+  `/audio/transcriptions` (`verbose_json`, word times) or to Gemini's `/v1beta/interactions` (verbatim, word
+  timestamps, `store: false`, the WAV as base64), each piece's words moved to its place and the first piece's language
+  asked for after. The app reads the key from Credential Manager (the AI model's for Groq, OpenAI and Gemini;
+  `speech` for the person's own) and hands `make` an `Ask`; a service whose key is gone is not offered and the PC
+  listens. `Device::Service` marks what a service heard.
 - **The person's own AI model** (`chaya-core`'s `ai`, `desktop/app/src-tauri/src/ai.rs`): the services offered, the
   two protocols (OpenAI's chat completions, Anthropic's Messages) with streaming off, the model's JSON checked
   against what was asked, and its failures in words; tested against a local stand-in service. The app keeps the key

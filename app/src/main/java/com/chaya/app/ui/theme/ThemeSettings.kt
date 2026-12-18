@@ -2,6 +2,7 @@ package com.chaya.app.ui.theme
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +26,7 @@ class ThemeSettings(private val prefs: SharedPreferences) {
     val mode: StateFlow<ThemeMode> = _mode.asStateFlow()
 
     fun set(mode: ThemeMode) {
-        prefs.edit().putString(KEY, mode.name).apply()
+        prefs.edit { putString(KEY, mode.name) }
         _mode.value = mode
     }
 

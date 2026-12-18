@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeOf, tabToBrowse, libraryTotals } from '../ui/shell.js';
+import { placeOf, tabToBrowse, libraryTotals, stripFocus } from '../ui/shell.js';
 
 test('a page open is Browse, the home is Home', () => {
   assert.equal(placeOf({ browsing: true }), 'browse');
@@ -159,14 +159,22 @@ test('a gliding page stands where the eased step puts it, in whole pixels, and n
   assert.ok(!samePlace(null, to));
 });
 
-test('the Library is a tab: opened, left in the strip for another place, come back to, and closed', async () => {
-  const { libraryTabAfter } = await import('../ui/shell.js');
-  assert.equal(libraryTabAfter('closed', 'show'), 'shown');
-  assert.equal(libraryTabAfter('shown', 'leave'), 'open');
-  assert.equal(libraryTabAfter('open', 'show'), 'shown');
-  assert.equal(libraryTabAfter('open', 'close'), 'closed');
-  assert.equal(libraryTabAfter('shown', 'close'), 'closed');
-  // Leaving a place that isn't the Library opens nothing.
-  assert.equal(libraryTabAfter('closed', 'leave'), 'closed');
-  assert.equal(libraryTabAfter('open', 'leave'), 'open');
+test('the strip of tabs shows only over a page: Home and the Library are places, not tabs', async () => {
+  const { stripShown } = await import('../ui/shell.js');
+  assert.equal(stripShown({ tabs: 2, browsing: true }), true);
+  assert.equal(stripShown({ tabs: 2, browsing: false }), false, 'Home, the tabs open behind it');
+  assert.equal(stripShown({ tabs: 2, browsing: true, library: true }), false, 'the Library, opened over a page');
+  assert.equal(stripShown({ tabs: 2, browsing: true, covered: true }), false, 'the player or viewer over the page');
+  assert.equal(stripShown({ tabs: 0, browsing: true }), false);
+});
+
+test('a redrawn tab strip gives the keys back only while the window has them, not while the page beside it does', () => {
+  const close = { closest: () => ({ dataset: { id: '7' } }), classList: { contains: (c) => c === 'tab__close' } };
+  const strip = { contains: (el) => el === close };
+  const doc = (focused, active = close) => ({ activeElement: active, hasFocus: () => focused });
+  assert.deepEqual(stripFocus(doc(true), strip), { id: '7', close: true });
+  // The person clicked a tab, then into the page: the window's last focused control is still the tab.
+  assert.equal(stripFocus(doc(false), strip), null);
+  assert.equal(stripFocus(doc(true, { closest: () => null, classList: { contains: () => false } }), strip), null);
+  assert.equal(stripFocus(doc(true, null), strip), null);
 });

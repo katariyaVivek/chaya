@@ -1,0 +1,11 @@
+# Fetched or made by setup.sh and the render; none of it belongs in git
+app/
+media/
+fonts/
+plates/
+segments/
+data.js
+audio_8k.raw
+events.json
+score.wav
+*.mp4

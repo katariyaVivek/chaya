@@ -42,6 +42,25 @@ class MediaBridgeTest {
         assertEquals(generation, candidates.single().second)
     }
 
+    /** A player whose source is a stream's playlist reports the stream's type, not a plain video's. */
+    @Test
+    fun `a video tag playing a playlist is reported as that stream`() {
+        val detected = mutableListOf<DetectedMedia>()
+        val bridge = MediaBridge(onMediaDetected = { media, _ -> detected += media })
+        val capability = bridge.beginNavigation("https://media.example/watch", 1L)
+
+        bridge.onMediaDetected(capability, "https://cdn.example/live/master.m3u8?token=1", "VIDEO")
+        bridge.onMediaDetectedWithType(capability, "https://cdn.example/vod/manifest.mpd", "SOURCE", "")
+        bridge.onMediaDetected(capability, "https://cdn.example/clip.mp4", "VIDEO")
+        // A type the page gives still stands
+        bridge.onMediaDetectedWithType(capability, "https://cdn.example/odd.m3u8", "SOURCE", "application/x-mpegURL")
+
+        assertEquals(
+            listOf("application/vnd.apple.mpegurl", "application/dash+xml", "video/mp4", "application/x-mpegURL"),
+            detected.map { it.mimeType },
+        )
+    }
+
     /** Ensures calls without the injected navigation capability cannot report media or consume scan capacity. */
     @Test
     fun `missing and invalid capabilities are ignored`() {
