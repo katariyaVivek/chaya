@@ -6,6 +6,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -141,6 +146,28 @@ class DownloadsLibraryTest {
                 searchLines = searchLines,
             )
         }
+    }
+
+    @Test
+    fun `scrolling the grid moves the filters and navigation with the title`() = checkScrolling(true)
+
+    @Test
+    fun `scrolling the list moves the filters and navigation with the title`() = checkScrolling(false)
+
+    private fun checkScrolling(grid: Boolean) {
+        show(startInGrid = grid, tasks = (1L..80L).map { zoo.copy(id = it, title = "Clip $it") }, onPlace = {})
+        val search = composeRule.onNodeWithContentDescription("Search downloads")
+        val videos = composeRule.onNodeWithText("Videos")
+        val home = composeRule.onNodeWithContentDescription("Home")
+        search.assertIsDisplayed()
+        composeRule.onRoot().performTouchInput { swipeUp(startY = height * 0.8f, endY = height * 0.4f) }
+        search.assertIsNotDisplayed()
+        videos.assertIsNotDisplayed()
+        home.assertIsNotDisplayed()
+        composeRule.onRoot().performTouchInput { swipeDown(startY = height * 0.4f, endY = height * 0.5f) }
+        search.assertIsDisplayed()
+        videos.assertIsDisplayed()
+        home.assertIsDisplayed()
     }
 
     @Test

@@ -116,6 +116,7 @@ internal fun AddressBar(
     /** A fresh tab asks for its field ready to type in, keyboard up; [onFocused] says that was done, once. */
     focusNow: Boolean = false,
     onFocused: () -> Unit = {},
+    onEditing: (Boolean) -> Unit = {},
     /**
      * Bookmarks and History, offered under the field while a page's address is edited and nothing typed matches: on a
      * page they were otherwise only on a new tab. Back from either returns to the page.
@@ -171,6 +172,7 @@ internal fun AddressBar(
                     } else if (hadFocus) {
                         hadFocus = false
                         editing = false
+                        onEditing(false)
                     }
                 },
             interactionSource = interaction,
@@ -271,7 +273,10 @@ internal fun AddressBar(
     } else {
         UrlPill(
             url = url,
-            onEdit = { editing = true },
+            onEdit = {
+                editing = true
+                onEditing(true)
+            },
             onReload = onReload,
             adBlock = adBlock,
             onAdBlock = onAdBlock,

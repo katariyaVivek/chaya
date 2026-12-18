@@ -39,7 +39,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import com.chaya.app.ui.components.ScrollBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
@@ -990,15 +993,31 @@ fun BrowserScreen(
         )
     }
 
+    val pageView = activeTab?.webView
+    var editingAddress by remember { mutableStateOf(false) }
+    val pinned = uiState.homeVisible || editingAddress || showTabGrid
+    val threshold = with(LocalDensity.current) { 12.dp.toPx() }
+    val bars = remember(pageView, uiState.navigationGeneration, pinned, threshold) { ScrollBars(threshold) }
+    val visible = bars.visibleFraction()
+    DisposableEffect(pageView, bars) {
+        if (!pinned) {
+            pageView?.setOnScrollChangeListener { view, _, y, _, oldY ->
+                bars.pageScrolled(y, oldY, atEnd = !view.canScrollVertically(1))
+            }
+        }
+        onDispose { pageView?.setOnScrollChangeListener(null) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            modifier = Modifier.background(MaterialTheme.colorScheme.background).systemBarsPadding().clipToBounds(),
             topBar = {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+                Surface(modifier = Modifier.pageBar(visible), color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
                         ) {
                             AddressBar(
                                 url = uiState.address,
@@ -1039,6 +1058,7 @@ fun BrowserScreen(
                                 onSuggestion = { url -> navigateToUrl(url) },
                                 focusNow = focusAddress,
                                 onFocused = { focusAddress = false },
+                                onEditing = { editingAddress = it },
                                 onOpenBookmarks = onNavigateToBookmarks,
                                 onOpenHistory = onNavigateToHistory,
                             )
@@ -1061,11 +1081,15 @@ fun BrowserScreen(
             },
             // Chaya's one bar: Home and the Library at its ends, the page's Back, Forward and Tabs between, and the
             // ink circle for what the page has to save, else a new tab. The page ends above it.
-            bottomBar = { PageBar(tabsShown = false) },
+            bottomBar = {
+                Box(Modifier.pageBar(visible, bottom = true).background(MaterialTheme.colorScheme.background)) {
+                    PageBar(tabsShown = false)
+                }
+            },
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            Box(modifier = Modifier.fillMaxSize().pageViewport(padding, visible)) {
                 // One place on screen for the tab shown; tabs keep their WebViews while not shown.
                 val shownWebView = activeTab?.webView
                 AndroidView(
