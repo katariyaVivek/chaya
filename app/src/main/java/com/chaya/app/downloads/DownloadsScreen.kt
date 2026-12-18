@@ -6,7 +6,9 @@ import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.ScrollBars
 import com.chaya.app.ui.components.slidingBar
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.chaya.app.ui.components.trackScrollBars
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.platform.LocalDensity
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
@@ -343,10 +345,15 @@ internal fun DownloadsContent(
     val pinned = choosing || searching || (if (grid) items.isEmpty() else sections.isEmpty())
     val bars = remember(grid, pinned, filter, narrowed, threshold) { ScrollBars(threshold) }
     val visible = bars.visibleFraction()
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+    val scrollInput = if (pinned) Modifier else Modifier.trackScrollBars(bars) {
+        if (grid) gridState.canScrollForward else listState.canScrollForward
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
-            modifier = Modifier.systemBarsPadding().then(if (pinned) Modifier else Modifier.nestedScroll(bars)),
+            modifier = Modifier.systemBarsPadding(),
             topBar = {
                 Column(Modifier.slidingBar(visible)) {
                     if (choosing) {
@@ -418,6 +425,7 @@ internal fun DownloadsContent(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(scrollInput)
                     .padding(padding)
             ) {
                 when {
@@ -428,6 +436,7 @@ internal fun DownloadsContent(
                         modifier = Modifier.weight(1f)
                     )
                     grid -> LibraryGrid(
+                        state = gridState,
                         items = items,
                         selected = chosen,
                         unfinished = unfinishedCount(tasks),
@@ -447,6 +456,7 @@ internal fun DownloadsContent(
                         modifier = Modifier.weight(1f)
                     )
                     else -> LazyColumn(
+                        state = listState,
                         modifier = Modifier.weight(1f),
                         // Room at the foot for Chaya's bar, when it is there
                         contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp)

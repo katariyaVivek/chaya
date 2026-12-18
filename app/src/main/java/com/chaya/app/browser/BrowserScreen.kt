@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import com.chaya.app.ui.components.ScrollBars
+import com.chaya.app.ui.components.trackScrollBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
@@ -999,15 +1000,6 @@ fun BrowserScreen(
     val threshold = with(LocalDensity.current) { 12.dp.toPx() }
     val bars = remember(pageView, uiState.navigationGeneration, pinned, threshold) { ScrollBars(threshold) }
     val visible = bars.visibleFraction()
-    DisposableEffect(pageView, bars) {
-        if (!pinned) {
-            pageView?.setOnScrollChangeListener { view, _, y, _, oldY ->
-                bars.pageScrolled(y, oldY, atEnd = !view.canScrollVertically(1))
-            }
-        }
-        onDispose { pageView?.setOnScrollChangeListener(null) }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.background(MaterialTheme.colorScheme.background).systemBarsPadding().clipToBounds(),
@@ -1017,7 +1009,7 @@ fun BrowserScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             AddressBar(
                                 url = uiState.address,
@@ -1089,11 +1081,14 @@ fun BrowserScreen(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background
         ) { padding ->
-            Box(modifier = Modifier.fillMaxSize().pageViewport(padding, visible)) {
+            val pageInput = if (pinned) Modifier else Modifier.trackScrollBars(bars) {
+                pageView?.canScrollVertically(1) == true
+            }
+            Box(modifier = Modifier.fillMaxSize().then(pageInput).pageViewport(padding, visible)) {
                 // One place on screen for the tab shown; tabs keep their WebViews while not shown.
                 val shownWebView = activeTab?.webView
                 AndroidView(
-                    factory = { ctx -> FrameLayout(ctx) },
+                    factory = ::PageHost,
                     update = { host ->
                         if (shownWebView != null &&
                             (host.childCount != 1 || host.getChildAt(0) !== shownWebView)
