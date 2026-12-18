@@ -12,7 +12,7 @@ and saves evidence to ./evidence:
          background loop and the real video. The real video should be the main
          item and the ad should be folded away.
   tabs, history  Tabs, and the History screen.
-  engine A Pinterest pin shared to the app is looked up by yt-dlp on the phone (Python through Chaquopy)
+  engine A local fixture stream URL shared to the app is looked up by yt-dlp on the phone (Python through Chaquopy)
          and offers a download. Run on the release build, it shows R8 left what the engine needs.
 
 Every step is best effort: a failed tap is recorded and the run continues, so
@@ -40,7 +40,7 @@ HOST_URL = f"http://10.0.2.2:{PORT}"  # the emulator's alias for this runner
 # The stream's renditions, smallest first; make_fixture() records each one's size on disk, in KB
 HLS_RENDITIONS = (("184p", "328x184", "300k"), ("360p", "640x360", "900k"), ("720p", "1280x720", "2500k"))
 hls_kb = {}
-PIN = "https://www.pinterest.com/pin/664281013778109217/"  # a public video pin; Chaya for Windows' tour uses it too
+ENGINE_URL = f"{HOST_URL}/media/hls/master.m3u8"  # local fixture stream routed through Chaquopy + yt-dlp GenericIE
 
 # Positions as fractions of the screen, used only when a node cannot be found by text.
 FALLBACK = {
@@ -240,31 +240,62 @@ def wait_for(label, timeout=40, **criteria):
         time.sleep(2)
 
 
-def tap_when(label, timeout=40, fallback=None, expect=None, **criteria):
-    """Taps the node matching criteria once it shows. With expect, the node a successful tap brings: a busy emulator
-    sometimes drops a tap, and then every later step of the scenario failed for want of the screen it opens."""
+def wait_for_gone(label, timeout=40, **criteria):
+    """Polls the screen until no node matches; returns (nodes, gone_bool)."""
+    deadline = time.time() + timeout
+    while True:
+        require_app()
+        nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
+        if find(nodes, **criteria) is None:
+            record(label, True)
+            return nodes, True
+        if time.time() > deadline:
+            record(label, False, f"still present: {criteria}")
+            return nodes, False
+        time.sleep(2)
+
+
+def _transition_done(nodes, expect=None, expect_gone=None):
+    if expect and not find(nodes, **expect):
+        return False
+    if expect_gone and find(nodes, **expect_gone):
+        return False
+    return bool(expect or expect_gone)
+
+
+def tap_when(label, timeout=40, fallback=None, expect=None, expect_gone=None, **criteria):
+    """Taps the node matching criteria once it shows. With expect or expect_gone, retries the tap if the expected
+    transition does not happen: a busy emulator sometimes drops a tap, and then every later step of the scenario
+    failed for want of the screen it opens."""
     _, node = wait_for(label, timeout, **criteria)
     if node:
         tap_node(node)
-        if expect:
-            retap_until(criteria, expect)
+        if expect or expect_gone:
+            retap_until(criteria, expect=expect, expect_gone=expect_gone)
         return True
     if fallback:
         tap_fraction(*fallback)
     return False
 
 
-def retap_until(criteria, expect, tries=2, wait=10):
-    """Taps again (at most tries times) while nothing matching expect has shown and the tapped node is still there.
-    The step after says whether it worked: this records nothing itself."""
+def retap_until(criteria, expect=None, expect_gone=None, tries=2, wait=10):
+    """Taps again (at most tries times) while the expected transition has not happened and the tapped node is still
+    there. The step after says whether it worked: this records nothing itself."""
     for _ in range(tries):
         deadline = time.time() + wait
         while time.time() < deadline:
+            require_app()
             nodes, _ = ui_dump()
-            if find(nodes, **expect):
+            dismiss_not_responding(nodes)
+            if _transition_done(nodes, expect=expect, expect_gone=expect_gone):
                 return
             time.sleep(1.5)
+        require_app()
         nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
+        if _transition_done(nodes, expect=expect, expect_gone=expect_gone):
+            return
         node = find(nodes, **criteria)
         if node is None:
             return
@@ -337,24 +368,45 @@ def launch_fresh():
         return False
     snapshot("home")
     tap_node(browse)
+    retap_until({"text": "Browse"}, expect={"cls": "android.widget.EditText"})
     _, field = wait_for("Browse shows the address field", 60, cls="android.widget.EditText")
     return field is not None
 
 
 def open_url(url):
+    require_app()
     nodes, _ = ui_dump()
+    dismiss_not_responding(nodes)
     field = find(nodes, cls="android.widget.EditText")
     if field:
         tap_node(field)
     else:
         tap_fraction(*FALLBACK["url_bar"])
     time.sleep(1.5)
+    require_app()
+    nodes, _ = ui_dump()
+    dismiss_not_responding(nodes)
+    active_field = find(nodes, cls="android.widget.EditText")
+    if active_field is None:
+        record(f"opened {url}", False, "address bar not found")
+        return False
+    if active_field.get("focused") == "false" and not keyboard_shown()[0]:
+        tap_node(active_field)
+        time.sleep(1.5)
+        require_app()
+        nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
+        active_field = find(nodes, cls="android.widget.EditText")
+        if active_field is None or (active_field.get("focused") == "false" and not keyboard_shown()[0]):
+            record(f"opened {url}", False, "address bar not focused")
+            return False
     type_text(url)
     time.sleep(1)
     adb("shell", "input", "keyevent", "66")  # Enter -> Go
     time.sleep(3)
     check_keyboard_closed()
     record(f"opened {url}", True)
+    return True
 
 
 # run-as reads the app's own files only in a debuggable build; a release build's are read from the screen instead.
@@ -409,6 +461,31 @@ def monitor_download(tag, seconds):
     record(f"{tag}: download finishes", done, f"after {int(time.time() - start)}s")
 
 
+def detect_crash(text, pkg=PKG):
+    """Returns a short description if logcat shows a Java or native crash for pkg, else None."""
+    lines = text.splitlines()
+    proc_re = re.compile(rf"Process:\s*{re.escape(pkg)}(?:[^A-Za-z0-9_.]|$)")
+    pkg_re = re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(pkg)}(?![A-Za-z0-9_.])")
+    for i, line in enumerate(lines):
+        if "FATAL EXCEPTION" in line:
+            window = "\n".join(lines[i:i + 6])
+            if proc_re.search(window):
+                return "Java FATAL EXCEPTION"
+        if re.search(r"Fatal signal\b", line, re.I):
+            if pkg_re.search(line):
+                return "native Fatal signal"
+            for next_line in lines[i + 1:i + 16]:
+                if re.search(r"Fatal signal\b", next_line, re.I):
+                    break
+                if ">>>" in next_line:
+                    if pkg_re.search(next_line):
+                        return "native Fatal signal"
+                    break
+                if proc_re.search(next_line):
+                    return "native Fatal signal"
+    return None
+
+
 def save_logcat(tag):
     try:
         text = adb("logcat", "-d", "-v", "threadtime", timeout=180)
@@ -426,8 +503,9 @@ def save_logcat(tag):
                        r"Process com\.chaya\.app .*(died|has died)|FATAL EXCEPTION|StreamExporter|Transformer", re.I)
     for line in [line for line in text.splitlines() if death.search(line)][-40:]:
         log(f"logcat {tag}: {line[:300]}")
-    if "FATAL EXCEPTION" in text and f"Process: {PKG}" in text:
-        record(f"{tag}: the app crashed", False, "see logcat")
+    crash = detect_crash(text)
+    if crash:
+        record(f"{tag}: the app crashed", False, f"{crash}; see logcat")
 
 
 # --------------------------------------------------------------------------- #
@@ -452,19 +530,19 @@ def scenario_hls():
     wait_for("hls: media sheet shows", 30, text="Found on this page")
     snapshot("hls-sheet")
     # Download on a stream starts the best quality straight away; Quality opens the picker.
-    if not tap_when("hls: tap Quality", 20, text="Quality"):
+    if not tap_when("hls: tap Quality", 20, expect={"text": "Choose quality"}, text="Quality"):
         return
     wait_for("hls: quality picker shows", 60, text="Choose quality")
     snapshot("hls-picker")
-    tap_when("hls: pick 184p", 20, text_prefix="184p")
+    tap_when("hls: pick 184p", 20, expect={"text_prefix": "Save 184p"}, text_prefix="184p")
     time.sleep(1)
     snapshot("hls-picker-184p")
-    tap_when("hls: start the download", 20, text_prefix="Save 184p")
+    tap_when("hls: start the download", 20, expect_gone={"text": "Choose quality"}, text_prefix="Save 184p")
     time.sleep(3)
     # The download does not need the page, and leaving the browser pauses it
-    tap_when("hls: go Home, which pauses the page", 20, desc_contains="Home")
+    tap_when("hls: go Home, which pauses the page", 20, expect={"text": "Browse"}, desc_contains="Home")
     time.sleep(2)
-    tap_when("hls: open the Library", 20, text="Library")
+    tap_when("hls: open the Library", 20, expect={"desc_contains": "Search downloads"}, text="Library")
     monitor_download("hls", 300)
     # A wrong stream key once pulled in the 720p rendition as well, and the download still "finished", so check
     # the size too: under halfway to the next rendition up, which is well over twice the 184p pieces. Copied into
@@ -485,11 +563,14 @@ def scenario_hls():
 
 
 def scenario_engine():
-    """A link shared from another app is looked up by the engine and offers a download."""
+    """A local fixture stream URL shared from another app is looked up by the engine and offers a download."""
+    if fixture_error:
+        record("engine: test page", False, fixture_error)
+        return
     if not launch_fresh():
         return
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", "-a", "android.intent.action.SEND",
-        "-t", "text/plain", "--es", "android.intent.extra.TEXT", PIN, timeout=60)
+        "-t", "text/plain", "--es", "android.intent.extra.TEXT", ENGINE_URL, timeout=60)
     time.sleep(3)
     snapshot("engine-finding")
     deadline = time.time() + 150
@@ -503,7 +584,7 @@ def scenario_engine():
             break
         time.sleep(2)
     snapshot("engine-found")
-    record("engine: yt-dlp found the shared pin and offers a download", button is not None,
+    record("engine: yt-dlp found the shared stream and offers a download", button is not None,
            " · ".join(visible_texts(nodes))[:200])
 
 
@@ -621,18 +702,21 @@ def scenario_local():
     if tap_when("local: show likely ads", 10, desc_contains="likely ads"):
         time.sleep(1)
         snapshot("local-sheet-ads")
-    if not tap_when("local: tap Save", 20, text="Save"):
+    if not tap_when("local: tap Save", 20, expect_gone={"text": "Found on this page"}, text="Save"):
         return
     time.sleep(5)
-    tap_when("local: open the Library", 20, FALLBACK["downloads_button"], desc_contains="Library")
+    tap_when("local: open the Library", 20, FALLBACK["downloads_button"],
+             expect={"desc_contains": "Search downloads"}, desc_contains="Library")
     monitor_download("local", 90)
     if READS_FILES:
         log("saved files: " + sh(f"run-as {PKG} ls -la files/downloads 2>&1").strip())
     # The same downloads as a library grid: the finished video as a tile, its frame taken from the file.
-    if tap_when("local: show the downloads as a grid", 20, desc_contains="Show as grid"):
+    if tap_when("local: show the downloads as a grid", 20, expect={"desc_contains": "Show as list"},
+                desc_contains="Show as grid"):
         time.sleep(3)
         snapshot("downloads-grid")
-        tap_when("local: back to the list", 20, desc_contains="Show as list")
+        tap_when("local: back to the list", 20, expect={"desc_contains": "Show as grid"},
+                 desc_contains="Show as list")
     # Home, opened again: the video just saved across the top with Play and Share (Stage)
     sh(f"am force-stop {PKG}")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)
@@ -643,13 +727,15 @@ def scenario_local():
     snapshot("home-saved")
     # Play plays it in Chaya's player; left part-way, Home offers to continue it
     tap_node(play)
+    retap_until({"text": "Play"}, expect={"desc_contains": "Close player"})
     if wait_for("local: the video plays in Chaya's player", 30, desc_contains="Close player")[1] is None:
         return
     # The clock past ten seconds: the video really plays, and far enough in for Home to offer to continue it
     # (the length reads 1:30, so it cannot match)
     wait_for("local: the player is playing", 60, text_prefix="0:1")
     snapshot("player")
-    tap_when("local: close the player", 20, desc_contains="Close player")
+    tap_when("local: close the player", 20, expect_gone={"desc_contains": "Close player"},
+             desc_contains="Close player")
     wait_for("local: Home offers to continue the video", 30, text_contains="CONTINUE")
     snapshot("home-continue")
 
@@ -667,7 +753,7 @@ def scenario_tabs():
     tap_when("tabs: open the tab grid", 20, expect={"desc_contains": "New tab"}, desc_contains="Tabs (1)")
     wait_for("tabs: the grid shows", 20, desc_contains="More tab actions")
     snapshot("tabs-grid-one")
-    tap_when("tabs: new tab", 20, desc_contains="New tab")
+    tap_when("tabs: new tab", 20, expect={"cls": "android.widget.EditText"}, desc_contains="New tab")
     wait_for("tabs: the new tab is on the start screen", 30, cls="android.widget.EditText")
     open_url(f"{HOST_URL}/media/poster.jpg")
     time.sleep(5)
@@ -678,14 +764,17 @@ def scenario_tabs():
     time.sleep(2)
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)
     # Chaya opens on Home again; the tabs are in Browse
-    tap_when("tabs: back to Browse", 60, text="Browse")
+    tap_when("tabs: back to Browse", 60, expect={"desc_contains": "Tabs (2)"}, text="Browse")
     wait_for("tabs: both tabs came back", 60, desc_contains="Tabs (2)")
-    tap_when("tabs: open the tab grid again", 20, desc_contains="Tabs (2)")
+    tap_when("tabs: open the tab grid again", 20, expect={"desc_contains": "More tab actions"},
+             desc_contains="Tabs (2)")
     wait_for("tabs: the first tab's card", 20, text_contains="Launch Event")
     wait_for("tabs: the second tab's card", 20, text_contains="poster.jpg")
     snapshot("tabs-restored")
-    tap_when("tabs: open the first tab", 20, text_contains="Launch Event")
-    wait_for("tabs: its page is back", 60, text_contains="Launch Event")
+    tap_when("tabs: open the first tab", 20, expect_gone={"desc_contains": "More tab actions"},
+             text_contains="Launch Event")
+    wait_for_gone("tabs: the tab grid closes", 20, desc_contains="More tab actions")
+    wait_for("tabs: its page is back", 60, text_contains="Test page for the Chaya media sheet.")
     snapshot("tabs-first-shown")
 
 
@@ -699,12 +788,13 @@ def scenario_history():
     open_url(f"{HOST_URL}/index.html")
     wait_for("history: the page loads", 60, text_contains="Launch Event")
     time.sleep(3)
-    tap_when("history: star the page", 20, desc_contains="Add bookmark")
+    tap_when("history: star the page", 20, expect={"desc_contains": "Remove bookmark"}, desc_contains="Add bookmark")
     wait_for("history: the star is filled", 20, desc_contains="Remove bookmark")
     snapshot("history-starred")
     # The start screen is a new tab's: the bar's Home is Chaya's Home
     tap_when("history: open the tab grid", 20, expect={"desc_contains": "New tab"}, desc_contains="Tabs (1)")
-    tap_when("history: a new tab, on the start screen", 20, desc_contains="New tab")
+    tap_when("history: a new tab, on the start screen", 20, expect={"cls": "android.widget.EditText"},
+             desc_contains="New tab")
     wait_for("history: the bookmark leads the quick sites", 30, text_contains="Launch Event")
     snapshot("history-start-screen")
     tap_when("history: open History", 20, expect={"text": "Today"}, text="History")
@@ -744,32 +834,22 @@ def main():
         fixture_error = traceback.format_exc(limit=2).strip().splitlines()[-1]
         record("build the local test page", False, fixture_error)
 
-    # The engine runs early: on the release build it is the check that matters most, and it needs no video page.
+    # The engine runs early: on the release build it is the check that matters most.
     gone = None
     for name, scenario in (("hls", scenario_hls), ("engine", scenario_engine), ("local", scenario_local),
                            ("tabs", scenario_tabs), ("history", scenario_history)):
-        for attempt in (1, 2):
-            first_result = len(results)
-            try:
-                scenario()
-                break
-            except EmulatorGone as vanished:
-                gone = (name, str(vanished))
-                break
-            except AppDied as died:
-                save_logcat(f"{name}-attempt{attempt}")
-                del results[first_result:]  # the aborted attempt proves nothing either way
-                if attempt == 1:
-                    record(f"{name}: the app was killed mid-run, retrying once", True, str(died))
-                else:
-                    record(f"{name}: the app was killed again", False, str(died))
-            except Exception:
-                # A step that timed out on adb may be the emulator gone, not the app or the step.
-                if not emulator_answers():
-                    gone = (name, "the emulator stopped answering")
-                    break
+        try:
+            scenario()
+        except EmulatorGone as vanished:
+            gone = (name, str(vanished))
+        except AppDied as died:
+            record(f"{name}: the app died mid-run", False, str(died))
+        except Exception:
+            # A step that timed out on adb may be the emulator gone, not the app or the step.
+            if not emulator_answers():
+                gone = (name, "the emulator stopped answering")
+            else:
                 record(f"{name}: scenario raised", False, traceback.format_exc(limit=3).strip().splitlines()[-1])
-                break
         if gone:
             break
         save_logcat(name)
