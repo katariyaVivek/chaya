@@ -53,6 +53,7 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 | `--scroll-thumb`, `--scroll-thumb-hover` | ink 20%, 36% | white 18%, 32% | A scrollbar's thumb, and under the pointer |
 | `--shadow` | `0 1px 2px` 4% + `0 8px 24px` 6% | `0 8px 32px` 50% | Glass elevation |
 | `--focus` | `--text` | `--accent` | Focus rings and a focused field's edge |
+| `--focus-on-dark` | `--accent` | `--accent` | Focus rings on always-dark surfaces (`--screen`, `--editor`) |
 | `--accent` | `#F2B25A` | `#F2B25A` | Light: glow, edges, thin progress |
 | `--accent-glow` | `0 0 24px` accent 35% | same | The glow itself |
 | `--accent-edge` | accent 45% | same | Border of the one primary control, and of the ring |

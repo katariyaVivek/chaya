@@ -289,3 +289,149 @@ test('in a narrow window the player bar puts the time and seek bar on a row of t
 test('Copied links spaces its rows as the other settings groups do', () => {
   assert.match(css, /\.settings__copied,[^{]*#copied-quality-box[^{]*\{ display: grid; gap: var\(--space-1\); \}/);
 });
+
+test('always-dark surfaces (.cut, .player--full) and Library Search (.find) keep 3:1+ focus contrast in every theme', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+
+  const parseDecls = (body) => {
+    const out = new Map();
+    const clean = body.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const m of clean.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim());
+    return out;
+  };
+  const extractBlock = (src, selector) => {
+    const start = src.indexOf(`${selector} {`);
+    assert.notEqual(start, -1, `no block for ${selector}`);
+    let depth = 0;
+    let open = -1;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (depth++ === 0) open = i;
+      } else if (src[i] === '}' && --depth === 0) {
+        return parseDecls(src.slice(open + 1, i));
+      }
+    }
+    throw new Error(`unclosed block for ${selector}`);
+  };
+  const extractNested = (src, atRule, selector) => {
+    const at = src.indexOf(atRule);
+    assert.notEqual(at, -1, `no ${atRule}`);
+    return extractBlock(src.slice(at), selector);
+  };
+
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const rgbAlpha = (v) => {
+    const m = v.match(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/);
+    return { rgb: [m[1], m[2], m[3]].map(Number), alpha: Number(m[4]) };
+  };
+  const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i] * (1 - alpha));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const resolveToken = (theme, token, overrides = new Map()) => {
+    let value = overrides.get(token) ?? theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = overrides.get(ref) ?? theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+
+  // Parse all CSS rules from app.css so we can check which selectors rebind --focus
+  const rules = [];
+  for (const [, selectors, body] of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    rules.push({
+      selectors: selectors.split(',').map((s) => s.trim()).filter(Boolean),
+      body: body.trim(),
+    });
+  }
+  const focusRebindFor = (selector) => {
+    let value = null;
+    for (const r of rules) {
+      if (r.selectors.includes(selector)) {
+        const m = r.body.match(/--focus\s*:\s*([^;]+);/);
+        if (m) value = m[1].trim();
+      }
+    }
+    return value;
+  };
+
+  // 1. .cut rebinds --focus to var(--focus-on-dark)
+  const cutFocus = focusRebindFor('.cut');
+  assert.equal(cutFocus, 'var(--focus-on-dark)', '.cut must rebind --focus to var(--focus-on-dark)');
+
+  // 2. .player__video and .player--full controls rebind --focus to var(--focus-on-dark),
+  //    without clobbering light floating panels (.player__speed-panel, .player__note)
+  for (const selector of [
+    '.player__video',
+    '.player--full .controls__seek',
+    '.player--full .controls__play',
+    '.player--full .controls__btn',
+  ]) {
+    assert.equal(focusRebindFor(selector), 'var(--focus-on-dark)', `${selector} must rebind --focus to var(--focus-on-dark)`);
+  }
+  for (const unsafeContainer of ['.player--full', '.player__stage', '.player--full .controls']) {
+    assert.equal(
+      focusRebindFor(unsafeContainer),
+      null,
+      `${unsafeContainer} must not rebind --focus directly or light panels (.player__speed-panel, .player__note) would inherit it`,
+    );
+  }
+
+  // 3. .find:focus-within draws a 2px --focus outline with 2px offset while .find__input stays borderless
+  const findFocus = rule('.find:focus-within') ?? '';
+  assert.match(findFocus, /outline:\s*2px solid var\(--focus\)/);
+  assert.match(findFocus, /outline-offset:\s*2px/);
+  const findInput = rule('.find__input') ?? '';
+  assert.match(findInput, /border:\s*0/);
+  assert.match(findInput, /outline:\s*0/);
+
+  // 4. Verify >= 3.0:1 focus contrast across all four theme entry points
+  const day = extractBlock(tokensCss, ':root');
+  const nightSystem = extractNested(tokensCss, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="day"])');
+  const nightPicked = extractBlock(tokensCss, ':root[data-theme="night"]');
+
+  const themes = [
+    ['Day default', new Map(day), true],
+    ['data-theme="day"', new Map(day), true],
+    ['data-theme="night"', new Map([...day, ...nightPicked]), false],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem]), false],
+  ];
+
+  for (const [name, theme, isDay] of themes) {
+    const bg = hex(resolveToken(theme, '--bg'));
+    const glass = over(rgbAlpha(resolveToken(theme, '--surface')), bg);
+    const washStrongOnBg = over(rgbAlpha(resolveToken(theme, '--wash-strong')), bg);
+    const editor = hex(resolveToken(theme, '--editor'));
+    const screen = hex(resolveToken(theme, '--screen'));
+
+    // .cut over --editor
+    const cutRing = hex(resolveToken(theme, '--focus', new Map([['--focus', cutFocus]])));
+    assert.ok(contrast(cutRing, editor) >= 3, `${name}: .cut focus on --editor is ${contrast(cutRing, editor).toFixed(2)}:1`);
+
+    // .player--full controls and .player__video over --screen
+    const fullRing = hex(resolveToken(theme, '--focus', new Map([['--focus', 'var(--focus-on-dark)']])));
+    assert.ok(contrast(fullRing, screen) >= 3, `${name}: .player--full focus on --screen is ${contrast(fullRing, screen).toFixed(2)}:1`);
+
+    // .player__speed-panel (over --bg) and .player__note (over --surface on --bg) keep theme's normal --focus
+    const panelFocusHex = resolveToken(theme, '--focus');
+    if (isDay) assert.equal(panelFocusHex, '#1A1917', `${name}: light popovers keep dark ink focus`);
+    const panelRing = hex(panelFocusHex);
+    assert.ok(contrast(panelRing, bg) >= 3, `${name}: .player__speed-panel focus on --bg is ${contrast(panelRing, bg).toFixed(2)}:1`);
+    assert.ok(contrast(panelRing, glass) >= 3, `${name}: .player__note focus on glass is ${contrast(panelRing, glass).toFixed(2)}:1`);
+
+    // .find:focus-within outline over --bg and --wash-strong
+    const findRing = hex(resolveToken(theme, '--focus'));
+    assert.ok(contrast(findRing, bg) >= 3, `${name}: .find focus on --bg is ${contrast(findRing, bg).toFixed(2)}:1`);
+    assert.ok(contrast(findRing, washStrongOnBg) >= 3, `${name}: .find focus on --wash-strong is ${contrast(findRing, washStrongOnBg).toFixed(2)}:1`);
+  }
+});
