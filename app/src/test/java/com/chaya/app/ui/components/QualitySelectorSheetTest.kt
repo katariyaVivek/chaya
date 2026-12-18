@@ -1,7 +1,17 @@
 package com.chaya.app.ui.components
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -131,5 +141,47 @@ class QualitySelectorSheetTest {
         }
 
         composeRule.onNodeWithText("Analyzing stream…").assertIsDisplayed()
+    }
+
+    @Test
+    fun `video rows expose RadioButton role and Selected state inside a SelectableGroup`() {
+        composeRule.setContent {
+            QualitySelectorSheet(state = readyState(), onDismiss = {}, onDownload = {})
+        }
+
+        val inSelectableGroup = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+        val isRadioButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+
+        composeRule.onNodeWithText("1080p")
+            .assert(isRadioButton)
+            .assert(inSelectableGroup)
+            .assertIsSelected()
+        composeRule.onNodeWithText("720p")
+            .assert(isRadioButton)
+            .assert(inSelectableGroup)
+            .assertIsNotSelected()
+
+        // Tapping the active video row clears it for audio-only saving.
+        composeRule.onNodeWithText("1080p").performClick()
+        composeRule.onNodeWithText("1080p").assertIsNotSelected()
+        composeRule.onNodeWithText("Save audio").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun `audio rows expose Checkbox role and ToggleableState semantics`() {
+        composeRule.setContent {
+            QualitySelectorSheet(state = readyState(), onDismiss = {}, onDownload = {})
+        }
+
+        val isCheckbox = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
+        composeRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("English"))
+        composeRule.onNodeWithText("English")
+            .assert(isCheckbox)
+            .assertIsOn()
+
+        composeRule.onNodeWithText("English").performClick()
+        composeRule.onNodeWithText("English")
+            .assert(isCheckbox)
+            .assertIsOff()
     }
 }
