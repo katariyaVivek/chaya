@@ -270,8 +270,34 @@ android {
     }
 }
 
+// Pre-resolve the Robolectric instrumented SDK jars through Gradle so they live in ~/.gradle/caches
+// instead of being downloaded from Maven Central at unit-test runtime. Each SDK gets its own
+// non-transitive configuration so Gradle does not conflict-resolve two versions of the same artifact.
+val robolectricSdkConfigs = listOf(
+    "robolectricSdkApi35" to libs.robolectric.android.all.api35,
+    "robolectricSdkApi28" to libs.robolectric.android.all.api28,
+).map { (configName, sdkDep) ->
+    configurations.create(configName) {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }.also { config ->
+        dependencies.add(config.name, sdkDep)
+    }
+}
+
+val robolectricSdksDir = layout.buildDirectory.dir("robolectric-sdks")
+val syncRobolectricSdks by tasks.registering(Sync::class) {
+    description = "Syncs pinned Robolectric SDK jars from Gradle's cache for offline unit tests"
+    from(robolectricSdkConfigs)
+    into(robolectricSdksDir)
+}
+
 // CI logs show why a unit test failed (its message and stack), not just which line it failed on.
 tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricSdks)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricSdksDir.get().asFile.absolutePath)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
