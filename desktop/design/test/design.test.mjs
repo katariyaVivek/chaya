@@ -211,6 +211,37 @@ test('the accent is too pale for text on Day, so Day focuses with the text color
   assert.equal(nightPicked.get('--focus'), 'var(--accent)');
 });
 
+test('--focus-on-dark is shared and reads at 3:1+ over --editor and --screen in every theme entry point', () => {
+  assert.equal(day.get('--focus-on-dark'), 'var(--accent)');
+  assert.ok(!nightPicked.has('--focus-on-dark'), 'shared across themes, like --accent, --editor, and --screen');
+  assert.ok(!nightSystem.has('--focus-on-dark'), 'shared across themes, like --accent, --editor, and --screen');
+
+  const resolve = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const focusOnDark = hex(resolve(theme, '--focus-on-dark'));
+    for (const surface of ['--editor', '--screen']) {
+      const ratio = contrast(focusOnDark, hex(resolve(theme, surface)));
+      assert.ok(ratio >= 3, `${name}: --focus-on-dark on ${surface} is ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
 test('components use tokens, not literal colors', () => {
   const code = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/linear-gradient\(#000 0 0\)/g, '');
   assert.deepEqual(code.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [], []);
