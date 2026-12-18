@@ -254,26 +254,7 @@ pub fn headers_for(
     file_url: &str,
     headers: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let same_origin = match (url::Url::parse(subtitles_url), url::Url::parse(file_url)) {
-        (Ok(sub), Ok(file)) => {
-            matches!(sub.scheme(), "http" | "https")
-                && matches!(file.scheme(), "http" | "https")
-                && sub.origin() == file.origin()
-        }
-        _ => false,
-    };
-    if same_origin {
-        return headers.clone();
-    }
-    headers
-        .iter()
-        .filter(|(name, _)| {
-            !name.eq_ignore_ascii_case("cookie")
-                && !name.eq_ignore_ascii_case("authorization")
-                && !name.eq_ignore_ascii_case("proxy-authorization")
-        })
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
+    crate::download::http::headers_for_url(subtitles_url, file_url, headers)
 }
 
 /// The subtitles to save with a video from `media`, fetched with `headers` (its file's, filtered for `file_url`).
