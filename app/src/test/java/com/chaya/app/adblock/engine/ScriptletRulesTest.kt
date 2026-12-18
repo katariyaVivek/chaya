@@ -102,6 +102,31 @@ class ScriptletRulesTest {
     }
 
     @Test
+    fun `an excepted rule on a subdomain does not suppress a later matching rule with the same key`() {
+        val e = engine(
+            "~shop.example.com##+js(aopr, ads)",
+            "shop.example.com##+js(aopr, ads)",
+            "example.com,~shop.example.com##+js(nowoif)",
+            "example.com##+js(nowoif)",
+        )
+        assertEquals(
+            listOf(listOf("abort-on-property-read", "ads"), listOf("no-window-open-if")),
+            e.on("https://shop.example.com/"),
+        )
+    }
+
+    @Test
+    fun `an excepted frame rule on a subdomain does not suppress a later matching frame rule`() {
+        val e = engine(
+            "example.com>>,~shop.example.com>>##+js(nowoif)",
+            "example.com>>##+js(nowoif)",
+        )
+        val top = e.page("https://shop.example.com/")
+        val frame = e.page("https://player.other/embed")
+        assertEquals(listOf(listOf("no-window-open-if")), e.scriptlets(frame, top))
+    }
+
+    @Test
     fun `a rule for every site, and one for a name under any ending`() {
         val e = engine("##+js(nostif, adblock)", "torrent.*##+js(nowoif)")
         assertEquals(listOf(listOf("no-setTimeout-if", "adblock")), e.on("https://anything.example/"))
