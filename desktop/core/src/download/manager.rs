@@ -521,8 +521,22 @@ impl Manager {
     }
 
     pub fn pause(&self, id: u64) {
-        if self.set_state(id, |s| matches!(s, State::Queued | State::Downloading), State::Paused) {
-            self.stop(id);
+        let changed = {
+            let running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            match tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Queued | State::Downloading)) {
+                Some(task) => {
+                    task.state = State::Paused;
+                    if let Some(stop) = running.get(&id) {
+                        let _ = stop.send(true);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if changed {
+            self.changed(id);
         }
     }
 
@@ -553,7 +567,6 @@ impl Manager {
     /// Stops a download and deletes what arrived; a running download deletes the rest as it stops (`run`).
     pub fn cancel(&self, id: u64) {
         let Some(task) = self.take(id) else { return };
-        self.stop(id);
         delete_leftovers(&task);
     }
 
@@ -570,20 +583,18 @@ impl Manager {
 
     fn take(&self, id: u64) -> Option<Task> {
         let task = {
+            let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
             let index = tasks.iter().position(|t| t.id == id)?;
             lock(&self.inner.retries).remove(&id);
+            if let Some(stop) = running.get(&id) {
+                let _ = stop.send(true);
+            }
             tasks.remove(index)
         };
         self.save();
         (self.inner.listener)(Event::Removed(id));
         Some(task)
-    }
-
-    fn stop(&self, id: u64) {
-        if let Some(stop) = lock(&self.inner.running).get(&id) {
-            let _ = stop.send(true);
-        }
     }
 
     fn apply_state(&self, id: u64, from: impl Fn(&State) -> bool, to: State) -> bool {
@@ -3197,5 +3208,304 @@ mod tests {
             new_reqs.iter().any(|r| r.contains(&format!("range: bytes={saved_len}-"))),
             "retry after StorageFull must resume from the existing .part file; got {new_reqs:?}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_a_queued_download_does_not_stop_a_concurrent_resume() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::OnceLock;
+
+        let folder = tempfile::tempdir().unwrap();
+        let slow_content = body(3_000_000);
+        let slow_server = TestServer::start(
+            slow_content,
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+        let target_content = body(200_000);
+        let target_server = TestServer::start(
+            target_content.clone(),
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+
+        let manager_slot: Arc<OnceLock<Manager>> = Arc::new(OnceLock::new());
+        let hook_manager = manager_slot.clone();
+        let blocker_id_slot: Arc<OnceLock<u64>> = Arc::new(OnceLock::new());
+        let hook_blocker = blocker_id_slot.clone();
+        let target_id_slot: Arc<OnceLock<u64>> = Arc::new(OnceLock::new());
+        let hook_target = target_id_slot.clone();
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_fired = fired.clone();
+
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                let Event::Changed(task) = event else { return };
+                let Some(&target_id) = hook_target.get() else { return };
+                if task.id != target_id || task.state != State::Paused || hook_fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let manager = hook_manager.get().unwrap();
+                let blocker_id = *hook_blocker.get().unwrap();
+                manager.cancel(blocker_id);
+                manager.resume(target_id);
+                for _ in 0..400 {
+                    if manager.get(target_id).is_some_and(|t| t.state == State::Downloading)
+                        && lock(&manager.inner.running).contains_key(&target_id)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }),
+            1,
+        );
+        manager_slot.set(manager.clone()).ok().unwrap();
+
+        let make_req = |server: &TestServer, name: &str| NewDownload {
+            title: name.into(),
+            page_url: "https://example.com/watch".into(),
+            lookup_from: None,
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            file_name: name.into(),
+            folder: folder.path().join("Downloads"),
+            source: Source { url: server.url("/file"), ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        };
+
+        let blocker = manager.add(make_req(&slow_server, "Blocker.mp4"));
+        blocker_id_slot.set(blocker.id).unwrap();
+        wait_for(&manager, blocker.id, |st| *st == State::Downloading).await;
+
+        let target = manager.add(make_req(&target_server, "Queued.mp4"));
+        assert_eq!(target.state, State::Queued);
+        target_id_slot.set(target.id).unwrap();
+
+        manager.pause(target.id);
+        assert!(fired.load(Ordering::SeqCst), "Event::Changed(Paused) hook should have run");
+
+        let done = wait_for(&manager, target.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), target_content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_a_downloading_task_does_not_stop_a_concurrent_resume_after_prior_worker_exits() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, OnceLock};
+
+        let content = body(200_000);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (connected_tx, connected_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_tx = Arc::new(Mutex::new(Some(release_tx)));
+        let server_body = content.clone();
+
+        std::thread::spawn(move || {
+            let mut request_num = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                request_num += 1;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                if request_num == 1 {
+                    let _ = connected_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                    let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+                    let _ = stream.flush();
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
+                        server_body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    for chunk in server_body.chunks(16_384) {
+                        if stream.write_all(chunk).is_err() {
+                            break;
+                        }
+                        let _ = stream.flush();
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    break;
+                }
+            }
+        });
+
+        let folder = tempfile::tempdir().unwrap();
+        let manager_slot: Arc<OnceLock<Manager>> = Arc::new(OnceLock::new());
+        let hook_manager = manager_slot.clone();
+        let target_id_slot: Arc<OnceLock<u64>> = Arc::new(OnceLock::new());
+        let hook_target = target_id_slot.clone();
+        let hook_release = release_tx.clone();
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_fired = fired.clone();
+
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                let Event::Changed(task) = event else { return };
+                let Some(&target_id) = hook_target.get() else { return };
+                if task.id != target_id || task.state != State::Paused || hook_fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(tx) = hook_release.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let manager = hook_manager.get().unwrap();
+                for _ in 0..400 {
+                    if !lock(&manager.inner.running).contains_key(&target_id) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                manager.resume(target_id);
+                for _ in 0..400 {
+                    if manager.get(target_id).is_some_and(|t| t.state == State::Downloading)
+                        && lock(&manager.inner.running).contains_key(&target_id)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }),
+            AT_ONCE,
+        );
+        manager_slot.set(manager.clone()).ok().unwrap();
+
+        let task = manager.add(NewDownload {
+            title: "Downloading".into(),
+            page_url: "https://example.com/watch".into(),
+            lookup_from: None,
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            file_name: "Downloading.mp4".into(),
+            folder: folder.path().join("Downloads"),
+            source: Source { url: format!("http://127.0.0.1:{port}/file"), ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        });
+        target_id_slot.set(task.id).unwrap();
+
+        connected_rx.recv_timeout(Duration::from_secs(5)).expect("first worker should connect");
+        wait_for(&manager, task.id, |st| *st == State::Downloading).await;
+
+        manager.pause(task.id);
+        assert!(fired.load(Ordering::SeqCst), "Event::Changed(Paused) hook should have run");
+
+        let done = wait_for(&manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_download_does_not_stop_a_new_download_reusing_its_id() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::OnceLock;
+
+        let content = body(200_000);
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let downloads_dir = folder.path().join("Downloads");
+
+        let manager_slot: Arc<OnceLock<Manager>> = Arc::new(OnceLock::new());
+        let hook_manager = manager_slot.clone();
+        let target_id_slot: Arc<OnceLock<u64>> = Arc::new(OnceLock::new());
+        let hook_target = target_id_slot.clone();
+        let reused_id_slot: Arc<OnceLock<u64>> = Arc::new(OnceLock::new());
+        let hook_reused = reused_id_slot.clone();
+        let fired = Arc::new(AtomicBool::new(false));
+        let hook_fired = fired.clone();
+        let replacement_url = server.url("/file");
+        let replacement_folder = downloads_dir.clone();
+
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                let Event::Removed(removed_id) = event else { return };
+                let Some(&target_id) = hook_target.get() else { return };
+                if removed_id != target_id || hook_fired.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let manager = hook_manager.get().unwrap();
+                let replacement = manager.add(NewDownload {
+                    title: "Replacement".into(),
+                    page_url: "https://example.com/watch".into(),
+                    lookup_from: None,
+                    choice: "Audio only".into(),
+                    kind: Kind::Audio,
+                    file_name: "Replacement.mp4".into(),
+                    folder: replacement_folder.clone(),
+                    source: Source { url: replacement_url.clone(), ..Source::default() },
+                    sound: None,
+                    thumbnail: None,
+                    group: None,
+                    subtitles: None,
+                });
+                let _ = hook_reused.set(replacement.id);
+                for _ in 0..400 {
+                    if manager.get(replacement.id).is_some_and(|t| t.state == State::Downloading)
+                        && lock(&manager.inner.running).contains_key(&replacement.id)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }),
+            AT_ONCE,
+        );
+        manager_slot.set(manager.clone()).ok().unwrap();
+
+        let first = manager.add(NewDownload {
+            title: "Cancelled".into(),
+            page_url: "https://example.com/watch".into(),
+            lookup_from: None,
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            file_name: "Cancelled.mp4".into(),
+            folder: downloads_dir,
+            source: Source { url: server.url("/file"), ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        });
+        target_id_slot.set(first.id).unwrap();
+
+        manager.pause(first.id);
+        wait_for(&manager, first.id, |st| *st == State::Paused).await;
+        for _ in 0..400 {
+            if !lock(&manager.inner.running).contains_key(&first.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        manager.cancel(first.id);
+        assert!(fired.load(Ordering::SeqCst), "Event::Removed hook should have run");
+        assert_eq!(reused_id_slot.get().copied(), Some(first.id), "new task must reuse cancelled id");
+
+        let done = wait_for(&manager, first.id, |st| *st == State::Completed).await;
+        assert_eq!(done.title, "Replacement");
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
     }
 }
