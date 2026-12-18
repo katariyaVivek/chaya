@@ -20,9 +20,9 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // gallery-dl finds the pictures in Instagram and X posts and Pinterest pins, which yt-dlp does not see (chaya_engine/posts.py).
 // engine.yml reads the quoted pins from this list.
 val enginePackages = listOf(
-    "yt-dlp==2026.8.19",
-    "yt-dlp-ejs==0.8.0",
-    "gallery-dl==1.32.16",
+    "yt-dlp==2026.12.12",
+    "yt-dlp-ejs==0.9.0",
+    "gallery-dl==1.32.22",
 )
 
 // The processor types (ABIs) named by -Pchaya.abis (comma-separated), or null for every one the app supports.
