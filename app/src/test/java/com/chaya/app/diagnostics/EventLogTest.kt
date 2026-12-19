@@ -115,6 +115,49 @@ class EventLogTest {
         assertTrue(text.indexOf("https://example.com/50") < text.indexOf("https://example.com/549"))
     }
 
+    @Test
+    fun `recordSync and record sanitize unscrubbed URLs and userinfo at ingestion boundary`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        File(context.filesDir, "event_log").deleteRecursively()
+        val freshLog = EventLog(context)
+
+        freshLog.recordSync(
+            ChayaEvent.MediaDetected(
+                url = "https://alice:pw@cdn.example.com/clip.mp4?token=secret1#frag1",
+                source = "NETWORK",
+                mimeType = "video/mp4",
+            ),
+        )
+        freshLog.recordSync(
+            ChayaEvent.PageLoaded(
+                url = "https://bob:pw2@site.example.com/watch?session=secret2#frag2",
+            ),
+        )
+        freshLog.record(
+            ChayaEvent.CaughtException(
+                tag = "page-name",
+                message = "Watch https://carol:pw3@embed.example.com/v?auth=secret3#frag3 now",
+            ),
+        )
+
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && freshLog.snapshot().size < 3) {
+            delay(20)
+        }
+        val snapshot = freshLog.snapshot()
+        assertEquals(3, snapshot.size)
+        assertEquals("https://cdn.example.com/clip.mp4", (snapshot[0] as ChayaEvent.MediaDetected).url)
+        assertEquals("https://site.example.com/watch", (snapshot[1] as ChayaEvent.PageLoaded).url)
+        assertEquals("Watch https://embed.example.com/v now", (snapshot[2] as ChayaEvent.CaughtException).message)
+
+        val exported = freshLog.exportText()
+        val onDisk = File(context.filesDir, "event_log/events-0.log").readText()
+        for (secret in listOf("alice:pw", "bob:pw2", "carol:pw3", "token=secret1", "session=secret2", "auth=secret3", "#frag1", "#frag2", "#frag3")) {
+            assertTrue("exportText leaked [$secret]:\n$exported", !exported.contains(secret))
+            assertTrue("on-disk event log leaked [$secret]:\n$onDisk", !onDisk.contains(secret))
+        }
+    }
+
     private suspend fun logSnapshot() = log.snapshot()
 
     /** Polls until [predicate] holds on the snapshot, then returns that snapshot. */

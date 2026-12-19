@@ -1,11 +1,9 @@
 package com.chaya.app.diagnostics
 
-import androidx.core.net.toUri
-
 /**
  * Privacy-scrubbed diagnostics events for the on-device log. Raw URLs never
- * reach the log: [scrubbed] strips query parameters and fragments (where
- * session tokens live) before recording.
+ * reach the log: [scrubbed] strips embedded credentials, query parameters and
+ * fragments (where session tokens live) before recording.
  */
 sealed class ChayaEvent {
     abstract val timestamp: Long
@@ -48,21 +46,32 @@ sealed class ChayaEvent {
     ) : ChayaEvent()
 
     companion object {
-        private val urlInText = Regex("https?://[^\\s'\"<>]+")
+        private val urlInText = Regex("[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s'\"<>]+")
 
-        /** [text] with every address in it cut to scheme, host and path, as [scrubbed] does for one address. */
+        /** [text] with every address in it cut to scheme, host, port and path, as [scrubbed] does for one address. */
         fun scrubbedText(text: String): String =
-            urlInText.replace(text) { it.value.substringBefore('?').substringBefore('#') }
+            urlInText.replace(text) { scrubUrl(it.value) }
 
-        /** Strips query + fragment; keeps scheme/host/path for debugging. */
+        /** Strips embedded userinfo, query and fragment; keeps scheme/host/port/path for debugging. */
         fun scrubbed(rawUrl: String?): String? {
             if (rawUrl.isNullOrBlank()) return null
-            return try {
-                val uri = rawUrl.toUri()
-                uri.buildUpon().clearQuery().fragment(null).build().toString()
-            } catch (_: Exception) {
-                rawUrl.substringBefore('?').substringBefore('#')
+            return scrubUrl(rawUrl)
+        }
+
+        private fun scrubUrl(url: String): String {
+            val withoutQueryOrFragment = url.substringBefore('#').substringBefore('?')
+            val schemeEnd = withoutQueryOrFragment.indexOf("://")
+            if (schemeEnd < 0) return withoutQueryOrFragment
+            val afterScheme = schemeEnd + 3
+            val pathStart = withoutQueryOrFragment.indexOf('/', afterScheme)
+            val authority = if (pathStart >= 0) {
+                withoutQueryOrFragment.substring(afterScheme, pathStart)
+            } else {
+                withoutQueryOrFragment.substring(afterScheme)
             }
+            val cleanAuthority = authority.substringAfterLast('@')
+            val path = if (pathStart >= 0) withoutQueryOrFragment.substring(pathStart) else ""
+            return withoutQueryOrFragment.substring(0, afterScheme) + cleanAuthority + path
         }
     }
 }

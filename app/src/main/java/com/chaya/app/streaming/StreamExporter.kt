@@ -6,8 +6,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.media3.common.util.Clock
+import com.chaya.app.diagnostics.DiagnosticLog
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -133,13 +133,7 @@ class Media3StreamExporter(
 
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                     if (continuation.isActive) {
-                        // Every cause, so a failure on a phone explains itself in Diagnostics and in test reports.
-                        val causes = generateSequence(exportException.cause) { it.cause }.take(5)
-                            .joinToString(" ← ") { "${it.javaClass.simpleName}: ${it.message}" }
-                        Log.w(TAG, "Export failed (${exportException.errorCodeName}): $causes", exportException)
-                        continuation.resumeWithException(
-                            StreamExportException("Couldn't save the stream as a file (${exportException.errorCodeName}; $causes)", exportException),
-                        )
+                        continuation.resumeWithException(formatExportFailure(exportException))
                     }
                 }
             })
@@ -190,9 +184,21 @@ class Media3StreamExporter(
     private fun Int.isTranscoded() =
         this == ExportResult.CONVERSION_PROCESS_TRANSCODED || this == ExportResult.CONVERSION_PROCESS_TRANSMUXED_AND_TRANSCODED
 
-    private companion object {
+    internal companion object {
         const val PROGRESS_EVERY_MILLIS = 250L
         const val DURATION_SLACK_MILLIS = 1_000L
         const val TAG = "StreamExporter"
+
+        /**
+         * Logs and wraps a Transformer [exportException] with every URL credential, query string,
+         * and fragment scrubbed from the cause chain and logcat output.
+         */
+        internal fun formatExportFailure(exportException: ExportException): StreamExportException {
+            // Every cause, so a failure on a phone explains itself in Diagnostics and in test reports.
+            val causes = DiagnosticLog.formatCauseChain(exportException.cause)
+            DiagnosticLog.w(TAG, "Export failed (${exportException.errorCodeName}): $causes", exportException)
+            val detail = if (causes.isNotEmpty()) "${exportException.errorCodeName}; $causes" else exportException.errorCodeName
+            return StreamExportException("Couldn't save the stream as a file ($detail)", exportException)
+        }
     }
 }

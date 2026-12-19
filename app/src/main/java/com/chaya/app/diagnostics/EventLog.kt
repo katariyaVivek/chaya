@@ -28,22 +28,47 @@ class EventLog(context: Context) {
 
     /** Appends an event to the buffer and the on-disk log. Never suspends. */
     fun record(event: ChayaEvent) {
+        val clean = sanitize(event)
         scope.launch {
             mutex.withLock {
                 if (buffer.size >= MAX_ENTRIES) buffer.removeFirst()
-                buffer.addLast(event)
+                buffer.addLast(clean)
             }
-            appendToFile(event)
+            appendToFile(clean)
         }
     }
 
     /** Test-only synchronous variant: records inline so Robolectric tests stay deterministic. */
     suspend fun recordSync(event: ChayaEvent) {
+        val clean = sanitize(event)
         mutex.withLock {
             if (buffer.size >= MAX_ENTRIES) buffer.removeFirst()
-            buffer.addLast(event)
+            buffer.addLast(clean)
         }
-        appendToFile(event)
+        appendToFile(clean)
+    }
+
+    /** Enforces URL and credential scrubbing at the ingestion boundary for every event type. */
+    private fun sanitize(event: ChayaEvent): ChayaEvent = when (event) {
+        is ChayaEvent.MediaDetected -> event.copy(
+            url = ChayaEvent.scrubbed(event.url) ?: ChayaEvent.scrubbedText(event.url),
+            source = ChayaEvent.scrubbedText(event.source),
+            mimeType = event.mimeType?.let(ChayaEvent::scrubbedText),
+        )
+        is ChayaEvent.DownloadStateChanged -> event.copy(
+            from = ChayaEvent.scrubbedText(event.from),
+            to = ChayaEvent.scrubbedText(event.to),
+        )
+        is ChayaEvent.DownloadFailed -> event.copy(
+            errorKind = ChayaEvent.scrubbedText(event.errorKind),
+        )
+        is ChayaEvent.PageLoaded -> event.copy(
+            url = ChayaEvent.scrubbed(event.url) ?: ChayaEvent.scrubbedText(event.url),
+        )
+        is ChayaEvent.CaughtException -> event.copy(
+            tag = ChayaEvent.scrubbedText(event.tag),
+            message = event.message?.let(ChayaEvent::scrubbedText),
+        )
     }
 
     /** Latest events, newest last. Suspends briefly for the lock. */

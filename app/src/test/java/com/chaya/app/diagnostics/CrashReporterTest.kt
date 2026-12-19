@@ -129,4 +129,60 @@ class CrashReporterTest {
         CrashReporter.resetForTests()
         Thread.setDefaultUncaughtExceptionHandler(null)
     }
+
+    @Test
+    fun `writeReport scrubs credentials, query tokens, and fragments from stack traces`() {
+        val log = EventLog(context())
+        val cause = IllegalStateException(
+            "upstream https://bob:hunter2@origin.example.com:8443/seg.ts?auth=topsecret#part failed",
+        )
+        val error = RuntimeException(
+            "download failed for https://alice:pass123@cdn.example.com/hls/master.m3u8?token=signed#frag",
+            cause,
+        )
+
+        val file = CrashReporter.writeReport(
+            context(), log, Thread.currentThread(), error,
+            fileName = "crash-test-scrubbed.log",
+        ) ?: throw AssertionError("writeReport returned null")
+
+        val content = file.readText()
+        assertTrue(content.contains("https://cdn.example.com/hls/master.m3u8"))
+        assertTrue(content.contains("https://origin.example.com:8443/seg.ts"))
+        for (secret in listOf("alice:pass123", "bob:hunter2", "token=signed", "auth=topsecret", "#frag", "#part")) {
+            assertTrue("persisted crash file leaked [$secret]:\n$content", !content.contains(secret))
+        }
+    }
+
+    @Test
+    fun `CrashReport toText scrubs unscrubbed legacy crash files on disk`() {
+        val dir = createTempDirectory("crash-legacy").toFile()
+        try {
+            val legacyFile = File(dir, "crash-legacy.log")
+            legacyFile.writeText(
+                """
+                ${CrashReport.HEADER_PREFIX}${CrashReport.HEADER_SEPARATOR}crash-legacy.log
+                App:${CrashReport.FIELD_SEPARATOR}0.4.0${CrashReport.FIELD_SEPARATOR}35${CrashReport.FIELD_SEPARATOR}Pixel
+                Thread:${CrashReport.FIELD_SEPARATOR}main${CrashReport.FIELD_SEPARATOR}java.io.IOException
+
+                ${CrashReport.TRACE_MARKER}
+                java.io.IOException: failed https://user:secret@cdn.example.com/video.mp4?sig=abc123#t=10
+                	at com.chaya.app.Test.run(Test.kt:1)
+                ${CrashReport.EVENTS_MARKER}
+                page: https://admin:pw@site.example.com/watch?session=xyz#top
+                """.trimIndent(),
+            )
+
+            val parsed = CrashReport.read(legacyFile)
+            val shared = parsed.toText()
+
+            assertTrue(shared.contains("https://cdn.example.com/video.mp4"))
+            assertTrue(shared.contains("https://site.example.com/watch"))
+            for (secret in listOf("user:secret", "admin:pw", "sig=abc123", "session=xyz", "#t=10", "#top")) {
+                assertTrue("shared legacy crash report leaked [$secret]:\n$shared", !shared.contains(secret))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
