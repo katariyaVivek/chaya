@@ -1,5 +1,6 @@
 package com.chaya.app.home
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -7,6 +8,10 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import com.chaya.app.ui.theme.ChayaTheme
+import com.chaya.app.ui.theme.DayAmberDeep
+import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.StageAmber
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -101,5 +106,87 @@ class ChayaBarTest {
     fun `a download whose size is not known yet is counted instead`() {
         show(Place.BROWSE, BarMiddle.Page(false, false, 1), BarAction.NewTab, HomeShelf.Progress(running = 1, fraction = null))
         composeRule.onNodeWithContentDescription("1 saving", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun `Looking action renders in Light theme with StageAmber signalOnPrimary`() {
+        var resolvedSignalOnPrimary: Color? = null
+        composeRule.setContent {
+            ChayaTheme(darkTheme = false) {
+                resolvedSignalOnPrimary = LocalChayaColors.current.signalOnPrimary
+                ChayaBar(
+                    place = Place.BROWSE,
+                    middle = BarMiddle.Page(canGoBack = false, canGoForward = false, tabCount = 1),
+                    action = BarAction.Looking("Finding the video"),
+                    progress = null,
+                    onPlace = { events += "place $it" },
+                    onAction = { events += "action" },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Finding the video").assertExists()
+        assertEquals(StageAmber, resolvedSignalOnPrimary)
+    }
+
+    @Test
+    fun `Save action renders in Light theme with StageAmber signalOnPrimary`() {
+        var resolvedSignalOnPrimary: Color? = null
+        composeRule.setContent {
+            ChayaTheme(darkTheme = false) {
+                resolvedSignalOnPrimary = LocalChayaColors.current.signalOnPrimary
+                ChayaBar(
+                    place = Place.BROWSE,
+                    middle = BarMiddle.Page(canGoBack = false, canGoForward = false, tabCount = 1),
+                    action = BarAction.Save("Save clip"),
+                    progress = null,
+                    onPlace = { events += "place $it" },
+                    onAction = { events += "action" },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Save clip").performClick()
+        assertEquals(listOf("action"), events)
+        assertEquals(StageAmber, resolvedSignalOnPrimary)
+    }
+
+    @Test
+    fun `Looking action renders in Dark theme with DayAmberDeep signalOnPrimary`() {
+        var resolvedSignalOnPrimary: Color? = null
+        composeRule.setContent {
+            ChayaTheme(darkTheme = true) {
+                resolvedSignalOnPrimary = LocalChayaColors.current.signalOnPrimary
+                ChayaBar(
+                    place = Place.BROWSE,
+                    middle = BarMiddle.Page(canGoBack = false, canGoForward = false, tabCount = 1),
+                    action = BarAction.Looking("Finding the video"),
+                    progress = null,
+                    onPlace = { events += "place $it" },
+                    onAction = { events += "action" },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Finding the video").assertExists()
+        assertEquals(DayAmberDeep, resolvedSignalOnPrimary)
+    }
+
+    @Test
+    fun `Save action renders in Dark theme with DayAmberDeep signalOnPrimary`() {
+        var resolvedSignalOnPrimary: Color? = null
+        composeRule.setContent {
+            ChayaTheme(darkTheme = true) {
+                resolvedSignalOnPrimary = LocalChayaColors.current.signalOnPrimary
+                ChayaBar(
+                    place = Place.BROWSE,
+                    middle = BarMiddle.Page(canGoBack = false, canGoForward = false, tabCount = 1),
+                    action = BarAction.Save("Save clip"),
+                    progress = null,
+                    onPlace = { events += "place $it" },
+                    onAction = { events += "action" },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("Save clip").performClick()
+        assertEquals(listOf("action"), events)
+        assertEquals(DayAmberDeep, resolvedSignalOnPrimary)
     }
 }

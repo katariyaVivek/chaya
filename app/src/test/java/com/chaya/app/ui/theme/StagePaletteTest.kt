@@ -146,4 +146,24 @@ class StagePaletteTest {
         assertTrue(contrast(StageAmber, LightColorScheme.background) < 3.0)
         assertEquals(StageAmber, ChayaExtendedColors(Color.Unspecified, Color.Unspecified, Color.Unspecified, Color.Unspecified).signal)
     }
+
+    @Test
+    fun `ActionCircle signalOnPrimary meets non-text contrast on primary in Day and Night while signal stays StageAmber`() {
+        assertReadable(
+            "Day signalOnPrimary on primary",
+            LightExtendedColors.signalOnPrimary,
+            LightColorScheme.primary,
+            at = 3.0,
+        )
+        assertReadable(
+            "Night signalOnPrimary on primary",
+            DarkExtendedColors.signalOnPrimary,
+            DarkColorScheme.primary,
+            at = 3.0,
+        )
+        assertEquals(StageAmber, LightExtendedColors.signal)
+        assertEquals(StageAmber, DarkExtendedColors.signal)
+        assertEquals(StageAmber, LightExtendedColors.signalOnPrimary)
+        assertEquals(DayAmberDeep, DarkExtendedColors.signalOnPrimary)
+    }
 }

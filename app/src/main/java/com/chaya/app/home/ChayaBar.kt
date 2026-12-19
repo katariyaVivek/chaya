@@ -316,7 +316,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
                         modifier = Modifier.size(54.dp),
-                        color = LocalChayaColors.current.signal,
+                        color = LocalChayaColors.current.signalOnPrimary,
                         trackColor = Color.Transparent,
                         strokeWidth = 2.5.dp,
                     )
@@ -324,7 +324,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                 }
                 is BarAction.Save -> {
                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(26.dp))
-                    // The signal that something is here: Stage's amber, ringed in ink so it reads on the circle
+                    // The signal that something is here: amber on ink (signalOnPrimary deepens in Dark mode for contrast)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -334,7 +334,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                             .background(MaterialTheme.colorScheme.primary)
                             .padding(2.dp)
                             .clip(CircleShape)
-                            .background(LocalChayaColors.current.signal),
+                            .background(LocalChayaColors.current.signalOnPrimary),
                     )
                 }
             }
