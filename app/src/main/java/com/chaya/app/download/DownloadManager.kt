@@ -14,6 +14,8 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.DatabaseProvider
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import com.chaya.app.database.DownloadDao
 import com.chaya.app.database.DownloadEntity
@@ -480,6 +482,11 @@ class DownloadManager(
                 archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
                 runArchive(id)
+            } else if (isStream(t.url, t.mimeType) && t0.state == DownloadState.FAILED && t.lookup != null &&
+                t.error?.isDenied == true
+            ) {
+                // Tried again after the site refused a looked-up stream: its address has expired, so look it up first.
+                retryDeniedStream(t)
             } else if (isStream(t.url, t.mimeType)) {
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
                 val headers = streamHeadersFor(t)
@@ -915,6 +922,65 @@ class DownloadManager(
                 ?: return@withRun
             apply(failed)
             scope.launch { persist(id) }
+        }
+    }
+
+    /**
+     * Try again on a looked-up stream the site refused (401 or 403): the old address has expired, so the link is looked
+     * up again and the stream restarts on the fresh address and headers. It stays on the downloader its [LookupSource]
+     * chose, so a lookup made without the person's sign-in still sends no browser cookies. A lookup that finds nothing
+     * carries on with the old address, as [resumeEngineTask] does. A pause, cancel or delete while the link is looked
+     * up wins: nothing is started.
+     */
+    private suspend fun retryDeniedStream(t: DownloadTask) {
+        val source = t.lookup ?: return
+        val run = synchronized(lockOf(t.id)) {
+            val now = find(t.id)?.takeIf { it.state.canResume } ?: return
+            apply(now.copy(state = DownloadState.DOWNLOADING, error = null))
+            newRun(t.id)
+        }
+        val fresh = try {
+            relookup?.find(source, wantSound = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        var updated: DownloadTask? = null
+        withRun(t.id, run) {
+            val now = find(t.id) ?: return@withRun
+            // No fresh address (no lookup here, or it failed or lost the choice): carry on with the old one, as
+            // resumeEngineTask does; a denial again fails the download with Try again still offered.
+            updated = if (fresh == null) {
+                now
+            } else {
+                now.copy(
+                    url = fresh.picture.url,
+                    requestHeaders = fresh.picture.headers,
+                    lookup = source.copy(picture = fresh.picture.identity),
+                ).also { apply(it) }
+            }
+        }
+        if (updated == null) {
+            // Paused while the link was looked up: a stream with nothing in Media3 has no pause of its own to report.
+            changeNow(t.id) {
+                if (it.state == DownloadState.DOWNLOADING) it.copy(state = DownloadState.PAUSED) else it
+            }
+            persist(t.id)
+            return
+        }
+        // A fresh address is stored before the stream asks it for anything, so a restart never goes back to the old one.
+        if (fresh != null) persist(t.id)
+        withRun(t.id, run) {
+            val task = find(t.id) ?: return@withRun
+            val headers = streamHeadersFor(task)
+            obtainStreamDownloader(task.usesCookieFreeStreamDownloader()).startStreamDownload(
+                taskId = task.id,
+                url = task.url,
+                mimeType = task.mimeType,
+                userAgent = headers.userAgent,
+                referer = headers.referer,
+            )
         }
     }
 
@@ -2044,10 +2110,15 @@ class DownloadManager(
 
     private val streamDownloaderLock = Any()
 
+    /** Media3's one database (exoplayer_internal.db), shared by both stream downloaders instead of each opening it. */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private val streamDatabase: DatabaseProvider by lazy { StandaloneDatabaseProvider(context) }
+
     private fun existingStreamDownloader(cookieFree: Boolean): StreamDownloader? = synchronized(streamDownloaderLock) {
         if (cookieFree) engineStreamDownloader else streamDownloader
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun obtainStreamDownloader(cookieFree: Boolean): StreamDownloader = synchronized(streamDownloaderLock) {
         val existing = if (cookieFree) engineStreamDownloader else streamDownloader
         if (existing != null) return existing
@@ -2063,12 +2134,14 @@ class DownloadManager(
                 cookiesFor = { null },
                 cacheDirName = StreamDownloader.ENGINE_CACHE_DIR_NAME,
                 indexName = StreamDownloader.ENGINE_INDEX_NAME,
+                databaseProvider = streamDatabase,
             )
         } else {
             StreamDownloader(
                 context = context,
                 listener = listener,
                 onFetch = onFetch,
+                databaseProvider = streamDatabase,
             )
         }
         if (cookieFree) engineStreamDownloader = created else streamDownloader = created

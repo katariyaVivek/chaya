@@ -10,6 +10,7 @@ import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
@@ -56,6 +57,12 @@ class StreamDownloader(
     cacheDirName: String = DEFAULT_CACHE_DIR_NAME,
     /** Namespace for Media3's [DefaultDownloadIndex] table; empty string is Media3's default table. */
     indexName: String = "",
+    /**
+     * Media3's database (exoplayer_internal.db), which holds the cache index and the download index. Every downloader in
+     * the process must share one, as [com.chaya.app.download.DownloadManager] does: each provider is its own SQLite
+     * connection to the same file.
+     */
+    private val databaseProvider: DatabaseProvider = StandaloneDatabaseProvider(context),
 ) {
     interface Listener {
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
@@ -71,7 +78,6 @@ class StreamDownloader(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val cacheDir = File(context.cacheDir, cacheDirName).also { it.mkdirs() }
-    private val databaseProvider = StandaloneDatabaseProvider(context)
     private val cache = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
 
     /** Each stream's headers but Cookie, by its manifest's origin, so two downloads at once each send their own. */

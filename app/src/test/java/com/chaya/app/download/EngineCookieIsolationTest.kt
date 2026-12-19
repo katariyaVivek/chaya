@@ -748,6 +748,95 @@ class EngineCookieIsolationTest {
     // ------------------------------------------------------------------ //
 
     @Test
+    fun deniedUnconsentedPlatformStreamLooksUpAgainOnTryAgainAndStaysCookieFree() {
+        val recorded = CopyOnWriteArrayList<Pair<String, String?>>() // (path, Cookie)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                recorded += path to request.getHeader("Cookie")
+                return when {
+                    // The address the first lookup gave has expired: the site refuses it every time.
+                    path.startsWith("/expired/") -> MockResponse().setResponseCode(403)
+                    path.startsWith("/fresh/") -> hlsResponse(path.removePrefix("/fresh"))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        val expiredUrl = server.url("/expired/master.m3u8").toString()
+        val freshUrl = server.url("/fresh/master.m3u8").toString()
+        CookieManager.getInstance().setCookie(expiredUrl, "sid=origin-secret")
+        CookieManager.getInstance().flush()
+
+        val lookup = LookupSource(
+            url = "https://www.youtube.com/watch?v=denied",
+            usedSignIn = false,
+            choice = "720p",
+            picture = TrackIdentity(formatId = "hls-720"),
+        )
+        val freshIdentity = TrackIdentity(formatId = "hls-720", version = "fresh")
+        val lookups = CopyOnWriteArrayList<LookupSource>()
+        val relookup = Relookup { source, wantSound ->
+            lookups += source
+            assertFalse("a stream has no separate sound track to look up", wantSound)
+            FreshTracks(
+                picture = FreshTrack(url = freshUrl, headers = mapOf("User-Agent" to "EngineUA/3.0"), identity = freshIdentity),
+                sound = null,
+            )
+        }
+        val manager = newManager(relookup = relookup)
+        manager.startDownload(
+            media = DetectedMedia(
+                url = expiredUrl,
+                pageUrl = "https://www.youtube.com/watch?v=denied",
+                mimeType = "application/x-mpegURL",
+                source = DetectionSource.MANIFEST,
+                suggestedName = "Denied HLS (720p)",
+                title = "Denied HLS",
+            ),
+            subtitles = null,
+            lookup = lookup,
+            requestHeaders = mapOf("User-Agent" to "EngineUA/2.0"),
+        )
+        assertTrue(awaitUntil { manager.downloads.value.size == 1 })
+        val taskId = manager.downloads.value.single().id
+
+        // Media3 gives up on the refused address: the download fails as a denial, with Try again offered.
+        assertTrue(
+            "refused stream never failed: ${manager.downloads.value}",
+            awaitUntil { manager.downloads.value.single().state == DownloadState.FAILED },
+        )
+        val failed = manager.downloads.value.single()
+        assertTrue("a 403 on a stream must read as a denial: ${failed.error}", failed.error?.isDenied == true)
+        assertTrue(failed.canTryAgain)
+        assertTrue("nothing is looked up before Try again: $lookups", lookups.isEmpty())
+        val refusedBefore = recorded.count { it.first.startsWith("/expired/") }
+
+        // Try again: the link is looked up again and the stream restarts on the fresh address.
+        manager.resumeDownload(taskId)
+        assertTrue(
+            "stream never completed after Try again: ${manager.downloads.value}",
+            awaitUntil { manager.downloads.value.single().state == DownloadState.COMPLETED },
+        )
+        assertEquals(listOf(lookup), lookups)
+        assertEquals(
+            "Try again must not ask the expired address again: $recorded",
+            refusedBefore,
+            recorded.count { it.first.startsWith("/expired/") },
+        )
+        assertTrue("expected the fresh manifest: $recorded", recorded.any { it.first == "/fresh/master.m3u8" })
+        assertTrue("expected fresh segments: $recorded", recorded.any { it.first.startsWith("/fresh/low/seg") })
+        assertTrue("WebView cookie leaked on unconsented stream: $recorded", recorded.all { it.second == null })
+
+        // The fresh address, headers and identity are what Room keeps, and the lookup stays unconsented.
+        val persisted = runBlocking { dao.getById(taskId) }!!.toTask()
+        assertEquals(freshUrl, persisted.url)
+        assertEquals(mapOf("User-Agent" to "EngineUA/3.0"), persisted.requestHeaders)
+        assertEquals(lookup.copy(picture = freshIdentity), persisted.lookup)
+    }
+
+    @Test
     fun consentedPlatformStreamSendsWebViewCookies() {
         val seenCookies = CopyOnWriteArrayList<Pair<String, String?>>()
         server.dispatcher = object : Dispatcher() {
