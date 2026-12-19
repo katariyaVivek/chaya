@@ -182,7 +182,7 @@ data class PlatformMedia(
 
         private fun parseTrack(track: JSONObject): SubtitleTrack? = SubtitleTrack(
             language = track.str("language") ?: return null,
-            url = track.str("url") ?: return null,
+            url = track.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return null,
             automatic = track.optBoolean("automatic", false),
         )
 
