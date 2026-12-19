@@ -175,6 +175,7 @@ pub enum FailureKind {
     Unavailable,
     Live,
     NoFormat,
+    RateLimited,
     Network,
     /// The engine itself did not run or answered nonsense.
     Engine,
@@ -195,6 +196,7 @@ impl FailureKind {
             FailureKind::Unavailable => "This video is unavailable or has been removed.",
             FailureKind::Live => "This is a live broadcast. Live videos can't be saved yet.",
             FailureKind::NoFormat => "Chaya can't save any of this video's formats yet.",
+            FailureKind::RateLimited => "The site is limiting requests right now. Wait a moment and try again.",
             FailureKind::Network => "Couldn't reach the site. Check your connection and try again.",
             FailureKind::Engine => "The video finder couldn't start. Try again in a moment.",
             FailureKind::Unknown => "Couldn't find a video to download at this link.",
@@ -212,6 +214,7 @@ impl FailureKind {
             "unavailable" => FailureKind::Unavailable,
             "live" => FailureKind::Live,
             "no_format" => FailureKind::NoFormat,
+            "rate_limited" => FailureKind::RateLimited,
             "network" => FailureKind::Network,
             "engine" => FailureKind::Engine,
             _ => FailureKind::Unknown,
@@ -256,7 +259,9 @@ pub fn parse(json: &str) -> Result<Media, Failure> {
         thumbnail_url: text(media, "thumbnail"),
         page_url: text(media, "webpage_url"),
         extractor: text(media, "extractor_key"),
-        is_live: media.get("is_live").and_then(Value::as_bool).unwrap_or(false),
+        is_live: media.get("is_live").and_then(Value::as_bool).unwrap_or(false)
+            || text(media, "live_status")
+                .is_some_and(|s| s.eq_ignore_ascii_case("is_live") || s.eq_ignore_ascii_case("is_upcoming")),
         lookup_from: None,
         formats: list("formats").iter().filter_map(Value::as_object).filter_map(format).collect(),
         items: list("items").iter().filter_map(Value::as_object).filter_map(item).collect(),
@@ -456,6 +461,15 @@ mod tests {
     #[test]
     fn a_live_stream_is_flagged() {
         assert!(parse(r#"{"media": {"title": "Live", "is_live": true}}"#).unwrap().is_live);
+        assert!(parse(r#"{"media": {"title": "Live", "is_live": false, "live_status": "is_live"}}"#).unwrap().is_live);
+        assert!(
+            parse(r#"{"media": {"title": "Upcoming", "is_live": false, "live_status": "is_upcoming"}}"#)
+                .unwrap()
+                .is_live
+        );
+        assert!(parse(r#"{"media": {"title": "Upcoming", "live_status": "IS_UPCOMING"}}"#).unwrap().is_live);
+        assert!(!parse(r#"{"media": {"title": "VOD", "is_live": false, "live_status": "was_live"}}"#).unwrap().is_live);
+        assert!(!parse(r#"{"media": {"title": "VOD", "is_live": false, "live_status": "not_live"}}"#).unwrap().is_live);
     }
 
     #[test]
@@ -472,6 +486,8 @@ mod tests {
             ("geo", FailureKind::Geo),
             ("unsupported", FailureKind::Unsupported),
             ("unavailable", FailureKind::Unavailable),
+            ("live", FailureKind::Live),
+            ("rate_limited", FailureKind::RateLimited),
             ("network", FailureKind::Network),
             ("UNAVAILABLE", FailureKind::Unavailable),
             ("brand_new", FailureKind::Unknown),
@@ -554,6 +570,7 @@ mod tests {
             FailureKind::Unavailable,
             FailureKind::Live,
             FailureKind::NoFormat,
+            FailureKind::RateLimited,
             FailureKind::Network,
             FailureKind::Engine,
             FailureKind::Unknown,

@@ -156,7 +156,10 @@ data class PlatformMedia(
                 thumbnailUrl = media.str("thumbnail"),
                 pageUrl = media.str("webpage_url"),
                 extractor = media.str("extractor_key"),
-                isLive = media.optBoolean("is_live", false),
+                isLive = media.optBoolean("is_live", false) ||
+                    media.str("live_status")?.let {
+                        it.equals("is_live", ignoreCase = true) || it.equals("is_upcoming", ignoreCase = true)
+                    } == true,
                 formats = formats,
                 items = media.optJSONArray("items")?.let { array ->
                     (0 until array.length()).mapNotNull { index -> array.optJSONObject(index)?.let { parseItem(it) } }
@@ -254,6 +257,7 @@ class PlatformException(val kind: Kind, val detail: String? = null) : Exception(
         UNAVAILABLE("This video is unavailable or has been removed."),
         LIVE("This is a live broadcast. Live videos can't be saved yet."),
         NO_FORMAT("Chaya can't save any of this video's formats yet."),
+        RATE_LIMITED("The site is limiting requests right now. Wait a moment and try again."),
         NETWORK("Couldn't reach the site. Check your connection and try again."),
         ENGINE("The video finder couldn't start. Try again in a moment."),
         UNKNOWN("Couldn't find a video to download at this link."),
