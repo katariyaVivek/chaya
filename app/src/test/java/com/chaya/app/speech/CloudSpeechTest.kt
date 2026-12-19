@@ -7,6 +7,7 @@ import com.chaya.app.ai.Endpoint
 import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -113,34 +114,39 @@ class CloudSpeechTest {
         val sent = mutableListOf<Pair<Float, String?>>()
         val kept = mutableListOf<Pair<String, List<SubtitleLine>>>()
         var refuse = false
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(folder.newFolder()),
-            decode = { _, onPiece ->
-                onPiece(FloatArray(16_000) { 0.01f * kotlin.math.sin(it * 0.1f) }, 0)
-                onPiece(FloatArray(16_000) { 0.01f * kotlin.math.sin(it * 0.1f) }, 300_000)
-                true
-            },
-            listen = { _, _, _, _, _ -> error("not on the phone") },
-            listenCloud = { _, samples, language ->
-                sent += (samples.maxOf { kotlin.math.abs(it) }) to language
-                if (refuse) CloudHeard.Failed("Groq refused the key. Check it, or make a new one.")
-                else CloudHeard.Said(CloudListener.fromVerbose(groq)!!)
-            },
-            keep = { _, language, lines -> kept += language to lines; true },
-        )
-        jobs.start(7, Engine.Cloud(CloudSpeech.GROQ), 600_000)
-        withTimeout(10_000) { jobs.states.first { it[7] == Making.Idle && kept.isNotEmpty() } }
-        assertTrue("soft sound lifted before it is sent: ${sent[0].first}", sent[0].first > 0.05f)
-        assertEquals("the language heard first is asked for after", listOf(null, "en"), sent.map { it.second })
-        val (language, lines) = kept.single()
-        assertEquals("en", language)
-        assertEquals(300_000L - SpeechLines.EARLY, lines[1].start)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(folder.newFolder()),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(16_000) { 0.01f * kotlin.math.sin(it * 0.1f) }, 0)
+                    onPiece(FloatArray(16_000) { 0.01f * kotlin.math.sin(it * 0.1f) }, 300_000)
+                    true
+                },
+                listen = { _, _, _, _, _ -> error("not on the phone") },
+                listenCloud = { _, samples, language ->
+                    sent += (samples.maxOf { kotlin.math.abs(it) }) to language
+                    if (refuse) CloudHeard.Failed("Groq refused the key. Check it, or make a new one.")
+                    else CloudHeard.Said(CloudListener.fromVerbose(groq)!!)
+                },
+                keep = { _, language, lines -> kept += language to lines; true },
+            )
+            jobs.start(7, Engine.Cloud(CloudSpeech.GROQ), 600_000)
+            withTimeout(10_000) { jobs.states.first { it[7] == Making.Idle && kept.isNotEmpty() } }
+            assertTrue("soft sound lifted before it is sent: ${sent[0].first}", sent[0].first > 0.05f)
+            assertEquals("the language heard first is asked for after", listOf(null, "en"), sent.map { it.second })
+            val (language, lines) = kept.single()
+            assertEquals("en", language)
+            assertEquals(300_000L - SpeechLines.EARLY, lines[1].start)
 
-        refuse = true
-        jobs.start(8, Engine.Cloud(CloudSpeech.GROQ), 600_000)
-        val failed = withTimeout(10_000) { jobs.states.first { it[8] is Making.Failed }[8] }
-        assertEquals(Making.Failed("Groq refused the key. Check it, or make a new one."), failed)
+            refuse = true
+            jobs.start(8, Engine.Cloud(CloudSpeech.GROQ), 600_000)
+            val failed = withTimeout(10_000) { jobs.states.first { it[8] is Making.Failed }[8] }
+            assertEquals(Making.Failed("Groq refused the key. Check it, or make a new one."), failed)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun gemini(): Endpoint =

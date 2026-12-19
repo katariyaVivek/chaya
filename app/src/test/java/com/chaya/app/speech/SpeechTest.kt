@@ -3,6 +3,7 @@ package com.chaya.app.speech
 import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -408,27 +409,32 @@ class SpeechTest {
         val kept = mutableListOf<Triple<Long, String, List<SubtitleLine>>>()
         val languagesAsked = mutableListOf<String?>()
         val jfk = fixture("whisper-jfk.json")
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(dir),
-            decode = { _, onPiece ->
-                onPiece(FloatArray(10), 0)
-                onPiece(FloatArray(10), 300_000)
-                true
-            },
-            listen = { _, _, _, language, listener ->
-                languagesAsked += language
-                listener.heard(50)
-                jfk
-            },
-            keep = { id, language, lines -> kept += Triple(id, language, lines); true },
-        )
-        jobs.start(12, Engine.OnPhone(SpeechModel.TINY), 600_000)
-        withTimeout(10_000) { jobs.states.first { it[12] == Making.Idle && kept.isNotEmpty() } }
-        val (id, language, lines) = kept.single()
-        assertEquals(12L to "en", id to language)
-        assertEquals(6, lines.size)
-        assertEquals("the second piece's lines start 5 minutes in (0.2 s early)", 300_000L - SpeechLines.EARLY, lines[3].start)
-        assertEquals("the language heard first is kept for the rest", listOf(null, "en"), languagesAsked)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(dir),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(10), 0)
+                    onPiece(FloatArray(10), 300_000)
+                    true
+                },
+                listen = { _, _, _, language, listener ->
+                    languagesAsked += language
+                    listener.heard(50)
+                    jfk
+                },
+                keep = { id, language, lines -> kept += Triple(id, language, lines); true },
+            )
+            jobs.start(12, Engine.OnPhone(SpeechModel.TINY), 600_000)
+            withTimeout(10_000) { jobs.states.first { it[12] == Making.Idle && kept.isNotEmpty() } }
+            val (id, language, lines) = kept.single()
+            assertEquals(12L to "en", id to language)
+            assertEquals(6, lines.size)
+            assertEquals("the second piece's lines start 5 minutes in (0.2 s early)", 300_000L - SpeechLines.EARLY, lines[3].start)
+            assertEquals("the language heard first is kept for the rest", listOf(null, "en"), languagesAsked)
+        } finally {
+            scope.cancel()
+        }
     }
 }
