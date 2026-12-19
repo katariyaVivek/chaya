@@ -23,7 +23,7 @@ use tokio::sync::{watch, Mutex};
 use url::Url;
 
 use super::error::DownloadError;
-use super::http::{until_stopped, Outcome, Progress, Source};
+use super::http::{same_http_origin, until_stopped, without_credentials, Outcome, Progress, Source};
 
 /// Pieces fetched at once, as for YouTube's files (`pieces`).
 pub const AT_ONCE: usize = 3;
@@ -314,28 +314,27 @@ async fn note(log: &Path, count: usize, bytes: u64, of: usize) -> Result<(), Dow
     tokio::fs::write(log, format!("{count} {bytes} {of}\n")).await.map_err(io)
 }
 
-/// The headers a stream's requests carry. Cookies (a page's sign-in, `Source::session`) go only to the server of
-/// the stream's own address; pieces and keys from another server get the rest, as a browser's would not get them.
+/// The headers a stream's requests carry. Credentials (`Cookie`, `Authorization`, `Proxy-Authorization`, e.g. from
+/// a page's sign-in in `Source::session`) go only to the HTTP(S) origin of the stream's own address; pieces,
+/// playlists and keys from another origin get the rest, as a browser's would not get them.
 struct Sent<'a> {
-    origin: Option<url::Origin>,
+    source: Option<Url>,
     all: &'a BTreeMap<String, String>,
     elsewhere: BTreeMap<String, String>,
 }
 
 impl<'a> Sent<'a> {
     fn new(source: &'a Source) -> Sent<'a> {
-        let elsewhere = source
-            .headers
-            .iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        Sent { origin: Url::parse(&source.url).ok().map(|u| u.origin()), all: &source.headers, elsewhere }
+        Sent {
+            source: Url::parse(&source.url).ok(),
+            all: &source.headers,
+            elsewhere: without_credentials(&source.headers),
+        }
     }
 
     /// The headers for a request to `url`.
     fn to(&self, url: &Url) -> &BTreeMap<String, String> {
-        if self.origin.as_ref() == Some(&url.origin()) {
+        if self.source.as_ref().is_some_and(|origin| same_http_origin(url, origin)) {
             self.all
         } else {
             &self.elsewhere
@@ -1078,5 +1077,233 @@ mod tests {
         let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((0, 2048)), 1024, None).await;
 
         assert_eq!(result, Err(DownloadError::UnreadableStream));
+    }
+
+    fn signed_in_source(url: String) -> Source {
+        Source {
+            url,
+            headers: [
+                ("Cookie".to_string(), "sid=abc".to_string()),
+                ("Authorization".to_string(), "Bearer secret-token".to_string()),
+                ("Proxy-Authorization".to_string(), "Basic proxy-creds".to_string()),
+                ("Referer".to_string(), "https://site.example/".to_string()),
+                ("User-Agent".to_string(), "Chaya-test".to_string()),
+            ]
+            .into(),
+            stream: true,
+            ..Source::default()
+        }
+    }
+
+    fn assert_has_credentials(req: &str) {
+        assert!(req.contains("\ncookie: sid=abc"), "expected Cookie header: {req}");
+        assert!(req.contains("\nauthorization: bearer secret-token"), "expected Authorization header: {req}");
+        assert!(req.contains("\nproxy-authorization: basic proxy-creds"), "expected Proxy-Authorization header: {req}");
+        assert!(req.contains("\nreferer: https://site.example/"), "expected Referer header: {req}");
+        assert!(req.contains("\nuser-agent: chaya-test"), "expected User-Agent header: {req}");
+    }
+
+    fn assert_stripped_credentials(req: &str) {
+        assert!(!req.contains("\ncookie:"), "Cookie must not be sent cross-origin: {req}");
+        assert!(!req.contains("\nauthorization:"), "Authorization must not be sent cross-origin: {req}");
+        assert!(!req.contains("\nproxy-authorization:"), "Proxy-Authorization must not be sent cross-origin: {req}");
+        assert!(req.contains("\nreferer: https://site.example/"), "Referer must be kept cross-origin: {req}");
+        assert!(req.contains("\nuser-agent: chaya-test"), "User-Agent must be kept cross-origin: {req}");
+    }
+
+    #[test]
+    fn sent_strips_all_credential_headers_off_origin_and_for_non_http_schemes() {
+        let source = Source {
+            url: "https://video.example/live/index.m3u8".into(),
+            headers: [
+                ("cookie".to_string(), "sid=abc".to_string()),
+                ("AUTHORIZATION".to_string(), "Bearer tok".to_string()),
+                ("Proxy-Authorization".to_string(), "Basic creds".to_string()),
+                ("Referer".to_string(), "https://site.example/".to_string()),
+                ("User-Agent".to_string(), "Chaya-test".to_string()),
+            ]
+            .into(),
+            stream: true,
+            ..Source::default()
+        };
+        let sent = Sent::new(&source);
+        let kept: BTreeMap<String, String> = [
+            ("Referer".to_string(), "https://site.example/".to_string()),
+            ("User-Agent".to_string(), "Chaya-test".to_string()),
+        ]
+        .into();
+
+        // Same HTTPS origin (including default port and host casing).
+        assert_eq!(sent.to(&Url::parse("https://video.example/seg.ts").unwrap()), &source.headers);
+        assert_eq!(sent.to(&Url::parse("https://VIDEO.EXAMPLE:443/seg.ts").unwrap()), &source.headers);
+
+        // Host change, port change, HTTPS->HTTP downgrade.
+        assert_eq!(sent.to(&Url::parse("https://cdn.example/seg.ts").unwrap()), &kept);
+        assert_eq!(sent.to(&Url::parse("https://video.example:8443/seg.ts").unwrap()), &kept);
+        assert_eq!(sent.to(&Url::parse("http://video.example/seg.ts").unwrap()), &kept);
+
+        // HTTP->HTTPS upgrade strips credentials too.
+        let http_source = Source { url: "http://video.example/index.m3u8".into(), ..source.clone() };
+        let http_sent = Sent::new(&http_source);
+        assert_eq!(http_sent.to(&Url::parse("http://video.example:80/seg.ts").unwrap()), &http_source.headers);
+        assert_eq!(http_sent.to(&Url::parse("https://video.example/seg.ts").unwrap()), &kept);
+
+        // Non-HTTP(S) schemes strip credentials even when both URLs share the same non-HTTP origin.
+        let ftp_source = Source { url: "ftp://video.example/index.m3u8".into(), ..source };
+        let ftp_sent = Sent::new(&ftp_source);
+        assert_eq!(ftp_sent.to(&Url::parse("ftp://video.example/seg.ts").unwrap()), &kept);
+    }
+
+    #[tokio::test]
+    async fn cross_origin_hls_variant_playlist_and_segments_strip_all_credential_headers() {
+        let seg_cdn = body(8_000, 2);
+        let variant = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\ncdn-seg.ts\n#EXT-X-ENDLIST\n";
+        let cdn = TestServer::with_files(
+            vec![("/high.m3u8".into(), variant.as_bytes().to_vec()), ("/cdn-seg.ts".into(), seg_cdn.clone())],
+            Behaviour::default(),
+        );
+        let own = TestServer::with_files(
+            vec![(
+                "/master.m3u8".into(),
+                format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\n{}\n", cdn.url("/high.m3u8")).into_bytes(),
+            )],
+            Behaviour::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("variant.part");
+
+        let (result, _) = run(&signed_in_source(own.url("/master.m3u8")), &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), seg_cdn);
+        let own_reqs = own.requests();
+        assert_eq!(own_reqs.len(), 1, "master playlist: {own_reqs:?}");
+        assert_has_credentials(&own_reqs[0]);
+        let cdn_reqs = cdn.requests();
+        assert_eq!(cdn_reqs.len(), 2, "variant playlist and cdn segment: {cdn_reqs:?}");
+        for req in &cdn_reqs {
+            assert_stripped_credentials(req);
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_origin_hls_init_map_and_aes_key_strip_all_credential_headers() {
+        let key = *b"0123456789abcdef";
+        let init_plain = body(4_000, 10);
+        let seg_plain = body(8_000, 20);
+        let seg_enc = encrypt(&seg_plain, key, 1u128.to_be_bytes());
+
+        let key_server = TestServer::with_files(vec![("/key.bin".into(), key.to_vec())], Behaviour::default());
+        let map_server = TestServer::with_files(vec![("/init.mp4".into(), init_plain.clone())], Behaviour::default());
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"{}\"\n\
+             #EXT-X-KEY:METHOD=AES-128,URI=\"{}\"\n#EXTINF:2,\nseg-0.m4s\n#EXT-X-ENDLIST\n",
+            map_server.url("/init.mp4"),
+            key_server.url("/key.bin"),
+        );
+        let own = TestServer::with_files(
+            vec![("/index.m3u8".into(), playlist.into_bytes()), ("/seg-0.m4s".into(), seg_enc)],
+            Behaviour::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("encrypted.part");
+
+        let (result, _) = run(&signed_in_source(own.url("/index.m3u8")), &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), [init_plain, seg_plain].concat());
+        let own_reqs = own.requests();
+        assert_eq!(own_reqs.len(), 2, "playlist and encrypted segment: {own_reqs:?}");
+        for req in &own_reqs {
+            assert_has_credentials(req);
+        }
+        let map_reqs = map_server.requests();
+        assert_eq!(map_reqs.len(), 1, "EXT-X-MAP init section: {map_reqs:?}");
+        assert_stripped_credentials(&map_reqs[0]);
+        let key_reqs = key_server.requests();
+        assert_eq!(key_reqs.len(), 1, "AES-128 EXT-X-KEY: {key_reqs:?}");
+        assert_stripped_credentials(&key_reqs[0]);
+    }
+
+    #[tokio::test]
+    async fn cross_origin_dash_fragments_strip_all_credential_headers() {
+        let frag_own = body(6_000, 3);
+        let frag_cdn = body(6_000, 4);
+        let own = TestServer::with_files(vec![("/seg-0.m4s".into(), frag_own.clone())], Behaviour::default());
+        let cdn = TestServer::with_files(vec![("/seg-1.m4s".into(), frag_cdn.clone())], Behaviour::default());
+        let mut dash = signed_in_source(own.url("/manifest.mpd"));
+        dash.fragments = vec![own.url("/seg-0.m4s"), cdn.url("/seg-1.m4s")];
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("dash.part");
+
+        let (result, _) = run(&dash, &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), [frag_own, frag_cdn].concat());
+        let own_reqs = own.requests();
+        assert_eq!(own_reqs.len(), 1);
+        assert_has_credentials(&own_reqs[0]);
+        let cdn_reqs = cdn.requests();
+        assert_eq!(cdn_reqs.len(), 1);
+        assert_stripped_credentials(&cdn_reqs[0]);
+    }
+
+    #[tokio::test]
+    async fn resumed_stream_download_strips_credential_headers_cross_origin() {
+        let seg0 = body(5_000, 1);
+        let seg1 = body(5_000, 2);
+        let seg2 = body(5_000, 3);
+        let cdn = TestServer::with_files(vec![("/seg-2.ts".into(), seg2.clone())], Behaviour::default());
+        let playlist = format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg-0.ts\n#EXTINF:2,\nseg-1.ts\n#EXTINF:2,\n{}\n#EXT-X-ENDLIST\n",
+            cdn.url("/seg-2.ts")
+        );
+        let own = TestServer::with_files(
+            vec![
+                ("/index.m3u8".into(), playlist.into_bytes()),
+                ("/seg-0.ts".into(), seg0.clone()),
+                ("/seg-1.ts".into(), seg1.clone()),
+            ],
+            Behaviour::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("resumed.part");
+        // First piece is already on disk and logged; resume must fetch seg-1 (same-origin) and seg-2 (cross-origin).
+        std::fs::write(&part, &seg0).unwrap();
+        std::fs::write(log_path(&part), format!("1 {} 3\n", seg0.len())).unwrap();
+
+        let (result, _) = run(&signed_in_source(own.url("/index.m3u8")), &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), [seg0, seg1, seg2].concat());
+        let own_reqs = own.requests();
+        assert_eq!(own_reqs.len(), 2, "playlist and seg-1 only: {own_reqs:?}");
+        for req in &own_reqs {
+            assert_has_credentials(req);
+        }
+        let cdn_reqs = cdn.requests();
+        assert_eq!(cdn_reqs.len(), 1, "resumed cross-origin seg-2: {cdn_reqs:?}");
+        assert_stripped_credentials(&cdn_reqs[0]);
+    }
+
+    #[tokio::test]
+    async fn https_to_http_downgrade_strips_all_credential_headers() {
+        let frag = body(4_000, 7);
+        let http_server = TestServer::with_files(vec![("/seg-0.m4s".into(), frag.clone())], Behaviour::default());
+        let http_url = http_server.url("/seg-0.m4s");
+        // Source manifest is on https://, while the fragment downgrades to http:// on the same host and port.
+        let https_manifest = http_url.replacen("http://", "https://", 1).replace("/seg-0.m4s", "/manifest.mpd");
+        let mut dash = signed_in_source(https_manifest);
+        dash.fragments = vec![http_url];
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("downgrade.part");
+
+        let (result, _) = run(&dash, &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), frag);
+        let reqs = http_server.requests();
+        assert_eq!(reqs.len(), 1);
+        assert_stripped_credentials(&reqs[0]);
     }
 }

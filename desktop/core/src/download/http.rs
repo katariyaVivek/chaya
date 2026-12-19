@@ -17,10 +17,53 @@ use serde::{Deserialize, Serialize};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::watch;
+use url::Url;
 
 use super::error::DownloadError;
 use super::pieces::{self, PieceOutcome};
 use super::stream;
+
+/// Whether `name` is a credential header that must stay on the originating HTTP(S) origin.
+fn is_credential_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+}
+
+/// Returns `headers` without credential headers (`Cookie`, `Authorization`, `Proxy-Authorization`).
+pub(crate) fn without_credentials(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter(|(name, _)| !is_credential_header(name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// Whether `target` and `source` both use HTTP(S) and share the same `url::Origin`.
+pub(crate) fn same_http_origin(target: &Url, source: &Url) -> bool {
+    matches!(target.scheme(), "http" | "https")
+        && matches!(source.scheme(), "http" | "https")
+        && target.origin() == source.origin()
+}
+
+/// The headers to send to `target_url` from a request originating at `source_url`: all of them when both URLs
+/// use HTTP(S) and share the same `url::Origin`, otherwise without credential headers (`Cookie`, `Authorization`,
+/// `Proxy-Authorization`).
+pub(crate) fn headers_for_url(
+    target_url: &str,
+    source_url: &str,
+    headers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let same_origin = match (Url::parse(target_url), Url::parse(source_url)) {
+        (Ok(target), Ok(source)) => same_http_origin(&target, &source),
+        _ => false,
+    };
+    if same_origin {
+        headers.clone()
+    } else {
+        without_credentials(headers)
+    }
+}
 
 /// What to fetch: an address and the headers its server expects.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -554,5 +597,54 @@ mod tests {
         assert_eq!(content_range(&headers), Some((0, None)));
         headers.insert(CONTENT_RANGE, "bytes */1000".parse().unwrap());
         assert_eq!(content_range_total(&headers), Some(1000));
+    }
+
+    #[test]
+    fn shared_credential_filter_checks_http_origin_and_strips_case_insensitively() {
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        };
+        let all = map(&[
+            ("Cookie", "sid=1"),
+            ("Authorization", "Bearer tok"),
+            ("Proxy-Authorization", "Basic creds"),
+            ("Referer", "https://site.example/watch"),
+            ("User-Agent", "Chaya-test"),
+        ]);
+        let kept = map(&[("Referer", "https://site.example/watch"), ("User-Agent", "Chaya-test")]);
+
+        // Same origin: exact, default port, and host casing.
+        assert_eq!(headers_for_url("https://video.example/seg.ts", "https://video.example/index.m3u8", &all), all);
+        assert_eq!(headers_for_url("https://video.example:443/seg.ts", "https://video.example/index.m3u8", &all), all);
+        assert_eq!(headers_for_url("https://VIDEO.EXAMPLE/seg.ts", "https://video.example/index.m3u8", &all), all);
+        assert_eq!(headers_for_url("http://video.example:80/seg.ts", "http://video.example/index.m3u8", &all), all);
+
+        // Host change, port change, HTTPS->HTTP downgrade, HTTP->HTTPS upgrade.
+        assert_eq!(headers_for_url("https://cdn.example/seg.ts", "https://video.example/index.m3u8", &all), kept);
+        assert_eq!(
+            headers_for_url("https://video.example:8443/seg.ts", "https://video.example/index.m3u8", &all),
+            kept
+        );
+        assert_eq!(headers_for_url("http://video.example/seg.ts", "https://video.example/index.m3u8", &all), kept);
+        assert_eq!(headers_for_url("https://video.example/seg.ts", "http://video.example/index.m3u8", &all), kept);
+
+        // Non-HTTP(S) schemes and invalid URLs fail closed.
+        assert_eq!(headers_for_url("ftp://video.example/a", "ftp://video.example/b", &all), kept);
+        assert_eq!(headers_for_url("file:///tmp/a", "file:///tmp/b", &all), kept);
+        assert_eq!(headers_for_url("ws://video.example/a", "ws://video.example/b", &all), kept);
+        assert_eq!(headers_for_url("not a url", "https://video.example/index.m3u8", &all), kept);
+        assert_eq!(headers_for_url("https://video.example/seg.ts", "not a url", &all), kept);
+
+        // Case-insensitive credential header stripping.
+        let mixed = map(&[
+            ("cookie", "a=1"),
+            ("COOKIE", "b=2"),
+            ("authorization", "Bearer a"),
+            ("AUTHORIZATION", "Bearer b"),
+            ("proxy-authorization", "Basic a"),
+            ("PROXY-AUTHORIZATION", "Basic b"),
+            ("User-Agent", "Chaya-test"),
+        ]);
+        assert_eq!(without_credentials(&mixed), map(&[("User-Agent", "Chaya-test")]));
     }
 }
