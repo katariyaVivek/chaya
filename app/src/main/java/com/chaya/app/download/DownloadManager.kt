@@ -15,6 +15,7 @@ import androidx.core.net.toUri
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.offline.Download
 import com.chaya.app.database.DownloadDao
 import com.chaya.app.database.DownloadEntity
 import com.chaya.app.diagnostics.ChayaEvent
@@ -45,7 +46,9 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
@@ -126,6 +129,10 @@ class DownloadManager(
         }
         backgroundJob.cancelChildren()
         backgroundJob.children.toList().joinAll()
+        synchronized(streamDownloaderLock) {
+            streamDownloader?.let { runCatching { it.release() } }
+            streamDownloader = null
+        }
     }
 
     private val _downloads = MutableStateFlow<List<DownloadTask>>(emptyList())
@@ -152,7 +159,16 @@ class DownloadManager(
     private var stallWatch: Job? = null
     private val stallLock = Any()
 
+    @Volatile
     private var streamDownloader: StreamDownloader? = null
+    private val streamDownloaderLock = Any()
+
+    @VisibleForTesting
+    internal val hasStreamDownloader: Boolean get() = streamDownloader != null
+
+    @VisibleForTesting
+    internal fun streamDownloaderForTest(): StreamDownloader? = streamDownloader
+
     private var networkJob: Job? = null
 
     /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
@@ -169,10 +185,13 @@ class DownloadManager(
     /**
      * Loads persisted downloads. Rows stuck in DOWNLOADING/QUEUED (app was
      * killed mid-download) are moved to PAUSED — partial files are kept, so
-     * the user can resume them.
+     * the user can resume them. Sweeps orphaned `*.saving` files and reconciles
+     * Media3's persisted [DownloadIndex] before resuming Media3 downloads.
      */
+    @androidx.annotation.OptIn(UnstableApi::class)
     suspend fun restore() {
         if (ready.isCompleted) return
+        withContext(Dispatchers.IO) { sweepOrphanedSavingFiles() }
         val entities = dao.getAllOnce()
         val tasks = entities.map { e ->
             if (e.state.isActive) {
@@ -184,6 +203,24 @@ class DownloadManager(
         }
         _downloads.value = tasks
         idCounter.set(dao.getMaxId())
+        val needsStreamReconcile = tasks.any { it.isStream } ||
+            withContext(Dispatchers.IO) { StreamDownloader.hasPersistedState(context) }
+        if (needsStreamReconcile) {
+            val tasksById = tasks.associateBy { it.id }
+            withContext(Dispatchers.IO) {
+                obtainStreamDownloader(resumeImmediately = false).reconcileAndResume { taskId, media3State ->
+                    val task = tasksById[taskId]
+                    when {
+                        task == null || (task.state == DownloadState.COMPLETED && task.filePath != null) ->
+                            StreamDownloader.ReconcileAction.REMOVE
+                        (task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED) &&
+                            (media3State == Download.STATE_QUEUED || media3State == Download.STATE_DOWNLOADING) ->
+                            StreamDownloader.ReconcileAction.PAUSE
+                        else -> StreamDownloader.ReconcileAction.KEEP
+                    }
+                }
+            }
+        }
         ready.complete(Unit)
         _restored.value = true
         scope.launch(Dispatchers.IO) { reattachMissingFiles() }
@@ -197,6 +234,13 @@ class DownloadManager(
             }
         }
         startNetworkObserver()
+    }
+
+    /** Deletes any `*.saving` temp files left behind by an export that died with the previous process. */
+    private fun sweepOrphanedSavingFiles() {
+        saveDir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(SAVING_SUFFIX) }
+            .forEach { runCatching { it.delete() } }
     }
 
     private fun startNetworkObserver() {
@@ -425,7 +469,18 @@ class DownloadManager(
         // and the pause keeps what that refresh gave it instead of putting the expired address back.
         val t = synchronized(lockOf(id)) {
             newRun(id)
-            find(id)
+            val current = find(id) ?: return@synchronized null
+            if (isStream(current.url, current.mimeType)) {
+                val paused = current.copy(
+                    state = DownloadState.PAUSED,
+                    bytesPerSecond = 0L,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                apply(paused)
+                paused
+            } else {
+                current
+            }
         } ?: return
 
         if (t.isArchive) {
@@ -434,11 +489,8 @@ class DownloadManager(
             stopArchive(t)
             scope.launch { persist(id) }
         } else if (isStream(t.url, t.mimeType)) {
-            streamDownloader?.pauseStream(id)
-            if (before.state == DownloadState.WAITING_FOR_NETWORK || streamDownloader == null) {
-                changeNow(id) { it.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()) }
-                scope.launch { persist(id) }
-            }
+            obtainStreamDownloader().pauseStream(id)
+            scope.launch { persist(id) }
         } else {
             downloader.cancel(id)
             // The task as it is once the transfer is stopped: a success that came meanwhile may have renamed its file.
@@ -525,7 +577,7 @@ class DownloadManager(
             return
         }
         downloader.cancel(id)
-        if (isStream(t.url, t.mimeType)) streamDownloader?.stopStream(id)
+        if (isStream(t.url, t.mimeType)) obtainStreamDownloader().stopStream(id)
 
         // As with a pause, the task as it is once the transfer is stopped.
         changeNow(id) { it.copy(state = DownloadState.CANCELLED, updatedAt = System.currentTimeMillis()) }
@@ -556,10 +608,10 @@ class DownloadManager(
      * only taken out of Chaya: the file stays where it is, and Chaya gives back the right to read it.
      */
     fun deleteTask(id: Long) {
-        val t = find(id)
         subtitles?.forget(id)
-        if (t != null && t.isOwn) {
-            t.ownUri?.let { u ->
+        val own = find(id)?.takeIf { it.isOwn }
+        if (own != null) {
+            own.ownUri?.let { u ->
                 runCatching {
                     context.contentResolver.releasePersistableUriPermission(u.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
@@ -569,15 +621,24 @@ class DownloadManager(
             scope.launch { dao.delete(id) }
             return
         }
-        savingAsFile.remove(id)?.cancel()
         refreshed.remove(id)
-        // One step, so a join that ends in between cannot see its files gone while its run still goes on.
-        synchronized(lockOf(id)) {
+        // One step, so a join or MP4 finalization that ends in between cannot commit or see its files gone
+        // while its run still goes on.
+        val t = synchronized(lockOf(id)) {
+            savingAsFile.remove(id)?.cancel()
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
+            val current = find(id)
+            speedSamples.remove(id)
+            _downloads.update { list -> list.filterNot { it.id == id } }
+            current
         }
         downloader.cancel(id)
-        streamDownloader?.deleteStream(id)
+        if (t != null && isStream(t.url, t.mimeType)) {
+            obtainStreamDownloader().deleteStream(id)
+        } else {
+            streamDownloader?.deleteStream(id)
+        }
         if (t != null) {
             t.filePath?.let { p ->
                 runCatching { File(p).delete() }
@@ -589,13 +650,33 @@ class DownloadManager(
                     runCatching { File("$p$ITEMS_SUFFIX").deleteRecursively() }
                 }
             }
+            deleteSavingFilesFor(t)
             t.exportedUri?.let { u ->
                 runCatching { context.contentResolver.delete(u.toUri(), null, null) }
             }
         }
-        speedSamples.remove(id)
-        _downloads.update { list -> list.filterNot { it.id == id } }
         scope.launch { dao.delete(id) }
+    }
+
+    /** Removes any `*.saving` partial files associated with [t] (whether or not `filePath` was assigned yet). */
+    private fun deleteSavingFilesFor(t: DownloadTask) {
+        t.filePath?.let { p -> runCatching { File("$p$SAVING_SUFFIX").delete() } }
+        if (t.isStream) {
+            val base = sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" })
+            val exact = "$base.mp4$SAVING_SUFFIX"
+            val numberedPrefix = "$base ("
+            val numberedSuffix = ").mp4$SAVING_SUFFIX"
+            saveDir.listFiles().orEmpty().forEach { file ->
+                if (!file.isFile) return@forEach
+                val name = file.name
+                val matchesNumbered = name.startsWith(numberedPrefix) &&
+                    name.endsWith(numberedSuffix) &&
+                    name.substring(numberedPrefix.length, name.length - numberedSuffix.length).all { it.isDigit() }
+                if (name == exact || matchesNumbered) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
     }
 
     /** Build an ACTION_VIEW intent for a completed download, or null if impossible. */
@@ -722,17 +803,19 @@ class DownloadManager(
             qualityHeight = media.qualityHeight,
             subtitlePipeline = subtitlePipeline,
         )
-        append(task)
         dao.insert(DownloadEntity.fromTask(task))
-
-        obtainStreamDownloader().startStreamDownload(
-            taskId = id,
-            url = task.url,
-            mimeType = task.mimeType,
-            userAgent = ua,
-            referer = task.pageUrl,
-            streamKeys = streamKeys
-        )
+        val sd = obtainStreamDownloader()
+        synchronized(lockOf(id)) {
+            append(task)
+            sd.startStreamDownload(
+                taskId = id,
+                url = task.url,
+                mimeType = task.mimeType,
+                userAgent = ua,
+                referer = task.pageUrl,
+                streamKeys = streamKeys
+            )
+        }
     }
 
     // ------------------------------------------------------------------ //
@@ -1451,6 +1534,10 @@ class DownloadManager(
     /** Exports running now, by task, so a pause, cancel or delete can stop them. */
     private val savingAsFile = ConcurrentHashMap<Long, Job>()
 
+    /** Called by [saveStreamAsFile] right after [StreamExporter.export] returns and before finalization takes the lock. */
+    @VisibleForTesting
+    internal var beforeSaveFinalize: (Long) -> Unit = {}
+
     private val exporter: StreamExporter by lazy {
         streamExporter ?: Media3StreamExporter(context, obtainStreamDownloader())
     }
@@ -1497,6 +1584,7 @@ class DownloadManager(
             keepInCache(id, "Plays in Chaya · not enough space to save it as MP4")
             return
         }
+        val currentJob = coroutineContext[Job]
         val output = resolveFileName(saveDir, sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
         val partial = File("${output.path}$SAVING_SUFFIX")
         apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
@@ -1524,29 +1612,44 @@ class DownloadManager(
             keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
             return
         }
-        // A sound-only stream is an M4A, not a video.
-        val target = if (result.hasVideo) output else resolveFileName(saveDir, output.nameWithoutExtension + ".m4a")
-        if (!partial.renameTo(target)) {
-            partial.delete()
+        beforeSaveFinalize(id)
+        var renameFailed = false
+        val committed = synchronized(lockOf(id)) {
+            if (currentJob == null || savingAsFile[id] !== currentJob || !currentJob.isActive) {
+                partial.delete()
+                return@synchronized false
+            }
+            val current = find(id) ?: run {
+                partial.delete()
+                return@synchronized false
+            }
+            // A sound-only stream is an M4A, not a video.
+            val target = if (result.hasVideo) output else resolveFileName(saveDir, output.nameWithoutExtension + ".m4a")
+            if (!partial.renameTo(target)) {
+                partial.delete()
+                renameFailed = true
+                return@synchronized false
+            }
+            val length = target.length()
+            apply(
+                current.copy(
+                    fileName = target.name,
+                    filePath = target.absolutePath,
+                    mimeType = if (result.hasVideo) "video/mp4" else "audio/mp4",
+                    downloadedBytes = length,
+                    totalBytes = length,
+                    saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
+                ),
+            )
+            savingAsFile.remove(id, currentJob)
+            true
+        }
+        if (renameFailed) {
             keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
             return
         }
-        val current = find(id) ?: run {
-            target.delete() // deleted while it was being saved
-            return
-        }
+        if (!committed) return
         runCatching { exporter.removeCached(id) }
-        val length = target.length()
-        apply(
-            current.copy(
-                fileName = target.name,
-                filePath = target.absolutePath,
-                mimeType = if (result.hasVideo) "video/mp4" else "audio/mp4",
-                downloadedBytes = length,
-                totalBytes = length,
-                saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
-            ),
-        )
         completeTask(id)
     }
 
@@ -1565,11 +1668,15 @@ class DownloadManager(
 
     /** Stops a stream being saved as a file, if one is; it stays in the cache, still playable. */
     private fun stopSavingAsFile(id: Long): Boolean {
-        val job = savingAsFile.remove(id) ?: return false
-        job.cancel()
+        val job = synchronized(lockOf(id)) {
+            savingAsFile.remove(id)?.also { it.cancel() }
+        } ?: return false
         scope.launch {
             job.join()
-            keepInCache(id, "Plays in Chaya · saving as MP4 was stopped")
+            val alreadyCommitted = synchronized(lockOf(id)) { find(id)?.filePath != null }
+            if (!alreadyCommitted) {
+                keepInCache(id, "Plays in Chaya · saving as MP4 was stopped")
+            }
         }
         return true
     }
@@ -1992,43 +2099,53 @@ class DownloadManager(
         scope.launch { persist(id) }
     }
 
-    private fun obtainStreamDownloader(): StreamDownloader =
-        streamDownloader ?: StreamDownloader(context, onFetch = { answer ->
-            eventLog?.record(ChayaEvent.CaughtException("stream-fetch", ChayaEvent.scrubbedText(answer).take(300)))
-        }, listener = object : StreamDownloader.Listener {
-            override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
-                if (find(taskId)?.state == DownloadState.WAITING_FOR_NETWORK) {
-                    onStreamResumedFromNetwork(taskId)
-                }
-                progress(taskId, downloadedBytes, totalBytes)
-            }
+    private fun obtainStreamDownloader(resumeImmediately: Boolean = true): StreamDownloader =
+        streamDownloader ?: synchronized(streamDownloaderLock) {
+            streamDownloader ?: StreamDownloader(
+                context = context,
+                onFetch = { answer ->
+                    eventLog?.record(ChayaEvent.CaughtException("stream-fetch", ChayaEvent.scrubbedText(answer).take(300)))
+                },
+                resumeImmediately = resumeImmediately,
+                listener = object : StreamDownloader.Listener {
+                    override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
+                        val state = find(taskId)?.state ?: return
+                        if (state == DownloadState.WAITING_FOR_NETWORK) {
+                            onStreamResumedFromNetwork(taskId)
+                        } else if (state != DownloadState.DOWNLOADING) {
+                            return
+                        }
+                        progress(taskId, downloadedBytes, totalBytes)
+                    }
 
-            override fun onStreamCompleted(taskId: Long) = streamCompleted(taskId)
+                    override fun onStreamCompleted(taskId: Long) = streamCompleted(taskId)
 
-            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
-                // The cause, when there is one, lets a refused or dropped connection be explained as such.
-                if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                    dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
-                } else {
-                    failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
-                }
-            }
+                    override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+                        // The cause, when there is one, lets a refused or dropped connection be explained as such.
+                        if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
+                            dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
+                        } else {
+                            failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
+                        }
+                    }
 
-            override fun onStreamPaused(taskId: Long) {
-                val t = find(taskId) ?: return
-                if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
-                apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
-                scope.launch { persist(taskId) }
-            }
+                    override fun onStreamPaused(taskId: Long) {
+                        val t = find(taskId) ?: return
+                        if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
+                        apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
+                        scope.launch { persist(taskId) }
+                    }
 
-            override fun onStreamWaitingForNetwork(taskId: Long) {
-                this@DownloadManager.onStreamWaitingForNetwork(taskId)
-            }
+                    override fun onStreamWaitingForNetwork(taskId: Long) {
+                        this@DownloadManager.onStreamWaitingForNetwork(taskId)
+                    }
 
-            override fun onStreamResumedFromNetwork(taskId: Long) {
-                this@DownloadManager.onStreamResumedFromNetwork(taskId)
-            }
-        }).also { streamDownloader = it }
+                    override fun onStreamResumedFromNetwork(taskId: Long) {
+                        this@DownloadManager.onStreamResumedFromNetwork(taskId)
+                    }
+                },
+            ).also { streamDownloader = it }
+        }
 
     /**
      * Copy a completed file into public storage (MediaStore) so users can see
