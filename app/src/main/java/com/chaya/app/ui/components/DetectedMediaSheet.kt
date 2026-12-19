@@ -280,14 +280,15 @@ private fun MediaRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onDownload(item) }
-            .padding(horizontal = 20.dp, vertical = 10.dp)
-            .alpha(if (dimmed) 0.72f else 1f),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MediaThumbnail(
             item = item,
             iconSize = 20.dp,
-            modifier = Modifier.size(width = 64.dp, height = 40.dp),
+            modifier = Modifier
+                .size(width = 64.dp, height = 40.dp)
+                .then(if (dimmed) Modifier.alpha(0.72f) else Modifier),
             corner = 10.dp,
         )
         Spacer(Modifier.width(14.dp))
@@ -295,7 +296,7 @@ private fun MediaRow(
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -312,7 +313,7 @@ private fun MediaRow(
         Icon(
             imageVector = Icons.Default.FileDownload,
             contentDescription = "Save",
-            tint = MaterialTheme.colorScheme.primary,
+            tint = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(22.dp),
         )
     }

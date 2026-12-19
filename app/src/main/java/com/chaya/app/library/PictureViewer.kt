@@ -119,7 +119,7 @@ fun PictureViewer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(Color.Black.copy(alpha = VIEWER_TOP_BAR_SCRIM_ALPHA))
                 .statusBarsPadding()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -140,7 +140,7 @@ fun PictureViewer(
                     Text(
                         text = "${pager.currentPage + 1} of ${pages.size}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = Color.White.copy(alpha = VIEWER_COUNTER_ALPHA),
                     )
                 }
             }
@@ -178,6 +178,9 @@ private fun VideoPage(page: ViewerPage, onPlay: () -> Unit) {
 
 /** The viewer's title, for tests to read which picture is shown. */
 const val VIEWER_TITLE_TAG = "viewer-title"
+
+internal const val VIEWER_TOP_BAR_SCRIM_ALPHA = 0.65f
+internal const val VIEWER_COUNTER_ALPHA = 0.85f
 
 private const val MAX_ZOOM = 5f
 private const val DOUBLE_TAP_ZOOM = 2.5f

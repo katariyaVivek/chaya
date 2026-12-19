@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +116,7 @@ import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.ChayaBarClearance
 import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Place
+import com.chaya.app.ui.theme.ChayaExtendedColors
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.StaggeredAppear
@@ -1076,16 +1078,21 @@ private fun ProgressBlock(task: DownloadTask) {
     }
 }
 
+internal fun stateDotColor(
+    state: DownloadState,
+    colorScheme: ColorScheme,
+    extended: ChayaExtendedColors,
+): Color = when (state) {
+    DownloadState.COMPLETED -> extended.success
+    DownloadState.FAILED -> colorScheme.error
+    DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> colorScheme.tertiary
+    else -> colorScheme.onSurfaceVariant
+}
+
 @Composable
 private fun StateLine(task: DownloadTask, state: DownloadState) {
     val extended = LocalChayaColors.current
-
-    val dotColor = when (state) {
-        DownloadState.COMPLETED -> extended.success
-        DownloadState.FAILED -> MaterialTheme.colorScheme.error
-        DownloadState.PAUSED, DownloadState.WAITING_FOR_NETWORK -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    }
+    val dotColor = stateDotColor(state, MaterialTheme.colorScheme, extended)
 
     val label = when (state) {
         DownloadState.QUEUED -> "Waiting to start"

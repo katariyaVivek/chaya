@@ -45,6 +45,9 @@ import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import java.util.Locale
 
+internal const val TRANSLATED_LINE_ALPHA = 0.9f
+internal const val PLAYING_TRANSLATED_LINE_ALPHA = 0.78f
+
 /** "English" for "en", "Portuguese (Brazil)" for "pt-BR"; the tag itself when the phone has no name for it. */
 fun languageName(tag: String): String {
     val locale = Locale.forLanguageTag(tag)
@@ -141,7 +144,7 @@ fun Transcript(
                     translated?.getOrNull(index)?.let { under ->
                         Text(
                             text = under,
-                            color = if (now) NightInk.copy(alpha = 0.78f) else NightMuted.copy(alpha = 0.8f),
+                            color = if (now) NightInk.copy(alpha = PLAYING_TRANSLATED_LINE_ALPHA) else NightMuted.copy(alpha = TRANSLATED_LINE_ALPHA),
                             style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
                             modifier = Modifier.padding(top = 2.dp),
                         )
