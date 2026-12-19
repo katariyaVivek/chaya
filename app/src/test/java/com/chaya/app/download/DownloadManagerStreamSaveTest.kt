@@ -383,6 +383,27 @@ class DownloadManagerStreamSaveTest {
     }
 
     @Test
+    fun `a save stopped before its rename leaves another download's file of the same name alone`() = runBlocking {
+        stream()
+        val latch = CountDownLatch(1)
+        exporter.blockingGate = latch
+
+        manager.streamCompleted(1)
+        assertTrue("export never started", exporter.exportEntered.await(10, TimeUnit.SECONDS))
+        // While the export runs, another download finishes under the name this save picked when it began.
+        val partial = exporter.exports.single()
+        val other = File(partial.path.removeSuffix(".saving")).apply { writeBytes(ByteArray(77)) }
+
+        manager.pauseDownload(1)
+        latch.countDown()
+
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        assertTrue("another download's file was deleted", other.isFile)
+        assertEquals(77L, other.length())
+        assertFalse(partial.exists())
+    }
+
+    @Test
     fun `stopping after MP4 has committed does not overwrite it with keepInCache`() = runBlocking {
         stream()
         holding.holdId = 1

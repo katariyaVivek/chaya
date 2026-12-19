@@ -10,8 +10,10 @@ import com.chaya.app.model.DetectionSource
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitlePipelineStage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -834,6 +836,30 @@ class DownloadManagerRacesTest {
     }
 
     @Test
+    fun `deleteTask during a gallery copy on the IO dispatcher still deletes the MediaStore Uri it made`() = runBlocking {
+        manager.restore()
+        gallery.hold()
+        gallery.onIoDispatcher = true
+        manager.startDownload(request(withSound = false))
+        downloader.finish(awaitStart(1), VIDEO)
+
+        awaitTask { it.state == DownloadState.COMPLETED }
+        gallery.awaitStarted()
+
+        manager.deleteTask(1)
+        gallery.release()
+
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (gallery.deleted.isEmpty() && System.currentTimeMillis() < deadline) delay(20)
+        assertEquals(
+            "the copy made after the delete must leave the gallery",
+            listOf("content://media/external/video/1"),
+            gallery.deleted.toList(),
+        )
+        assertTrue(manager.downloads.value.isEmpty())
+    }
+
+    @Test
     fun `deleteTask during gallery export cancels export and deletes the resulting MediaStore Uri`() = runBlocking {
         manager.restore()
         gallery.hold()
@@ -1216,11 +1242,19 @@ private class FakeGalleryExporter : GalleryExporter {
 
     fun awaitStarted() = assertTrue("gallery export never started", started.await(10, TimeUnit.SECONDS))
 
+    /** Copies on Dispatchers.IO as [exportToMediaStore] does, so a cancelled caller loses the Uri it returns. */
+    @Volatile
+    var onIoDispatcher = false
+
     override suspend fun export(file: File, displayName: String, mimeType: String): String {
         val uri = "content://media/external/video/${nextId.incrementAndGet()}"
         exports += uri
         started.countDown()
-        gate?.await(10, TimeUnit.SECONDS)
+        if (onIoDispatcher) {
+            withContext(Dispatchers.IO) { gate?.await(10, TimeUnit.SECONDS) }
+        } else {
+            gate?.await(10, TimeUnit.SECONDS)
+        }
         return uri
     }
 

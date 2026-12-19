@@ -1623,14 +1623,13 @@ class DownloadManager(
         val target = if (result.hasVideo) output else resolveFileName(saveDir, output.nameWithoutExtension + ".m4a")
         var renameFailed = false
         val committed = synchronized(lockOf(id)) {
+            // Nothing was renamed to [target] yet: a file there now is another download's, so only the partial goes.
             if (!coroutineContext.isActive) {
                 partial.delete()
-                target.delete()
                 return@synchronized false
             }
             if (find(id) == null) {
-                partial.delete()
-                target.delete() // deleted while it was being saved
+                partial.delete() // deleted while it was being saved
                 return@synchronized false
             }
             if (!partial.renameTo(target)) {
@@ -1733,8 +1732,10 @@ class DownloadManager(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val current = find(id) ?: return@launch
             if (current.state != DownloadState.COMPLETED || current.exportedUri != null || current.isOwn) return@launch
+            // The copy runs to the end even when a delete cancels it: MediaStore's copy cannot be interrupted, and a
+            // cancelled withContext would drop the Uri it made, leaving the copy in the gallery. Checked below instead.
             val exported = try {
-                exportToPublicStorage(current)
+                withContext(NonCancellable) { exportToPublicStorage(current) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
