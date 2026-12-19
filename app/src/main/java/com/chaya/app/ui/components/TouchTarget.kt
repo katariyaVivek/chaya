@@ -1,9 +1,11 @@
 package com.chaya.app.ui.components
 
+import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -70,4 +72,39 @@ fun TouchTargetCircleButton(
             }
         }
     }
+}
+
+/**
+ * Centers compact visual content (e.g. a pill chip or inline text action) inside a minimum 48dp interactive
+ * hit box with [Role.Button] semantics so one-handed taps land reliably without changing visual density.
+ */
+@Composable
+fun TouchTargetBox(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    contentDescription: String? = null,
+    contentAlignment: Alignment = Alignment.Center,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    indication: Indication? = ripple(bounded = false, radius = MinTouchTarget / 2),
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+            .then(
+                if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription }
+                else Modifier,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = indication,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            ),
+        contentAlignment = contentAlignment,
+        content = content,
+    )
 }
