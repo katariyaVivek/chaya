@@ -1342,12 +1342,24 @@ fun BrowserScreen(
 // WebView construction
 // --------------------------------------------------------------------- //
 
-/** Holds one detector capability and generation while the WebView finishes its active document. */
-private data class DetectorNavigationSession(
-    val pageUrl: String,
-    val navigationGeneration: Long,
-    val capability: String,
-)
+/** Tracks whether the active WebView navigation is awaiting document commit or holds a committed capability. */
+internal sealed interface DetectorNavigationSession {
+    val pageUrl: String
+    val navigationGeneration: Long
+
+    /** Navigation has started; any previous capability is revoked until the destination document commits. */
+    data class Pending(
+        override val pageUrl: String,
+        override val navigationGeneration: Long,
+    ) : DetectorNavigationSession
+
+    /** The destination document has committed and holds its freshly minted bridge [capability]. */
+    data class Committed(
+        override val pageUrl: String,
+        override val navigationGeneration: Long,
+        val capability: String,
+    ) : DetectorNavigationSession
+}
 
 /** What the address bar's [input] opens: an address as it is, a bare site with https://, anything else searched. */
 internal fun addressFor(input: String): String {
@@ -1454,6 +1466,27 @@ internal fun createChayaWebView(
             callbacks.onNavigationInvalidated()
         }
 
+        // Mints a capability and injects the detector only after the destination document has committed.
+        fun commitDetectorSession(
+            view: WebView?,
+            pending: DetectorNavigationSession.Pending,
+        ): DetectorNavigationSession.Committed {
+            val capability = bridge.beginNavigation(pending.pageUrl, pending.navigationGeneration)
+            val committed = DetectorNavigationSession.Committed(
+                pageUrl = pending.pageUrl,
+                navigationGeneration = pending.navigationGeneration,
+                capability = capability,
+            )
+            activeDetectorSession = committed
+            if (detectorJs.isNotEmpty()) {
+                view?.evaluateJavascript(
+                    detectorScriptWithCapability(detectorJs, capability),
+                    null,
+                )
+            }
+            return committed
+        }
+
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1514,38 +1547,43 @@ internal fun createChayaWebView(
                     return
                 }
 
-                val capability = bridge.beginNavigation(pageUrl, navigationGeneration)
+                // Revoke the outgoing document's capability now and wait for commit before minting the next one.
+                bridge.invalidateNavigation()
                 interceptor.beginNavigation(pageUrl, navigationGeneration)
-                activeDetectorSession = DetectorNavigationSession(
+                activeDetectorSession = DetectorNavigationSession.Pending(
                     pageUrl = pageUrl,
                     navigationGeneration = navigationGeneration,
-                    capability = capability,
                 )
-                // Inject early and only into the main document so the capability stays out of iframes.
-                if (detectorJs.isNotEmpty()) {
-                    view?.evaluateJavascript(
-                        detectorScriptWithCapability(detectorJs, capability),
-                        null,
-                    )
-                }
                 adBlock.cosmeticScript()?.let { view?.evaluateJavascript(it, null) }
                 if (!scriptletsAtStart && scriptletJs.isNotEmpty()) view?.evaluateJavascript(scriptletJs, null)
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                val pageUrl = url ?: return
+                val session = activeDetectorSession
+                if (session is DetectorNavigationSession.Pending && session.pageUrl == pageUrl) {
+                    commitDetectorSession(view, session)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 val pageUrl = url ?: return
                 val session = activeDetectorSession
                 if (session?.pageUrl == pageUrl) {
+                    val committed = when (session) {
+                        is DetectorNavigationSession.Pending -> commitDetectorSession(view, session)
+                        is DetectorNavigationSession.Committed -> session
+                    }
                     callbacks.onPageFinished(
                         pageUrl,
                         view?.title.orEmpty(),
-                        session.navigationGeneration,
+                        committed.navigationGeneration,
                     )
                     visited(pageUrl, view?.title.orEmpty())
-                    // Reinject after commit because a load-start evaluation can be discarded with the old document.
-                    if (detectorJs.isNotEmpty()) {
+                    // Re-evaluate after finish when already committed; the script is idempotent via __chayaInjected.
+                    if (session is DetectorNavigationSession.Committed && detectorJs.isNotEmpty()) {
                         view?.evaluateJavascript(
-                            detectorScriptWithCapability(detectorJs, session.capability),
+                            detectorScriptWithCapability(detectorJs, committed.capability),
                             null,
                         )
                     }
@@ -1753,9 +1791,9 @@ private fun downloadLabel(media: DetectedMedia): String =
     media.suggestedName?.takeIf { it.isNotBlank() }
         ?: media.url.substringBefore('?').substringAfterLast('/').take(32)
 
-/** Prepends the random main-document capability without interpolating page-controlled content. */
-private fun detectorScriptWithCapability(detectorJs: String, capability: String): String {
-    return "window.__chayaBridgeCapability = '$capability';\n$detectorJs"
+/** Invokes the detector with the random main-document capability scoped to its closure. */
+internal fun detectorScriptWithCapability(detectorJs: String, capability: String): String {
+    return "(${detectorJs.trimEnd().removeSuffix(";")})('$capability');"
 }
 
 /** Where to sign in to an account's site, inside Chaya's browser. */

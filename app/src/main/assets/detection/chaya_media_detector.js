@@ -1,4 +1,4 @@
-(function () {
+(function (capability) {
   if (window.__chayaInjected) return;
   window.__chayaInjected = true;
 
@@ -7,7 +7,6 @@
 
   // sends a direct media report only when the main document received its native capability
   function postMedia(url, tagName, typeAttr) {
-    var capability = window.__chayaBridgeCapability;
     var bridge = window.ChayaBridge;
     if (!capability || !bridge || !bridge.onMediaDetectedWithType) return false;
     try {
@@ -20,7 +19,6 @@
 
   // sends an opt-in unknown endpoint only when the main document received its native capability
   function postMediaCandidate(url, tagName) {
-    var capability = window.__chayaBridgeCapability;
     var bridge = window.ChayaBridge;
     if (!capability || !bridge || !bridge.onMediaCandidate) return false;
     try {
@@ -364,7 +362,6 @@
   // reports only from the capability-holding main document, and only when something changed
   function postPageMeta() {
     pageMetaTimer = null;
-    var capability = window.__chayaBridgeCapability;
     var bridge = window.ChayaBridge;
     if (!capability || !bridge || !bridge.onPageMeta) return;
     try {
@@ -733,7 +730,6 @@
   window.addEventListener('message', function (event) {
     var d = event.data;
     if (!d || d.chayaFrameMedia !== 1 || event.source === window) return;
-    var capability = window.__chayaBridgeCapability;
     var bridge = window.ChayaBridge;
     if (!capability || !bridge || !bridge.onFrameMedia) return;
     if (typeof d.url !== 'string' || d.url.length > 4096 || !isHttp(d.url)) return;
@@ -901,4 +897,4 @@
       return originalSend.apply(this, arguments);
     };
   }
-})();
+})
