@@ -266,6 +266,26 @@ class PlatformMediaParseTest {
     }
 
     @Test
+    fun `subtitle tracks with non-HTTP schemes or relative URLs are dropped`() {
+        val media = PlatformMedia.parse(
+            """{"media": {"title": "Talk", "formats": [], "subtitles": [
+              {"language": "en", "url": "https://subs.example/en.vtt", "automatic": false},
+              {"language": "fr", "url": "http://subs.example/fr.vtt", "automatic": false},
+              {"language": "de", "url": "file:///etc/passwd", "automatic": false},
+              {"language": "es", "url": "ftp://subs.example/es.vtt", "automatic": false},
+              {"language": "ja", "url": "javascript:alert(1)", "automatic": false},
+              {"language": "it", "url": "/relative/it.vtt", "automatic": false},
+              {"language": "pt", "url": "subs/pt.vtt", "automatic": false}
+            ]}}"""
+        )
+
+        assertEquals(
+            listOf("en" to "https://subs.example/en.vtt", "fr" to "http://subs.example/fr.vtt"),
+            media.subtitles.map { it.language to it.url },
+        )
+    }
+
+    @Test
     fun `a video's chapters are read and put right`() {
         val media = PlatformMedia.parse(
             """{"media": {"title": "Talk", "formats": [], "duration": 120, "chapters": [

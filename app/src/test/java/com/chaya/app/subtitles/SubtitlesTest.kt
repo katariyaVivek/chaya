@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** Subtitles read, timed, picked and written as Chaya for Windows does (`desktop/core/src/subtitles.rs`'s tests). */
 class SubtitlesTest {
@@ -77,6 +78,23 @@ class SubtitlesTest {
     fun `blocks parted by spaces rather than empty lines still part`() {
         val srt = "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n \n2\n00:00:03,000 --> 00:00:04,000\nSecond.\n"
         assertEquals(listOf("First.", "Second."), texts(Subtitles.parse(srt)))
+    }
+
+    @Test
+    fun `blocks parted by Unicode white space still part without keeping the next cue number`() {
+        val nbspSrt = "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\u00A0\n2\n00:00:03,000 --> 00:00:04,000\nSecond.\n"
+        assertEquals(listOf("First.", "Second."), texts(Subtitles.parse(nbspSrt)))
+        val nelSrt = "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n\u0085\n2\n00:00:03,000 --> 00:00:04,000\nSecond.\n"
+        assertEquals(listOf("First.", "Second."), texts(Subtitles.parse(nelSrt)))
+    }
+
+    @Test
+    fun `timings with Unicode whitespace around the start timestamp are read`() {
+        assertEquals(1000L to 2000L, Subtitles.timing("\u00A000:00:01,000\u00A0-->\u00A000:00:02,000"))
+        assertEquals(1000L to 2000L, Subtitles.timing("\u300000:01.000\u2009--> 00:02.000 line:0"))
+        assertEquals(1000L to 2000L, Subtitles.timing("\u008500:00:01,000\u0085-->\u008500:00:02,000"))
+        val srt = "1\n\u008500:00:01,000\u0085--> 00:00:02,000\nHello.\n"
+        assertEquals(listOf(SubtitleLine(1000, 2000, "Hello.")), Subtitles.parse(srt))
     }
 
     @Test
@@ -399,5 +417,29 @@ class SubtitlesTest {
         val saved = Subtitles.toSave(listOf(track("en-orig", true)), "en", headers)
         assertEquals(SubtitleSource("en", "https://subs.example/en-orig", headers), saved)
         assertNull(Subtitles.toSave(listOf(track("fr", true)), "en", headers))
+    }
+
+    @Test
+    fun `pick, fileLanguage, and toSave fold ASCII tags under Turkish locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr"))
+            val tracks = listOf(track("it", false), track("ID-orig", true))
+            assertEquals("it", Subtitles.pick(tracks, "IT")?.language)
+            assertEquals("ID-orig", Subtitles.pick(tracks, "id")?.language)
+            assertEquals("it", Subtitles.fileLanguage("IT"))
+            assertEquals("id", Subtitles.fileLanguage("ID-orig"))
+            val headers = mapOf("Referer" to "https://www.youtube.com/")
+            assertEquals(
+                SubtitleSource("it", "https://subs.example/it", headers),
+                Subtitles.toSave(tracks, "IT", headers),
+            )
+            assertEquals(
+                SubtitleSource("id", "https://subs.example/ID-orig", headers),
+                Subtitles.toSave(tracks, "id", headers),
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }
