@@ -10,7 +10,10 @@ import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -18,6 +21,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,6 +53,16 @@ class StreamDownloader(
     private val onFetch: (String) -> Unit = {},
     /** The cookies the browser would send to an address; asked at every request and redirect. */
     cookiesFor: (url: String) -> String? = ::browserCookies,
+    /** Subdirectory under [Context.getCacheDir] where Media3 caches segments. */
+    cacheDirName: String = DEFAULT_CACHE_DIR_NAME,
+    /** Namespace for Media3's [DefaultDownloadIndex] table; empty string is Media3's default table. */
+    indexName: String = "",
+    /**
+     * Media3's database (exoplayer_internal.db), which holds the cache index and the download index. Every downloader in
+     * the process must share one, as [com.chaya.app.download.DownloadManager] does: each provider is its own SQLite
+     * connection to the same file.
+     */
+    private val databaseProvider: DatabaseProvider = StandaloneDatabaseProvider(context),
 ) {
     interface Listener {
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
@@ -63,8 +77,7 @@ class StreamDownloader(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val cacheDir = File(context.cacheDir, "media3-cache").also { it.mkdirs() }
-    private val databaseProvider = StandaloneDatabaseProvider(context)
+    private val cacheDir = File(context.cacheDir, cacheDirName).also { it.mkdirs() }
     private val cache = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
 
     /** Each stream's headers but Cookie, by its manifest's origin, so two downloads at once each send their own. */
@@ -98,10 +111,8 @@ class StreamDownloader(
 
     val downloadManager: DownloadManager = DownloadManager(
         context,
-        databaseProvider,
-        cache,
-        cacheDataSourceFactory,
-        Runnable::run
+        DefaultDownloadIndex(databaseProvider, indexName),
+        DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run),
     ).apply {
         maxParallelDownloads = 3
         requirements = Requirements(Requirements.NETWORK)
@@ -279,6 +290,7 @@ class StreamDownloader(
     }
 
     fun release() {
+        scope.cancel()
         downloadManager.release()
         cache.release()
     }
@@ -315,6 +327,10 @@ class StreamDownloader(
     }
 
     companion object {
+        const val DEFAULT_CACHE_DIR_NAME = "media3-cache"
+        const val ENGINE_CACHE_DIR_NAME = "media3-cache-engine"
+        const val ENGINE_INDEX_NAME = "engine"
+
         private const val REPORTED_REQUESTS = 6
 
         /** Judges the path only, so signed manifests such as `master.m3u8?token=…` still route as streams. */

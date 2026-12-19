@@ -14,6 +14,8 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.DatabaseProvider
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import com.chaya.app.database.DownloadDao
 import com.chaya.app.database.DownloadEntity
@@ -159,6 +161,7 @@ class DownloadManager(
     private val stallLock = Any()
 
     private var streamDownloader: StreamDownloader? = null
+    private var engineStreamDownloader: StreamDownloader? = null
     private var networkJob: Job? = null
 
     /** In-flight site-subtitle fetches keyed by download id, so post-download pipelines can wait for them. */
@@ -291,13 +294,13 @@ class DownloadManager(
     fun startDownload(media: DetectedMedia) {
         scope.launch {
             val id = nextId()
-            val (ua, ck) = sessionHeaders(media.url)
             if (isStream(media.url, media.mimeType)) {
                 ensureServiceRunning()
-                startStream(id, media, ua, null)
+                startStream(id, media, userAgent(), null)
             } else if (!checkStorageForNewDownload(id, media)) {
                 return@launch
             } else {
+                val (ua, ck) = sessionHeaders(media.url)
                 startHttp(id, media, ua, ck, fromBytes = 0)
             }
         }
@@ -312,13 +315,23 @@ class DownloadManager(
         subtitles: SubtitleSource?,
         chapters: List<Chapter> = emptyList(),
         subtitlePipeline: SubtitlePipeline? = null,
+        lookup: LookupSource? = null,
+        requestHeaders: Map<String, String> = emptyMap(),
     ) {
         ensureServiceRunning()
         scope.launch {
             val id = nextId()
             keepSubtitles(id, subtitles)
             keepChapters(id, chapters)
-            startStream(id, media, userAgent(), null, subtitlePipeline)
+            startStream(
+                id = id,
+                media = media,
+                ua = null,
+                streamKeys = null,
+                subtitlePipeline = subtitlePipeline,
+                lookup = lookup,
+                requestHeaders = requestHeaders,
+            )
         }
     }
 
@@ -479,8 +492,9 @@ class DownloadManager(
             stopArchive(t)
             scope.launch { persist(id) }
         } else if (isStream(t.url, t.mimeType)) {
-            streamDownloader?.pauseStream(id)
-            if (before.state == DownloadState.WAITING_FOR_NETWORK || streamDownloader == null) {
+            val sd = existingStreamDownloader(t.usesCookieFreeStreamDownloader())
+            sd?.pauseStream(id)
+            if (before.state == DownloadState.WAITING_FOR_NETWORK || sd == null) {
                 changeNow(id) {
                     if (it.state != DownloadState.DOWNLOADING && it.state != DownloadState.WAITING_FOR_NETWORK) it
                     else it.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis())
@@ -514,15 +528,22 @@ class DownloadManager(
         scope.launch {
             val t = find(id) ?: return@launch
             if (!checkStorageForResume(t)) return@launch
-            val (ua, ck) = sessionHeaders(t.url)
 
             if (t.isArchive) {
                 archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
                 runArchive(id)
+            } else if (isStream(t.url, t.mimeType) && t0.state == DownloadState.FAILED && t.lookup != null &&
+                t.error?.isDenied == true
+            ) {
+                // Tried again after the site refused a looked-up stream: its address has expired, so look it up first.
+                retryDeniedStream(t)
             } else if (isStream(t.url, t.mimeType)) {
                 apply(t.copy(state = DownloadState.DOWNLOADING, error = null))
-                obtainStreamDownloader().resumeStream(id, t.url, t.mimeType, ua, t.pageUrl)
+                val headers = streamHeadersFor(t)
+                obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).resumeStream(
+                    id, t.url, t.mimeType, headers.userAgent, headers.referer
+                )
             } else if (t.hasOwnRequest) {
                 // Tried again after a failure: the address may have expired, so look the link up first.
                 resumeEngineTask(t, lookUpFirst = t0.state == DownloadState.FAILED)
@@ -542,6 +563,7 @@ class DownloadManager(
                     )
                     Triple(f, bytes, nextRun)
                 }
+                val (ua, ck) = sessionHeaders(t.url)
                 scope.launch { persist(id) }
                 downloader.start(
                     taskId = id,
@@ -586,7 +608,7 @@ class DownloadManager(
             return
         }
         downloader.cancel(id)
-        if (isStream(t.url, t.mimeType)) streamDownloader?.stopStream(id)
+        if (isStream(t.url, t.mimeType)) existingStreamDownloader(t.usesCookieFreeStreamDownloader())?.stopStream(id)
 
         // As with a pause, the task as it is once the transfer is stopped.
         changeNow(id) {
@@ -645,8 +667,8 @@ class DownloadManager(
             latest
         } ?: t
         downloader.cancel(id)
-        streamDownloader?.deleteStream(id)
         if (current != null) {
+            existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
             current.filePath?.let { p ->
                 runCatching { File(p).delete() }
                 if (current.isArchive) {
@@ -657,6 +679,9 @@ class DownloadManager(
             current.exportedUri?.let { u ->
                 galleryExporter.delete(u)
             }
+        } else {
+            streamDownloader?.deleteStream(id)
+            engineStreamDownloader?.deleteStream(id)
         }
         speedSamples.remove(id)
         scope.launch { dao.delete(id) }
@@ -692,9 +717,10 @@ class DownloadManager(
     fun streamPlaybackFor(taskId: Long): StreamPlayback? {
         val t = find(taskId) ?: return null
         if (!isStream(t.url, t.mimeType)) return null
-        val sd = obtainStreamDownloader()
+        val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
+        val headers = streamHeadersFor(t)
         return StreamPlayback(
-            factory = sd.playbackDataSourceFactory(userAgent(), t.pageUrl, url = t.url),
+            factory = sd.playbackDataSourceFactory(headers.userAgent, headers.referer, url = t.url),
             uri = t.url.toUri(),
             mimeType = t.mimeType
         )
@@ -772,6 +798,8 @@ class DownloadManager(
         ua: String?,
         streamKeys: List<StreamKey>?,
         subtitlePipeline: SubtitlePipeline? = null,
+        lookup: LookupSource? = null,
+        requestHeaders: Map<String, String> = emptyMap(),
     ) {
         val task = DownloadTask(
             id = id,
@@ -784,17 +812,20 @@ class DownloadManager(
             title = media.title,
             thumbnailUrl = media.thumbnailUrl,
             qualityHeight = media.qualityHeight,
+            requestHeaders = requestHeaders,
+            lookup = lookup,
             subtitlePipeline = subtitlePipeline,
         )
         append(task)
         dao.insert(DownloadEntity.fromTask(task))
 
-        obtainStreamDownloader().startStreamDownload(
+        val headers = streamHeadersFor(task, fallbackUserAgent = ua)
+        obtainStreamDownloader(task.usesCookieFreeStreamDownloader()).startStreamDownload(
             taskId = id,
             url = task.url,
             mimeType = task.mimeType,
-            userAgent = ua,
-            referer = task.pageUrl,
+            userAgent = headers.userAgent,
+            referer = headers.referer,
             streamKeys = streamKeys
         )
     }
@@ -810,7 +841,7 @@ class DownloadManager(
 
     private fun startSingleFile(t: DownloadTask) {
         val file = t.filePath?.let(::File) ?: return
-        val headers = headersFor(t.url, t.requestHeaders, t.pageUrl)
+        val headers = headersFor(t.requestHeaders, t.pageUrl)
         val run = runOf(t.id)
         downloader.start(
             taskId = t.id,
@@ -964,6 +995,65 @@ class DownloadManager(
         }
     }
 
+    /**
+     * Try again on a looked-up stream the site refused (401 or 403): the old address has expired, so the link is looked
+     * up again and the stream restarts on the fresh address and headers. It stays on the downloader its [LookupSource]
+     * chose, so a lookup made without the person's sign-in still sends no browser cookies. A lookup that finds nothing
+     * carries on with the old address, as [resumeEngineTask] does. A pause, cancel or delete while the link is looked
+     * up wins: nothing is started.
+     */
+    private suspend fun retryDeniedStream(t: DownloadTask) {
+        val source = t.lookup ?: return
+        val run = synchronized(lockOf(t.id)) {
+            val now = find(t.id)?.takeIf { it.state.canResume } ?: return
+            apply(now.copy(state = DownloadState.DOWNLOADING, error = null))
+            newRun(t.id)
+        }
+        val fresh = try {
+            relookup?.find(source, wantSound = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        var updated: DownloadTask? = null
+        withRun(t.id, run) {
+            val now = find(t.id) ?: return@withRun
+            // No fresh address (no lookup here, or it failed or lost the choice): carry on with the old one, as
+            // resumeEngineTask does; a denial again fails the download with Try again still offered.
+            updated = if (fresh == null) {
+                now
+            } else {
+                now.copy(
+                    url = fresh.picture.url,
+                    requestHeaders = fresh.picture.headers,
+                    lookup = source.copy(picture = fresh.picture.identity),
+                ).also { apply(it) }
+            }
+        }
+        if (updated == null) {
+            // Paused while the link was looked up: a stream with nothing in Media3 has no pause of its own to report.
+            changeNow(t.id) {
+                if (it.state == DownloadState.DOWNLOADING) it.copy(state = DownloadState.PAUSED) else it
+            }
+            persist(t.id)
+            return
+        }
+        // A fresh address is stored before the stream asks it for anything, so a restart never goes back to the old one.
+        if (fresh != null) persist(t.id)
+        withRun(t.id, run) {
+            val task = find(t.id) ?: return@withRun
+            val headers = streamHeadersFor(task)
+            obtainStreamDownloader(task.usesCookieFreeStreamDownloader()).startStreamDownload(
+                taskId = task.id,
+                url = task.url,
+                mimeType = task.mimeType,
+                userAgent = headers.userAgent,
+                referer = headers.referer,
+            )
+        }
+    }
+
     /** How a refresh of a download's addresses ended. */
     private sealed interface Refresh {
         /** The fresh addresses were given to the task and its transfer started, in the same step. */
@@ -1093,7 +1183,7 @@ class DownloadManager(
     private fun savedBytesAreSame(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
         val held = files.filter { it.exists() }
         if (held.isEmpty()) return true
-        val headers = headersFor(fresh.url, fresh.headers, t.pageUrl)
+        val headers = headersFor(fresh.headers, t.pageUrl)
         return saved.sameFileAs(fresh.identity) && held.all {
             downloader.holdsSameBytes(fresh.url, it, headers.userAgent, headers.cookies, headers.referer, fresh.identity.exactSize)
         }
@@ -1141,7 +1231,7 @@ class DownloadManager(
         bytesBefore: Long,
     ) {
         val part = File("${whole.path}$PART_SUFFIX")
-        val headers = headersFor(url, requestHeaders, t.pageUrl)
+        val headers = headersFor(requestHeaders, t.pageUrl)
         val run = runOf(t.id)
         downloader.start(
             taskId = t.id,
@@ -1264,13 +1354,14 @@ class DownloadManager(
         }
     }
 
-    /** The engine's headers for [url] when it gave any; otherwise this browser's own session, as for any page download. */
-    private fun headersFor(url: String, engineHeaders: Map<String, String>, pageUrl: String?): RequestHeaders =
-        if (engineHeaders.isNotEmpty()) {
-            RequestHeaders.from(engineHeaders, fallbackReferer = pageUrl)
-        } else {
-            sessionHeaders(url).let { (userAgent, cookies) -> RequestHeaders(userAgent, cookies, pageUrl) }
-        }
+    /**
+     * The engine's headers when it gave any; otherwise only the default user agent and fallback referer, never the
+     * browser's cookies (the engine puts cookies in [engineHeaders] itself only when the person tapped Use my sign-in).
+     */
+    private fun headersFor(engineHeaders: Map<String, String>, pageUrl: String?): RequestHeaders {
+        val engine = RequestHeaders.from(engineHeaders, fallbackReferer = pageUrl)
+        return engine.copy(userAgent = engine.userAgent ?: userAgent())
+    }
 
     /** The files a picture-plus-sound task keeps next to its saved file until it is joined. */
     private fun trackFiles(path: String): List<File> = listOf(
@@ -1347,8 +1438,7 @@ class DownloadManager(
         val whole = File(folder, entry.name)
         val part = File(folder, entry.name + PART_SUFFIX)
         // Never the browser's cookies: an archive uses the person's sign-in only for listing, and only if chosen.
-        val engine = RequestHeaders.from(entry.headers, fallbackReferer = t.pageUrl)
-        val headers = engine.copy(userAgent = engine.userAgent ?: sessionHeaders(entry.url).first)
+        val headers = headersFor(entry.headers, t.pageUrl)
         val bytesBefore = folderBytes(folder) - part.length()
         downloader.start(
             taskId = t.id,
@@ -1546,8 +1636,18 @@ class DownloadManager(
     /** Exports running now, by task, so a pause, cancel or delete can stop them. */
     private val savingAsFile = ConcurrentHashMap<Long, Job>()
 
-    private val exporter: StreamExporter by lazy {
-        streamExporter ?: Media3StreamExporter(context, obtainStreamDownloader())
+    private var browserExporter: StreamExporter? = null
+    private var engineExporter: StreamExporter? = null
+
+    private fun exporterFor(task: DownloadTask): StreamExporter {
+        streamExporter?.let { return it }
+        return if (task.usesCookieFreeStreamDownloader()) {
+            engineExporter ?: Media3StreamExporter(context, obtainStreamDownloader(cookieFree = true))
+                .also { engineExporter = it }
+        } else {
+            browserExporter ?: Media3StreamExporter(context, obtainStreamDownloader(cookieFree = false))
+                .also { browserExporter = it }
+        }
     }
 
     /** Media3 has every piece of a stream: save it as a file. */
@@ -1582,7 +1682,8 @@ class DownloadManager(
      */
     private suspend fun saveStreamAsFile(id: Long) {
         val t = find(id) ?: return
-        val cached = exporter.cachedBytes(id)
+        val activeExporter = exporterFor(t)
+        val cached = activeExporter.cachedBytes(id)
         if (cached == null) {
             keepInCache(id, "Plays in Chaya · not all of it is downloaded, so it can't be saved as MP4")
             return
@@ -1596,7 +1697,7 @@ class DownloadManager(
         val partial = File("${output.path}$SAVING_SUFFIX")
         apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
         val result = try {
-            exporter.export(id, partial) { fraction ->
+            activeExporter.export(id, partial) { fraction ->
                 _downloads.update { list ->
                     list.map { if (it.id == id && it.step is DownloadStep.SavingAsMp4) it.copy(step = DownloadStep.SavingAsMp4(fraction)) else it }
                 }
@@ -1656,7 +1757,7 @@ class DownloadManager(
         // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
         withContext(NonCancellable) {
             persist(id)
-            runCatching { exporter.removeCached(id) }
+            runCatching { activeExporter.removeCached(id) }
             launchGalleryExport(id)
         }
     }
@@ -2170,43 +2271,103 @@ class DownloadManager(
         apply(current.copy(fileName = newFile.name, filePath = newFile.absolutePath, updatedAt = System.currentTimeMillis()))
     }
 
-    private fun obtainStreamDownloader(): StreamDownloader =
-        streamDownloader ?: StreamDownloader(context, onFetch = { answer ->
+    /** Whether a stream task must use the cookie-free engine [StreamDownloader] (platform lookup without sign-in). */
+    private fun DownloadTask.usesCookieFreeStreamDownloader(): Boolean =
+        lookup != null && !lookup.usedSignIn
+
+    /**
+     * User-Agent and Referer for a stream task: engine headers when present (platform streams), falling back to the
+     * default user agent and [DownloadTask.pageUrl]. Never queries [CookieManager].
+     */
+    private fun streamHeadersFor(t: DownloadTask, fallbackUserAgent: String? = null): RequestHeaders {
+        val parsed = RequestHeaders.from(t.requestHeaders, fallbackReferer = t.pageUrl)
+        return parsed.copy(userAgent = parsed.userAgent ?: fallbackUserAgent ?: userAgent())
+    }
+
+    private val streamDownloaderLock = Any()
+
+    /** Media3's one database (exoplayer_internal.db), shared by both stream downloaders instead of each opening it. */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private val streamDatabase: DatabaseProvider by lazy { StandaloneDatabaseProvider(context) }
+
+    private fun existingStreamDownloader(cookieFree: Boolean): StreamDownloader? = synchronized(streamDownloaderLock) {
+        if (cookieFree) engineStreamDownloader else streamDownloader
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun obtainStreamDownloader(cookieFree: Boolean): StreamDownloader = synchronized(streamDownloaderLock) {
+        val existing = if (cookieFree) engineStreamDownloader else streamDownloader
+        if (existing != null) return existing
+        val onFetch: (String) -> Unit = { answer ->
             eventLog?.record(ChayaEvent.CaughtException("stream-fetch", ChayaEvent.scrubbedText(answer).take(300)))
-        }, listener = object : StreamDownloader.Listener {
-            override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
-                if (find(taskId)?.state == DownloadState.WAITING_FOR_NETWORK) {
-                    onStreamResumedFromNetwork(taskId)
-                }
-                progress(taskId, downloadedBytes, totalBytes)
-            }
+        }
+        val listener = streamListener()
+        val created = if (cookieFree) {
+            StreamDownloader(
+                context = context,
+                listener = listener,
+                onFetch = onFetch,
+                cookiesFor = { null },
+                cacheDirName = StreamDownloader.ENGINE_CACHE_DIR_NAME,
+                indexName = StreamDownloader.ENGINE_INDEX_NAME,
+                databaseProvider = streamDatabase,
+            )
+        } else {
+            StreamDownloader(
+                context = context,
+                listener = listener,
+                onFetch = onFetch,
+                databaseProvider = streamDatabase,
+            )
+        }
+        if (cookieFree) engineStreamDownloader = created else streamDownloader = created
+        created
+    }
 
-            override fun onStreamCompleted(taskId: Long) = streamCompleted(taskId)
-
-            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
-                // The cause, when there is one, lets a refused or dropped connection be explained as such.
-                if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                    dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
-                } else {
-                    failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
-                }
+    private fun streamListener(): StreamDownloader.Listener = object : StreamDownloader.Listener {
+        override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
+            if (find(taskId)?.state == DownloadState.WAITING_FOR_NETWORK) {
+                onStreamResumedFromNetwork(taskId)
             }
+            progress(taskId, downloadedBytes, totalBytes)
+        }
 
-            override fun onStreamPaused(taskId: Long) {
-                val t = find(taskId) ?: return
-                if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
-                apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
-                scope.launch { persist(taskId) }
-            }
+        override fun onStreamCompleted(taskId: Long) = streamCompleted(taskId)
 
-            override fun onStreamWaitingForNetwork(taskId: Long) {
-                this@DownloadManager.onStreamWaitingForNetwork(taskId)
+        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+            // The cause, when there is one, lets a refused or dropped connection be explained as such.
+            if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
+                dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
+            } else {
+                failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
             }
+        }
 
-            override fun onStreamResumedFromNetwork(taskId: Long) {
-                this@DownloadManager.onStreamResumedFromNetwork(taskId)
-            }
-        }).also { streamDownloader = it }
+        override fun onStreamPaused(taskId: Long) {
+            val t = find(taskId) ?: return
+            if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
+            apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
+            scope.launch { persist(taskId) }
+        }
+
+        override fun onStreamWaitingForNetwork(taskId: Long) {
+            this@DownloadManager.onStreamWaitingForNetwork(taskId)
+        }
+
+        override fun onStreamResumedFromNetwork(taskId: Long) {
+            this@DownloadManager.onStreamResumedFromNetwork(taskId)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun releaseStreamDownloaders() = synchronized(streamDownloaderLock) {
+        streamDownloader?.let { runCatching { it.release() } }
+        streamDownloader = null
+        browserExporter = null
+        engineStreamDownloader?.let { runCatching { it.release() } }
+        engineStreamDownloader = null
+        engineExporter = null
+    }
 
     /**
      * Copy a completed file into public storage (MediaStore) so users can see
