@@ -353,7 +353,7 @@ function forget() {
 }
 
 /** Failures worth another try as they are; the others need something about the link to change. */
-const RETRYABLE = new Set(['network', 'engine', 'unknown', 'bot_check']);
+const RETRYABLE = new Set(['network', 'rate_limited', 'engine', 'unknown', 'bot_check']);
 
 /** Looks a link to a video or post up, and shows what it can be saved as. */
 function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {

@@ -28,6 +28,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * A finished stream is saved as an MP4 file: completed → saving → saved, with the cached copy kept whenever that
@@ -51,6 +53,9 @@ class DownloadManagerStreamSaveTest {
         var cached: Long? = 5_000_000
         var failWith: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
+        /** Non-cancellable latch: lets a test cancel the coroutine right before export() returns normally. */
+        var blockingGate: CountDownLatch? = null
+        val exportEntered = CountDownLatch(1)
         var result = StreamExport(hasVideo = true, reencoded = false)
         val exports = CopyOnWriteArrayList<File>()
         val removed = CopyOnWriteArrayList<Long>()
@@ -61,6 +66,8 @@ class DownloadManagerStreamSaveTest {
             exports += output
             output.writeBytes(ByteArray(1234))
             onProgress(0.5f)
+            exportEntered.countDown()
+            blockingGate?.await(10, TimeUnit.SECONDS)
             gate?.await()
             failWith?.let { throw it }
             onProgress(1f)
@@ -106,6 +113,7 @@ class DownloadManagerStreamSaveTest {
     fun tearDown() {
         holding.gate.complete(Unit)
         exporter.gate?.complete(Unit)
+        exporter.blockingGate?.countDown()
         runBlocking { manager.drainBackgroundWork() }
         db.close()
     }
@@ -154,7 +162,7 @@ class DownloadManagerStreamSaveTest {
         assertEquals(1234L, saved.downloadedBytes)
         assertNull(saved.step)
         assertFalse(saved.canSaveAsFile)
-        assertEquals(listOf(1L), exporter.removed.toList())
+        assertTrue("cached copy removed after persist", awaitUntil { exporter.removed.toList() == listOf(1L) })
         assertTrue("written beside the file, then renamed", exporter.exports.single().name.endsWith(".mp4.saving"))
         assertFalse(exporter.exports.single().exists())
         assertTrue(awaitUntil { runBlocking { dao.getAllOnce() }.single().filePath == saved.filePath })
@@ -182,7 +190,7 @@ class DownloadManagerStreamSaveTest {
         // The file comes first, then the completion that also copies it to Movies.
         assertTrue(awaitUntil { task().filePath != null && task().state == DownloadState.COMPLETED })
         assertNull(task().saveNote)
-        assertEquals(listOf(1L), exporter.removed.toList())
+        assertTrue("cached copy removed after persist", awaitUntil { exporter.removed.toList() == listOf(1L) })
     }
 
     @Test
@@ -357,5 +365,94 @@ class DownloadManagerStreamSaveTest {
         assertTrue(awaitUntil { manager.downloads.value.isEmpty() && File(context.filesDir, "downloads").list()!!.isEmpty() })
         assertEquals("deleted task must not commit or call exporter.removeCached after delete", emptyList<Long>(), exporter.removed.toList())
         assertEquals(emptyList<String>(), File(context.filesDir, "downloads").list()!!.toList())
+    }
+
+    @Test
+    fun `cached stream is removed only after Room stores COMPLETED with filePath`() = runBlocking {
+        stream()
+        holding.holdId = 1
+
+        manager.streamCompleted(1)
+        withTimeout(10_000) { holding.held.await() }
+
+        assertEquals(DownloadState.COMPLETED, task().state)
+        assertNotNull(task().filePath)
+        assertNull("Room has not stored filePath yet", dao.getById(1)!!.filePath)
+        assertEquals("cached stream must stay until Room persists COMPLETED with filePath", emptyList<Long>(), exporter.removed.toList())
+
+        holding.gate.complete(Unit)
+        assertTrue(awaitUntil { exporter.removed.toList() == listOf(1L) })
+        val persisted = dao.getById(1)!!
+        assertEquals(DownloadState.COMPLETED, persisted.state)
+        assertEquals(task().filePath, persisted.filePath)
+    }
+
+    @Test
+    fun `cancelling between export returning and commit keeps cached stream and deletes partial MP4`() = runBlocking {
+        stream()
+        val latch = CountDownLatch(1)
+        exporter.blockingGate = latch
+
+        manager.streamCompleted(1)
+        assertTrue("export never started", exporter.exportEntered.await(10, TimeUnit.SECONDS))
+
+        // Pause cancels the coroutine while export() is blocked on a non-cancellable latch,
+        // so export() returns normally into saveStreamAsFile right before commit.
+        manager.pauseDownload(1)
+        latch.countDown()
+
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        val kept = task()
+        assertNull("MP4 must not be committed when cancelled before commit", kept.filePath)
+        assertTrue(kept.canSaveAsFile)
+        assertEquals("cached stream must not be removed", emptyList<Long>(), exporter.removed.toList())
+        assertEquals(
+            "no partial or target MP4 may be left behind",
+            emptyList<String>(),
+            File(context.filesDir, "downloads").list().orEmpty().toList(),
+        )
+    }
+
+    @Test
+    fun `a save stopped before its rename leaves another download's file of the same name alone`() = runBlocking {
+        stream()
+        val latch = CountDownLatch(1)
+        exporter.blockingGate = latch
+
+        manager.streamCompleted(1)
+        assertTrue("export never started", exporter.exportEntered.await(10, TimeUnit.SECONDS))
+        // While the export runs, another download finishes under the name this save picked when it began.
+        val partial = exporter.exports.single()
+        val other = File(partial.path.removeSuffix(".saving")).apply { writeBytes(ByteArray(77)) }
+
+        manager.pauseDownload(1)
+        latch.countDown()
+
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        assertTrue("another download's file was deleted", other.isFile)
+        assertEquals(77L, other.length())
+        assertFalse(partial.exists())
+    }
+
+    @Test
+    fun `stopping after MP4 has committed does not overwrite it with keepInCache`() = runBlocking {
+        stream()
+        holding.holdId = 1
+
+        manager.streamCompleted(1)
+        withTimeout(10_000) { holding.held.await() }
+
+        // Committed in memory (COMPLETED + filePath), still awaiting persist(id): pause/cancel must not revert to cache.
+        manager.pauseDownload(1)
+        manager.cancelDownload(1)
+        holding.gate.complete(Unit)
+
+        assertTrue(awaitUntil { exporter.removed.toList() == listOf(1L) })
+        delay(200)
+        val saved = task()
+        assertEquals(DownloadState.COMPLETED, saved.state)
+        assertNotNull(saved.filePath)
+        assertNull("must not falsely report stream is still in cache", saved.saveNote)
+        assertEquals(saved.filePath, dao.getById(1)!!.filePath)
     }
 }

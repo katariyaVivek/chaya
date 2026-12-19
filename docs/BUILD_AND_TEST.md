@@ -29,17 +29,17 @@ One command runs, for what a change touches, the checks CI runs, setting up firs
 the engine's pinned Python packages, the Linux libraries Chaya for Windows compiles against) and giving one answer:
 
 ```sh
-python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, kit
+python3 scripts/verify.py            # the areas changed since origin/main: android, engine, desktop, site, kit
 python3 scripts/verify.py --list     # which areas, and why; runs nothing
 python3 scripts/verify.py --all      # every area
 python3 scripts/verify.py --setup    # only set up (a cloud environment's setup script runs this)
 ```
 
 It picks the areas with CI's own path rules (a test checks they still match the workflows), retries a failing Android
-test class once and names it flaky if it then passes, keeps each check's output in `build/verify/<check>.log`, and the
-summary in `build/verify/summary.json`. On Linux it also compiles the Windows app (`cargo clippy --workspace`) with
-empty stand-ins for the `engine/` and `dist/` folders CI assembles on Windows; it removes them afterwards. Exit 0 is
-all passed, 1 a check failed, 2 a check could not run here.
+test class once and names it flaky if it then passes (a flaky check still fails the run), keeps each check's output in
+`build/verify/<check>.log`, and the summary in `build/verify/summary.json`. On Linux it also compiles the Windows app
+(`cargo clippy --workspace`) with empty stand-ins for the `engine/` and `dist/` folders CI assembles on Windows; it
+removes them afterwards. Exit 0 is all passed, 1 a check failed or was flaky, 2 a check could not run here.
 
 The suites one at a time:
 
@@ -65,7 +65,7 @@ curl -o app/src/main/assets/adblock/easyprivacy.txt https://easylist.to/easylist
 
 | Workflow | When | What |
 |---|---|---|
-| `build.yml` | every PR and push to `main` | unit tests, then the debug APK and Android Lint (`lintDebug`). Kotlin warnings fail the build, and so does any Lint finding, warnings included, not listed in `app/lint-baseline.xml` (the report is uploaded as `lint-report`). Lint's checks for newer library and SDK versions are off: they would fail on the day of a release, not because of the change. Test-only changes skip the APK and Lint; a PR that changes only `desktop/`, its workflows, `docs/` or the root's Markdown skips the job altogether (skipped, so it never holds up a merge). A failing test prints its message, and the reports are uploaded. |
+| `build.yml` | every PR and push to `main` | unit tests, then the debug APK and Android Lint (`lintDebug`). Kotlin warnings fail the build, and so does any Lint finding, warnings included, not listed in `app/lint-baseline.xml` (the report is uploaded as `lint-report`). Lint's checks for newer library and SDK versions are off: they would fail on the day of a release, not because of the change. Test-only changes skip the APK and Lint; a PR that changes only `desktop/`, its workflows, `site/`, `site.yml`, `docs/` or the root's Markdown skips the job altogether (skipped, so it never holds up a merge). A failing test prints its message, and the reports are uploaded. |
 | `build.yml` (manual) | *Run workflow* | also runs the instrumented tests on an emulator |
 | `build.yml` (push to `main`) | a merge that changes the phone's app, or *Run workflow* on `main` | once the build passes, the release APKs signed with the release key, published on the `android-preview` pre-release as `Chaya-Android-preview.apk` for phones (`releases/download/android-preview/Chaya-Android-preview.apk`) and `Chaya-Android-preview-x86_64.apk` for emulators, replaced each time. It installs as an update over a release; a pre-release is never the repository's latest |
 | `build.yml` (tag `v*`) | pushing a version tag | waits for `build` (unit tests, scriptlet tests, and Android Lint, even on doc-only tag commits) to pass, then builds signed release APKs (`app-release.apk` for phones, `app-release-x86_64.apk` for emulators and Intel Chromebooks) and publishes the GitHub Release |

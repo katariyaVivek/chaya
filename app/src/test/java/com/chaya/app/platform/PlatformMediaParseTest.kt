@@ -130,6 +130,11 @@ class PlatformMediaParseTest {
     @Test
     fun `a live stream is flagged`() {
         assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": true, "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "is_live", "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "is_upcoming", "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "live_status": "IS_UPCOMING", "formats": []}}""").isLive)
+        assertFalse(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "was_live", "formats": []}}""").isLive)
+        assertFalse(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "not_live", "formats": []}}""").isLive)
     }
 
     @Test
@@ -152,6 +157,8 @@ class PlatformMediaParseTest {
             "geo" to PlatformException.Kind.GEO,
             "unsupported" to PlatformException.Kind.UNSUPPORTED,
             "unavailable" to PlatformException.Kind.UNAVAILABLE,
+            "live" to PlatformException.Kind.LIVE,
+            "rate_limited" to PlatformException.Kind.RATE_LIMITED,
             "network" to PlatformException.Kind.NETWORK,
             "unknown" to PlatformException.Kind.UNKNOWN,
             "something_new" to PlatformException.Kind.UNKNOWN,

@@ -1,6 +1,9 @@
 package com.chaya.app.ai
 
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import android.content.Intent
@@ -379,18 +382,23 @@ private fun ServiceFields(
     if (models.isNotEmpty()) {
         Column {
             models.forEach { name ->
-                Text(
-                    name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (name == settings.model) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .defaultMinSize(minHeight = MinTouchTarget)
+                        .clickable(role = Role.Button) {
                             model = name
                             actions.choose(settings.copy(model = name))
                         }
                         .padding(vertical = 10.dp),
-                )
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (name == settings.model) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

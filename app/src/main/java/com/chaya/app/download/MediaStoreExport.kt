@@ -6,10 +6,29 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+
+/**
+ * Copies a finished download into public storage (MediaStore) and removes an exported entry when it is no longer
+ * wanted. Replaced in unit tests so gallery export can be held, failed, or observed deterministically.
+ */
+interface GalleryExporter {
+    suspend fun export(file: File, displayName: String, mimeType: String): String?
+    fun delete(uri: String)
+}
+
+class MediaStoreGalleryExporter(private val context: Context) : GalleryExporter {
+    override suspend fun export(file: File, displayName: String, mimeType: String): String? =
+        exportToMediaStore(context, file, displayName, mimeType)?.toString()
+
+    override fun delete(uri: String) {
+        runCatching { context.contentResolver.delete(uri.toUri(), null, null) }
+    }
+}
 
 /**
  * Copies [file] into public storage (Movies, Music, Pictures or Download, by [mimeType]) via MediaStore.

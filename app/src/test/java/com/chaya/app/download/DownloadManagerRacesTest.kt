@@ -7,12 +7,17 @@ import com.chaya.app.database.DownloadDao
 import com.chaya.app.database.DownloadEntity
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
+import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.subtitles.SubtitlePipelineStage
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,6 +51,7 @@ class DownloadManagerRacesTest {
     private lateinit var dao: HeldInsertDao
     private val downloader = RaceDownloader()
     private val merger = RaceMerger()
+    private val gallery = FakeGalleryExporter()
     private val managers = mutableListOf<DownloadManager>()
     private lateinit var manager: DownloadManager
 
@@ -63,13 +69,26 @@ class DownloadManagerRacesTest {
     fun tearDown() {
         dao.releaseInsert()
         dao.releaseUpdates()
+        gallery.release()
         runBlocking { managers.forEach { it.drainBackgroundWork() } }
         db.close()
         File(context.filesDir, "downloads").deleteRecursively()
     }
 
-    private fun newManager(freeBytes: (File) -> Long = { Long.MAX_VALUE }, relookup: Relookup? = null) =
-        DownloadManager(context, dao, downloader, freeBytes = freeBytes, merger = merger, relookup = relookup)
+    private fun newManager(
+        freeBytes: (File) -> Long = { Long.MAX_VALUE },
+        relookup: Relookup? = null,
+        galleryExporter: GalleryExporter = gallery,
+    ) =
+        DownloadManager(
+            context,
+            dao,
+            downloader,
+            freeBytes = freeBytes,
+            merger = merger,
+            relookup = relookup,
+            galleryExporter = galleryExporter,
+        )
             .also { managers += it }
             // What Room holds for the download at the moment each transfer starts: what a restart would resume from.
             .also { downloader.stored = { runBlocking { rows.getById(1)?.url } } }
@@ -575,16 +594,22 @@ class DownloadManagerRacesTest {
     }
 
     @Test
-    fun `a cancel as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { cancelDownload(1) }
+    fun `a cancel as the file arrives keeps the download cancelled and its file on disk`() =
+        cancelledOrPausedAsTheFileArrives(DownloadState.CANCELLED) { cancelDownload(1) }
 
     @Test
-    fun `a pause as the file arrives keeps the name the file was given`() = cancelledOrPausedAsTheFileArrives { pauseDownload(1) }
+    fun `a pause as the file arrives keeps the download paused and its file on disk`() =
+        cancelledOrPausedAsTheFileArrives(DownloadState.PAUSED) { pauseDownload(1) }
 
     /**
-     * A file from a page whose server suggests a name: its success arrives while the person's pause or cancel stops the
-     * transfer, so the file takes the server's name. Whatever the download ends as, what it records is the file there.
+     * A file from a page whose server suggests a name: its late success arrives while the person's pause or cancel
+     * stops the transfer. Because completion is guarded by the active run, the late callback neither renames nor
+     * completes the stopped download, and what is recorded is still the file on disk.
      */
-    private fun cancelledOrPausedAsTheFileArrives(act: DownloadManager.() -> Unit) = runBlocking {
+    private fun cancelledOrPausedAsTheFileArrives(
+        expectedState: DownloadState,
+        act: DownloadManager.() -> Unit,
+    ) = runBlocking {
         manager.restore()
         manager.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
         val transfer = awaitStart(1)
@@ -596,10 +621,312 @@ class DownloadManagerRacesTest {
         manager.act()
         delay(SETTLE_MS)
 
-        val path = manager.downloads.value.single().filePath!!
-        assertEquals("Server name.mp4", File(path).name)
+        val task = manager.downloads.value.single()
+        val path = task.filePath!!
+        assertEquals(expectedState, task.state)
+        assertEquals(expectedState, rows.getById(1)!!.state)
         assertTrue("the download records a file that is not there", File(path).isFile)
         assertEquals(path, rows.getById(1)!!.filePath)
+    }
+
+    // ---- run-guarded single-file completions ---- //
+
+    @Test
+    fun `a late single-file engine success after pause or cancel does not overwrite the stopped state`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request(withSound = false))
+        val first = awaitStart(1)
+        first.saveFile.parentFile?.mkdirs()
+        first.saveFile.writeBytes(VIDEO)
+
+        manager.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        first.onComplete(Result.success(first.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.PAUSED, rows.getById(1)!!.state)
+
+        // Resume, then cancel, then fire the resumed transfer's late success.
+        manager.resumeDownload(1)
+        val second = awaitStart(2)
+        manager.cancelDownload(1)
+        awaitRow { it.state == DownloadState.CANCELLED }
+        second.onComplete(Result.success(second.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.CANCELLED, rows.getById(1)!!.state)
+
+        // Try again after a failure, then pause, then fire the Try again transfer's late success.
+        manager.resumeDownload(1)
+        awaitStart(3).onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitRow { it.state == DownloadState.FAILED }
+        manager.resumeDownload(1)
+        val retried = awaitStart(4)
+        manager.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        retried.onComplete(Result.success(retried.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.PAUSED, rows.getById(1)!!.state)
+    }
+
+    @Test
+    fun `a late single-file engine success from an older run does not finish a newer run`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request(withSound = false))
+        val first = awaitStart(1)
+        first.saveFile.parentFile?.mkdirs()
+        first.saveFile.writeBytes(VIDEO)
+
+        manager.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        manager.resumeDownload(1)
+        val second = awaitStart(2)
+
+        first.onComplete(Result.success(first.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.DOWNLOADING, manager.downloads.value.single().state)
+
+        second.onComplete(Result.success(second.saveFile))
+        awaitTask { it.state == DownloadState.COMPLETED }
+        awaitRow { it.state == DownloadState.COMPLETED }
+    }
+
+    @Test
+    fun `a late plain HTTP success after pause, cancel, resume or restart does not overwrite state`() = runBlocking {
+        manager.restore()
+        manager.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
+        val first = awaitStart(1)
+        first.saveFile.parentFile?.mkdirs()
+        first.saveFile.writeBytes(VIDEO)
+
+        // Pause then late success
+        manager.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        first.onComplete(Result.success(first.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+
+        // Resume then late success from first run does not complete newer run
+        manager.resumeDownload(1)
+        val second = awaitStart(2)
+        first.onComplete(Result.success(first.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.DOWNLOADING, manager.downloads.value.single().state)
+
+        // Fail, Try again (resume from FAILED), then late success from failed run does not complete newer run
+        second.onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitRow { it.state == DownloadState.FAILED }
+        manager.resumeDownload(1)
+        val third = awaitStart(3)
+        second.onComplete(Result.success(second.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.DOWNLOADING, manager.downloads.value.single().state)
+
+        // Cancel then late success
+        manager.cancelDownload(1)
+        awaitRow { it.state == DownloadState.CANCELLED }
+        third.onComplete(Result.success(third.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
+
+        // Restored after restart, resumed, then paused: late success does not overwrite PAUSED
+        val restarted = newManager()
+        restarted.restore()
+        restarted.resumeDownload(1)
+        val fourth = awaitStart(4)
+        restarted.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        fourth.onComplete(Result.success(fourth.saveFile))
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.PAUSED, restarted.downloads.value.single().state)
+    }
+
+    // ---- two-track join: persist COMPLETED before deleting source tracks ---- //
+
+    @Test
+    fun `two-track join keeps picture and sound until COMPLETED is stored, so a crash before persist resumes without re-downloading`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request())
+        downloader.finish(awaitStart(1), VIDEO)
+        val sound = awaitStart(2)
+
+        dao.holdUpdates { it == DownloadState.COMPLETED }
+        downloader.finish(sound, AUDIO)
+        awaitTask { it.state == DownloadState.COMPLETED }
+        dao.awaitUpdateHeld()
+
+        val path = manager.downloads.value.single().filePath!!
+        val pictureFile = File("$path.video")
+        val soundFile = File("$path.audio")
+        assertTrue("picture deleted before COMPLETED was persisted", pictureFile.isFile)
+        assertTrue("sound deleted before COMPLETED was persisted", soundFile.isFile)
+        assertEquals("Room still holds DOWNLOADING before persist finishes", DownloadState.DOWNLOADING, rows.getById(1)!!.state)
+
+        // Simulate a process kill before Room persist finishes: old manager dies, new manager restores as PAUSED
+        // and resumes by re-joining the intact tracks without re-downloading.
+        manager.drainBackgroundWork(settleMillis = 0)
+        dao.releaseUpdates()
+        val restarted = newManager()
+        restarted.restore()
+        assertEquals(DownloadState.PAUSED, restarted.downloads.value.single().state)
+        val startsBeforeResume = downloader.starts.size
+        restarted.resumeDownload(1)
+        awaitTask(restarted) { it.state == DownloadState.COMPLETED }
+        awaitRow { it.state == DownloadState.COMPLETED }
+
+        assertEquals("resuming after crash re-downloaded tracks instead of only re-joining", startsBeforeResume, downloader.starts.size)
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while ((pictureFile.exists() || soundFile.exists()) && System.currentTimeMillis() < deadline) delay(20)
+        assertFalse("picture should be deleted after COMPLETED is persisted", pictureFile.exists())
+        assertFalse("sound should be deleted after COMPLETED is persisted", soundFile.exists())
+    }
+
+    // ---- post-commit gallery export races & restart recovery ---- //
+
+    @Test
+    fun `pauseDownload and cancelDownload during gallery export do not revert a committed COMPLETED task`() = runBlocking {
+        manager.restore()
+        gallery.hold()
+        manager.startDownload(request(withSound = false))
+        val transfer = awaitStart(1)
+        downloader.finish(transfer, VIDEO)
+
+        awaitTask { it.state == DownloadState.COMPLETED }
+        gallery.awaitStarted()
+
+        manager.pauseDownload(1)
+        manager.cancelDownload(1)
+        delay(SETTLE_MS)
+        assertEquals(DownloadState.COMPLETED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.COMPLETED, rows.getById(1)!!.state)
+
+        gallery.release()
+        awaitTask { it.exportedUri == "content://media/external/video/1" }
+        awaitRow { it.exportedUri == "content://media/external/video/1" }
+        assertEquals(DownloadState.COMPLETED, manager.downloads.value.single().state)
+    }
+
+    @Test
+    fun `concurrent updateSubtitlePipeline during gallery export survives when exportedUri lands`() = runBlocking {
+        manager.restore()
+        gallery.hold()
+        val req = request(withSound = false).copy(
+            subtitlePipeline = SubtitlePipeline(
+                makeSubtitles = true,
+                targetLanguage = "en",
+                stage = SubtitlePipelineStage.PENDING,
+            ),
+        )
+        manager.startDownload(req)
+        downloader.finish(awaitStart(1), VIDEO)
+
+        awaitTask { it.state == DownloadState.COMPLETED }
+        gallery.awaitStarted()
+
+        manager.updateSubtitlePipeline(1) {
+            it.copy(stage = SubtitlePipelineStage.TRANSCRIBING)
+        }
+        gallery.release()
+
+        val done = awaitTask { it.exportedUri == "content://media/external/video/1" }
+        assertEquals(SubtitlePipelineStage.TRANSCRIBING, done.subtitlePipeline?.stage)
+        awaitRow { it.exportedUri == "content://media/external/video/1" }
+        assertEquals(SubtitlePipelineStage.TRANSCRIBING.name, rows.getById(1)!!.subtitleStage)
+    }
+
+    @Test
+    fun `deleteTask during a gallery copy on the IO dispatcher still deletes the MediaStore Uri it made`() = runBlocking {
+        manager.restore()
+        gallery.hold()
+        gallery.onIoDispatcher = true
+        manager.startDownload(request(withSound = false))
+        downloader.finish(awaitStart(1), VIDEO)
+
+        awaitTask { it.state == DownloadState.COMPLETED }
+        gallery.awaitStarted()
+
+        manager.deleteTask(1)
+        gallery.release()
+
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (gallery.deleted.isEmpty() && System.currentTimeMillis() < deadline) delay(20)
+        assertEquals(
+            "the copy made after the delete must leave the gallery",
+            listOf("content://media/external/video/1"),
+            gallery.deleted.toList(),
+        )
+        assertTrue(manager.downloads.value.isEmpty())
+    }
+
+    @Test
+    fun `deleteTask during gallery export cancels export and deletes the resulting MediaStore Uri`() = runBlocking {
+        manager.restore()
+        gallery.hold()
+        manager.startDownload(request(withSound = false))
+        downloader.finish(awaitStart(1), VIDEO)
+
+        awaitTask { it.state == DownloadState.COMPLETED }
+        gallery.awaitStarted()
+
+        manager.deleteTask(1)
+        gallery.release()
+
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (gallery.deleted.isEmpty() && System.currentTimeMillis() < deadline) delay(20)
+        assertEquals(listOf("content://media/external/video/1"), gallery.deleted.toList())
+        assertTrue(manager.downloads.value.isEmpty())
+        assertNull(rows.getById(1))
+    }
+
+    @Test
+    fun `restore recovers pending gallery export and cleans up leftover work files for completed rows`() = runBlocking {
+        val dir = File(context.filesDir, "downloads").apply { mkdirs() }
+        val finishedFile = File(dir, "Saved.mp4").apply { writeBytes(VIDEO) }
+        val leftoverVideo = File("${finishedFile.path}.video").apply { writeBytes(VIDEO) }
+        val leftoverAudio = File("${finishedFile.path}.audio").apply { writeBytes(AUDIO) }
+        rows.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 1,
+                    url = VIDEO_URL,
+                    pageUrl = PAGE,
+                    fileName = finishedFile.name,
+                    mimeType = "video/mp4",
+                    filePath = finishedFile.absolutePath,
+                    exportedUri = null,
+                    downloadedBytes = VIDEO.size.toLong(),
+                    totalBytes = VIDEO.size.toLong(),
+                    state = DownloadState.COMPLETED,
+                ),
+            ),
+        )
+        // A cache-only completed stream (filePath == null) must NOT trigger gallery export.
+        rows.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 2,
+                    url = "https://cdn.example/live/master.m3u8",
+                    pageUrl = PAGE,
+                    fileName = "Stream.mp4",
+                    mimeType = "application/x-mpegURL",
+                    filePath = null,
+                    exportedUri = null,
+                    downloadedBytes = 1000L,
+                    totalBytes = 1000L,
+                    state = DownloadState.COMPLETED,
+                ),
+            ),
+        )
+
+        manager.restore()
+
+        val exported = awaitTask { it.id == 1L && it.exportedUri == "content://media/external/video/1" }
+        assertEquals(DownloadState.COMPLETED, exported.state)
+        awaitRow { it.exportedUri == "content://media/external/video/1" }
+        assertFalse("leftover .video should be cleaned up on restore", leftoverVideo.exists())
+        assertFalse("leftover .audio should be cleaned up on restore", leftoverAudio.exists())
+        assertEquals("only the file-backed completed task should export", 1, gallery.exports.size)
     }
 
     /**
@@ -889,5 +1216,49 @@ private class RaceMerger : MediaMerger {
         } finally {
             ended.incrementAndGet()
         }
+    }
+}
+
+/**
+ * Deterministic gallery exporter for tests: can hold an export in flight using a non-cancellable latch (simulating
+ * blocking MediaStore copy I/O that returns a Uri even if cancelled mid-copy) and records all exported and deleted Uris.
+ */
+private class FakeGalleryExporter : GalleryExporter {
+    private val nextId = AtomicInteger()
+    val exports = CopyOnWriteArrayList<String>()
+    val deleted = CopyOnWriteArrayList<String>()
+
+    @Volatile
+    private var gate: CountDownLatch? = null
+    private val started = CountDownLatch(1)
+
+    fun hold() {
+        gate = CountDownLatch(1)
+    }
+
+    fun release() {
+        gate?.countDown()
+    }
+
+    fun awaitStarted() = assertTrue("gallery export never started", started.await(10, TimeUnit.SECONDS))
+
+    /** Copies on Dispatchers.IO as [exportToMediaStore] does, so a cancelled caller loses the Uri it returns. */
+    @Volatile
+    var onIoDispatcher = false
+
+    override suspend fun export(file: File, displayName: String, mimeType: String): String {
+        val uri = "content://media/external/video/${nextId.incrementAndGet()}"
+        exports += uri
+        started.countDown()
+        if (onIoDispatcher) {
+            withContext(Dispatchers.IO) { gate?.await(10, TimeUnit.SECONDS) }
+        } else {
+            gate?.await(10, TimeUnit.SECONDS)
+        }
+        return uri
+    }
+
+    override fun delete(uri: String) {
+        deleted += uri
     }
 }
