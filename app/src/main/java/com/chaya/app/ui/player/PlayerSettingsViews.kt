@@ -37,7 +37,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -208,7 +212,24 @@ internal fun HoldPill(modifier: Modifier = Modifier) {
 @Composable
 internal fun LockLayer(hintShown: Boolean, onTouch: () -> Unit, onUnlock: () -> Unit) {
     Box(
-        modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onTouch() } },
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { onTouch() } }
+            .semantics {
+                contentDescription = "Screen locked"
+                if (!hintShown) {
+                    onClick(label = "Show unlock button") {
+                        onTouch()
+                        true
+                    }
+                }
+                customActions = listOf(
+                    CustomAccessibilityAction("Unlock screen") {
+                        onUnlock()
+                        true
+                    },
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (hintShown) {
@@ -218,7 +239,7 @@ internal fun LockLayer(hintShown: Boolean, onTouch: () -> Unit, onUnlock: () -> 
                         .size(64.dp)
                         .clip(CircleShape)
                         .background(NightInk)
-                        .clickable(onClickLabel = "Unlock") { onUnlock() }
+                        .clickable(onClickLabel = "Unlock", role = Role.Button) { onUnlock() }
                         .semantics { contentDescription = "Unlock screen" },
                     contentAlignment = Alignment.Center,
                 ) {

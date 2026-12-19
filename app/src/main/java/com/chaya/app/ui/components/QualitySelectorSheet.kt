@@ -3,7 +3,6 @@ package com.chaya.app.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chaya.app.streaming.StreamTrack
@@ -162,26 +165,51 @@ fun QualitySelectorSheet(
                         )
                     }
 
+                    val videoTracks = remember(state.tracks) {
+                        state.tracks.withIndex().filter { it.value.rendererType == TRACK_TYPE_VIDEO }
+                    }
+                    val audioTracks = remember(state.tracks) {
+                        state.tracks.withIndex().filter { it.value.rendererType != TRACK_TYPE_VIDEO }
+                    }
+
                     // Shrinks to fit so the Download button stays on screen however many renditions there are.
                     LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
-                        itemsIndexed(state.tracks) { index, track ->
-                            val isVideo = track.rendererType == TRACK_TYPE_VIDEO
-                            TrackRow(
-                                index = index,
-                                track = track,
-                                tracks = state.tracks,
-                                selected = if (isVideo) index == selectedVideo else index in selectedAudio,
-                                exclusive = isVideo,
-                                sizeEstimate = if (isVideo) estimateSize(track.bitrate, state.durationSeconds) else null,
-                                onClick = {
-                                    if (isVideo) {
-                                        selectedVideo = if (selectedVideo == index) -1 else index
-                                    } else {
-                                        selectedAudio = if (index in selectedAudio) selectedAudio - index
-                                        else selectedAudio + index
+                        if (videoTracks.isNotEmpty()) {
+                            item(key = "video-header") {
+                                TrackSectionHeader(TrackKind.VIDEO)
+                            }
+                            item(key = "video-group") {
+                                Column(modifier = Modifier.selectableGroup()) {
+                                    videoTracks.forEach { (index, track) ->
+                                        TrackRow(
+                                            track = track,
+                                            selected = index == selectedVideo,
+                                            exclusive = true,
+                                            sizeEstimate = estimateSize(track.bitrate, state.durationSeconds),
+                                            onClick = {
+                                                selectedVideo = if (selectedVideo == index) -1 else index
+                                            },
+                                        )
                                     }
                                 }
-                            )
+                            }
+                        }
+                        if (audioTracks.isNotEmpty()) {
+                            item(key = "audio-header") {
+                                TrackSectionHeader(TrackKind.AUDIO)
+                            }
+                            itemsIndexed(audioTracks, key = { _, (index, _) -> "audio-$index" }) { _, (index, track) ->
+                                TrackRow(
+                                    track = track,
+                                    selected = index in selectedAudio,
+                                    exclusive = false,
+                                    sizeEstimate = null,
+                                    onClick = {
+                                        selectedAudio = if (index in selectedAudio) selectedAudio - index
+                                        else selectedAudio + index
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -229,77 +257,76 @@ internal fun estimateSize(bitsPerSecond: Int, durationSeconds: Double?): String?
 private enum class TrackKind { VIDEO, AUDIO }
 
 @Composable
+private fun TrackSectionHeader(kind: TrackKind) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)
+    ) {
+        Icon(
+            imageVector = if (kind == TrackKind.VIDEO) Icons.Default.Movie else Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = if (kind == TrackKind.VIDEO) "Video" else "Audio",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
 private fun TrackRow(
-    index: Int,
     track: StreamTrack,
-    tracks: List<StreamTrack>,
     selected: Boolean,
     exclusive: Boolean,
     sizeEstimate: String?,
     onClick: () -> Unit
 ) {
-    val kind = if (track.rendererType == TRACK_TYPE_VIDEO) TrackKind.VIDEO else TrackKind.AUDIO
-    val previousKind = if (index == 0) null
-    else if (tracks[index - 1].rendererType == TRACK_TYPE_VIDEO) TrackKind.VIDEO else TrackKind.AUDIO
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        else Color.Transparent,
+        animationSpec = ChayaMotion.tweenShort(),
+        label = "trackRowBg"
+    )
 
-    Column {
-        if (kind != previousKind) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)
-            ) {
-                Icon(
-                    imageVector = if (kind == TrackKind.VIDEO) Icons.Default.Movie else Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+    val selectionModifier = if (exclusive) {
+        Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+    } else {
+        Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(rowBg)
+            .then(selectionModifier)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (exclusive) RadioMark(selected) else CheckMark(selected)
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            val facts = listOfNotNull(track.detail.ifBlank { null }, sizeEstimate).joinToString(" · ")
+            if (facts.isNotEmpty()) {
                 Text(
-                    text = if (kind == TrackKind.VIDEO) "Video" else "Audio",
+                    text = facts,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-
-        val rowBg by animateColorAsState(
-            targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-            else Color.Transparent,
-            animationSpec = ChayaMotion.tweenShort(),
-            label = "trackRowBg"
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(rowBg)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (exclusive) RadioMark(selected) else CheckMark(selected)
-
-            Spacer(Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.label,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                val facts = listOfNotNull(track.detail.ifBlank { null }, sizeEstimate).joinToString(" · ")
-                if (facts.isNotEmpty()) {
-                    Text(
-                        text = facts,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
     }

@@ -2,8 +2,11 @@ package com.chaya.app.ui.player
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
@@ -12,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -85,9 +89,32 @@ class PlayerSettingsViewsTest {
         var unlocked = 0
         composeRule.setContent { LockLayer(hintShown = true, onTouch = { touched++ }, onUnlock = { unlocked++ }) }
         composeRule.onNodeWithText("Tap to unlock").assertExists()
-        composeRule.onNodeWithContentDescription("Unlock screen").performClick()
+        composeRule.onNodeWithContentDescription("Unlock screen")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
         assertEquals(1, unlocked)
         assertTrue(touched >= 0)
+    }
+
+    @Test
+    fun `locked with hint hidden exposes semantics click to reveal unlock and custom action to unlock`() {
+        var touched = 0
+        var unlocked = 0
+        composeRule.setContent { LockLayer(hintShown = false, onTouch = { touched++ }, onUnlock = { unlocked++ }) }
+
+        val lockNode = composeRule.onNodeWithContentDescription("Screen locked")
+        val clickAction = lockNode.fetchSemanticsNode().config[SemanticsActions.OnClick]
+        assertEquals("Show unlock button", clickAction.label)
+
+        lockNode.performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, touched)
+        assertEquals(0, unlocked)
+
+        val customActions = lockNode.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        val unlockAction = customActions.firstOrNull { it.label == "Unlock screen" }
+        assertTrue("Missing custom action 'Unlock screen' in ${customActions.map { it.label }}", unlockAction != null)
+        composeRule.runOnIdle { assertTrue(unlockAction!!.action()) }
+        assertEquals(1, unlocked)
     }
 
     @Test
