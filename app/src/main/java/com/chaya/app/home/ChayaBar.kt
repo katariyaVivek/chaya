@@ -93,7 +93,7 @@ sealed interface BarAction {
 /** How far above the phone's navigation the bar reaches (62dp tall, 12dp either side), and a little room. */
 val ChayaBarClearance = 92.dp
 
-private val EdgeSlot = 64.dp
+private val EdgeSlot = 56.dp
 
 /**
  * Chaya's one bar, on every screen (DESIGN.md, Bottom bar). Home is always the far-left slot and the Library the
@@ -117,8 +117,8 @@ fun ChayaBar(
     pillModifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -128,7 +128,7 @@ fun ChayaBar(
             shadowElevation = 2.dp,
             modifier = Modifier.weight(1f).height(62.dp).then(pillModifier),
         ) {
-            Row(modifier = Modifier.padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.padding(horizontal = 3.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                 PlaceSlot(Place.HOME, Icons.Default.Home, lit = place == Place.HOME, onPlace = onPlace)
                 when (middle) {
                     BarMiddle.Browse -> PlaceSlot(

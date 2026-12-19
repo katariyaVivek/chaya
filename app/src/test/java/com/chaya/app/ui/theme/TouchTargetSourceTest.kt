@@ -12,7 +12,10 @@ class TouchTargetSourceTest {
 
     private val minTargetDp = 48.0
     private val controlCall = Regex("""\b(FilledTonalIconButton|IconButton|Slider)\s*\(""")
+    private val textCall = Regex("""\bText\s*\(""")
+    private val clickableModifier = Regex("""\.clickable\b""")
     private val sizeOrHeight = Regex("""\.(?:size|height)\(\s*(\d+(?:\.\d+)?)\.dp\s*\)""")
+    private val minTargetSized = Regex("""\bMinTouchTarget\b|\bdefaultMinSize\s*\(""")
     private val modifierRef = Regex("""\bmodifier\s*=\s*([a-zA-Z_][a-zA-Z0-9_]*)\b""")
 
     private fun sources(): List<File> =
@@ -84,6 +87,42 @@ class TouchTargetSourceTest {
         }
         assertTrue(
             "Interactive controls shrunk below ${minTargetDp}dp (use TouchTargetCircleButton or default 48dp target): $violations",
+            violations.isEmpty(),
+        )
+    }
+
+    private fun hasMinimumTargetSizing(modifierExpr: String): Boolean {
+        if (minTargetSized.containsMatchIn(modifierExpr)) return true
+        return sizeOrHeight.findAll(modifierExpr).any { it.groupValues[1].toDouble() >= minTargetDp }
+    }
+
+    @Test
+    fun `clickable Text composables declare a minimum 48dp touch target`() {
+        val violations = mutableListOf<String>()
+        for (file in sources()) {
+            val cleaned = stripComments(file.readText())
+            for (match in textCall.findAll(cleaned)) {
+                val openParen = match.range.last
+                val args = extractCallArgs(cleaned, openParen)
+                val line = lineOf(cleaned, match.range.first)
+
+                if (clickableModifier.containsMatchIn(args) && !hasMinimumTargetSizing(args)) {
+                    violations += "${file.path}:$line (Text with raw .clickable lacks 48dp minimum target sizing)"
+                }
+
+                for (ref in modifierRef.findAll(args)) {
+                    val varName = ref.groupValues[1]
+                    if (varName == "Modifier" || varName == "modifier") continue
+                    val decl = Regex("""\bval\s+$varName\s*=\s*([^\n]+)""").find(cleaned)
+                    val rhs = decl?.groupValues?.get(1) ?: continue
+                    if (clickableModifier.containsMatchIn(rhs) && !hasMinimumTargetSizing(rhs)) {
+                        violations += "${file.path}:$line (Text via $varName with raw .clickable lacks 48dp minimum target sizing)"
+                    }
+                }
+            }
+        }
+        assertTrue(
+            "Clickable Text composables must use TouchTargetBox, TextButton, or explicit 48dp minimum sizing: $violations",
             violations.isEmpty(),
         )
     }
