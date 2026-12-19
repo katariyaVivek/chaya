@@ -8,8 +8,10 @@ yt_dlp. Imported modules cannot be swapped safely while they run, so this happen
 Nothing here imports the engine's packages, so it is safe to load first.
 """
 import importlib
+import importlib.abc
 import importlib.util
 import marshal
+import os
 import sys
 import zipfile
 import zipimport
@@ -17,27 +19,88 @@ import zipimport
 # The top-level modules that come from the engine's packages, and the modules of ours that import them.
 _PACKAGES = ('yt_dlp', 'yt_dlp_ejs', 'gallery_dl')
 _KEEP = ('chaya_engine', 'chaya_engine.paths')
+_NATIVE_EXTENSIONS = ('.so', '.pyd', '.dll', '.dylib')
+_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+_MAX_TOTAL_BYTES = 100 * 1024 * 1024
+_READ_CHUNK_BYTES = 64 * 1024
 
 _active = []
+_finder = None
+
+
+class _EngineFinder(importlib.abc.MetaPathFinder):
+    """Resolves only the engine's own packages from updated archives, never chaya_engine, stdlib, or other libraries."""
+
+    def __init__(self, archives):
+        self._archives = tuple(str(path) for path in archives)
+        self._importers = {}
+        self._roots = [self._get_importer(path) for path in self._archives]
+
+    def _get_importer(self, path):
+        importer = self._importers.get(path)
+        if importer is None:
+            importer = zipimport.zipimporter(path)
+            self._importers[path] = importer
+        return importer
+
+    def _owns(self, entry):
+        for archive in self._archives:
+            if entry == archive or entry.startswith(archive + os.sep) or entry.startswith(archive + '/'):
+                return True
+        return False
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.', 1)[0] not in _PACKAGES:
+            return None
+        if path is None:
+            for importer in self._roots:
+                spec = importer.find_spec(fullname, target)
+                if spec is not None:
+                    return spec
+            return None
+        for entry in path:
+            if self._owns(entry):
+                try:
+                    spec = self._get_importer(entry).find_spec(fullname, target)
+                except zipimport.ZipImportError:
+                    continue
+                if spec is not None:
+                    return spec
+        return None
+
+    def invalidate_caches(self):
+        for importer in self._importers.values():
+            importer.invalidate_caches()
 
 
 def use(files):
-    """Puts [files] (compiled zips, or wheels) at the front of `sys.path`, in the order given, and forgets
-    every engine module already imported, so the next import comes from them."""
+    """Installs a scoped finder for [files] (compiled zips, or wheels) ahead of the bundled copy, in the order
+    given, and forgets every engine module already imported, so the next import comes from them."""
+    global _finder
     drop()
-    for path in reversed([str(f) for f in files]):
-        sys.path.insert(0, path)
-    _active[:] = [str(f) for f in files]
+    archives = [str(f) for f in files]
+    if archives:
+        finder = _EngineFinder(archives)
+        sys.meta_path.insert(0, finder)
+        _finder = finder
+        _active[:] = archives
     importlib.invalidate_caches()
 
 
 def drop():
-    """Takes the files `use` added off `sys.path` and forgets the engine's modules: the next import uses the
+    """Removes the scoped finder `use` installed and forgets the engine's modules: the next import uses the
     copy in the app."""
+    global _finder
+    if _finder is not None:
+        while _finder in sys.meta_path:
+            sys.meta_path.remove(_finder)
+        _finder._importers.clear()
+        _finder._roots.clear()
+        _finder = None
     for path in _active:
-        while path in sys.path:
-            sys.path.remove(path)
-        sys.path_importer_cache.pop(path, None)
+        for key in list(sys.path_importer_cache):
+            if key == path or key.startswith(path + os.sep) or key.startswith(path + '/'):
+                sys.path_importer_cache.pop(key, None)
         zipimport._zip_directory_cache.pop(path, None)  # noqa: SLF001 - a replaced file must be read again
     _active.clear()
     for name in list(sys.modules):
@@ -62,22 +125,117 @@ def _is_engine_module(name):
     return name.startswith('chaya_engine.') and name not in _KEEP
 
 
-def compile_wheel(wheel, out):
-    """Writes [out], a zip holding [wheel]'s modules compiled for this Python, so they load as fast as the
-    app's own copy (a wheel's sources would be compiled again on every start). Other files, such as
-    yt-dlp-ejs's scripts, are copied as they are. The wheel's metadata folder is left out."""
-    with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as target:
-        for info in source.infolist():
-            name = info.filename
-            if info.is_dir() or name.split('/')[0].endswith(('.dist-info', '.data')):
-                continue
-            data = source.read(info)
-            if name.endswith('.py'):
-                code = compile(data, name, 'exec', dont_inherit=True, optimize=0)
-                # A .pyc with no source beside it: a timestamp header of zeros, which is never checked.
-                target.writestr(name + 'c', importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
-            else:
-                target.writestr(name, data)
+def _is_native_binary(entry_name):
+    file_name = entry_name.rsplit('/', 1)[-1].lower()
+    if file_name.endswith(_NATIVE_EXTENSIONS):
+        return True
+    so_index = file_name.find('.so.')
+    if so_index > 0:
+        suffix = file_name[so_index + 4:]
+        if suffix and all(ch in '0123456789.' for ch in suffix) and any('0' <= ch <= '9' for ch in suffix):
+            return True
+    return False
+
+
+def _read_bounded(source, info, total_bytes):
+    if info.file_size > _MAX_ENTRY_BYTES:
+        raise ValueError(f'wheel entry exceeds size limit: {info.filename}')
+    chunks = []
+    entry_bytes = 0
+    with source.open(info) as stream:
+        while True:
+            chunk = stream.read(_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            entry_bytes += len(chunk)
+            total_bytes += len(chunk)
+            if entry_bytes > _MAX_ENTRY_BYTES:
+                raise ValueError(f'wheel entry exceeds size limit: {info.filename}')
+            if total_bytes > _MAX_TOTAL_BYTES:
+                raise ValueError('wheel uncompressed size exceeds limit')
+            chunks.append(chunk)
+    return b''.join(chunks), total_bytes
+
+
+def compile_wheel(wheel, out, expected_module):
+    """Writes [out], a zip holding [wheel]'s [expected_module] package compiled for this Python, so it loads as fast
+    as the app's own copy (a wheel's sources would be compiled again on every start). Other files inside
+    [expected_module], such as yt-dlp-ejs's scripts, are copied as they are. The wheel's metadata and data folders
+    are validated and left out."""
+    if expected_module not in _PACKAGES:
+        raise ValueError(f'unexpected engine module: {expected_module}')
+
+    seen = set()
+    dist_info_dir = None
+    data_dir = None
+    has_init = False
+    total_bytes = 0
+    try:
+        with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                name = info.filename
+                if not name or name.startswith('/') or '\\' in name or '\x00' in name:
+                    raise ValueError(f'unsafe wheel entry path: {name!r}')
+                if name in seen:
+                    raise ValueError(f'duplicate wheel entry: {name}')
+                seen.add(name)
+
+                is_dir = info.is_dir()
+                normalized = name[:-1] if is_dir and name.endswith('/') else name
+                parts = normalized.split('/')
+                if any(part in ('', '.', '..') for part in parts):
+                    raise ValueError(f'unsafe wheel entry path: {name!r}')
+                if not is_dir and len(parts) < 2:
+                    raise ValueError(f'disallowed root entry in wheel: {name}')
+
+                top = parts[0]
+                if top == expected_module:
+                    skip = is_dir
+                elif top.endswith('.dist-info'):
+                    if dist_info_dir is None:
+                        dist_info_dir = top
+                    elif dist_info_dir != top:
+                        raise ValueError(f'multiple dist-info directories in wheel: {top}')
+                    skip = True
+                elif top.endswith('.data'):
+                    if data_dir is None:
+                        data_dir = top
+                    elif data_dir != top:
+                        raise ValueError(f'multiple data directories in wheel: {top}')
+                    skip = True
+                else:
+                    raise ValueError(f'disallowed module or path in wheel: {name}')
+
+                if not is_dir and _is_native_binary(name):
+                    raise ValueError(f'native binary in wheel: {name}')
+
+                if not is_dir:
+                    data, total_bytes = _read_bounded(source, info, total_bytes)
+                else:
+                    data = None
+
+                if skip:
+                    continue
+
+                if name == f'{expected_module}/__init__.py':
+                    has_init = True
+
+                if name.endswith('.py'):
+                    code = compile(data, name, 'exec', dont_inherit=True, optimize=0)
+                    # A .pyc with no source beside it: a timestamp header of zeros, which is never checked.
+                    target.writestr(name + 'c', importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+                else:
+                    target.writestr(name, data)
+
+            if data_dir is not None and dist_info_dir is not None:
+                if data_dir.removesuffix('.data') != dist_info_dir.removesuffix('.dist-info'):
+                    raise ValueError(f'mismatched data directory in wheel: {data_dir}')
+            if not has_init:
+                raise ValueError(f'wheel lacks {expected_module}/__init__.py')
+    except Exception:
+        if os.path.exists(out):
+            os.remove(out)
+        raise
 
 
 def installed_version(name):

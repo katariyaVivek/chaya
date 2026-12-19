@@ -1,6 +1,8 @@
 package com.chaya.app.platform
 
+import com.chaya.app.download.LocalHttpsTestHelper
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -136,17 +138,47 @@ class EngineUpdaterTest {
 
     private val sets by lazy { EngineSets(dir, bundled) }
 
-    private fun updater() = EngineUpdater(
+    private fun updater(
+        targetServer: MockWebServer = server,
+        client: OkHttpClient? = null,
+        requireHttps: Boolean = false,
+        wheelHosts: Set<String> = setOf(targetServer.hostName),
+    ) = EngineUpdater(
         sets = sets,
-        compile = { wheel, out ->
+        compile = { wheel, out, _ ->
             compiled += wheel.name
             wheel.copyTo(out, overwrite = true)
         },
         installedVersion = { installed[it] },
-        pypi = server.url("/"),
-        wheelHosts = setOf(server.hostName),
+        client = client ?: OkHttpClient.Builder().build(),
+        pypi = targetServer.url("/"),
+        wheelHosts = wheelHosts,
         clock = { now },
+        requireHttps = requireHttps,
     )
+
+    private fun customWheel(entries: List<Pair<String, ByteArray>>): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        ZipOutputStream(bytes).use { zip ->
+            for ((name, content) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content)
+                zip.closeEntry()
+            }
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun startHttpsServer(handler: (RecordedRequest) -> MockResponse): MockWebServer =
+        MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = handler(request)
+            }
+            start()
+        }
+
+    private fun httpsClient(): OkHttpClient = LocalHttpsTestHelper.clientBuilder().build()
 
     private fun paths() = requests.map { it.path!! }
 
@@ -343,6 +375,284 @@ class EngineUpdaterTest {
 
         assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
         assertNull(sets.newest())
+    }
+
+    @Test
+    fun `a cleartext HTTP wheel URL is refused when HTTPS is required`() = runBlocking {
+        val wheelBytes = wheel("gallery-dl", "1.33.0")
+        val httpsServer = startHttpsServer { request ->
+            val path = request.path!!
+            when (path) {
+                "/pypi/yt-dlp/json" -> MockResponse().setBody(json(releases.getValue("yt-dlp").last()).toString())
+                "/pypi/gallery-dl/json", "/pypi/gallery-dl/1.33.0/json" -> MockResponse().setBody(
+                    json(
+                        Release(
+                            name = "gallery-dl",
+                            version = "1.33.0",
+                            wheel = wheelBytes,
+                            wheelUrl = server.url("/files/gallery_dl-1.33.0-py3-none-any.whl").toString(),
+                        ),
+                    ).toString(),
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val result = updater(
+                targetServer = httpsServer,
+                client = httpsClient(),
+                requireHttps = true,
+                wheelHosts = setOf(server.hostName, httpsServer.hostName),
+            ).check()
+            assertEquals(EngineUpdater.Outcome.REFUSED, result)
+            assertNull(sets.newest())
+            assertTrue(sets.status.value.note!!.contains("HTTPS"))
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `a cross-host redirect during wheel download is blocked`() = runBlocking {
+        val wheelBytes = wheel("gallery-dl", "1.33.0")
+        val otherServer = startHttpsServer { MockResponse().setBody(Buffer().write(wheelBytes)) }
+        val httpsServer = startHttpsServer { request ->
+            val path = request.path!!
+            when (path) {
+                "/pypi/yt-dlp/json" -> MockResponse().setBody(json(releases.getValue("yt-dlp").last()).toString())
+                "/pypi/gallery-dl/json", "/pypi/gallery-dl/1.33.0/json" -> MockResponse().setBody(
+                    json(
+                        Release(
+                            name = "gallery-dl",
+                            version = "1.33.0",
+                            wheel = wheelBytes,
+                            wheelUrl = request.requestUrl!!.resolve("/files/gallery_dl-1.33.0-py3-none-any.whl")!!.toString(),
+                        ),
+                    ).toString(),
+                )
+                "/files/gallery_dl-1.33.0-py3-none-any.whl" -> MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "https://evil.example/gallery_dl-1.33.0-py3-none-any.whl")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val result = updater(
+                targetServer = httpsServer,
+                client = httpsClient(),
+                requireHttps = true,
+                wheelHosts = setOf(httpsServer.hostName),
+            ).check()
+            assertEquals(EngineUpdater.Outcome.FAILED, result)
+            assertNull(sets.newest())
+            assertTrue(sets.status.value.note!!.contains("disallowed host"))
+        } finally {
+            httpsServer.shutdown()
+            otherServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `an HTTPS-to-HTTP downgrade redirect is blocked`() = runBlocking {
+        val wheelBytes = wheel("gallery-dl", "1.33.0")
+        val httpsServer = startHttpsServer { request ->
+            val path = request.path!!
+            when (path) {
+                "/pypi/yt-dlp/json" -> MockResponse().setBody(json(releases.getValue("yt-dlp").last()).toString())
+                "/pypi/gallery-dl/json", "/pypi/gallery-dl/1.33.0/json" -> MockResponse().setBody(
+                    json(
+                        Release(
+                            name = "gallery-dl",
+                            version = "1.33.0",
+                            wheel = wheelBytes,
+                            wheelUrl = request.requestUrl!!.resolve("/files/gallery_dl-1.33.0-py3-none-any.whl")!!.toString(),
+                        ),
+                    ).toString(),
+                )
+                "/files/gallery_dl-1.33.0-py3-none-any.whl" -> MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", server.url("/files/gallery_dl-1.33.0-py3-none-any.whl").toString())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val result = updater(
+                targetServer = httpsServer,
+                client = httpsClient(),
+                requireHttps = true,
+                wheelHosts = setOf(httpsServer.hostName, server.hostName),
+            ).check()
+            assertEquals(EngineUpdater.Outcome.FAILED, result)
+            assertNull(sets.newest())
+            assertTrue(sets.status.value.note!!.contains("insecure redirect"))
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `an allowlisted same-host HTTPS redirect succeeds`() = runBlocking {
+        val wheelBytes = wheel("gallery-dl", "1.33.0")
+        val httpsServer = startHttpsServer { request ->
+            val path = request.path!!
+            when (path) {
+                "/pypi/yt-dlp/json" -> MockResponse().setBody(json(releases.getValue("yt-dlp").last()).toString())
+                "/pypi/gallery-dl/json" -> MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "/pypi/gallery-dl/1.33.0/json")
+                "/pypi/gallery-dl/1.33.0/json" -> MockResponse().setBody(
+                    json(
+                        Release(
+                            name = "gallery-dl",
+                            version = "1.33.0",
+                            wheel = wheelBytes,
+                            wheelUrl = request.requestUrl!!.resolve("/redirect/gallery_dl-1.33.0-py3-none-any.whl")!!.toString(),
+                        ),
+                    ).toString(),
+                )
+                "/redirect/gallery_dl-1.33.0-py3-none-any.whl" -> MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "/files/gallery_dl-1.33.0-py3-none-any.whl")
+                "/files/gallery_dl-1.33.0-py3-none-any.whl" -> MockResponse().setBody(Buffer().write(wheelBytes))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val result = updater(
+                targetServer = httpsServer,
+                client = httpsClient(),
+                requireHttps = true,
+                wheelHosts = setOf(httpsServer.hostName),
+            ).check()
+            assertEquals(EngineUpdater.Outcome.DOWNLOADED, result)
+            assertEquals("1.33.0", sets.newest()!!.versions["gallery-dl"])
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `a wheel with an extra top-level module is rejected`() = runBlocking {
+        val badWheel = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "requests/__init__.py" to "HIJACKED = True\n".toByteArray(),
+                "gallery_dl-1.33.0.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.0", wheel = badWheel)
+
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+        assertNull(sets.newest())
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `a wheel with nested dist-info metadata is rejected`() = runBlocking {
+        val badWheel = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "gallery_dl/fake.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.0", wheel = badWheel)
+
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+        assertNull(sets.newest())
+    }
+
+    @Test
+    fun `a wheel with a mismatched Name header is rejected and case-insensitive headers are accepted`() = runBlocking {
+        val wrongName = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "gallery_dl-1.33.0.dist-info/METADATA" to "Name: some-other-pkg\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.0", wheel = wrongName)
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+        assertNull(sets.newest())
+
+        val lowercaseHeaders = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.1'\n".toByteArray(),
+                "gallery_dl-1.33.1.dist-info/METADATA" to "name: Gallery_DL\nversion: 1.33.1\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.1", wheel = lowercaseHeaders)
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertEquals("1.33.1", sets.newest()!!.versions["gallery-dl"])
+    }
+
+    @Test
+    fun `a wheel with uppercase or versioned native binaries is refused`() = runBlocking {
+        val uppercaseSo = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "gallery_dl/native.SO" to byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+                "gallery_dl-1.33.0.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.0", wheel = uppercaseSo)
+        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertNull(sets.newest())
+
+        val versionedSo = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.1'\n".toByteArray(),
+                "gallery_dl/libhelper.so.1" to byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+                "gallery_dl-1.33.1.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.1\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.1", wheel = versionedSo)
+        now += day
+        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertNull(sets.newest())
+    }
+
+    @Test
+    fun `a wheel with path traversal, backslash, or duplicate entry is rejected`() = runBlocking {
+        val traversal = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "gallery_dl/../evil.py" to "x = 1\n".toByteArray(),
+                "gallery_dl-1.33.0.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.0", wheel = traversal)
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+
+        val backslash = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.1'\n".toByteArray(),
+                "gallery_dl\\sub.py" to "x = 1\n".toByteArray(),
+                "gallery_dl-1.33.1.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.1\n".toByteArray(),
+            ),
+        )
+        publish("gallery-dl", "1.33.1", wheel = backslash)
+        now += day
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+
+        assertNull(sets.newest())
+    }
+
+    @Test
+    fun `a wheel exceeding uncompressed entry size limits is rejected`() = runBlocking {
+        val bombBytes = ByteArray((EngineUpdater.MAX_WHEEL_ENTRY_BYTES + 1024).toInt())
+        val bombWheel = customWheel(
+            listOf(
+                "gallery_dl/__init__.py" to "__version__ = '1.33.0'\n".toByteArray(),
+                "gallery_dl/bomb.dat" to bombBytes,
+                "gallery_dl-1.33.0.dist-info/METADATA" to "Name: gallery-dl\nVersion: 1.33.0\n".toByteArray(),
+            ),
+        )
+        assertTrue("Deflated bomb should stay well below compressed wheel cap", bombWheel.size < EngineUpdater.MAX_WHEEL_BYTES)
+        publish("gallery-dl", "1.33.0", wheel = bombWheel)
+
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+        assertNull(sets.newest())
+        assertEquals(emptyList<String>(), compiled)
     }
 
     private companion object {

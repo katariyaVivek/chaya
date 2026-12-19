@@ -13,25 +13,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Shapes
 
 /**
- * Colors outside the M3 scheme: success states, the player's backdrop, and Stage's amber as a signal (progress, a page
- * loading), the same in both themes and never text.
+ * Colors outside the M3 scheme: success states, the player's backdrop, Stage's amber as a signal (progress, a page
+ * loading) — the same in both themes and never text — and [signalOnPrimary] for amber signals drawn directly on
+ * [MaterialTheme.colorScheme.primary] (deepened to [DayAmberDeep] in Dark mode on warm-white [NightInk]).
  */
 data class ChayaExtendedColors(
     val success: Color,
     val successContainer: Color,
     val onSuccessContainer: Color,
     val playerBackdrop: Color,
-    val signal: Color = StageAmber
+    val signal: Color = StageAmber,
+    val signalOnPrimary: Color = StageAmber,
 )
 
-val LocalChayaColors = staticCompositionLocalOf {
-    ChayaExtendedColors(
-        success = SuccessLight,
-        successContainer = SuccessContainerLight,
-        onSuccessContainer = OnSuccessContainerLight,
-        playerBackdrop = PlayerBackdrop
-    )
-}
+internal val LightExtendedColors = ChayaExtendedColors(
+    success = SuccessLight,
+    successContainer = SuccessContainerLight,
+    onSuccessContainer = OnSuccessContainerLight,
+    playerBackdrop = PlayerBackdrop,
+    signal = StageAmber,
+    signalOnPrimary = StageAmber,
+)
+
+internal val DarkExtendedColors = ChayaExtendedColors(
+    success = SuccessDark,
+    successContainer = SuccessContainerDark,
+    onSuccessContainer = OnSuccessContainerDark,
+    playerBackdrop = PlayerBackdrop,
+    signal = StageAmber,
+    signalOnPrimary = DayAmberDeep,
+)
+
+val LocalChayaColors = staticCompositionLocalOf { LightExtendedColors }
 
 // Stage: `primary` is ink, the one strong control (Save, Play), as Chaya for Windows has it; the amber is a signal
 // (LocalChayaColors.signal), and the tertiary family carries it where an M3 role needs a colour (an audio file's icon).
@@ -134,21 +147,7 @@ fun ChayaTheme(
     // the product. See DESIGN.md.
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
-    val extended = if (darkTheme) {
-        ChayaExtendedColors(
-            success = SuccessDark,
-            successContainer = SuccessContainerDark,
-            onSuccessContainer = OnSuccessContainerDark,
-            playerBackdrop = PlayerBackdrop
-        )
-    } else {
-        ChayaExtendedColors(
-            success = SuccessLight,
-            successContainer = SuccessContainerLight,
-            onSuccessContainer = OnSuccessContainerLight,
-            playerBackdrop = PlayerBackdrop
-        )
-    }
+    val extended = if (darkTheme) DarkExtendedColors else LightExtendedColors
 
     CompositionLocalProvider(LocalChayaColors provides extended) {
         MaterialTheme(

@@ -85,7 +85,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.TouchTargetCircleButton
@@ -618,30 +621,23 @@ fun PlayerScreen(
             )
             // Over the picture: a tap shows or hides the controls in full screen; a double tap on the left goes back
             // 10 seconds and on the right forward, adding up while the taps go on; held, the video plays at 2×
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(layout) {
-                        detectTapGestures(
-                            onTap = {
-                                if (layout.fullScreen) controlsShown = !controlsShown
-                                touched = System.currentTimeMillis()
-                            },
-                            onDoubleTap = { at ->
-                                val next = SeekStreak.next(streak, SeekSide.of(at.x, size.width.toFloat()), SystemClock.elapsedRealtime())
-                                streak = next
-                                val end = lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-                                player.seekTo((player.currentPosition + next.stepMs).coerceIn(0, end))
-                                touched = System.currentTimeMillis()
-                            },
-                            onLongPress = { if (player.isPlaying) holding = true },
-                            onPress = {
-                                tryAwaitRelease()
-                                holding = false
-                            },
-                        )
-                    }
-                    .semantics { contentDescription = "Video. Double tap a side to skip 10 seconds; hold to play at 2×" },
+            VideoGestureOverlay(
+                layout = layout,
+                controlsShown = controlsShown,
+                onTap = {
+                    if (layout.fullScreen) controlsShown = !controlsShown
+                    touched = System.currentTimeMillis()
+                },
+                onDoubleTap = { side ->
+                    val next = SeekStreak.next(streak, side, SystemClock.elapsedRealtime())
+                    streak = next
+                    val end = lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+                    player.seekTo((player.currentPosition + next.stepMs).coerceIn(0, end))
+                    touched = System.currentTimeMillis()
+                },
+                onSkipBack = controls.onBack,
+                onSkipForward = controls.onForward,
+                onHoldChange = { held -> holding = if (held) player.isPlaying else false },
             )
             streak?.let { shown ->
                 SeekStreakBubble(
@@ -1212,6 +1208,58 @@ private enum class PlayerStatus { PLAYING, PAUSED, FAILED }
 /** Whether a previewed clip has reached its end and playback should pause on this poll tick. */
 internal fun shouldAutoPauseClip(playingClip: Clip?, atMs: Long): Boolean =
     playingClip != null && atMs >= playingClip.end
+
+@Composable
+internal fun VideoGestureOverlay(
+    layout: PlayerLayout,
+    controlsShown: Boolean,
+    onTap: () -> Unit,
+    onDoubleTap: (SeekSide) -> Unit,
+    onSkipBack: () -> Unit,
+    onSkipForward: () -> Unit,
+    onHoldChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
+    val currentOnSkipBack by rememberUpdatedState(onSkipBack)
+    val currentOnSkipForward by rememberUpdatedState(onSkipForward)
+    val currentOnHoldChange by rememberUpdatedState(onHoldChange)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(layout) {
+                detectTapGestures(
+                    onTap = { currentOnTap() },
+                    onDoubleTap = { at -> currentOnDoubleTap(SeekSide.of(at.x, size.width.toFloat())) },
+                    onLongPress = { currentOnHoldChange(true) },
+                    onPress = {
+                        tryAwaitRelease()
+                        currentOnHoldChange(false)
+                    },
+                )
+            }
+            .semantics {
+                contentDescription = "Video. Double tap a side to skip 10 seconds; hold to play at 2×"
+                if (layout.fullScreen) {
+                    onClick(label = if (controlsShown) "Hide controls" else "Show controls") {
+                        currentOnTap()
+                        true
+                    }
+                }
+                customActions = listOf(
+                    CustomAccessibilityAction("Skip back 10 seconds") {
+                        currentOnSkipBack()
+                        true
+                    },
+                    CustomAccessibilityAction("Skip forward 10 seconds") {
+                        currentOnSkipForward()
+                        true
+                    },
+                )
+            },
+    )
+}
 
 @Composable
 internal fun LiveSubtitleOverlay(

@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.chaya.app.BuildConfig
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,7 +62,7 @@ class EngineUpdateOnDeviceTest {
     fun aNewerSetFromALocalPyPiIsCompiledCheckedAndImportedOnTheNextStart() {
         // The app's own pins, fetched from the real PyPI and served here as "newer": the app is told it carries
         // older versions. Needs the network once; skip rather than fail without it.
-        val pins = mapOf("yt-dlp" to "2026.8.19", "yt-dlp-ejs" to "0.8.0", "gallery-dl" to "1.32.16")
+        val pins = EngineSets.parsePins(BuildConfig.ENGINE_PACKAGES)
         val releases = HashMap<String, JSONObject>()
         val wheels = HashMap<String, ByteArray>()
         val client = OkHttpClient()
@@ -109,6 +110,7 @@ class EngineUpdateOnDeviceTest {
                 installedVersion = engine::installedVersion,
                 pypi = server.url("/"),
                 wheelHosts = setOf(server.hostName),
+                requireHttps = false,
             )
 
             val started = System.nanoTime()

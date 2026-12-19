@@ -1,5 +1,7 @@
 package com.chaya.app.subtitles
 
+import java.util.Locale
+
 /**
  * Subtitles, as Chaya for Windows reads them (`desktop/core/src/subtitles.rs`, ported line for line): SRT and WebVTT
  * read into lines, the line shown at a time, which of a site's tracks to save with a video, and lines written as SRT.
@@ -53,7 +55,7 @@ object Subtitles {
                 maybeNumber = false
             } else if (cue != null) {
                 maybeNumber = afterSpaces
-                afterSpaces = line.isBlank()
+                afterSpaces = line.all(::isSpace)
                 cue.text.add(line)
             }
         }
@@ -103,7 +105,7 @@ object Subtitles {
     internal fun timing(line: String): Pair<Long, Long>? {
         val arrow = line.indexOf("-->")
         if (arrow < 0) return null
-        val start = time(line.substring(0, arrow).trim()) ?: return null
+        val start = time(line.substring(0, arrow).trim(::isSpace)) ?: return null
         val end = words(line.substring(arrow + 3)).firstOrNull()?.let(::time) ?: return null
         return start to end
     }
@@ -350,7 +352,7 @@ object Subtitles {
      * translations, never taken.
      */
     fun pick(tracks: List<SubtitleTrack>, language: String?): SubtitleTrack? {
-        fun base(tag: String) = tag.split('-', '_').first().lowercase()
+        fun base(tag: String) = tag.split('-', '_').first().lowercase(Locale.ROOT)
         val own = language?.let(::base)?.takeIf { it.isNotEmpty() }
         val made = tracks.filter { !it.automatic }
         val machine = tracks.filter { it.automatic }
@@ -372,7 +374,7 @@ object Subtitles {
         val parts = tag.removeSuffix("-orig").split('-', '_')
         val first = parts.first()
         if (first.length !in 2..3 || !first.all(::isAsciiLetter)) return null
-        val out = StringBuilder(first.lowercase())
+        val out = StringBuilder(first.lowercase(Locale.ROOT))
         for (part in parts.drop(1)) {
             val script = part.length == 4 && part.all(::isAsciiLetter)
             val region = (part.length == 2 && part.all(::isAsciiLetter)) || (part.length == 3 && part.all { it in '0'..'9' })

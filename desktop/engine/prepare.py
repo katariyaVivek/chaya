@@ -46,7 +46,7 @@ PYTHON = {
     'url': 'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip',
     'sha256': '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38',
 }
-# yt-dlp 2026.8.19 accepts QuickJS-ng 0.12 or newer for YouTube's challenges.
+# yt-dlp 2026.12.12 accepts QuickJS-ng 0.12 or newer for YouTube's challenges.
 QUICKJS = {
     'version': '0.17.0',
     'url': 'https://github.com/quickjs-ng/quickjs/releases/download/v0.17.0/qjs-windows-x86_64.exe',
@@ -107,7 +107,7 @@ def main(argv=None):
 
 
 def pins():
-    """The engine packages as the phone app pins them, e.g. ['yt-dlp==2026.8.19', ...]."""
+    """The engine packages as the phone app pins them, e.g. ['yt-dlp==2026.12.12', ...]."""
     text = PINS_FILE.read_text(encoding='utf-8')
     block = re.search(r'val enginePackages = listOf\((.*?)\)', text, re.S)
     if not block:

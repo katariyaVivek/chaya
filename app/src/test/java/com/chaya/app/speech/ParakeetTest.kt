@@ -3,6 +3,7 @@ package com.chaya.app.speech
 import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -125,48 +126,59 @@ class ParakeetTest {
         val kept = mutableListOf<Pair<String, List<SubtitleLine>>>()
         // The model is let go after the job says it is done, so the test waits for that rather than looking at once
         val released = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = models,
-            decode = { _, onPiece -> onPiece(FloatArray(16_000), 0); true },
-            listen = { _, _, _, _, _ -> error("not whisper.cpp") },
-            listenParakeet = { modelFolder, _, heard, _ ->
-                folders += modelFolder
-                heard(100)
-                val words = Parakeet.words(listOf("▁Я", "▁не", "▁знаю,", "▁что", "▁это", "▁было."), listOf(0f, 0.3f, 0.6f, 1.1f, 1.4f, 1.7f), 0, 2_200)
-                Transcript(LanguageGuess.of(words.joinToString(" ") { it.text }), listOf(Segment(0, 2_200, "Я не знаю, что это было.", words)))
-            },
-            keep = { _, language, lines -> kept += language to lines; true },
-            done = { released.complete(Unit) },
-        )
-        jobs.start(3, Engine.OnPhone(SpeechModel.PARAKEET), 60_000)
-        withTimeout(10_000) { jobs.states.first { it[3] == Making.Idle && kept.isNotEmpty() } }
-        assertEquals(listOf(File(dir, "parakeet-tdt-0.6b-v3")), folders)
-        assertEquals("ru", kept.single().first)
-        assertEquals("Я не знаю, что это было.", kept.single().second.single().text)
-        withTimeout(10_000) { released.await() }
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = models,
+                decode = { _, onPiece -> onPiece(FloatArray(16_000), 0); true },
+                listen = { _, _, _, _, _ -> error("not whisper.cpp") },
+                listenParakeet = { modelFolder, _, heard, _ ->
+                    folders += modelFolder
+                    heard(100)
+                    val words = Parakeet.words(listOf("▁Я", "▁не", "▁знаю,", "▁что", "▁это", "▁было."), listOf(0f, 0.3f, 0.6f, 1.1f, 1.4f, 1.7f), 0, 2_200)
+                    Transcript(LanguageGuess.of(words.joinToString(" ") { it.text }), listOf(Segment(0, 2_200, "Я не знаю, что это было.", words)))
+                },
+                keep = { _, language, lines -> kept += language to lines; true },
+                done = { released.complete(Unit) },
+            )
+            jobs.start(3, Engine.OnPhone(SpeechModel.PARAKEET), 60_000)
+            withTimeout(10_000) { jobs.states.first { it[3] == Making.Idle && kept.isNotEmpty() } }
+            assertEquals(listOf(File(dir, "parakeet-tdt-0.6b-v3")), folders)
+            assertEquals("ru", kept.single().first)
+            assertEquals("Я не знаю, что это было.", kept.single().second.single().text)
+            withTimeout(10_000) { released.await() }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
     fun `another video can start the moment one is done, while its model is still being let go`() = runBlocking {
         val letGo = kotlinx.coroutines.CompletableDeferred<Unit>()
         val kept = java.util.Collections.synchronizedList(mutableListOf<Long>())
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(folder.newFolder()),
-            decode = { _, onPiece -> onPiece(FloatArray(10), 0); true },
-            listen = { _, _, _, _, _ -> null },
-            listenCloud = { _, _, _ -> CloudHeard.Said(Transcript("en", listOf(Segment(0, 1_000, "Hello there.", Parakeet.words(listOf("▁Hello", "▁there."), listOf(0f, 0.5f), 0, 1_000))))) },
-            keep = { id, _, _ -> kept += id; true },
-            // The first job lingers here after saying it is done, as releasing a 670 MB model can
-            done = { if (kept.size == 1) runBlocking { letGo.await() } },
-        )
-        jobs.start(1, Engine.Cloud(CloudSpeech.GROQ), 1_000)
-        withTimeout(10_000) { jobs.states.first { it[1] == Making.Idle && kept.isNotEmpty() } }
-        jobs.start(2, Engine.Cloud(CloudSpeech.GROQ), 1_000)
-        letGo.complete(Unit)
-        val second = withTimeout(10_000) { jobs.states.first { it[2] == Making.Idle || it[2] is Making.Failed }[2] }
-        assertEquals(Making.Idle, second)
-        assertEquals(listOf(1L, 2L), kept.toList())
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(folder.newFolder()),
+                decode = { _, onPiece -> onPiece(FloatArray(10), 0); true },
+                listen = { _, _, _, _, _ -> null },
+                listenCloud = { _, _, _ -> CloudHeard.Said(Transcript("en", listOf(Segment(0, 1_000, "Hello there.", Parakeet.words(listOf("▁Hello", "▁there."), listOf(0f, 0.5f), 0, 1_000))))) },
+                keep = { id, _, _ -> kept += id; true },
+                // The first job lingers here after saying it is done, as releasing a 670 MB model can
+                done = { if (kept.size == 1) runBlocking { letGo.await() } },
+            )
+            jobs.start(1, Engine.Cloud(CloudSpeech.GROQ), 1_000)
+            withTimeout(10_000) { jobs.states.first { it[1] == Making.Idle && kept.isNotEmpty() } }
+            jobs.start(2, Engine.Cloud(CloudSpeech.GROQ), 1_000)
+            letGo.complete(Unit)
+            val second = withTimeout(10_000) { jobs.states.first { it[2] == Making.Idle || it[2] is Making.Failed }[2] }
+            assertEquals(Making.Idle, second)
+            assertEquals(listOf(1L, 2L), kept.toList())
+        } finally {
+            letGo.complete(Unit)
+            scope.cancel()
+        }
     }
 }

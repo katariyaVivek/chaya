@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.util.Locale
 
 class DownloadRequestsTest {
 
@@ -196,6 +197,33 @@ class DownloadRequestsTest {
         val audio = PlatformChoice("Audio", "", null, sound, null, isAudioOnly = true).toDownloadRequest(talk)
         assertNull(audio.subtitles)
         assertNull(choice("240p", quality = 240, file = video).toDownloadRequest(media(title = "Clip")).subtitles)
+    }
+
+    @Test
+    fun `subtitlesToSave strips uppercase credential headers cross-origin under Turkish locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr"))
+            val talk = media(title = "Talk").copy(
+                language = "IT",
+                subtitles = listOf(SubtitleTrack("IT", "https://subs.example/it.vtt", automatic = false)),
+            )
+            val headers = mapOf(
+                "COOKIE" to "SID=1",
+                "AUTHORIZATION" to "Bearer token",
+                "PROXY-AUTHORIZATION" to "Basic abc",
+                "User-Agent" to "UA/video",
+            )
+
+            val saved = talk.subtitlesToSave("https://media.example/v.mp4", headers)
+
+            assertEquals(
+                SubtitleSource("it", "https://subs.example/it.vtt", mapOf("User-Agent" to "UA/video")),
+                saved,
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test

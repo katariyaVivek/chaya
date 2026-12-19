@@ -90,10 +90,10 @@ sealed interface BarAction {
     data class Save(override val label: String) : BarAction
 }
 
-/** How far above the phone's navigation the bar reaches (56dp tall, 8dp either side), and a little room. */
-val ChayaBarClearance = 80.dp
+/** How far above the phone's navigation the bar reaches (62dp tall, 12dp either side), and a little room. */
+val ChayaBarClearance = 92.dp
 
-private val EdgeSlot = 64.dp
+private val EdgeSlot = 56.dp
 
 /**
  * Chaya's one bar, on every screen (DESIGN.md, Bottom bar). Home is always the far-left slot and the Library the
@@ -117,8 +117,8 @@ fun ChayaBar(
     pillModifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -126,9 +126,9 @@ fun ChayaBar(
             color = MaterialTheme.colorScheme.surfaceContainer,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 2.dp,
-            modifier = Modifier.weight(1f).height(56.dp).then(pillModifier),
+            modifier = Modifier.weight(1f).height(62.dp).then(pillModifier),
         ) {
-            Row(modifier = Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.padding(horizontal = 3.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                 PlaceSlot(Place.HOME, Icons.Default.Home, lit = place == Place.HOME, onPlace = onPlace)
                 when (middle) {
                     BarMiddle.Browse -> PlaceSlot(
@@ -307,7 +307,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
         shadowElevation = 2.dp,
-        modifier = Modifier.size(56.dp).pressScale().semantics { contentDescription = action.label },
+        modifier = Modifier.size(62.dp).pressScale().semantics { contentDescription = action.label },
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (action) {
@@ -315,8 +315,8 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                 BarAction.NewTab -> Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(48.dp),
-                        color = LocalChayaColors.current.signal,
+                        modifier = Modifier.size(54.dp),
+                        color = LocalChayaColors.current.signalOnPrimary,
                         trackColor = Color.Transparent,
                         strokeWidth = 2.5.dp,
                     )
@@ -324,7 +324,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                 }
                 is BarAction.Save -> {
                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(26.dp))
-                    // The signal that something is here: Stage's amber, ringed in ink so it reads on the circle
+                    // The signal that something is here: amber on ink (signalOnPrimary deepens in Dark mode for contrast)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -334,7 +334,7 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                             .background(MaterialTheme.colorScheme.primary)
                             .padding(2.dp)
                             .clip(CircleShape)
-                            .background(LocalChayaColors.current.signal),
+                            .background(LocalChayaColors.current.signalOnPrimary),
                     )
                 }
             }

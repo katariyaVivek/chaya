@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Locale
 
 /** A site's subtitles fetched for a download, kept as SRT by download, read back, and deleted with it. */
 class SubtitleStoreTest {
@@ -110,6 +111,28 @@ class SubtitleStoreTest {
         assertEquals(withoutSignIn, SubtitleStore.headersFor("http://media.example/en.vtt", file, headers))
         assertEquals(withoutSignIn, SubtitleStore.headersFor("https://media.example:8443/en.vtt", file, headers))
         assertEquals(withoutSignIn, SubtitleStore.headersFor("not a url", file, headers))
+    }
+
+    @Test
+    fun `credential headers are still stripped cross-origin under Turkish locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr"))
+            val headers = mapOf(
+                "COOKIE" to "SID=1",
+                "AUTHORIZATION" to "Bearer token",
+                "PROXY-AUTHORIZATION" to "Basic abc",
+                "User-Agent" to "Chaya",
+            )
+            val file = "https://media.example/v.mp4"
+            assertEquals(headers, SubtitleStore.headersFor("https://media.example/en.vtt", file, headers))
+            assertEquals(
+                mapOf("User-Agent" to "Chaya"),
+                SubtitleStore.headersFor("https://subs.example/en.vtt", file, headers),
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test

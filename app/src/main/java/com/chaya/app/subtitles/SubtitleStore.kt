@@ -8,6 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** A video's subtitles as Chaya kept them: their language ("en") and lines, with which line shows when. */
@@ -208,7 +209,7 @@ class SubtitleStore(
             val file = fileUrl.toHttpUrlOrNull()
             val sameOrigin = subtitles != null && file != null &&
                 subtitles.scheme == file.scheme && subtitles.host == file.host && subtitles.port == file.port
-            return if (sameOrigin) headers else headers.filterKeys { it.lowercase() !in CREDENTIAL_HEADERS }
+            return if (sameOrigin) headers else headers.filterKeys { it.lowercase(Locale.ROOT) !in CREDENTIAL_HEADERS }
         }
     }
 }

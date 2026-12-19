@@ -130,6 +130,11 @@ class PlatformMediaParseTest {
     @Test
     fun `a live stream is flagged`() {
         assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": true, "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "is_live", "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "is_upcoming", "formats": []}}""").isLive)
+        assertTrue(PlatformMedia.parse("""{"media": {"title": "T", "live_status": "IS_UPCOMING", "formats": []}}""").isLive)
+        assertFalse(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "was_live", "formats": []}}""").isLive)
+        assertFalse(PlatformMedia.parse("""{"media": {"title": "T", "is_live": false, "live_status": "not_live", "formats": []}}""").isLive)
     }
 
     @Test
@@ -152,6 +157,8 @@ class PlatformMediaParseTest {
             "geo" to PlatformException.Kind.GEO,
             "unsupported" to PlatformException.Kind.UNSUPPORTED,
             "unavailable" to PlatformException.Kind.UNAVAILABLE,
+            "live" to PlatformException.Kind.LIVE,
+            "rate_limited" to PlatformException.Kind.RATE_LIMITED,
             "network" to PlatformException.Kind.NETWORK,
             "unknown" to PlatformException.Kind.UNKNOWN,
             "something_new" to PlatformException.Kind.UNKNOWN,
@@ -263,6 +270,26 @@ class PlatformMediaParseTest {
         assertEquals("en", media.language)
         assertEquals(listOf("en" to false, "en-orig" to true), media.subtitles.map { it.language to it.automatic })
         assertEquals("https://www.youtube.com/api/timedtext?lang=en&fmt=vtt", media.subtitles[0].url)
+    }
+
+    @Test
+    fun `subtitle tracks with non-HTTP schemes or relative URLs are dropped`() {
+        val media = PlatformMedia.parse(
+            """{"media": {"title": "Talk", "formats": [], "subtitles": [
+              {"language": "en", "url": "https://subs.example/en.vtt", "automatic": false},
+              {"language": "fr", "url": "http://subs.example/fr.vtt", "automatic": false},
+              {"language": "de", "url": "file:///etc/passwd", "automatic": false},
+              {"language": "es", "url": "ftp://subs.example/es.vtt", "automatic": false},
+              {"language": "ja", "url": "javascript:alert(1)", "automatic": false},
+              {"language": "it", "url": "/relative/it.vtt", "automatic": false},
+              {"language": "pt", "url": "subs/pt.vtt", "automatic": false}
+            ]}}"""
+        )
+
+        assertEquals(
+            listOf("en" to "https://subs.example/en.vtt", "fr" to "http://subs.example/fr.vtt"),
+            media.subtitles.map { it.language to it.url },
+        )
     }
 
     @Test

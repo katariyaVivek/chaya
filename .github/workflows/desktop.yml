@@ -124,7 +124,7 @@ jobs:
       - name: Packaging tests
         run: |
           python -m pip install --quiet pytest
-          python -m pytest -q -p no:cacheprovider desktop/engine
+          python -m pytest -q -p no:cacheprovider desktop/engine desktop/app/tour
 
       # The speech models' sizes and SHA-256, as Chaya pins them, against Hugging Face's own list.
       - name: Speech models' pins

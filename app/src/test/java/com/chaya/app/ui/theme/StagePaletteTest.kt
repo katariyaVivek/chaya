@@ -2,6 +2,12 @@ package com.chaya.app.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import com.chaya.app.download.DownloadState
+import com.chaya.app.downloads.stateDotColor
+import com.chaya.app.library.VIEWER_COUNTER_ALPHA
+import com.chaya.app.library.VIEWER_TOP_BAR_SCRIM_ALPHA
+import com.chaya.app.ui.player.PLAYING_TRANSLATED_LINE_ALPHA
+import com.chaya.app.ui.player.TRANSLATED_LINE_ALPHA
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +26,19 @@ class StagePaletteTest {
         return 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
     }
 
+    private fun compositeOver(foreground: Color, background: Color): Color {
+        val fa = foreground.alpha
+        val ba = background.alpha
+        val outA = fa + ba * (1f - fa)
+        if (outA == 0f) return Color.Transparent
+        return Color(
+            red = (foreground.red * fa + background.red * ba * (1f - fa)) / outA,
+            green = (foreground.green * fa + background.green * ba * (1f - fa)) / outA,
+            blue = (foreground.blue * fa + background.blue * ba * (1f - fa)) / outA,
+            alpha = outA,
+        )
+    }
+
     private fun contrast(a: Color, b: Color): Double {
         val la = luminance(a)
         val lb = luminance(b)
@@ -27,7 +46,8 @@ class StagePaletteTest {
     }
 
     private fun assertReadable(what: String, text: Color, ground: Color, at: Double = 4.5) {
-        val ratio = contrast(text, ground)
+        val effective = if (text.alpha < 1f) compositeOver(text, ground) else text
+        val ratio = contrast(effective, ground)
         assertTrue("$what: %.2f:1, wanted %.1f:1".format(ratio, at), ratio >= at)
     }
 
@@ -35,6 +55,7 @@ class StagePaletteTest {
         for ((groundName, ground) in listOf(
             "background" to s.background,
             "surface" to s.surface,
+            "surfaceContainerLow" to s.surfaceContainerLow,
             "surfaceContainer" to s.surfaceContainer,
             "surfaceContainerHigh" to s.surfaceContainerHigh,
         )) {
@@ -58,6 +79,56 @@ class StagePaletteTest {
     }
 
     @Test
+    fun `PictureViewer top bar title and counter stay readable over bright and dark images`() {
+        for ((imageName, imageColor) in listOf("white" to Color.White, "black" to Color.Black)) {
+            val scrim = compositeOver(Color.Black.copy(alpha = VIEWER_TOP_BAR_SCRIM_ALPHA), imageColor)
+            assertReadable("PictureViewer title over $imageName", Color.White, scrim)
+            assertReadable(
+                "PictureViewer counter over $imageName",
+                Color.White.copy(alpha = VIEWER_COUNTER_ALPHA),
+                scrim,
+            )
+        }
+    }
+
+    @Test
+    fun `DownloadsScreen status dots meet non-text contrast for every state in Day and Night`() {
+        val dayExtended = ChayaExtendedColors(SuccessLight, SuccessContainerLight, OnSuccessContainerLight, PlayerBackdrop)
+        val nightExtended = ChayaExtendedColors(SuccessDark, SuccessContainerDark, OnSuccessContainerDark, PlayerBackdrop)
+        for ((themeName, scheme, extended) in listOf(
+            Triple("Day", LightColorScheme, dayExtended),
+            Triple("Night", DarkColorScheme, nightExtended),
+        )) {
+            for (state in DownloadState.entries) {
+                val dot = stateDotColor(state, scheme, extended)
+                assertReadable("$themeName $state dot on surface", dot, scheme.surface, at = 3.0)
+            }
+        }
+    }
+
+    @Test
+    fun `Transcript translated lines stay readable on every row background`() {
+        assertTrue("Non-playing translation stays dimmer than original", TRANSLATED_LINE_ALPHA < 1f)
+        assertTrue("Playing translation stays dimmer than original", PLAYING_TRANSLATED_LINE_ALPHA < 1f)
+        for ((groundName, ground) in listOf(
+            "NightGround" to NightGround,
+            "NightContainer" to NightContainer,
+            "NightOutlineVariant" to NightOutlineVariant,
+        )) {
+            assertReadable(
+                "Non-playing translated line on $groundName",
+                NightMuted.copy(alpha = TRANSLATED_LINE_ALPHA),
+                ground,
+            )
+            assertReadable(
+                "Playing translated line on $groundName",
+                NightInk.copy(alpha = PLAYING_TRANSLATED_LINE_ALPHA),
+                ground,
+            )
+        }
+    }
+
+    @Test
     fun `the strong control is ink, the text colour itself, not a hue`() {
         assertEquals(LightColorScheme.onSurface, LightColorScheme.primary)
         assertEquals(DarkColorScheme.onSurface, DarkColorScheme.primary)
@@ -74,5 +145,25 @@ class StagePaletteTest {
         // Why it is a signal only: on Day's ground it would fail as text
         assertTrue(contrast(StageAmber, LightColorScheme.background) < 3.0)
         assertEquals(StageAmber, ChayaExtendedColors(Color.Unspecified, Color.Unspecified, Color.Unspecified, Color.Unspecified).signal)
+    }
+
+    @Test
+    fun `ActionCircle signalOnPrimary meets non-text contrast on primary in Day and Night while signal stays StageAmber`() {
+        assertReadable(
+            "Day signalOnPrimary on primary",
+            LightExtendedColors.signalOnPrimary,
+            LightColorScheme.primary,
+            at = 3.0,
+        )
+        assertReadable(
+            "Night signalOnPrimary on primary",
+            DarkExtendedColors.signalOnPrimary,
+            DarkColorScheme.primary,
+            at = 3.0,
+        )
+        assertEquals(StageAmber, LightExtendedColors.signal)
+        assertEquals(StageAmber, DarkExtendedColors.signal)
+        assertEquals(StageAmber, LightExtendedColors.signalOnPrimary)
+        assertEquals(DayAmberDeep, DarkExtendedColors.signalOnPrimary)
     }
 }

@@ -4,10 +4,13 @@ import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -43,6 +46,16 @@ class SpeechLanesTest {
             .let { RandomAccessFile(it, "rw").use { raf -> raf.setLength(f.size) } }
     }
 
+    private suspend fun awaitPartial(progress: SpeechProgress, id: Long, timeoutMs: Long = 10_000): Partial =
+        withTimeout(timeoutMs) {
+            var p: Partial? = null
+            while (p == null) {
+                p = progress.load(id)
+                if (p == null) yield()
+            }
+            p
+        }
+
     @Test
     fun `the phone and a service work at once, and a second video for the phone waits its turn`() = runBlocking {
         val dir = folder.newFolder()
@@ -51,29 +64,36 @@ class SpeechLanesTest {
         val cloudGo = CompletableDeferred<Unit>()
         val kept = Collections.synchronizedList(mutableListOf<Long>())
         var busy = 0
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(dir),
-            decode = { _, onPiece -> onPiece(FloatArray(10), 0); true },
-            listen = { _, _, _, _, _ -> null },
-            listenParakeet = { _, _, _, _ -> runBlocking { phoneGo.await() }; hello() },
-            listenCloud = { _, _, _ -> runBlocking { cloudGo.await() }; CloudHeard.Said(hello()) },
-            keep = { id, _, _ -> kept += id; true },
-            onBusy = { busy++ },
-        )
-        jobs.start(1, Engine.OnPhone(SpeechModel.PARAKEET), 1_000)
-        jobs.start(2, Engine.Cloud(CloudSpeech.GROQ), 1_000)
-        jobs.start(3, Engine.OnPhone(SpeechModel.PARAKEET), 1_000)
-        val both = withTimeout(10_000) { jobs.states.first { it[1] is Making.Listening && it[2] is Making.Listening } }
-        assertEquals("the third waits for the phone", Making.Waiting, both[3])
-        assertEquals(3, busy)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(dir),
+                decode = { _, onPiece -> onPiece(FloatArray(10), 0); true },
+                listen = { _, _, _, _, _ -> null },
+                listenParakeet = { _, _, _, _ -> runBlocking { phoneGo.await() }; hello() },
+                listenCloud = { _, _, _ -> runBlocking { cloudGo.await() }; CloudHeard.Said(hello()) },
+                keep = { id, _, _ -> kept += id; true },
+                onBusy = { busy++ },
+            )
+            jobs.start(1, Engine.OnPhone(SpeechModel.PARAKEET), 1_000)
+            jobs.start(2, Engine.Cloud(CloudSpeech.GROQ), 1_000)
+            jobs.start(3, Engine.OnPhone(SpeechModel.PARAKEET), 1_000)
+            val both = withTimeout(10_000) { jobs.states.first { it[1] is Making.Listening && it[2] is Making.Listening } }
+            assertEquals("the third waits for the phone", Making.Waiting, both[3])
+            assertEquals(3, busy)
 
-        cloudGo.complete(Unit)
-        withTimeout(10_000) { jobs.states.first { it[2] == Making.Idle } }
-        assertEquals("the service finished while the phone was still listening", listOf(2L), kept.toList())
-        phoneGo.complete(Unit)
-        withTimeout(10_000) { jobs.states.first { it[1] == Making.Idle && it[3] == Making.Idle && kept.size == 3 } }
-        assertEquals(listOf(2L, 1L, 3L), kept.toList())
+            cloudGo.complete(Unit)
+            withTimeout(10_000) { jobs.states.first { it[2] == Making.Idle } }
+            assertEquals("the service finished while the phone was still listening", listOf(2L), kept.toList())
+            phoneGo.complete(Unit)
+            withTimeout(10_000) { jobs.states.first { it[1] == Making.Idle && it[3] == Making.Idle && kept.size == 3 } }
+            assertEquals(listOf(2L, 1L, 3L), kept.toList())
+        } finally {
+            phoneGo.complete(Unit)
+            cloudGo.complete(Unit)
+            scope.cancel()
+        }
     }
 
     @Test
@@ -82,60 +102,75 @@ class SpeechLanesTest {
         parakeetFetched(dir)
         val progress = SpeechProgress(folder.newFolder())
         val second = CompletableDeferred<Unit>()
+        val stopSignal = CompletableDeferred<Unit>()
+        val stoppedObserved = CompletableDeferred<Boolean>()
         val listened = Collections.synchronizedList(mutableListOf<Long>())
         // Written by the making's thread, read here.
         val kept = Collections.synchronizedList(mutableListOf<List<SubtitleLine>>())
-        val finished = Collections.synchronizedList(mutableListOf<Making>())
+        val finished = Channel<Making>(Channel.UNLIMITED)
         var hold = true
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(dir),
-            decode = { _, onPiece ->
-                onPiece(FloatArray(10), 0)
-                onPiece(FloatArray(10), 300_000)
-                true
-            },
-            listen = { _, _, _, _, _ -> null },
-            listenParakeet = { _, _, _, stopped ->
-                listened += listened.size.toLong()
-                if (listened.size == 2 && hold) {
-                    second.complete(Unit)
-                    // Listening to the second piece until asked to stop, as a long window would
-                    while (!stopped()) Thread.sleep(5)
-                    null
-                } else {
-                    hello()
-                }
-            },
-            keep = { _, _, lines -> kept += lines; true },
-            progress = progress,
-            onFinished = { _, ended -> finished += ended },
-        )
-        val engine = Engine.OnPhone(SpeechModel.PARAKEET)
-        jobs.start(5, engine, 600_000)
-        withTimeout(10_000) { second.await() }
-        jobs.stop(5)
-        assertEquals("Idle the moment Stop is pressed", Making.Idle, jobs.states.value[5])
-        val partial = withTimeout(10_000) {
-            var p: Partial? = null
-            while (p == null) p = progress.load(5)
-            p
-        }
-        assertEquals(Partial(engine, 1, 2, "en", hello().segments), partial)
-        assertEquals(50, partial.percent)
-        assertEquals("a stopped making is not announced", emptyList<Making>(), finished)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(dir),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(10), 0)
+                    onPiece(FloatArray(10), 300_000)
+                    true
+                },
+                listen = { _, _, _, _, _ -> null },
+                listenParakeet = { _, _, _, stopped ->
+                    listened += listened.size.toLong()
+                    if (listened.size == 2 && hold) {
+                        second.complete(Unit)
+                        // Listening to the second piece until asked to stop, as a long window would
+                        runBlocking { withTimeout(10_000) { stopSignal.await() } }
+                        stoppedObserved.complete(stopped())
+                        null
+                    } else {
+                        hello()
+                    }
+                },
+                keep = { _, _, lines -> kept += lines; true },
+                stopListening = { stopSignal.complete(Unit) },
+                progress = progress,
+                onFinished = { _, ended -> finished.trySend(ended) },
+            )
+            val engine = Engine.OnPhone(SpeechModel.PARAKEET)
+            jobs.start(5, engine, 600_000)
+            withTimeout(10_000) { second.await() }
+            jobs.stop(5)
+            assertEquals("Idle the moment Stop is pressed", Making.Idle, jobs.states.value[5])
+            assertTrue("Parakeet sees stopped() after stop", withTimeout(10_000) { stoppedObserved.await() })
+            val partial = awaitPartial(progress, 5)
+            assertEquals(Partial(engine, 1, 2, "en", hello().segments), partial)
+            assertEquals(50, partial.percent)
+            assertNull("a stopped making is not announced", finished.tryReceive().getOrNull())
 
-        // Carried on: only the second piece is listened to again
-        hold = false
-        listened.clear()
-        jobs.start(5, engine, 600_000)
-        withTimeout(10_000) { jobs.states.first { it[5] == Making.Idle && kept.isNotEmpty() } }
-        // The making shows Idle a moment before it is announced as finished: wait for the announcement too.
-        withTimeout(10_000) { while (finished.isEmpty()) delay(10) }
-        assertEquals(1, listened.size)
-        assertEquals("the first piece's lines kept, the second's after them", 2, kept.single().size)
-        assertNull("nothing left to carry on from", progress.load(5))
-        assertEquals(listOf<Making>(Making.Idle), finished)
+            // Carried on: only the second piece is listened to again
+            hold = false
+            listened.clear()
+            jobs.start(5, engine, 600_000)
+            withTimeout(10_000) { jobs.states.first { it[5] == Making.Idle && kept.isNotEmpty() } }
+            // The making shows Idle a moment before it is announced as finished: wait for the announcement too.
+            val announced = withTimeout(10_000) { finished.receive() }
+            assertEquals(1, listened.size)
+            assertEquals("the first piece's lines kept, the second's after them", 2, kept.single().size)
+            assertNull("nothing left to carry on from", progress.load(5))
+            assertEquals(Making.Idle, announced)
+            assertNull(finished.tryReceive().getOrNull())
+        } finally {
+            stopSignal.complete(Unit)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `waiting for missing progress times out instead of spinning`() = runBlocking {
+        val progress = SpeechProgress(folder.newFolder())
+        val thrown = runCatching { awaitPartial(progress, 99, timeoutMs = 50) }.exceptionOrNull()
+        assertTrue("$thrown", thrown is TimeoutCancellationException)
     }
 
     @Test
@@ -143,30 +178,35 @@ class SpeechLanesTest {
         val progress = SpeechProgress(folder.newFolder())
         var refuse = false
         val sent = mutableListOf<Long>()
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(folder.newFolder()),
-            decode = { _, onPiece ->
-                onPiece(FloatArray(10), 0)
-                onPiece(FloatArray(10), 300_000)
-                true
-            },
-            listen = { _, _, _, _, _ -> null },
-            listenCloud = { speech, _, _ ->
-                sent += if (speech == CloudSpeech.GROQ) 1 else 2
-                // Groq hears the first piece, then is busy
-                if (speech == CloudSpeech.GROQ && refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()).also { refuse = true }
-            },
-            keep = { _, _, _ -> true },
-            progress = progress,
-        )
-        jobs.start(9, Engine.Cloud(CloudSpeech.GROQ), 600_000)
-        withTimeout(10_000) { jobs.states.first { it[9] is Making.Failed } }
-        assertEquals(50, progress.load(9)!!.percent)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(folder.newFolder()),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(10), 0)
+                    onPiece(FloatArray(10), 300_000)
+                    true
+                },
+                listen = { _, _, _, _, _ -> null },
+                listenCloud = { speech, _, _ ->
+                    sent += if (speech == CloudSpeech.GROQ) 1 else 2
+                    // Groq hears the first piece, then is busy
+                    if (speech == CloudSpeech.GROQ && refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()).also { refuse = true }
+                },
+                keep = { _, _, _ -> true },
+                progress = progress,
+            )
+            jobs.start(9, Engine.Cloud(CloudSpeech.GROQ), 600_000)
+            withTimeout(10_000) { jobs.states.first { it[9] is Making.Failed } }
+            assertEquals(50, progress.load(9)!!.percent)
 
-        jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 600_000)
-        withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
-        assertEquals("OpenAI heard both pieces itself", listOf(1L, 1L, 2L, 2L), sent)
+            jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 600_000)
+            withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
+            assertEquals("OpenAI heard both pieces itself", listOf(1L, 1L, 2L, 2L), sent)
+        } finally {
+            scope.cancel()
+        }
     }
 
     /**
@@ -178,31 +218,37 @@ class SpeechLanesTest {
         var refuse = true
         val announcing = CompletableDeferred<Unit>()
         val announced = java.util.concurrent.CountDownLatch(1)
-        val jobs = SpeechJobs(
-            scope = CoroutineScope(Dispatchers.IO),
-            models = SpeechModels(folder.newFolder()),
-            decode = { _, onPiece ->
-                onPiece(FloatArray(10), 0)
-                true
-            },
-            listen = { _, _, _, _, _ -> null },
-            listenCloud = { _, _, _ -> if (refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()) },
-            keep = { _, _, _ -> true },
-            progress = SpeechProgress(folder.newFolder()),
-            onFinished = { _, _ ->
-                announcing.complete(Unit)
-                announced.await(10, java.util.concurrent.TimeUnit.SECONDS)
-            },
-        )
-        jobs.start(9, Engine.Cloud(CloudSpeech.GROQ), 300_000)
-        withTimeout(10_000) { announcing.await() }
-        assertTrue(jobs.states.value[9] is Making.Failed)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = SpeechJobs(
+                scope = scope,
+                models = SpeechModels(folder.newFolder()),
+                decode = { _, onPiece ->
+                    onPiece(FloatArray(10), 0)
+                    true
+                },
+                listen = { _, _, _, _, _ -> null },
+                listenCloud = { _, _, _ -> if (refuse) CloudHeard.Failed("Groq is busy.") else CloudHeard.Said(hello()) },
+                keep = { _, _, _ -> true },
+                progress = SpeechProgress(folder.newFolder()),
+                onFinished = { _, _ ->
+                    announcing.complete(Unit)
+                    announced.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                },
+            )
+            jobs.start(9, Engine.Cloud(CloudSpeech.GROQ), 300_000)
+            withTimeout(10_000) { announcing.await() }
+            assertTrue(jobs.states.value[9] is Making.Failed)
 
-        refuse = false
-        jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 300_000)
-        announced.countDown()
-        val done = withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
-        assertEquals("the tap on OpenAI was dropped", Making.Idle, done[9])
+            refuse = false
+            jobs.start(9, Engine.Cloud(CloudSpeech.OPENAI), 300_000)
+            announced.countDown()
+            val done = withTimeout(10_000) { jobs.states.first { it[9] == Making.Idle } }
+            assertEquals("the tap on OpenAI was dropped", Making.Idle, done[9])
+        } finally {
+            announced.countDown()
+            scope.cancel()
+        }
     }
 
     @Test

@@ -8,12 +8,12 @@ change touches, and gives one answer.
     python3 scripts/verify.py --list         # what would run, and why; runs nothing
     python3 scripts/verify.py --setup        # only set up (the cloud environment's setup script runs this)
 
-It exits 0 when every check passed (a flaky one, which failed and then passed on its own, counts as passed and is
-named), 1 when any failed, 2 when a check could not run here. Each check's full output is in build/verify/<check>.log,
-and the summary in build/verify/summary.json, for people and for agents.
+It exits 0 when every check passed, 1 when any failed (including flaky checks, which failed and then passed when rerun
+on their own), 2 when a check could not run here. Each check's full output is in build/verify/<check>.log, and the
+summary in build/verify/summary.json, for people and for agents.
 
-The areas follow CI's own path rules (.github/workflows/build.yml, engine.yml, desktop.yml), so a change that passes
-here runs the same checks there. Standard library only, so it runs before anything is installed.
+The areas follow CI's own path rules (.github/workflows/build.yml, engine.yml, desktop.yml, site.yml), so a change that
+passes here runs the same checks there. Standard library only, so it runs before anything is installed.
 """
 from __future__ import annotations
 
@@ -46,16 +46,18 @@ LINUX_APP_PACKAGES = ['libwebkit2gtk-4.1-dev', 'libgtk-3-dev', 'librsvg2-dev', '
 # Which areas a change touches: CI's path rules, written once here
 # ---------------------------------------------------------------------------------------------------------------- #
 
-# build.yml: everything but Chaya for Windows, the docs and top-level Markdown builds the phone.
-NOT_ANDROID = re.compile(r'^(desktop/|docs/|\.github/workflows/desktop[^/]*\.yml$|[^/]+\.md$)')
+# build.yml: everything but Chaya for Windows, the website, the docs and top-level Markdown builds the phone.
+NOT_ANDROID = re.compile(r'^(desktop/|docs/|site/|\.github/workflows/(desktop[^/]*|site)\.yml$|[^/]+\.md$)')
 # build.yml: only these make the build run Android Lint.
 ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.gradle.kts', 'settings.gradle.kts',
                      'gradle.properties')
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
 DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
            '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
-KIT = ('scripts/', '.github/workflows/')
-AREAS = ('android', 'engine', 'desktop', 'kit')
+SITE = ('site/', 'desktop/design/chaya-mark.js', 'desktop/design/fonts/', 'docs/releases/',
+        'docs/brand/chaya-icon.svg', 'docs/media/', '.github/workflows/site.yml')
+KIT = ('scripts/', '.github/scripts/', '.github/workflows/')
+AREAS = ('android', 'engine', 'desktop', 'site', 'kit')
 
 
 def areas_for(paths: list[str]) -> dict[str, str]:
@@ -72,6 +74,8 @@ def areas_for(paths: list[str]) -> dict[str, str]:
             note('engine', path)
         if path.startswith(DESKTOP):
             note('desktop', path)
+        if path.startswith(SITE):
+            note('site', path)
         if path.startswith(KIT):
             note('kit', path)
     return {area: f'changed: {found[area]}' for area in AREAS if area in found}
@@ -297,7 +301,12 @@ def linux_app_libraries() -> bool:
         ['pkg-config', '--exists', 'webkit2gtk-4.1', 'gtk+-3.0']).returncode == 0
 
 
-SETUP = {'android': setup_android, 'engine': setup_python, 'desktop': setup_desktop, 'kit': setup_python}
+def setup_site() -> str:
+    return 'Node ready' if shutil.which('node') else 'no node here: the site checks will not run'
+
+
+SETUP = {'android': setup_android, 'engine': setup_python, 'desktop': setup_desktop,
+         'site': setup_site, 'kit': setup_python}
 
 
 # ---------------------------------------------------------------------------------------------------------------- #
@@ -339,8 +348,8 @@ def plain_check(name: str, command: list[str], cwd: Path = ROOT, reader=None, en
 
 
 def android_unit_tests() -> Result:
-    """The JVM and Robolectric tests. Classes that fail are run once more on their own: a class that then passes
-    is named as flaky rather than failing the run."""
+    """The JVM and Robolectric tests. Classes that fail are run once more on their own for diagnosis: a class that
+    then passes is labelled flaky and still fails the run."""
     reports = ROOT / 'app' / 'build' / 'test-results' / 'testDebugUnitTest'
     shutil.rmtree(reports, ignore_errors=True)
     code, _, seconds = execute('android-unit-tests', [*GRADLE, 'testDebugUnitTest'])
@@ -415,6 +424,13 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
                 desktop))
         checks.append(app_compiles)
         return checks
+    if area == 'site':
+        site = ROOT / 'site'
+        return [
+            lambda: plain_check('site-tests', ['node', '--test', *sorted(
+                str(p) for p in (site / 'test').glob('*.test.mjs'))], site, node_counts),
+            lambda: plain_check('site-build', ['bash', str(site / 'build.sh'), str(OUT / 'site')]),
+        ]
     if area == 'kit':
         return [lambda: plain_check('kit-tests', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                                                   'scripts/tests'], reader=pytest_counts)]
@@ -483,13 +499,18 @@ def main(argv: list[str] | None = None) -> int:
     unable = [r.name for r in results if r.status == 'could not run']
     flaky = [r.name for r in results if r.status == 'flaky']
     say('')
-    if failed:
-        say('FAILED: ' + ', '.join(failed) + '  (logs in build/verify/)')
+    if failed or flaky:
+        parts = []
+        if failed:
+            parts.append('FAILED: ' + ', '.join(failed))
+        if flaky:
+            parts.append('FAILED (flaky): ' + ', '.join(flaky))
+        say('; '.join(parts) + '  (logs in build/verify/)')
     elif unable:
         say('Could not run: ' + ', '.join(unable))
     else:
-        say('All checks passed' + (f' (flaky: {", ".join(flaky)})' if flaky else '') + '.')
-    return 1 if failed else 2 if unable else 0
+        say('All checks passed.')
+    return 1 if (failed or flaky) else 2 if unable else 0
 
 
 if __name__ == '__main__':

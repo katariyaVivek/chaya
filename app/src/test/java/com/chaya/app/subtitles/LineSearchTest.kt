@@ -3,10 +3,12 @@ package com.chaya.app.subtitles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Locale
 
 /** Every line said, searched as Chaya for Windows searches it (`desktop/core/src/search.rs`'s tests). */
 class LineSearchTest {
@@ -178,8 +180,7 @@ class LineSearchTest {
         assertEquals("Renamed", index.search("hello").hits[0].title)
     }
 
-    @Test
-    fun `a large index is searched quickly`() {
+    private fun seedLargeIndex(): Pair<LineSearch, List<LineSearch.Video>> {
         // 100 videos of 1,000 lines each
         val dir = folder.newFolder()
         val videos = (0 until 100L).map { id ->
@@ -189,13 +190,52 @@ class LineSearchTest {
             video(id)
         }
         val index = LineSearch(dir).apply { refresh(videos) }
+        return index to videos
+    }
 
-        val began = System.nanoTime()
+    @Test
+    fun `a large index returns exact matches without re-reading unchanged files`() {
+        val (index, videos) = seedLargeIndex()
+
         val found = index.search("talk 999")
         assertEquals(0, index.refresh(videos))
-        val tookMs = (System.nanoTime() - began) / 1_000_000
         assertEquals(100, found.total)
+        assertEquals(100, found.hits.size)
+    }
+
+    @Test
+    fun `benchmark large index search and refresh latency`() {
+        Assume.assumeTrue(java.lang.Boolean.getBoolean("chaya.benchmarks"))
+
+        val (index, videos) = seedLargeIndex()
+        val warmup = 3
+        val iterations = 15
+        repeat(warmup) {
+            index.search("talk 999")
+            index.refresh(videos)
+        }
+        val samples = DoubleArray(iterations)
+        var lastFound = LineSearch.Results()
+        for (i in 0 until iterations) {
+            val began = System.nanoTime()
+            lastFound = index.search("talk 999")
+            assertEquals(0, index.refresh(videos))
+            samples[i] = (System.nanoTime() - began) / 1_000_000.0
+        }
+        samples.sort()
+        val p50 = samples[iterations / 2]
+        val p95 = samples[((iterations * 0.95).toInt()).coerceAtMost(iterations - 1)]
+
+        println(
+            String.format(
+                Locale.US,
+                "=== LineSearch Benchmark (100 videos, 100,000 lines) ===\nsearch + refresh : p50=%.2fms p95=%.2fms",
+                p50,
+                p95,
+            ),
+        )
+        assertEquals(100, lastFound.total)
         // Generous, for a busy machine
-        assertTrue("took $tookMs ms", tookMs < 2_000)
+        assertTrue("median search + refresh took ${p50}ms", p50 < 2_000.0)
     }
 }

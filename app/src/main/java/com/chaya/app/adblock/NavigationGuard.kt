@@ -122,13 +122,12 @@ class NavigationGuard(
         if (listed) return offerIf(hasGesture || inChain, targetHost, now)
         val targetSite = siteOf(targetHost)
         val pageSite = siteOfUrl(page)
-        val asked = when {
-            pageSite.isEmpty() || targetSite == pageSite -> true
-            hasGesture && matchesTap(target, targetHost, targetSite, pageSite, now) -> true
-            inChain -> true
-            targetHost in SIGN_IN_HOSTS -> hasGesture || isRedirect || loading(now)
-            else -> targetSite in historySites()
-        }
+        val asked = pageSite.isEmpty() ||
+            targetSite == pageSite ||
+            (hasGesture && matchesTap(target, targetHost, targetSite, pageSite, now)) ||
+            inChain ||
+            (targetHost in SIGN_IN_HOSTS && (hasGesture || isRedirect || loading(now))) ||
+            targetSite in historySites()
         if (!asked) return offerIf(true, targetHost, now)
         if (hasGesture || inChain) hopAt = now
         return Verdict.ALLOW

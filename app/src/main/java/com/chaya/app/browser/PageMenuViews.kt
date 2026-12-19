@@ -3,6 +3,7 @@ package com.chaya.app.browser
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -22,9 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.chaya.app.ui.components.MinTouchTarget
 
 /** The menu a long press on a link or picture opens: where it leads at its head, then what can be done with it. */
 @Composable
@@ -51,14 +54,19 @@ internal fun PageMenu(pressed: PressedOn, onAction: (PageAction) -> Unit, onDism
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 pressed.actions.forEach { action ->
-                    Text(
-                        action.label,
-                        style = MaterialTheme.typography.bodyLarge,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onAction(action) }
+                            .defaultMinSize(minHeight = MinTouchTarget)
+                            .clickable(role = Role.Button) { onAction(action) }
                             .padding(horizontal = 24.dp, vertical = 14.dp),
-                    )
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            action.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                 }
             }
         }

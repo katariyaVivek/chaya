@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -24,14 +25,20 @@ spec.loader.exec_module(verify)
     ('app/build.gradle.kts', {'android', 'engine', 'desktop'}),
     ('app/src/main/assets/adblock/easylist.txt', {'android', 'desktop'}),
     ('desktop/core/src/download/manager.rs', {'desktop'}),
-    ('desktop/design/chaya-mark.js', {'desktop'}),
+    ('desktop/design/chaya-mark.js', {'desktop', 'site'}),
+    ('desktop/design/fonts/Geist-Variable.woff2', {'desktop', 'site'}),
     ('docs/ROADMAP.md', set()),
+    ('docs/releases/android-1.0.md', {'site'}),
+    ('docs/brand/chaya-icon.svg', {'site'}),
+    ('docs/media/chaya-for-windows.jpg', {'site'}),
     ('README.md', set()),
     ('.github/workflows/build.yml', {'android', 'kit'}),
     ('.github/workflows/desktop.yml', {'desktop', 'kit'}),
     ('.github/workflows/engine.yml', {'android', 'engine', 'kit'}),
+    ('.github/workflows/site.yml', {'site', 'kit'}),
+    ('.github/scripts/walkthrough.py', {'android', 'kit'}),
     ('scripts/verify.py', {'android', 'kit'}),
-    ('site/index.html', {'android'}),
+    ('site/index.html', {'site'}),
 ])
 def test_a_path_touches_the_areas_ci_runs_for_it(path, areas):
     assert set(verify.areas_for([path])) == areas
@@ -103,6 +110,8 @@ def test_the_rules_match_the_ones_written_in_ci():
     site_pr_paths = _workflow_event_paths(workflows / 'site.yml', 'pull_request')
     site_push_paths = _workflow_event_paths(workflows / 'site.yml', 'push')
     assert site_pr_paths and site_pr_paths == site_push_paths
+    expected_site_paths = {item[:-2] if item.endswith('/**') else item for item in site_pr_paths}
+    assert set(verify.SITE) == expected_site_paths
 
 
 def test_junit_reports_are_counted_and_failing_classes_named(tmp_path):
@@ -428,6 +437,60 @@ def test_build_workflow_skips_main_code_and_android_for_docs_only_push(tmp_path)
     assert outputs == {'main_code': 'false', 'android': 'false'}
 
 
+@pytest.mark.parametrize('changed_file', [
+    'site/index.html',
+    '.github/workflows/site.yml',
+])
+def test_build_workflow_skips_android_for_site_only_changes(tmp_path, changed_file):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, changed_file, 'updated\n', f'touch {changed_file}')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='pull_request', pr_base_sha=base)
+    assert outputs == {'main_code': 'false', 'android': 'false'}
+
+
+def test_site_checks_run_node_tests_and_build_into_verify_dir(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    for check in verify.checks_for('site', [], False):
+        check()
+
+    assert list(recorded) == ['site-tests', 'site-build']
+    site_dir = verify.ROOT / 'site'
+    expected_tests = sorted(str(p) for p in (site_dir / 'test').glob('*.test.mjs'))
+    assert expected_tests, 'expected at least one site test file'
+    assert recorded['site-tests'] == (['node', '--test', *expected_tests], site_dir, verify.node_counts)
+    assert recorded['site-build'] == (['bash', str(site_dir / 'build.sh'), str(verify.OUT / 'site')], verify.ROOT, None)
+
+
+@pytest.mark.parametrize('results', [
+    [verify.Result('android-unit-tests', 'flaky', note='failed, then passed when run again: ATest')],
+    [
+        verify.Result('android-unit-tests', 'flaky', note='failed, then passed when run again: ATest'),
+        verify.Result('desktop-app-compiles', 'could not run', note='missing libs'),
+    ],
+])
+def test_main_exits_nonzero_on_flaky_results(tmp_path, monkeypatch, capsys, results):
+    monkeypatch.setattr(verify, 'OUT', tmp_path)
+    monkeypatch.setattr(verify, 'changed_paths', lambda base: ['app/src/test/java/ATest.kt'])
+    monkeypatch.setattr(verify, 'checks_for', lambda area, paths, everything: [lambda r=r: r for r in results])
+
+    code = verify.main(['--only', 'android', '--no-setup'])
+    output = capsys.readouterr().out
+
+    assert code == 1
+    assert 'FAILED (flaky): android-unit-tests' in output
+    assert 'All checks passed' not in output
+
+
 def test_build_workflow_uses_pr_base_sha_for_pull_requests(tmp_path):
     repo = tmp_path / 'repo'
     repo.mkdir()
@@ -464,3 +527,78 @@ def test_build_workflow_fails_open_when_diff_base_is_unresolvable(
         push_before_sha=push_before_sha,
     )
     assert outputs == {'main_code': 'true', 'android': 'true'}
+
+
+def _robolectric_test_sdks() -> set[int]:
+    """Return every Android API level declared in @Config(sdk = [...]) under app/src/test/."""
+    sdks: set[int] = set()
+    test_root = ROOT / 'app' / 'src' / 'test'
+    config_sdk_re = re.compile(r'@Config\s*\([^)]*\bsdk\s*=\s*\[([^\]]+)\]', re.DOTALL)
+    for source in (*test_root.rglob('*.kt'), *test_root.rglob('*.java')):
+        for match in config_sdk_re.finditer(source.read_text(encoding='utf-8')):
+            for level in re.findall(r'\b(\d+)\b', match.group(1)):
+                sdks.add(int(level))
+    return sdks
+
+
+def _workflow_job_block(workflow_text: str, job_name: str) -> str:
+    """Return the indented YAML block for a single job under jobs: in a workflow file."""
+    match = re.search(
+        rf'^  {re.escape(job_name)}:\n(?P<body>(?:^(?:    .*|[ \t]*)\n)*)',
+        workflow_text,
+        re.M,
+    )
+    assert match, f'job {job_name!r} not found in workflow'
+    return match.group('body')
+
+
+def test_robolectric_sdks_are_pinned_offline_and_preview_writes_gradle_cache():
+    used_sdks = _robolectric_test_sdks()
+    assert used_sdks, 'expected at least one @Config(sdk = [...]) annotation in app/src/test/'
+
+    catalog = tomllib.loads((ROOT / 'gradle' / 'libs.versions.toml').read_text(encoding='utf-8'))
+    versions = catalog.get('versions', {})
+    libraries = catalog.get('libraries', {})
+
+    pinned_sdks: dict[int, tuple[str, str]] = {}
+    for alias, entry in libraries.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('group') == 'org.robolectric' and entry.get('name') == 'android-all-instrumented':
+            api_match = re.search(r'api(\d+)$', alias)
+            assert api_match, f'Robolectric SDK alias {alias!r} should end with api<level>'
+            version = entry.get('version')
+            if isinstance(version, dict) and 'ref' in version:
+                version = versions.get(version['ref'])
+            assert isinstance(version, str) and version, f'{alias!r} must resolve to a pinned version string'
+            pinned_sdks[int(api_match.group(1))] = (alias, version)
+
+    missing_pins = sorted(used_sdks - set(pinned_sdks))
+    assert not missing_pins, (
+        f'Robolectric @Config SDKs missing from gradle/libs.versions.toml: {missing_pins}. '
+        'Pin org.robolectric:android-all-instrumented for each SDK level.'
+    )
+
+    app_gradle = (ROOT / 'app' / 'build.gradle.kts').read_text(encoding='utf-8')
+    for sdk in sorted(used_sdks):
+        alias, _ = pinned_sdks[sdk]
+        accessor = 'libs.' + alias.replace('-', '.')
+        assert accessor in app_gradle, f'app/build.gradle.kts must resolve {accessor} for API {sdk}'
+
+    assert re.search(r'systemProperty\(\s*"robolectric\.offline"\s*,\s*"true"\s*\)', app_gradle), (
+        'app/build.gradle.kts must pass robolectric.offline=true to unit test JVMs'
+    )
+    assert re.search(r'systemProperty\(\s*"robolectric\.dependency\.dir"\s*,', app_gradle), (
+        'app/build.gradle.kts must pass robolectric.dependency.dir to unit test JVMs'
+    )
+
+    build_yml = (ROOT / '.github' / 'workflows' / 'build.yml').read_text(encoding='utf-8')
+    preview_job = _workflow_job_block(build_yml, 'preview')
+    assert "refs/heads/main" in preview_job, 'preview job must stay restricted to refs/heads/main'
+    assert 'gradle/actions/setup-gradle@v4' in preview_job
+    assert not re.search(r'^\s*cache-read-only:\s*true\b', preview_job, re.M), (
+        'preview job must not set cache-read-only: true on setup-gradle'
+    )
+    assert re.search(r'^\s*cache-read-only:\s*false\b', preview_job, re.M), (
+        'preview job must set cache-read-only: false on setup-gradle'
+    )

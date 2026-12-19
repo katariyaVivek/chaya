@@ -85,8 +85,8 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) : L
     }
 
     /** Compiles a wheel fetched by [EngineUpdater] for this phone's Python (`chaya_engine.paths.compile_wheel`). */
-    fun compileWheel(wheel: File, out: File) {
-        python().getModule("chaya_engine.paths").callAttr("compile_wheel", wheel.absolutePath, out.absolutePath)
+    fun compileWheel(wheel: File, out: File, expectedModule: String) {
+        python().getModule("chaya_engine.paths").callAttr("compile_wheel", wheel.absolutePath, out.absolutePath, expectedModule)
     }
 
     /** The version of a library inside the app, as Python reports it; null when the app has none. */

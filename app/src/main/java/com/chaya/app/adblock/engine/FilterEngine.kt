@@ -327,9 +327,11 @@ class FilterEngine private constructor(
             }
             // Scriptlet and CSS-injecting rules in AdGuard's syntax (`#$#`, `#%#`...) are not applied.
             if (line.contains('#') && OTHER_COSMETIC.containsMatchIn(line)) return
-            if (line.contains("badfilter") && OPTION_BADFILTER.containsMatchIn(line)) {
-                badFilters += normalized(line.replace(OPTION_BADFILTER, ""))
-                return
+            if (line.contains("badfilter")) {
+                badfilterRemoved(line)?.let { takenBack ->
+                    badFilters += normalized(takenBack)
+                    return
+                }
             }
             networkLines += line
         }
@@ -519,7 +521,20 @@ class FilterEngine private constructor(
         const val PAGE_ELEMHIDE = 2
         const val PAGE_GENERICHIDE = 4
         private val OTHER_COSMETIC = Regex("#@?[?$%]#")
-        private val OPTION_BADFILTER = Regex("""(?<=[$,])badfilter(?=,|$)""")
+
+        /** The rule with its `badfilter` option removed, or null when `badfilter` is not one of its options. */
+        fun badfilterRemoved(line: String): String? {
+            val dollar = line.lastIndexOf('$')
+            if (dollar < 0) return null
+            val options = line.substring(dollar + 1).split(',')
+            if (options.none { it.trim() == "badfilter" }) return null
+            val kept = options.filter { it.trim() != "badfilter" }
+            return if (kept.all { it.trim().isEmpty() }) {
+                line.substring(0, dollar)
+            } else {
+                line.substring(0, dollar) + "$" + kept.joinToString(",")
+            }
+        }
 
         /** Words in nearly every address; a rule indexed by one of them would be tried on almost every request. */
         private val COMMON_WORDS = setOf("http", "https", "www", "com", "net", "org", "js", "html", "php", "cdn")
@@ -728,7 +743,7 @@ class FilterEngine private constructor(
             return best
         }
 
-        /** The host of an address, lower case, without user, port or brackets; empty when there is none. */
+        /** The host of an address, lower case, without user, port or trailing dot; empty when there is none. */
         fun hostOf(url: String): String {
             val schemeEnd = url.indexOf("://")
             if (schemeEnd < 0) return ""
@@ -740,8 +755,14 @@ class FilterEngine private constructor(
             // user:password@host — the host starts after the last @ before the path.
             val at = url.lastIndexOf('@', pathStart - 1)
             val start = if (at >= authority) at + 1 else authority
-            var end = start
-            while (end < pathStart && url[end] != ':') end++
+            val end = if (start < pathStart && url[start] == '[') {
+                val close = url.indexOf(']', start + 1)
+                if (close in (start + 1) until pathStart) close + 1 else pathStart
+            } else {
+                var i = start
+                while (i < pathStart && url[i] != ':') i++
+                i
+            }
             return url.substring(start, end).lowercase().trimEnd('.')
         }
     }

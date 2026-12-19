@@ -8,6 +8,7 @@ import com.chaya.app.database.DownloadEntity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,7 +37,8 @@ class DownloadManagerArchiveTest {
 
     private lateinit var context: Context
     private lateinit var db: ChayaDatabase
-    private lateinit var dao: DownloadDao
+    private lateinit var rows: DownloadDao
+    private lateinit var dao: HoldingArchiveDao
     private val server = FileServer()
     private val lister = FakeLister()
     private val managers = mutableListOf<DownloadManager>()
@@ -54,12 +56,14 @@ class DownloadManagerArchiveTest {
         context = RuntimeEnvironment.getApplication()
         File(context.filesDir, "downloads").deleteRecursively()
         db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
-        dao = db.downloadDao()
+        rows = db.downloadDao()
+        dao = HoldingArchiveDao(rows)
         manager = newManager()
     }
 
     @After
     fun tearDown() {
+        dao.release()
         runBlocking { managers.forEach { it.drainBackgroundWork() } }
         db.close()
         File(context.filesDir, "downloads").deleteRecursively()
@@ -92,7 +96,12 @@ class DownloadManagerArchiveTest {
             contents(zip),
         )
         assertEquals(zip.length(), done.totalBytes)
-        assertFalse("the working folder is removed", File("${zip.path}.items").exists())
+        val itemsFolder = File("${zip.path}.items")
+        repeat(100) {
+            if (!itemsFolder.exists()) return@repeat
+            delay(20)
+        }
+        assertFalse("the working folder is removed", itemsFolder.exists())
     }
 
     @Test
@@ -278,6 +287,42 @@ class DownloadManagerArchiveTest {
         assertFalse(DownloadManager.isStream(task.url, task.mimeType))
     }
 
+    @Test
+    fun `packArchive keeps working folder until COMPLETED is stored, so a crash before persist resumes without re-downloading`() = runBlocking {
+        lister.entries = listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b")
+        manager.restore()
+        dao.holdCompleted()
+
+        manager.startArchive(request)
+        val committed = awaitTask { it.state == DownloadState.COMPLETED }
+        dao.awaitHeld()
+
+        val itemsFolder = File("${committed.filePath!!}.items")
+        assertTrue("working folder deleted before COMPLETED was persisted", itemsFolder.isDirectory)
+        assertEquals("Room still holds DOWNLOADING before persist finishes", DownloadState.DOWNLOADING, rows.getById(1)!!.state)
+
+        // Simulate process kill before Room persists COMPLETED: old manager dies, new manager restores as PAUSED
+        // and resumes by packing the intact working folder without re-listing or re-downloading.
+        manager.drainBackgroundWork(settleMillis = 0)
+        dao.release()
+        val restarted = newManager()
+        restarted.restore()
+        assertEquals(DownloadState.PAUSED, restarted.downloads.value.single().state)
+        val askedBeforeResume = server.asked.size
+        val listsBeforeResume = lister.sources.size
+
+        restarted.resumeDownload(1)
+        val done = awaitTask(restarted) { it.state == DownloadState.COMPLETED }
+        assertEquals("resuming after crash re-downloaded archive files", askedBeforeResume, server.asked.size)
+        assertEquals("resuming after crash re-listed the account", listsBeforeResume, lister.sources.size)
+        assertEquals(mapOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"), contents(File(done.filePath!!)))
+        repeat(100) {
+            if (!itemsFolder.exists()) return@repeat
+            delay(20)
+        }
+        assertFalse("working folder should be deleted after COMPLETED is persisted", itemsFolder.exists())
+    }
+
     // ---- helpers ---- //
 
     private fun contents(zip: File): Map<String, String> = ZipFile(zip).use { file ->
@@ -369,5 +414,32 @@ private class FakeLister : ArchiveLister {
             delay(20)
         }
         throw AssertionError("the listing did not stop")
+    }
+}
+
+private class HoldingArchiveDao(private val real: DownloadDao) : DownloadDao by real {
+    @Volatile
+    private var gate: CompletableDeferred<Unit>? = null
+    private val held = CompletableDeferred<Unit>()
+
+    fun holdCompleted() {
+        gate = CompletableDeferred()
+    }
+
+    fun release() {
+        gate?.complete(Unit)
+        gate = null
+    }
+
+    suspend fun awaitHeld() = withTimeout(10_000L) { held.await() }
+
+    override suspend fun update(task: DownloadEntity) {
+        if (task.state == DownloadState.COMPLETED) {
+            gate?.let {
+                held.complete(Unit)
+                it.await()
+            }
+        }
+        real.update(task)
     }
 }

@@ -244,9 +244,9 @@ class Tour:
 
     def wait(self, condition, seconds, every=0.5):
         """Waits until `condition()` is truthy; returns its last value."""
-        end = time.time() + seconds
+        end = time.monotonic() + seconds
         value = None
-        while time.time() < end:
+        while time.monotonic() < end:
             try:
                 value = condition()
             except Exception:
@@ -914,8 +914,7 @@ def copied_links(tour, sites):
     tour.shot('copied-links-setting', setting=setting, problem=problem)
     tour.click('#settings-button')
     toasts = "return [...document.querySelectorAll('#toasts .toast')].map(t => t.innerText.replace(/\\n+/g, ' / '))"
-    rows = "return [...document.querySelectorAll('#download-list .row')].map(r => r.dataset.id)"
-    before = tour.js(rows) or []
+    before = download_row_ids(tour)
 
     copy_text('Nothing to save in these words')
     press_copied_key()
@@ -924,7 +923,7 @@ def copied_links(tour, sites):
     copy_text(f"Look at this pin: {sites['pin']}")
     press_copied_key()
     saving = tour.wait(lambda: [t for t in tour.js(toasts) or [] if t.startswith('Saving')], 120)
-    added = tour.wait(lambda: [r for r in tour.js(rows) or [] if r not in before], 20) or []
+    added = tour.wait(lambda: [r for r in download_row_ids(tour) if r not in before], 20) or []
     row = tour.js(f"return document.querySelector('#download-list .row[data-id=\"{added[0]}\"]')?.innerText ?? ''") if added else ''
     # Each press's notice takes the place of the last one's (notices.js): `shown` holds only the Saving one.
     tour.shot('copied-link-saved', nothing=nothing, saving=saving, row=row, shown=tour.js(toasts))
@@ -1042,6 +1041,65 @@ def fix_subtitles(tour, clip):
     tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
 
+def download_row_ids(tour):
+    """The `data-id` of every row currently in `#download-list`."""
+    return tour.js("return [...document.querySelectorAll('#download-list .row')].map(r => r.dataset.id)") or []
+
+
+def download_and_cancel(tour):
+    """Picks the smallest choice on the looked-up card, saves it, screenshots the new row, then cancels only that row
+    and waits for it to be removed after Undo (`UNDO_MS` in `main.js`)."""
+    save = '#result .card__save .dl:not([hidden])'
+    choices = tour.js("return document.querySelectorAll('#result .choice').length")
+    if not choices:
+        return None
+    before = set(download_row_ids(tour))
+    tour.click('#result .choice', choices - 1)
+    tour.click(save)
+    added = tour.wait(lambda: [r for r in download_row_ids(tour) if r is not None and r not in before], 20) or []
+    if not added:
+        tour.shot('downloading', row='')
+        return None
+    new_id = added[0]
+    row_sel = f'#download-list .row[data-id="{new_id}"]'
+    tour.shot('downloading', row=tour.js(f"return document.querySelector('{row_sel}')?.innerText ?? ''"))
+    state = tour.js(f"return document.querySelector('{row_sel}')?.dataset.state ?? null")
+    if state not in ('completed', None):
+        tour.click(f'{row_sel} .row__close')
+        # Cancelled once its Undo has had its moment (UNDO_MS in main.js)
+        tour.wait(lambda: tour.js(f"return !document.querySelector('{row_sel}')"), 15)
+        button = tour.js(f"return document.querySelector('{save}')?.dataset.state ?? null")
+        tour.shot('cancelled', button=button)
+    return new_id
+
+
+def wait_for_time_origin_change(tour, baseline, seconds=15):
+    """Waits until the active page reports a non-null `performance.timeOrigin` different from `baseline`."""
+    if baseline is None:
+        return None
+
+    def changed():
+        origin = tour.window.run_in_page('return performance.timeOrigin')
+        return origin if origin is not None and origin != baseline else None
+
+    return tour.wait(changed, seconds)
+
+
+def reload_page(tour):
+    """Reloads the active page by its button and by F5, checking that each gives a new `performance.timeOrigin`."""
+    first = tour.window.run_in_page('return performance.timeOrigin')
+    tour.click('#page-reload')
+    by_button = wait_for_time_origin_change(tour, first, 15)
+    baseline = by_button if by_button else first
+    tour.window.press('F5', 116)
+    by_key = wait_for_time_origin_change(tour, baseline, 15)
+    still_browsing = tour.js("return document.body.classList.contains('browsing')")
+    step = {'step': 'reload', 'button': bool(by_button), 'f5': bool(by_key), 'window kept': still_browsing}
+    tour.steps.append(step)
+    print(f"reload: button {bool(by_button)}, F5 {bool(by_key)}, window kept {still_browsing}", flush=True)
+    return step
+
+
 def looked_up(tour):
     """Whether the card's lookup has ended: its state holds an answer, not the "Finding…" pill, and is not still empty
     from the moment before the lookup began."""
@@ -1101,22 +1159,8 @@ def run(tour, sites, seeded=None):
         tour.failed('link-looked-up', e)
 
     # Pick its smallest choice and Save it, then cancel it from the list: the card's button goes back to its pill.
-    save = '#result .card__save .dl:not([hidden])'
     try:
-        choices = tour.js("return document.querySelectorAll('#result .choice').length")
-        if choices:
-            tour.click('#result .choice', choices - 1)
-            tour.click(save)
-            tour.wait(lambda: tour.js("return document.querySelectorAll('#download-list .row').length"), 20)
-            time.sleep(3)
-            tour.shot('downloading', row=tour.js("return document.querySelector('#download-list .row')?.innerText ?? ''"))
-            state = tour.js("return document.querySelector('#download-list .row')?.dataset.state ?? null")
-            if state not in ('completed', None):
-                tour.click('#download-list .row .row__close')
-                # Cancelled once its Undo has had its moment (UNDO_MS in main.js)
-                time.sleep(7.5)
-                button = tour.js(f"return document.querySelector('{save}')?.dataset.state ?? null")
-                tour.shot('cancelled', button=button)
+        download_and_cancel(tour)
     except Exception as e:
         tour.failed('download', e)
 
@@ -1167,15 +1211,7 @@ def run(tour, sites, seeded=None):
     # Reload, by its button and by F5: the page loads again (a new time origin), and the window stays as it was.
     if hasattr(tour.window, 'run_in_page'):
         try:
-            loaded = lambda: tour.window.run_in_page('return performance.timeOrigin')
-            first = loaded()
-            tour.click('#page-reload')
-            by_button = tour.wait(lambda: (loaded() or first) != first and loaded(), 15)
-            tour.window.press('F5', 116)
-            by_key = tour.wait(lambda: (loaded() or by_button) != by_button and loaded(), 15)
-            still_browsing = tour.js("return document.body.classList.contains('browsing')")
-            tour.steps.append({'step': 'reload', 'button': bool(by_button), 'f5': bool(by_key), 'window kept': still_browsing})
-            print(f"reload: button {bool(by_button)}, F5 {bool(by_key)}, window kept {still_browsing}", flush=True)
+            reload_page(tour)
             time.sleep(4)
         except Exception as e:
             tour.failed('reload', e)

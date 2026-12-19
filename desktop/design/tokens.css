@@ -24,6 +24,7 @@
   --scroll-thumb-hover: rgb(26 25 23 / 0.36);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(0 0 0 / 0.06);
   --focus: var(--text); /* the accent is too pale on Day for a focus ring (1.7:1) */
+  --focus-on-dark: var(--accent); /* focus ring on always-dark surfaces (--screen, --editor) in both themes */
 
   /* Accent, the same in both themes: light, never a fill */
   --accent: #F2B25A; /* Stage's amber, the mark's own light */

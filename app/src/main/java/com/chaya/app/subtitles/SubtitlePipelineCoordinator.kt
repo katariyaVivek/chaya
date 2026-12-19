@@ -7,6 +7,7 @@ import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpeechModel
 import com.chaya.app.speech.SpeechModels
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -81,6 +82,7 @@ class SubtitlePipelineCoordinator(
     private val updatePipeline: (Long, (SubtitlePipeline) -> SubtitlePipeline) -> Unit,
     private val defaultEngine: () -> Engine = { Engine.OnPhone(SpeechModel.TINY) },
     private val durationMs: (DownloadTask) -> Long = ::probeDurationMs,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val started = ConcurrentHashMap.newKeySet<Int>()
     private val evaluating = ConcurrentHashMap.newKeySet<Long>()
@@ -167,7 +169,7 @@ class SubtitlePipelineCoordinator(
         }
 
         if (!evaluating.add(task.id)) return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(ioDispatcher) {
             try {
                 awaitSubtitles(task.id)
                 val latest = downloads.value.firstOrNull { it.id == task.id } ?: return@launch

@@ -119,7 +119,54 @@ class PlatformMatcherTest {
         // Known-site non-media pages still return null.
         assertNull(PlatformMatcher.matchAny("https://www.youtube.com/@creator"))
         assertNull(PlatformMatcher.matchAny("https://x.com/home"))
+        assertNull(PlatformMatcher.matchAny("https://mobile.x.com/home"))
+        assertNull(PlatformMatcher.matchAny("https://mobile.x.com/someone"))
+        assertNull(PlatformMatcher.matchAny("https://www.instagram.com/someone/"))
+        assertNull(PlatformMatcher.matchAny("https://www.instagram.com/someone/reels/"))
         assertNull(PlatformMatcher.matchAny("not-a-url"))
         assertNull(PlatformMatcher.matchAny("ftp://vimeo.com/123"))
+    }
+
+    @Test
+    fun `mobile x status links and username-prefixed Instagram media links match`() {
+        val mobileX = "https://mobile.x.com/user/status/987654321?s=20"
+        assertMatches(mobileX, Platform.TWITTER, "987654321")
+        assertEquals(PlatformMatcher.match(mobileX), PlatformMatcher.matchAny(mobileX))
+        assertEquals("post", PlatformMatcher.match(mobileX)!!.lookingFor)
+
+        val igPost = "https://www.instagram.com/some.one_1/p/Cabc123/"
+        val igReel = "https://www.instagram.com/some.one_1/reel/Cdef456/"
+        val igReels = "https://m.instagram.com/some.one_1/reels/Creel789/"
+        val igTv = "https://instagram.com/some.one_1/tv/Ctv012/"
+        assertMatches(igPost, Platform.INSTAGRAM, "p/Cabc123")
+        assertMatches(igReel, Platform.INSTAGRAM, "reel/Cdef456")
+        assertMatches(igReels, Platform.INSTAGRAM, "reels/Creel789")
+        assertMatches(igTv, Platform.INSTAGRAM, "tv/Ctv012")
+        assertEquals(PlatformMatcher.match(igPost), PlatformMatcher.matchAny(igPost))
+        assertEquals(PlatformMatcher.match(igReel), PlatformMatcher.matchAny(igReel))
+        assertEquals("post", PlatformMatcher.match(igPost)!!.lookingFor)
+        assertEquals("video", PlatformMatcher.match(igReel)!!.lookingFor)
+        assertEquals("video", PlatformMatcher.match(igReels)!!.lookingFor)
+        assertEquals("video", PlatformMatcher.match(igTv)!!.lookingFor)
+        // Stories paths still keep their three-segment id even when the account name is a media keyword.
+        assertMatches("https://www.instagram.com/stories/p/123456789/", Platform.INSTAGRAM, "stories/p/123456789")
+    }
+
+    @Test
+    fun `mobile x and Instagram profile pages stay out of media matching and route to ProfileMatcher`() {
+        for (url in listOf(
+            "https://mobile.x.com/home",
+            "https://mobile.x.com/someone",
+            "https://www.instagram.com/someone/",
+            "https://www.instagram.com/someone/reels/",
+            "https://www.instagram.com/someone/posts/",
+        )) {
+            assertNull("match() should be null for $url", PlatformMatcher.match(url))
+            assertNull("matchAny() should be null for $url", PlatformMatcher.matchAny(url))
+        }
+        assertEquals(Platform.TWITTER, ProfileMatcher.match("https://mobile.x.com/someone")?.platform)
+        assertEquals("someone", ProfileMatcher.match("https://mobile.x.com/someone")?.username)
+        assertEquals(Platform.INSTAGRAM, ProfileMatcher.match("https://www.instagram.com/someone/")?.platform)
+        assertEquals("someone", ProfileMatcher.match("https://www.instagram.com/someone/reels/")?.username)
     }
 }

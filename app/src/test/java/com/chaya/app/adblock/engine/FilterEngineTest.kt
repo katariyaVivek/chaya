@@ -384,6 +384,22 @@ class FilterEngineTest {
     }
 
     @Test
+    fun `badfilter handles whitespace-padded options and ignores badfilter substrings in URLs and regexes`() {
+        val e = engine(
+            "||padded.example^",
+            "||padded.example^\$ badfilter ",
+            "||mixed.example^\$script,3p",
+            "||mixed.example^\$3p, badfilter , script",
+            "||path.example/\$badfilter,1\$script",
+            "/^https?:\\/\\/regex\\.example\\/\\\$badfilter/",
+        )
+        assertFalse("sole badfilter option with whitespace", e.blocks("https://padded.example/a.js"))
+        assertFalse("mixed options with whitespace-padded badfilter", e.blocks("https://mixed.example/a.js", type = SCRIPT))
+        assertTrue("URL path containing \$badfilter, before real options is not treated as badfilter", e.blocks("https://path.example/\$badfilter,1", type = SCRIPT))
+        assertTrue("pure regex rule containing badfilter without \$ options suffix is not treated as badfilter", e.blocks("https://regex.example/\$badfilter"))
+    }
+
+    @Test
     fun `a document rule keeps the person from a page, and blocks nothing it loads`() {
         val e = engine("||scam.example^\$document", "@@||scam.example/help^\$document")
         val page = e.page("https://news.example/")
@@ -504,5 +520,9 @@ class FilterEngineTest {
         assertEquals("ads.example.com", FilterEngine.hostOf("https://user:pw@ADS.example.com:8443/x?y#z"))
         assertEquals("a.example", FilterEngine.hostOf("http://a.example"))
         assertEquals("", FilterEngine.hostOf("about:blank"))
+        assertEquals("[::1]", FilterEngine.hostOf("https://[::1]/path"))
+        assertEquals("[::1]", FilterEngine.hostOf("https://[::1]:8080/path"))
+        assertEquals("[2001:db8::1]", FilterEngine.hostOf("https://user:pw@[2001:DB8::1]:443/x?y#z"))
+        assertEquals("[::1", FilterEngine.hostOf("https://[::1/path"))
     }
 }
