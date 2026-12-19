@@ -254,11 +254,17 @@ function createFakeDom({ href = 'https://stream.example/watch/1', title = 'Watch
   };
 
   const mediaReports = [];
+  const mediaCandidates = [];
   const pageMetas = [];
   const locationObj = { href, origin: new URL(href).origin };
 
-  function loadDetector() {
-    const ctx = vm.createContext({
+  function evalDetector(ctx, capability = 'cap-1') {
+    const wrapped = `(${detectorSrc.trimEnd().replace(/;$/, '')})(${JSON.stringify(capability)});`;
+    vm.runInContext(wrapped, ctx);
+  }
+
+  function loadDetector({ capability = 'cap-1', fetchImpl = null, beforeRun = null } = {}) {
+    const contextObj = {
       document,
       Element: FakeElement,
       MutationObserver: FakeMutationObserver,
@@ -273,17 +279,19 @@ function createFakeDom({ href = 'https://stream.example/watch/1', title = 'Watch
       innerHeight: 800,
       getComputedStyle: (el) => el._style || { display: 'block', visibility: 'visible', opacity: '1', fontSize: '14px' },
       addEventListener: () => {},
-      __chayaBridgeCapability: 'cap-1',
       ChayaBridge: {
-        onMediaDetectedWithType: (_cap, url, tag, type) => mediaReports.push({ url, tag, type }),
-        onPageMeta: (_cap, json) => pageMetas.push(JSON.parse(json)),
+        onMediaDetectedWithType: (cap, url, tag, type) => mediaReports.push({ cap, url, tag, type }),
+        onPageMeta: (cap, json) => pageMetas.push({ ...JSON.parse(json), _cap: cap }),
         onFrameMedia: () => {},
-        onMediaCandidate: () => {},
+        onMediaCandidate: (cap, url, source) => mediaCandidates.push({ cap, url, source }),
       },
-    });
+    };
+    if (fetchImpl) contextObj.fetch = fetchImpl;
+    const ctx = vm.createContext(contextObj);
     ctx.window = ctx;
     ctx.top = ctx;
-    vm.runInContext(detectorSrc, ctx);
+    if (beforeRun) beforeRun(ctx);
+    evalDetector(ctx, capability);
     return ctx;
   }
 
@@ -296,8 +304,10 @@ function createFakeDom({ href = 'https://stream.example/watch/1', title = 'Watch
     emitMutation,
     advanceTime,
     mediaReports,
+    mediaCandidates,
     pageMetas,
     locationObj,
+    evalDetector,
     loadDetector,
   };
 }
@@ -672,3 +682,47 @@ test('Android frame agent skips response.clone().text() when body is unavailable
   assert.equal(posted.length, 1);
   assert.equal(posted[0].url, 'https://embed.example/with-length');
 });
+
+test('Android detector scopes capability to its closure, never writes window.__chayaBridgeCapability, stays idempotent, and keeps thorough scan working', async () => {
+  const dom = createFakeDom({ href: 'https://stream.example/watch/1', title: 'Closure Test' });
+  const { FakeElement, document } = dom;
+  document.body.appendChild(new FakeElement('video', { src: 'https://cdn.example/video.mp4' }));
+
+  let globalSetterCalled = false;
+  const ctx = dom.loadDetector({
+    capability: 'closure-cap-42',
+    fetchImpl: async (url) => ({
+      url,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'video/mp4' : null) },
+    }),
+    beforeRun: (win) => {
+      Object.defineProperty(win, '__chayaBridgeCapability', {
+        configurable: true,
+        get() { return undefined; },
+        set() { globalSetterCalled = true; },
+      });
+    },
+  });
+
+  // Repeated post-commit evaluation with a different token must be a no-op via window.__chayaInjected.
+  dom.evalDetector(ctx, 'second-cap-ignored');
+  dom.advanceTime(1000);
+
+  assert.equal(globalSetterCalled, false, 'window.__chayaBridgeCapability setter must never be invoked');
+  assert.equal(ctx.__chayaBridgeCapability, undefined);
+  assert.equal(dom.mediaReports.length, 1);
+  assert.equal(dom.mediaReports[0].cap, 'closure-cap-42');
+  assert.equal(dom.mediaReports[0].url, 'https://cdn.example/video.mp4');
+  assert.ok(dom.pageMetas.length >= 1);
+  assert.equal(dom.pageMetas[0]._cap, 'closure-cap-42');
+
+  // Thorough scan must flush queued same-origin fetch candidates using the closure-scoped capability.
+  await ctx.window.fetch('https://stream.example/api/opaque-stream');
+  assert.equal(dom.mediaCandidates.length, 0, 'candidate must stay queued before thorough scan opt-in');
+  ctx.window.__chayaScanMoreThoroughly();
+  assert.equal(dom.mediaCandidates.length, 1);
+  assert.equal(dom.mediaCandidates[0].cap, 'closure-cap-42');
+  assert.equal(dom.mediaCandidates[0].url, 'https://stream.example/api/opaque-stream');
+  assert.equal(globalSetterCalled, false);
+});
+
