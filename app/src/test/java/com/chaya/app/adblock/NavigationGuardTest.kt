@@ -123,6 +123,25 @@ class NavigationGuardTest {
     }
 
     @Test
+    fun `returning to a visited sign-in host goes without a tap, redirect or active loading`() {
+        assertEquals(
+            "visited sign-in site in history is allowed without gesture",
+            ALLOW,
+            go("https://accounts.google.com/signin", hasGesture = false, isRedirect = false, history = listOf("google.com")),
+        )
+        assertEquals(
+            "visited github.com in history is allowed without gesture",
+            ALLOW,
+            go("https://github.com/login", hasGesture = false, isRedirect = false, history = listOf("github.com")),
+        )
+        assertEquals(
+            "unvisited sign-in host without gesture, redirect or loading stays blocked",
+            BLOCK_AND_OFFER,
+            go("https://login.microsoftonline.com/common/oauth2", hasGesture = false, isRedirect = false, history = listOf("google.com")),
+        )
+    }
+
+    @Test
     fun `a link that carries the address it leads to counts as a tap on it`() {
         tap("https://www.movies.example/out?url=https%3A%2F%2Fdocs.example.org%2Fpage")
         assertEquals(ALLOW, go("https://docs.example.org/page"))

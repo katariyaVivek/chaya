@@ -34,19 +34,16 @@ internal class ScriptletRules private constructor(
         val excepted = names.mapNotNull { exceptionsBySite[it] }.flatMapTo(HashSet()) { it }
         val seen = HashSet<String>()
         val out = ArrayList<List<String>>()
-        fun take(rule: SiteScriptlet) {
-            if (rule.key in excepted || !seen.add(rule.key)) return
-            if (rule.except.any { DomainConstraint.covers(it, page.host, page.site) }) return
+        fun take(rule: SiteScriptlet, on: PageContext) {
+            if (rule.key in excepted) return
+            if (rule.except.any { DomainConstraint.covers(it, on.host, on.site) }) return
+            if (!seen.add(rule.key)) return
             out += rule.call
         }
-        generic.forEach(::take)
-        for (name in names) bySite[name]?.forEach(::take)
+        generic.forEach { take(it, page) }
+        for (name in names) bySite[name]?.forEach { take(it, page) }
         if (top != null && framesBySite.isNotEmpty()) {
-            for (name in namesOf(top)) framesBySite[name]?.forEach { rule ->
-                if (rule.key !in excepted && seen.add(rule.key) &&
-                    rule.except.none { DomainConstraint.covers(it, top.host, top.site) }
-                ) out += rule.call
-            }
+            for (name in namesOf(top)) framesBySite[name]?.forEach { take(it, top) }
         }
         return out
     }
