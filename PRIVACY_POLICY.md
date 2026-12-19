@@ -43,6 +43,10 @@ Store account, no third-party SDKs.
 
 ## What Chaya stores, and where
 
+All Chaya data on Android — databases, files, preferences, external app storage, and WebView data — is excluded from
+Android cloud backups and device-to-device transfers, so nothing leaves your phone automatically or moves to a new
+phone.
+
 - Download history: **on your phone only**.
 - Frames taken from your videos for the downloads grid, and files taken out of an account's ZIP
   to view or share: **on your phone only**, in the app's cache. They are deleted with their
@@ -71,8 +75,8 @@ Store account, no third-party SDKs.
   deleted with its download.
 - Settings › AI model (the service you chose, its address and model, and its key): **on your phone only**, in the
   app's preferences. The key is encrypted with a key kept in the Android Keystore, which never leaves the phone and
-  which Chaya itself cannot read out; it is never stored as you typed it. These settings are left out of Android's
-  backups and of moving to a new phone. *Forget* deletes the key.
+  which Chaya itself cannot read out; it is never stored as you typed it. Like all other Chaya data on Android, these
+  settings stay out of cloud backups and device transfers. *Forget* deletes the key.
 - Open tabs (their addresses, titles, back and forward history, a small picture of each page and
   the site's icon), so they come back after Android closes the app: **on your phone only**, in
   app-private files. Closing a tab deletes its files; *Close all tabs* in the tab grid's ⋮ menu

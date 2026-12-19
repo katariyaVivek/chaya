@@ -1,11 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 and newer: the AI model's settings and its sealed keys are left out of cloud backups and of moving to
-     a new phone (backup_rules.xml says why). -->
+<!-- Android 12 and newer: all app data stays on this phone and is excluded from cloud backups and device-to-device
+     transfers. -->
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="sharedpref" path="chaya_ai.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="chaya_ai.xml" />
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
     </device-transfer>
 </data-extraction-rules>
