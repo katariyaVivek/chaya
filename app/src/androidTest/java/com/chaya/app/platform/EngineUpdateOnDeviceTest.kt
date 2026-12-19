@@ -110,6 +110,7 @@ class EngineUpdateOnDeviceTest {
                 installedVersion = engine::installedVersion,
                 pypi = server.url("/"),
                 wheelHosts = setOf(server.hostName),
+                requireHttps = false,
             )
 
             val started = System.nanoTime()
