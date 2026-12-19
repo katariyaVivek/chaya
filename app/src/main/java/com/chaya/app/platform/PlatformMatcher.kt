@@ -46,7 +46,7 @@ object PlatformMatcher {
     private val youtubeHosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com")
     private val tiktokHosts = setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
     private val instagramHosts = setOf("instagram.com", "www.instagram.com", "m.instagram.com")
-    private val twitterHosts = setOf("twitter.com", "www.twitter.com", "mobile.twitter.com", "x.com", "www.x.com", "t.co")
+    private val twitterHosts = setOf("twitter.com", "www.twitter.com", "mobile.twitter.com", "x.com", "www.x.com", "mobile.x.com", "t.co")
 
     /** pinterest.com, its country sites (pinterest.co.uk, de.pinterest.com...), and pin.it short links. */
     private val pinterestHost = Regex("""(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|pin\.it""")
@@ -95,7 +95,6 @@ object PlatformMatcher {
             host in tiktokHosts ||
             host in instagramHosts ||
             host in twitterHosts ||
-            host == "mobile.x.com" ||
             pinterestHost.matches(host)
 
     private fun matchYouTube(uri: URI, host: String, url: String): PlatformMatch? {
@@ -129,6 +128,9 @@ object PlatformMatcher {
         val parts = segments(uri)
         if (parts.size >= 2 && parts[0] in setOf("p", "reel", "reels", "tv", "stories")) {
             return PlatformMatch(Platform.INSTAGRAM, parts.take(3).joinToString("/"), url)
+        }
+        if (parts.size >= 3 && parts[1] in setOf("p", "reel", "reels", "tv")) {
+            return PlatformMatch(Platform.INSTAGRAM, "${parts[1]}/${parts[2]}", url)
         }
         return null
     }

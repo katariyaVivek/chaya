@@ -121,7 +121,8 @@ pub fn recognise(input: &str) -> Link {
 const YOUTUBE_HOSTS: &[&str] = &["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"];
 const TIKTOK_HOSTS: &[&str] = &["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com"];
 const INSTAGRAM_HOSTS: &[&str] = &["instagram.com", "www.instagram.com", "m.instagram.com"];
-const X_HOSTS: &[&str] = &["twitter.com", "www.twitter.com", "mobile.twitter.com", "x.com", "www.x.com", "t.co"];
+const X_HOSTS: &[&str] =
+    &["twitter.com", "www.twitter.com", "mobile.twitter.com", "x.com", "www.x.com", "mobile.x.com", "t.co"];
 
 /// Recognises a link to a single video or post. Profile pages, search pages and other sites are `None`.
 pub fn match_media(input: &str) -> Option<MediaLink> {
@@ -162,6 +163,10 @@ pub fn match_media(input: &str) -> Option<MediaLink> {
             let id = parts.iter().take(3).copied().collect::<Vec<_>>().join("/");
             return found(Platform::Instagram, &id);
         }
+        if parts.len() >= 3 && matches!(parts[1], "p" | "reel" | "reels" | "tv") {
+            let id = parts[1..3].join("/");
+            return found(Platform::Instagram, &id);
+        }
         return None;
     }
     if X_HOSTS.contains(&host.as_str()) {
@@ -197,7 +202,6 @@ pub(crate) fn is_known_site_host(host: &str) -> bool {
         || TIKTOK_HOSTS.contains(&host)
         || INSTAGRAM_HOSTS.contains(&host)
         || X_HOSTS.contains(&host)
-        || host == "mobile.x.com"
         || is_pinterest_host(host)
 }
 
@@ -569,7 +573,62 @@ mod tests {
         // Known-site non-media pages still return None.
         assert_eq!(match_any_media("https://www.youtube.com/@creator"), None);
         assert_eq!(match_any_media("https://x.com/home"), None);
+        assert_eq!(match_any_media("https://mobile.x.com/home"), None);
+        assert_eq!(match_any_media("https://mobile.x.com/someone"), None);
+        assert_eq!(match_any_media("https://www.instagram.com/someone/"), None);
+        assert_eq!(match_any_media("https://www.instagram.com/someone/reels/"), None);
         assert_eq!(match_any_media("not-a-url"), None);
         assert_eq!(match_any_media("ftp://vimeo.com/123"), None);
+    }
+
+    #[test]
+    fn mobile_x_status_and_username_prefixed_instagram_links_match() {
+        let mobile_x = "https://mobile.x.com/user/status/987654321?s=20";
+        assert_media(mobile_x, Platform::X, "987654321");
+        assert_eq!(match_any_media(mobile_x), match_media(mobile_x));
+        assert_eq!(match_media(mobile_x).unwrap().looking_for(), "post");
+        assert!(matches!(recognise(mobile_x), Link::Media { site: "X", looking_for: "post", .. }));
+
+        let ig_post = "https://www.instagram.com/some.one_1/p/Cabc123/";
+        let ig_reel = "https://www.instagram.com/some.one_1/reel/Cdef456/";
+        let ig_reels = "https://m.instagram.com/some.one_1/reels/Creel789/";
+        let ig_tv = "https://instagram.com/some.one_1/tv/Ctv012/";
+        assert_media(ig_post, Platform::Instagram, "p/Cabc123");
+        assert_media(ig_reel, Platform::Instagram, "reel/Cdef456");
+        assert_media(ig_reels, Platform::Instagram, "reels/Creel789");
+        assert_media(ig_tv, Platform::Instagram, "tv/Ctv012");
+        assert_eq!(match_any_media(ig_post), match_media(ig_post));
+        assert_eq!(match_any_media(ig_reel), match_media(ig_reel));
+        assert_eq!(match_media(ig_post).unwrap().looking_for(), "post");
+        assert_eq!(match_media(ig_reel).unwrap().looking_for(), "video");
+        assert_eq!(match_media(ig_reels).unwrap().looking_for(), "video");
+        assert_eq!(match_media(ig_tv).unwrap().looking_for(), "video");
+        assert!(matches!(recognise(ig_post), Link::Media { site: "Instagram", looking_for: "post", .. }));
+        assert!(matches!(recognise(ig_reel), Link::Media { site: "Instagram", looking_for: "video", .. }));
+        // Stories paths still keep their three-segment id even when the account name is a media keyword.
+        assert_media("https://www.instagram.com/stories/p/123456789/", Platform::Instagram, "stories/p/123456789");
+    }
+
+    #[test]
+    fn mobile_x_and_instagram_profile_pages_stay_out_of_media_matching() {
+        for url in [
+            "https://mobile.x.com/home",
+            "https://mobile.x.com/someone",
+            "https://www.instagram.com/someone/",
+            "https://www.instagram.com/someone/reels/",
+            "https://www.instagram.com/someone/posts/",
+        ] {
+            assert_eq!(match_media(url), None, "match_media({url})");
+            assert_eq!(match_any_media(url), None, "match_any_media({url})");
+        }
+        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().platform, Platform::X);
+        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().username, "someone");
+        assert_eq!(match_account("https://www.instagram.com/someone/").unwrap().platform, Platform::Instagram);
+        assert_eq!(match_account("https://www.instagram.com/someone/reels/").unwrap().username, "someone");
+        assert!(matches!(recognise("https://mobile.x.com/someone"), Link::Account { site: "X", .. }));
+        assert!(matches!(
+            recognise("https://www.instagram.com/someone/reels/"),
+            Link::Account { site: "Instagram", .. }
+        ));
     }
 }
