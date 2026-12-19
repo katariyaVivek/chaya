@@ -27,6 +27,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /** Subtitles made by Groq or OpenAI with the person's key: what is sent, what is read back, and what stops it. */
 @RunWith(RobolectricTestRunner::class)
@@ -297,5 +301,152 @@ class CloudSpeechTest {
         } finally {
             target.shutdown()
         }
+    }
+
+    @Test
+    fun `HTTP 429 retries up to four attempts on Whisper and Gemini and stops on non-429 errors`() {
+        // Whisper: 3 rate limits then success on 4th attempt
+        repeat(3) {
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("{}"))
+        }
+        server.enqueue(MockResponse().setBody(groq))
+        val whisperHeard = CloudListener().transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(16_000) { 0.1f }, "en")
+        assertTrue("Whisper succeeds on 4th attempt: $whisperHeard", whisperHeard is AiResult.Done)
+        assertEquals(4, server.requestCount)
+
+        // Gemini: 1 rate limit then success on 2nd attempt
+        val beforeGemini = server.requestCount
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("{}"))
+        server.enqueue(MockResponse().setBody(geminiAnswer("Hello world.")))
+        val geminiHeard = CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(16_000) { 0.1f }, "en")
+        assertTrue("Gemini succeeds on 2nd attempt: $geminiHeard", geminiHeard is AiResult.Done)
+        assertEquals(2, server.requestCount - beforeGemini)
+
+        // Exhaustion after 4 attempts returns RateLimited
+        val beforeExhaust = server.requestCount
+        repeat(4) {
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "0").setBody("{}"))
+        }
+        val exhausted = CloudListener().transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), null)
+        assertEquals(AiResult.Failed(AiError.RateLimited(0)), exhausted)
+        assertEquals(4, server.requestCount - beforeExhaust)
+
+        // Non-429 error is never retried
+        val before401 = server.requestCount
+        server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+        assertEquals(AiResult.Failed(AiError.RefusedKey), CloudListener().transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), null))
+        assertEquals(1, server.requestCount - before401)
+    }
+
+    @Test
+    fun `Retry-After defaults to 20 seconds and clamps negative and large values to 0 through 90 seconds`() {
+        val waits = mutableListOf<Long>()
+        val listener = CloudListener { millis, _ ->
+            waits += millis
+            false
+        }
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{}")) // absent -> 20s
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "300").setBody("{}")) // capped -> 90s
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "-5").setBody("{}")) // clamped -> 0s
+        server.enqueue(MockResponse().setBody(groq))
+        val heard = listener.transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), "en")
+        assertTrue("succeeds after 3 rate-limit retries: $heard", heard is AiResult.Done)
+        assertEquals(listOf(20_000L, 90_000L, 0L), waits)
+    }
+
+    @Test
+    fun `cancel during Retry-After backoff stops immediately and does not block later calls`() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60").setBody("{}"))
+        val listener = CloudListener()
+        val result = AtomicReference<AiResult<Transcript>>()
+        val done = CountDownLatch(1)
+        val started = System.nanoTime()
+        val worker = thread {
+            result.set(listener.transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), null))
+            done.countDown()
+        }
+        // Wait until the server has received the first request and returned 429, then cancel during the 60s wait
+        server.takeRequest(5, TimeUnit.SECONDS)
+        Thread.sleep(80)
+        listener.cancel()
+        assertTrue("cancel must wake retry wait immediately", done.await(5, TimeUnit.SECONDS))
+        worker.join(2_000)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("cancelled quickly (${elapsedMs}ms)", elapsedMs < 5_000)
+        assertEquals(AiResult.Failed(AiError.Unreachable), result.get())
+
+        // Subsequent transcribe on the same listener resets cancellation state and succeeds
+        server.enqueue(MockResponse().setBody(groq))
+        val later = listener.transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), "en")
+        assertTrue("later transcribe succeeds after prior cancel: $later", later is AiResult.Done)
+    }
+
+    @Test
+    fun `verbose_json handles missing and negative timestamps without throwing and Gemini ignores non-finite offsets`() {
+        // Missing word times default to 0, negative word/segment times clamp to 0, segments with missing start/end are skipped
+        val json = """
+            {
+              "language": "en",
+              "text": "hello world",
+              "words": [
+                {"word": "hello"},
+                {"word": "world", "start": -1.5, "end": -0.2}
+              ],
+              "segments": [
+                {"text": "missing times"},
+                {"start": 1.0, "text": "missing end"},
+                {"end": 2.0, "text": "missing start"},
+                {"start": -2.0, "end": -0.5, "text": "clamped"}
+              ]
+            }
+        """.trimIndent()
+        val transcript = CloudListener.fromVerbose(json)!!
+        assertEquals(1, transcript.segments.size)
+        val seg = transcript.segments.single()
+        assertEquals(0L to 0L, seg.start to seg.end)
+        assertEquals(listOf(Word("hello", 0L, 0L, 1f), Word("world", 0L, 0L, 1f)), seg.words)
+
+        // Gemini non-finite offsets ("NaNs", "Infinitys") do not throw and fall back cleanly
+        val badGemini = JSONObject().put("status", "completed").put(
+            "steps",
+            JSONArray().put(
+                JSONObject().put("type", "model_output").put(
+                    "content",
+                    JSONArray().put(
+                        JSONObject().put("type", "text").put("text", "Hello world").put(
+                            "annotations",
+                            JSONArray()
+                                .put(JSONObject().put("type", "word_info").put("text", "Hello").put("start_offset", "Infinitys").put("end_offset", "NaNs"))
+                                .put(JSONObject().put("type", "word_info").put("text", "world").put("start_offset", "NaNs").put("end_offset", "Infinitys")),
+                        ),
+                    ),
+                ),
+            ),
+        ).toString()
+        val geminiTranscript = CloudListener.fromGemini(badGemini, 2_000)!!
+        assertEquals(listOf("Hello", "world"), geminiTranscript.segments.single().words.map { it.text })
+    }
+
+    @Test
+    fun `languageCode requires ASCII letters for short codes and uses the fixed language table`() {
+        assertEquals("en", CloudListener.languageCode("EN"))
+        assertEquals("yue", CloudListener.languageCode("yue"))
+        assertEquals("ht", CloudListener.languageCode("haitian creole"))
+        assertEquals("yue", CloudListener.languageCode("Cantonese"))
+        assertEquals("jw", CloudListener.languageCode("Javanese"))
+        assertEquals("", CloudListener.languageCode("12"))
+        assertEquals("", CloudListener.languageCode("日本"))
+        assertEquals("", CloudListener.languageCode("éé"))
+        assertEquals("", CloudListener.languageCode("e-"))
+    }
+
+    @Test
+    fun `spread splits on Unicode whitespace and clamps inverted timestamps`() {
+        val json = """{"language": "en", "text": "a\tb\nc\u00A0d\u3000e", "segments": [{"start": 5.0, "end": 2.0, "text": "a\tb\nc\u00A0d\u3000e"}]}"""
+        val transcript = CloudListener.fromVerbose(json)!!
+        val words = transcript.segments.single().words
+        assertEquals(listOf("a", "b", "c", "d", "e"), words.map { it.text })
+        assertTrue("non-negative durations even when end < start", words.all { it.end > it.start })
+        assertEquals(5_000L to 5_001L, words[0].start to words[0].end)
     }
 }
