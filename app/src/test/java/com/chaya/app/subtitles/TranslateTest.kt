@@ -8,6 +8,7 @@ import com.chaya.app.ai.Endpoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -199,25 +200,32 @@ class TranslateTest {
         val dir = folder.newFolder()
         val store = TranslationStore(dir)
         val subtitles = SavedSubtitles("en", (1..3).map { SubtitleLine(it * 1000L, it * 1000L + 500, "Line $it") })
-        val jobs = TranslationJobs(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-            store = store,
-            subtitles = { subtitles },
-            translator = Translator(AiClient()),
-            settings = { AiSettings(service = "groq", model = "llama") },
-            endpoint = { AiResult.Done(endpoint()) },
-        )
-        jobs.start(12, "Talk", "es")
-        val failed = withTimeout(10_000) { jobs.states.first { it[12] is Translating.Failed }[12] }
-        assertEquals(Translating.Failed("The model left out a line. Try again: what's translated is kept."), failed)
-        val kept = store.load(12).versions.single()
-        assertEquals("Groq · llama", kept.model)
-        assertEquals(listOf("ES 1", null, "ES 3"), kept.lines)
-        assertTrue("into Spanish, named in English for the model", sent.first().contains("into Spanish"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val notSetUpScope = CoroutineScope(Dispatchers.IO)
+        try {
+            val jobs = TranslationJobs(
+                scope = scope,
+                store = store,
+                subtitles = { subtitles },
+                translator = Translator(AiClient()),
+                settings = { AiSettings(service = "groq", model = "llama") },
+                endpoint = { AiResult.Done(endpoint()) },
+            )
+            jobs.start(12, "Talk", "es")
+            val failed = withTimeout(10_000) { jobs.states.first { it[12] is Translating.Failed }[12] }
+            assertEquals(Translating.Failed("The model left out a line. Try again: what's translated is kept."), failed)
+            val kept = store.load(12).versions.single()
+            assertEquals("Groq · llama", kept.model)
+            assertEquals(listOf("ES 1", null, "ES 3"), kept.lines)
+            assertTrue("into Spanish, named in English for the model", sent.first().contains("into Spanish"))
 
-        val notSetUp = TranslationJobs(CoroutineScope(Dispatchers.IO), store, { subtitles }, Translator(AiClient()), { AiSettings() }, { AiResult.Failed(AiError.NotSetUp) })
-        notSetUp.start(12, "Talk", "es")
-        val said = withTimeout(10_000) { notSetUp.states.first { it[12] is Translating.Failed }[12] }
-        assertTrue((said as Translating.Failed).message.contains("AI model"))
+            val notSetUp = TranslationJobs(notSetUpScope, store, { subtitles }, Translator(AiClient()), { AiSettings() }, { AiResult.Failed(AiError.NotSetUp) })
+            notSetUp.start(12, "Talk", "es")
+            val said = withTimeout(10_000) { notSetUp.states.first { it[12] is Translating.Failed }[12] }
+            assertTrue((said as Translating.Failed).message.contains("AI model"))
+        } finally {
+            scope.cancel()
+            notSetUpScope.cancel()
+        }
     }
 }
