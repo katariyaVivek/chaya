@@ -1,5 +1,7 @@
 package com.chaya.app.platform
 
+import com.chaya.app.BuildConfig
+
 /**
  * Just enough of Python's packaging rules (PEP 440 versions, PEP 508 requirements and markers) for
  * [EngineUpdater] to read what PyPI says about a release. Plain Kotlin, so it can be tested anywhere.
@@ -83,7 +85,16 @@ data class PyEnvironment(
     ),
 ) {
     companion object {
-        val ANDROID = PyEnvironment()
+        val ANDROID = forPython(BuildConfig.ENGINE_PYTHON_VERSION)
+
+        /** Builds an Android environment for a Chaquopy Python version such as "3.13" or "3.13.2". */
+        fun forPython(version: String): PyEnvironment {
+            val trimmed = version.trim()
+            val parts = trimmed.split('.')
+            val shortVersion = if (parts.size >= 2) "${parts[0]}.${parts[1]}" else trimmed
+            val fullVersion = if (parts.size >= 3) trimmed else "$shortVersion.0"
+            return PyEnvironment(pythonVersion = shortVersion, pythonFullVersion = fullVersion)
+        }
     }
 }
 
