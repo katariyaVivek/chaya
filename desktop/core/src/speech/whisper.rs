@@ -407,8 +407,11 @@ fn push_unspaced_token(words: &mut Vec<Word>, text: &str, start: u64, end: u64, 
         return;
     }
     let has_leading_space = text.starts_with(char::is_whitespace);
-    let is_trailing_punct =
-        trimmed.chars().all(|c| !c.is_alphanumeric() && !c.is_whitespace() && !super::lines::is_opening_punct(c));
+    let is_trailing_punct = trimmed.chars().all(|c| {
+        (!c.is_alphanumeric() || super::lines::is_combining_mark(c))
+            && !c.is_whitespace()
+            && !super::lines::is_opening_punct(c)
+    });
     let is_ascii_cont = |c: char| c.is_ascii_alphanumeric() || matches!(c, '\'' | '-');
     let next_first = trimmed.chars().next();
     let merge = match words.last() {
@@ -767,6 +770,45 @@ mod tests {
         let lines = transcript.lines();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "我用 ChatGPT 写了代码，对\u{FFFD}吧？");
+    }
+
+    #[test]
+    fn unspaced_thai_combining_mark_tokens_merge_into_preceding_consonant() {
+        let json = serde_json::json!({
+            "result": { "language": "th" },
+            "transcription": [
+                {
+                    "offsets": { "from": 0, "to": 2000 },
+                    "text": "วันนี้ที่",
+                    "tokens": [
+                        { "text": "ว", "offsets": { "from": 0, "to": 200 }, "p": 0.9, "t_dtw": 0 },
+                        { "text": "\u{0E31}", "offsets": { "from": 200, "to": 300 }, "p": 0.8, "t_dtw": 20 },
+                        { "text": "น", "offsets": { "from": 300, "to": 500 }, "p": 0.9, "t_dtw": 30 },
+                        { "text": "น", "offsets": { "from": 500, "to": 700 }, "p": 0.9, "t_dtw": 50 },
+                        { "text": "\u{0E35}", "offsets": { "from": 700, "to": 800 }, "p": 0.85, "t_dtw": 70 },
+                        { "text": "\u{0E49}", "offsets": { "from": 800, "to": 900 }, "p": 0.8, "t_dtw": 80 },
+                        { "text": "ท", "offsets": { "from": 900, "to": 1100 }, "p": 0.9, "t_dtw": 90 },
+                        { "text": "\u{0E35}\u{0E48}", "offsets": { "from": 1100, "to": 1300 }, "p": 0.75, "t_dtw": 110 }
+                    ]
+                },
+                {
+                    "offsets": { "from": 6000, "to": 6400 },
+                    "text": "\u{0E31}ก",
+                    "tokens": [
+                        { "text": "\u{0E31}", "offsets": { "from": 6000, "to": 6100 }, "p": 0.7, "t_dtw": 600 },
+                        { "text": "ก", "offsets": { "from": 6100, "to": 6400 }, "p": 0.9, "t_dtw": 610 }
+                    ]
+                }
+            ]
+        });
+        let transcript = parse(&json.to_string()).unwrap();
+        let words: Vec<&str> = transcript.segments[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["วั", "น", "นี้", "ที่"]);
+        // Leading combining mark with no preceding Word starts a new Word.
+        let leading_words: Vec<&str> = transcript.segments[1].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(leading_words, ["\u{0E31}", "ก"]);
+        let lines = transcript.lines();
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["วันนี้ที่", "\u{0E31}ก"]);
     }
 
     #[test]

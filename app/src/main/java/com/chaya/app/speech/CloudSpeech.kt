@@ -4,6 +4,7 @@ import com.chaya.app.ai.AiError
 import com.chaya.app.ai.AiResult
 import com.chaya.app.ai.Endpoint
 import com.chaya.app.ai.failure
+import com.chaya.app.subtitles.Subtitles
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -99,7 +101,16 @@ data class OwnSpeech(
  * [Transcript] that [SpeechLines] cuts into lines as it does whisper.cpp's: through `/audio/transcriptions` for those
  * that speak OpenAI's, through `/interactions` for Gemini Transcribe.
  */
-class CloudListener(private val client: OkHttpClient = defaultClient()) {
+class CloudListener internal constructor(
+    private val client: OkHttpClient,
+    private val pause: (Long, CountDownLatch) -> Boolean,
+) {
+    constructor(client: OkHttpClient = defaultClient()) : this(
+        client,
+        { millis, latch -> latch.await(millis, TimeUnit.MILLISECONDS) },
+    )
+
+    internal constructor(pause: (Long, CountDownLatch) -> Boolean) : this(defaultClient(), pause)
 
     /**
      * What was said in [samples] (16 kHz mono); [language] (ISO 639-1) when it is known, else the service hears it.
@@ -112,27 +123,65 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
         language: String?,
         model: String = speech.model,
     ): AiResult<Transcript> {
+        synchronized(lock) {
+            cancelled = false
+        }
         val request = when (speech.wire) {
             Wire.WHISPER -> whisper(endpoint, model, samples, language)
             Wire.GEMINI -> gemini(endpoint, model, samples, language)
         }
-        return try {
-            val call = client.newCall(request)
-            current = call
-            call.execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) return AiResult.Failed(failure(response.code, response.header("Retry-After"), text))
-                val heard = when (speech.wire) {
-                    Wire.WHISPER -> fromVerbose(text)
-                    Wire.GEMINI -> fromGemini(text, samples.size * 1000L / Sound16k.RATE)
-                }
-                // An answer without the times asked for would make subtitles with nothing to place them by
-                heard?.let { AiResult.Done(it) } ?: AiResult.Failed(failedIn(text) ?: AiError.NotJson)
+        for (tried in 1..RATE_TRIES) {
+            val call = synchronized(lock) {
+                if (cancelled) return AiResult.Failed(AiError.Unreachable)
+                client.newCall(request).also { current = it }
             }
-        } catch (_: IOException) {
-            AiResult.Failed(AiError.Unreachable)
+            val outcome = try {
+                call.execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        AiResult.Failed(failure(response.code, response.header("Retry-After"), text))
+                    } else {
+                        val heard = when (speech.wire) {
+                            Wire.WHISPER -> fromVerbose(text)
+                            Wire.GEMINI -> fromGemini(text, samples.size * 1000L / Sound16k.RATE)
+                        }
+                        // An answer without the times asked for would make subtitles with nothing to place them by
+                        heard?.let { AiResult.Done(it) } ?: AiResult.Failed(failedIn(text) ?: AiError.NotJson)
+                    }
+                }
+            } catch (_: IOException) {
+                AiResult.Failed(AiError.Unreachable)
+            } finally {
+                synchronized(lock) {
+                    if (current === call) current = null
+                }
+            }
+            if (outcome is AiResult.Failed && outcome.error is AiError.RateLimited && tried < RATE_TRIES) {
+                val waitMs = (outcome.error.seconds ?: DEFAULT_RETRY_AFTER).coerceIn(0L, LONGEST_WAIT) * 1000L
+                if (!sleepForRetry(waitMs)) return AiResult.Failed(AiError.Unreachable)
+                continue
+            }
+            return outcome
+        }
+        return AiResult.Failed(AiError.Unreachable)
+    }
+
+    private fun sleepForRetry(waitMs: Long): Boolean {
+        val latch = CountDownLatch(1)
+        synchronized(lock) {
+            if (cancelled) return false
+            waitLatch = latch
+        }
+        return try {
+            val stopped = pause(waitMs, latch)
+            !stopped && !synchronized(lock) { cancelled }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         } finally {
-            current = null
+            synchronized(lock) {
+                if (waitLatch === latch) waitLatch = null
+            }
         }
     }
 
@@ -174,16 +223,34 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
             .build()
     }
 
+    private val lock = Any()
+    private var cancelled = false
+
     /** The upload or answer under way. */
-    @Volatile
     private var current: Call? = null
 
-    /** Ends the upload or answer under way: *Stop*. It answers [AiError.Unreachable], which is not shown once stopped. */
+    /** The rate-limit backoff under way. */
+    private var waitLatch: CountDownLatch? = null
+
+    /** Ends the upload, answer, or rate-limit wait under way: *Stop*. It answers [AiError.Unreachable], which is not shown once stopped. */
     fun cancel() {
-        current?.cancel()
+        val call: Call?
+        val latch: CountDownLatch?
+        synchronized(lock) {
+            cancelled = true
+            call = current
+            latch = waitLatch
+        }
+        call?.cancel()
+        latch?.countDown()
     }
 
     companion object {
+        /** How often a request refused for too many requests is tried again, the wait when `Retry-After` is omitted, and the longest wait before retrying. */
+        private const val RATE_TRIES = 4
+        private const val DEFAULT_RETRY_AFTER = 20L
+        private const val LONGEST_WAIT = 90L
+
         /** Five minutes of sound is 9.6 MB as WAV: an upload takes a while on a phone's connection. */
         private fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -215,12 +282,29 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
             return out.toByteArray()
         }
 
-        /** "en" for "en", "english" or "English": services name the language either way. */
+        /** Whisper's languages, as services name them in `verbose_json` ("English", "english") and their codes. */
+        private val LANGUAGES: Map<String, String> = (
+            "en english,zh chinese,de german,es spanish,ru russian,ko korean,fr french,ja japanese," +
+                "pt portuguese,tr turkish,pl polish,ca catalan,nl dutch,ar arabic,sv swedish,it italian,id indonesian,hi hindi," +
+                "fi finnish,vi vietnamese,he hebrew,uk ukrainian,el greek,ms malay,cs czech,ro romanian,da danish,hu hungarian," +
+                "ta tamil,no norwegian,th thai,ur urdu,hr croatian,bg bulgarian,lt lithuanian,la latin,mi maori,ml malayalam," +
+                "cy welsh,sk slovak,te telugu,fa persian,lv latvian,bn bengali,sr serbian,az azerbaijani,sl slovenian,kn kannada," +
+                "et estonian,mk macedonian,br breton,eu basque,is icelandic,hy armenian,ne nepali,mn mongolian,bs bosnian," +
+                "kk kazakh,sq albanian,sw swahili,gl galician,mr marathi,pa punjabi,si sinhala,km khmer,sn shona,yo yoruba," +
+                "so somali,af afrikaans,oc occitan,ka georgian,be belarusian,tg tajik,sd sindhi,gu gujarati,am amharic," +
+                "yi yiddish,lo lao,uz uzbek,fo faroese,ht haitian creole,ps pashto,tk turkmen,nn nynorsk,mt maltese," +
+                "sa sanskrit,lb luxembourgish,my myanmar,bo tibetan,tl tagalog,mg malagasy,as assamese,tt tatar,haw hawaiian," +
+                "ln lingala,ha hausa,ba bashkir,jw javanese,su sundanese,yue cantonese"
+            ).split(',').associate { pair ->
+            val space = pair.indexOf(' ')
+            pair.substring(space + 1) to pair.substring(0, space)
+        }
+
+        /** "en" for "en", "english" or "English": services name the language either way. Empty when it is none of them. */
         fun languageCode(said: String): String {
-            val name = said.trim()
-            if (name.length in 2..3) return name.lowercase(Locale.ROOT)
-            val found = Locale.getAvailableLocales().firstOrNull { it.getDisplayLanguage(Locale.ENGLISH).equals(name, ignoreCase = true) }
-            return found?.language ?: ""
+            val name = said.trim().lowercase(Locale.ROOT)
+            if (name.length in 2..3 && name.all { it in 'a'..'z' }) return name
+            return LANGUAGES[name].orEmpty()
         }
 
         /**
@@ -234,12 +318,15 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
             } catch (_: JSONException) {
                 return null
             }
-            fun ms(seconds: Double) = (seconds * 1000).roundToLong()
+            fun ms(seconds: Double): Long {
+                val millis = seconds * 1000.0
+                return if (!seconds.isFinite() || !millis.isFinite() || millis <= 0.0) 0L else millis.roundToLong()
+            }
             val words = root.optJSONArray("words")?.let { list ->
                 (0 until list.length()).mapNotNull { i ->
                     val w = list.optJSONObject(i) ?: return@mapNotNull null
                     val text = w.optString("word").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    Word(text, ms(w.optDouble("start")), ms(w.optDouble("end")), 1f)
+                    Word(text, ms(w.optDouble("start", 0.0)), ms(w.optDouble("end", 0.0)), 1f)
                 }
             }.orEmpty()
             val list = root.optJSONArray("segments")
@@ -250,8 +337,11 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
             } else {
                 (0 until list.length()).mapNotNull { i ->
                     val s = list.optJSONObject(i) ?: return@mapNotNull null
-                    val start = ms(s.optDouble("start"))
-                    val end = ms(s.optDouble("end"))
+                    val rawStart = s.optDouble("start")
+                    val rawEnd = s.optDouble("end")
+                    if (!rawStart.isFinite() || !rawEnd.isFinite()) return@mapNotNull null
+                    val start = ms(rawStart)
+                    val end = ms(rawEnd)
                     val text = s.optString("text").trim()
                     val inside = words.filter { (it.start + it.end) / 2 in start until maxOf(end, start + 1) }
                     Segment(start, end, text, inside.ifEmpty { spread(text, start, end) })
@@ -357,14 +447,16 @@ class CloudListener(private val client: OkHttpClient = defaultClient()) {
                 is String -> value.trim().removeSuffix("s").toDoubleOrNull()
                 else -> null
             } ?: return null
-            return (seconds * 1000).roundToLong().takeIf { it >= 0 }
+            val millis = seconds * 1000.0
+            if (!seconds.isFinite() || !millis.isFinite() || seconds < 0.0) return null
+            return millis.roundToLong()
         }
 
         /** [text]'s words spread evenly from [start] to [end]. */
         private fun spread(text: String, start: Long, end: Long): List<Word> {
-            val words = text.split(' ').filter { it.isNotBlank() }
+            val words = Subtitles.words(text)
             if (words.isEmpty()) return emptyList()
-            val each = maxOf(1L, (end - start) / words.size)
+            val each = maxOf(1L, (end - start).coerceAtLeast(0L) / words.size)
             return words.mapIndexed { i, w -> Word(w, start + i * each, start + (i + 1) * each, 1f) }
         }
     }

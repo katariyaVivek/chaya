@@ -301,6 +301,7 @@ tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricSdks)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdksDir.get().asFile.absolutePath)
+    systemProperty("chaya.benchmarks", providers.gradleProperty("chaya.benchmarks").orElse("false").get())
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
