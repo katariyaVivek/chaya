@@ -7,12 +7,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -28,16 +32,33 @@ import java.util.zip.ZipFile
 class EngineUpdater(
     private val sets: EngineSets,
     /** Compiles a wheel into a package Python imports without compiling it again on each start. */
-    private val compile: (wheel: File, out: File) -> Unit,
+    private val compile: (wheel: File, out: File, expectedModule: String) -> Unit,
     /** The version of a library inside the app (`requests`, `urllib3`…), or null when it has none. */
     private val installedVersion: (name: String) -> String?,
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient = defaultClient(),
     private val pypi: HttpUrl = "https://pypi.org/".toHttpUrl(),
     /** Wheels are only fetched from these hosts; PyPI keeps its files on files.pythonhosted.org. */
-    private val wheelHosts: Set<String> = setOf("files.pythonhosted.org"),
+    wheelHosts: Set<String> = setOf("files.pythonhosted.org"),
     private val environment: PyEnvironment = PyEnvironment.ANDROID,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Requires HTTPS for PyPI API and wheel URLs; disable only in tests against a local cleartext server. */
+    private val requireHttps: Boolean = true,
 ) {
+    private val httpClient: OkHttpClient = if (!client.followRedirects && !client.followSslRedirects) {
+        client
+    } else {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private val pypiHosts: Set<String> = setOf(pypi.host.lowercase(Locale.ROOT))
+    private val allowedWheelHosts: Set<String> = wheelHosts.map { it.lowercase(Locale.ROOT) }.toSet()
+
+    init {
+        require(!requireHttps || pypi.isHttps) { "PyPI URL must use HTTPS" }
+    }
     enum class Outcome { NOT_DUE, UP_TO_DATE, DOWNLOADED, REFUSED, FAILED }
 
     /** A release PyPI offers that Chaya will not use; remembered, so it is not fetched again. */
@@ -116,7 +137,7 @@ class EngineUpdater(
         val request = Request.Builder().url(pypi.resolve("pypi/$name/json")!!)
             .apply { previous?.etag?.let { header("If-None-Match", it) } }
             .build()
-        client.newCall(request).execute().use { response ->
+        executeWithAllowedRedirects(request, pypiHosts).use { response ->
             if (response.code == 304 && previous != null) return previous
             if (!response.isSuccessful) throw IOException("PyPI answered ${response.code} for $name")
             val version = JSONObject(response.body!!.string()).getJSONObject("info").getString("version")
@@ -127,7 +148,7 @@ class EngineUpdater(
 
     private fun releaseJson(name: String, version: String): JSONObject {
         val request = Request.Builder().url(pypi.resolve("pypi/$name/$version/json")!!).build()
-        client.newCall(request).execute().use { response ->
+        executeWithAllowedRedirects(request, pypiHosts).use { response ->
             if (!response.isSuccessful) throw IOException("PyPI answered ${response.code} for $name $version")
             return JSONObject(response.body!!.string())
         }
@@ -188,10 +209,11 @@ class EngineUpdater(
 
         val wheel = pureWheel(release) ?: throw Refused("$label has no pure-Python wheel")
         val url = wheel.getString("url").toHttpUrlOrNull()
-        if (url == null || url.host !in wheelHosts) throw Refused("$label's wheel is not on PyPI's file host")
+        if (url == null || (requireHttps && !url.isHttps)) throw Refused("$label's wheel URL must use HTTPS")
+        if (url.host.lowercase(Locale.ROOT) !in allowedWheelHosts) throw Refused("$label's wheel is not on PyPI's file host")
         val size = wheel.optLong("size", -1)
         if (size > MAX_WHEEL_BYTES) throw Refused("$label's wheel is too large ($size bytes)")
-        val sha256 = wheel.getJSONObject("digests").getString("sha256").lowercase()
+        val sha256 = wheel.getJSONObject("digests").getString("sha256").lowercase(Locale.ROOT)
 
         sets.dir.mkdirs()
         val engine = ENGINE_PACKAGES.first { it.name == name }
@@ -202,7 +224,7 @@ class EngineUpdater(
             download(url, download, sha256, label)
             checkWheel(download, engine, version, label)
             try {
-                compile(download, compiled)
+                compile(download, compiled, engine.module)
             } catch (e: Exception) {
                 throw IOException("could not compile $label: ${e.message}")
             }
@@ -227,9 +249,46 @@ class EngineUpdater(
         }
     }
 
+    private fun executeWithAllowedRedirects(initialRequest: Request, allowedHosts: Set<String>): Response {
+        var current = initialRequest
+        if (requireHttps && !current.url.isHttps) {
+            throw IOException("Refused cleartext request to ${current.url.host}")
+        }
+        if (current.url.host.lowercase(Locale.ROOT) !in allowedHosts) {
+            throw IOException("Refused request to disallowed host ${current.url.host}")
+        }
+        var redirects = 0
+        while (true) {
+            val response = httpClient.newCall(current).execute()
+            if (response.code !in REDIRECT_CODES) return response
+            val location = response.header("Location")?.trim()
+            if (location.isNullOrEmpty()) return response
+            if (redirects >= MAX_REDIRECTS) {
+                response.close()
+                throw IOException("Too many redirects (exceeded $MAX_REDIRECTS)")
+            }
+            val target = current.url.resolve(location)
+            if (target == null) {
+                response.close()
+                throw IOException("Blocked redirect to invalid URL")
+            }
+            if ((requireHttps && !target.isHttps) || (current.url.isHttps && !target.isHttps)) {
+                response.close()
+                throw IOException("Blocked insecure redirect to ${target.scheme}://${target.host}")
+            }
+            if (target.host.lowercase(Locale.ROOT) !in allowedHosts) {
+                response.close()
+                throw IOException("Blocked redirect to disallowed host ${target.host}")
+            }
+            response.close()
+            current = current.newBuilder().url(target).build()
+            redirects++
+        }
+    }
+
     private fun download(url: HttpUrl, into: File, sha256: String, label: String) {
         val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
+        executeWithAllowedRedirects(request, allowedWheelHosts).use { response ->
             if (!response.isSuccessful) throw IOException("the wheel for $label answered ${response.code}")
             val digest = MessageDigest.getInstance("SHA-256")
             var total = 0L
@@ -251,23 +310,137 @@ class EngineUpdater(
         }
     }
 
-    /** A wheel is a zip holding the package, its metadata naming [version], and no compiled code. */
+    /** A wheel is a zip holding only the package, its metadata naming [engine] and [version], and no compiled code. */
     private fun checkWheel(wheel: File, engine: EnginePackage, version: String, label: String) {
         val zip = try {
             ZipFile(wheel)
         } catch (e: IOException) {
             throw IOException("the wheel for $label is not a zip")
         }
-        zip.use {
-            val names = it.entries().asSequence().map { entry -> entry.name }.toList()
-            if ("${engine.module}/__init__.py" !in names) throw IOException("the wheel for $label lacks ${engine.module}")
-            if (names.any { n -> NATIVE.any { ext -> n.endsWith(ext) } }) throw Refused("$label's wheel holds native code")
-            val metadata = names.firstOrNull { n -> n.endsWith(".dist-info/METADATA") && !n.substringBefore('/').contains('/') }
-                ?: throw IOException("the wheel for $label has no metadata")
-            val stated = it.getInputStream(it.getEntry(metadata)).bufferedReader().useLines { lines ->
-                lines.takeWhile { line -> line.isNotEmpty() }.firstOrNull { line -> line.startsWith("Version:") }
-            }?.substringAfter(':')?.trim()
-            if (stated == null || !PyVersion.same(stated, version)) throw IOException("the wheel for $label says it is $stated")
+        zip.use { archive ->
+            val seenNames = HashSet<String>()
+            var distInfoDir: String? = null
+            var dataDir: String? = null
+            var hasInit = false
+            var metadataEntry: ZipEntry? = null
+            var metadataBytes: ByteArray? = null
+            var declaredTotal = 0L
+            var actualTotal = 0L
+            val buffer = ByteArray(64 * 1024)
+
+            val entries = archive.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                val name = entry.name
+                if (name.isEmpty() || name.startsWith("/") || '\\' in name || '\u0000' in name) {
+                    throw IOException("the wheel for $label has an unsafe path $name")
+                }
+                if (!seenNames.add(name)) {
+                    throw IOException("the wheel for $label has duplicate entry $name")
+                }
+                val normalized = if (entry.isDirectory && name.endsWith("/")) name.dropLast(1) else name
+                val parts = normalized.split('/')
+                if (parts.any { it.isEmpty() || it == "." || it == ".." }) {
+                    throw IOException("the wheel for $label has an unsafe path $name")
+                }
+                if (!entry.isDirectory && parts.size < 2) {
+                    throw IOException("the wheel for $label has a disallowed root entry $name")
+                }
+                val top = parts[0]
+                when {
+                    top == engine.module -> Unit
+                    top.endsWith(".dist-info") -> {
+                        if (distInfoDir == null) {
+                            distInfoDir = top
+                        } else if (distInfoDir != top) {
+                            throw IOException("the wheel for $label has multiple metadata directories")
+                        }
+                    }
+                    top.endsWith(".data") -> {
+                        if (dataDir == null) {
+                            dataDir = top
+                        } else if (dataDir != top) {
+                            throw IOException("the wheel for $label has multiple data directories")
+                        }
+                    }
+                    else -> throw IOException("the wheel for $label holds unexpected entry $name")
+                }
+
+                if (!entry.isDirectory && isNativeBinary(name)) {
+                    throw Refused("$label's wheel holds native code")
+                }
+                if (!entry.isDirectory && name == "${engine.module}/__init__.py") {
+                    hasInit = true
+                }
+                val isMetadata = !entry.isDirectory && name.count { it == '/' } == 1 && name.endsWith(".dist-info/METADATA")
+                if (isMetadata) {
+                    if (metadataEntry != null) {
+                        throw IOException("the wheel for $label has multiple metadata files")
+                    }
+                    metadataEntry = entry
+                }
+
+                val declaredSize = entry.size
+                if (declaredSize > MAX_WHEEL_ENTRY_BYTES || (isMetadata && declaredSize > MAX_METADATA_BYTES)) {
+                    throw IOException("the wheel for $label has an oversized entry $name")
+                }
+                if (declaredSize > 0) {
+                    declaredTotal += declaredSize
+                    if (declaredTotal > MAX_WHEEL_UNCOMPRESSED_BYTES) {
+                        throw IOException("the wheel for $label exceeds uncompressed size limit")
+                    }
+                }
+                if (!entry.isDirectory) {
+                    val metadataOut = if (isMetadata) ByteArrayOutputStream() else null
+                    var entryBytes = 0L
+                    archive.getInputStream(entry).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            entryBytes += read
+                            actualTotal += read
+                            if (entryBytes > MAX_WHEEL_ENTRY_BYTES || (isMetadata && entryBytes > MAX_METADATA_BYTES)) {
+                                throw IOException("the wheel for $label has an oversized entry $name")
+                            }
+                            if (actualTotal > MAX_WHEEL_UNCOMPRESSED_BYTES) {
+                                throw IOException("the wheel for $label exceeds uncompressed size limit")
+                            }
+                            metadataOut?.write(buffer, 0, read)
+                        }
+                    }
+                    if (metadataOut != null) {
+                        metadataBytes = metadataOut.toByteArray()
+                    }
+                }
+            }
+
+            if (dataDir != null && distInfoDir != null &&
+                dataDir.removeSuffix(".data") != distInfoDir.removeSuffix(".dist-info")
+            ) {
+                throw IOException("the wheel for $label has a mismatched data directory")
+            }
+            if (!hasInit) throw IOException("the wheel for $label lacks ${engine.module}")
+            val rawMetadata = metadataBytes ?: throw IOException("the wheel for $label has no metadata")
+
+            var statedName: String? = null
+            var statedVersion: String? = null
+            for (line in String(rawMetadata, Charsets.UTF_8).lineSequence()) {
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val header = line.substring(0, colon).trim().lowercase(Locale.ROOT)
+                val value = line.substring(colon + 1).trim()
+                when (header) {
+                    "name" -> if (statedName == null) statedName = value
+                    "version" -> if (statedVersion == null) statedVersion = value
+                }
+            }
+            if (statedName == null || PyRequirement.normalise(statedName) != PyRequirement.normalise(engine.name)) {
+                throw IOException("the wheel for $label says it is named $statedName")
+            }
+            if (statedVersion == null || !PyVersion.same(statedVersion, version)) {
+                throw IOException("the wheel for $label says it is $statedVersion")
+            }
         }
     }
 
@@ -275,11 +448,31 @@ class EngineUpdater(
         const val CHECK_EVERY_MILLIS = 24L * 60 * 60 * 1000
         const val RETRY_AFTER_MILLIS = 6L * 60 * 60 * 1000
         const val MAX_WHEEL_BYTES = 50L * 1024 * 1024
+        const val MAX_WHEEL_ENTRY_BYTES = 16L * 1024 * 1024
+        const val MAX_WHEEL_UNCOMPRESSED_BYTES = 100L * 1024 * 1024
+        const val MAX_METADATA_BYTES = 1L * 1024 * 1024
+        const val MAX_REDIRECTS = 5
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val NATIVE = listOf(".so", ".pyd", ".dll", ".dylib")
+
+        internal fun isNativeBinary(entryName: String): Boolean {
+            val fileName = entryName.substringAfterLast('/').lowercase(Locale.ROOT)
+            if (NATIVE.any { fileName.endsWith(it) }) return true
+            val soIndex = fileName.indexOf(".so.")
+            if (soIndex > 0) {
+                val suffix = fileName.substring(soIndex + 4)
+                if (suffix.isNotEmpty() && suffix.all { it in '0'..'9' || it == '.' } && suffix.any { it in '0'..'9' }) {
+                    return true
+                }
+            }
+            return false
+        }
 
         private fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }
