@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -328,6 +329,8 @@ struct Inner {
     /// Always acquired before `tasks` to prevent deadlocks.
     save_lock: Mutex<()>,
     tasks: Mutex<Vec<Task>>,
+    /// Strictly monotonic task ID counter; cancelled or removed IDs are never reused in this session.
+    next_id: AtomicU64,
     /// Downloads waiting for a fresh lookup when their turn comes.
     retries: Mutex<HashSet<u64>>,
     refresh: Mutex<Option<Refresh>>,
@@ -362,6 +365,7 @@ impl Manager {
                 task.state = State::Paused;
             }
         }
+        let next_id = tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
         let manager = Manager {
             inner: Arc::new(Inner {
                 client,
@@ -371,6 +375,7 @@ impl Manager {
                 listener,
                 save_lock: Mutex::new(()),
                 tasks: Mutex::new(tasks),
+                next_id: AtomicU64::new(next_id),
                 retries: Mutex::new(HashSet::new()),
                 refresh: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
@@ -441,6 +446,10 @@ impl Manager {
         self.add_task(new, None)
     }
 
+    fn next_id(&self) -> u64 {
+        self.inner.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Lists the person's own file at `path` (checked first with `own::check`) as a finished entry, where it is: it is
     /// never copied, moved or changed. A file already on the list, as their own or as a download, is not listed twice:
     /// that entry is given back, with false.
@@ -454,7 +463,7 @@ impl Manager {
             let at = now();
             let url = url::Url::from_file_path(path).map_or_else(|_| format!("file:{}", path.display()), String::from);
             let task = Task {
-                id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
+                id: self.next_id(),
                 title,
                 page_url: String::new(),
                 lookup_from: None,
@@ -491,7 +500,7 @@ impl Manager {
                 .filter_map(|t| t.path.file_name()?.to_str().map(str::to_lowercase))
                 .collect();
             let task = Task {
-                id: tasks.iter().map(|t| t.id).max().unwrap_or(0) + 1,
+                id: self.next_id(),
                 title: new.title,
                 page_url: new.page_url,
                 lookup_from: new.lookup_from,
@@ -3502,10 +3511,178 @@ mod tests {
 
         manager.cancel(first.id);
         assert!(fired.load(Ordering::SeqCst), "Event::Removed hook should have run");
-        assert_eq!(reused_id_slot.get().copied(), Some(first.id), "new task must reuse cancelled id");
+        let replacement_id = reused_id_slot.get().copied().expect("replacement download should be added");
+        assert!(replacement_id > first.id, "new task must allocate a fresh monotonic id");
 
-        let done = wait_for(&manager, first.id, |st| *st == State::Completed).await;
+        let done = wait_for(&manager, replacement_id, |st| *st == State::Completed).await;
         assert_eq!(done.title, "Replacement");
         assert_eq!(std::fs::read(&done.path).unwrap(), content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_active_download_and_adding_another_allocates_a_fresh_id_and_cleans_up_leftovers() {
+        let first_content = body(3_000_000);
+        let second_content = vec![b'S'; 120_000];
+        let slow_server = TestServer::start(
+            first_content,
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+        let fast_server = TestServer::start(second_content.clone(), Behaviour::default());
+        let s = setup(1);
+
+        let first = s.manager.add(new_download(&s, &slow_server, "First.mp4"));
+        wait_for(&s.manager, first.id, |_| s.manager.get(first.id).is_some_and(|t| t.done > 100_000)).await;
+        assert!(lock(&s.manager.inner.running).contains_key(&first.id));
+
+        s.manager.cancel(first.id);
+        let mut second_req = new_download(&s, &fast_server, "Second.mp4");
+        second_req.title = "Second".into();
+        let second = s.manager.add(second_req);
+        assert!(second.id > first.id, "new download must not reuse cancelled id {}", first.id);
+
+        for _ in 0..400 {
+            if !lock(&s.manager.inner.running).contains_key(&first.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&s.manager.inner.running).contains_key(&first.id));
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        assert!(!first.part_path().exists(), "cancelled download leftover .part must be deleted");
+        assert!(!first.path.exists(), "cancelled download target file must not exist");
+        assert_eq!(done.title, "Second");
+        assert_eq!(done.path, s.folder.path().join("Downloads").join("Second.mp4"));
+        assert_eq!(std::fs::read(&done.path).unwrap(), second_content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_active_archive_and_adding_another_allocates_a_fresh_id_and_cleans_up_leftovers() {
+        let slow_server = TestServer::with_files(
+            vec![("/first.mp4".into(), body(3_000_000))],
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+        let second_bytes = b"second archive picture".to_vec();
+        let fast_server =
+            TestServer::with_files(vec![("/second.jpg".into(), second_bytes.clone())], Behaviour::default());
+        let s = setup(1);
+        let slow_url = slow_server.url("/first.mp4");
+        let fast_url = fast_server.url("/second.jpg");
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let line = if request.account.username == "first" {
+                serde_json::json!({"name": "first.mp4", "url": slow_url}).to_string()
+            } else {
+                serde_json::json!({"name": "second.jpg", "url": fast_url}).to_string()
+            };
+            std::fs::write(&request.list, line).unwrap();
+            Ok(Listed::Whole)
+        })));
+
+        let first = s.manager.add_archive(NewArchive {
+            account: Account { platform: Platform::Instagram, username: "first".into(), sign_in: false },
+            title: "@first · Instagram posts".into(),
+            page_url: "https://www.instagram.com/first/".into(),
+            file_name: "first (Instagram).zip".into(),
+            folder: s.folder.path().join("Downloads"),
+        });
+        wait_for(&s.manager, first.id, |_| s.manager.get(first.id).is_some_and(|t| t.done > 100_000)).await;
+        assert!(lock(&s.manager.inner.running).contains_key(&first.id));
+
+        s.manager.cancel(first.id);
+        let second = s.manager.add_archive(NewArchive {
+            account: Account { platform: Platform::Instagram, username: "second".into(), sign_in: false },
+            title: "@second · Instagram posts".into(),
+            page_url: "https://www.instagram.com/second/".into(),
+            file_name: "second (Instagram).zip".into(),
+            folder: s.folder.path().join("Downloads"),
+        });
+        assert!(second.id > first.id, "new archive must not reuse cancelled id {}", first.id);
+
+        for _ in 0..400 {
+            if !lock(&s.manager.inner.running).contains_key(&first.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&s.manager.inner.running).contains_key(&first.id));
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        assert!(!zip_archive::folder_of(&first.path).exists(), "cancelled archive folder must be deleted");
+        assert!(!first.part_path().exists(), "cancelled archive .part must be deleted");
+        assert!(!first.path.exists(), "cancelled archive target file must not exist");
+        assert_eq!(done.title, "@second · Instagram posts");
+        assert_eq!(done.path, s.folder.path().join("Downloads").join("second (Instagram).zip"));
+        assert_eq!(zip_names(&done.path), ["second.jpg"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut extracted = Vec::new();
+        zip.by_name("second.jpg").unwrap().read_to_end(&mut extracted).unwrap();
+        assert_eq!(extracted, second_bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_active_download_and_adding_own_file_allocates_a_fresh_id_and_preserves_own_entry() {
+        let slow_server = TestServer::start(
+            body(3_000_000),
+            Behaviour { chunk_delay: Duration::from_millis(5), ..Behaviour::default() },
+        );
+        let fast_server = TestServer::start(body(4_000), Behaviour::default());
+        let s = setup(1);
+        let own_path = own_video(&s, "Local clip.mp4");
+
+        let first = s.manager.add(new_download(&s, &slow_server, "Cancelled.mp4"));
+        wait_for(&s.manager, first.id, |_| s.manager.get(first.id).is_some_and(|t| t.done > 100_000)).await;
+        assert!(lock(&s.manager.inner.running).contains_key(&first.id));
+
+        s.manager.cancel(first.id);
+        let (own, added) = s.manager.add_own(&own_path, "Local clip".into(), Kind::Video);
+        assert!(added);
+        assert!(own.id > first.id, "own file must not reuse cancelled id {}", first.id);
+
+        // Duplicate add_own returns the existing entry without consuming an ID.
+        let (dup, dup_added) = s.manager.add_own(&own_path, "Local clip".into(), Kind::Video);
+        assert!(!dup_added);
+        assert_eq!(dup, own);
+        let after_dup = s.manager.add(new_download(&s, &fast_server, "AfterDup.mp4"));
+        assert_eq!(after_dup.id, own.id + 1, "duplicate add_own must not consume an id");
+
+        for _ in 0..400 {
+            if !lock(&s.manager.inner.running).contains_key(&first.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&s.manager.inner.running).contains_key(&first.id));
+
+        let done_after = wait_for(&s.manager, after_dup.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done_after.path).unwrap(), body(4_000));
+        assert!(!first.part_path().exists(), "cancelled download leftover .part must be deleted");
+        assert!(!first.path.exists(), "cancelled download target file must not exist");
+        assert_eq!(s.manager.get(own.id), Some(own));
+        assert_eq!(std::fs::read(&own_path).unwrap(), body(12_345));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reopening_a_manager_seeds_next_id_above_persisted_max_and_never_reuses_cancelled_ids() {
+        let server = TestServer::start(body(4_000), Behaviour::default());
+        let s = setup(AT_ONCE);
+        let store = s.folder.path().join("data").join("downloads.json");
+
+        let t1 = s.manager.add(new_download(&s, &server, "One.mp4"));
+        let t2 = s.manager.add(new_download(&s, &server, "Two.mp4"));
+        let t3 = s.manager.add(new_download(&s, &server, "Three.mp4"));
+        wait_for(&s.manager, t1.id, |st| *st == State::Completed).await;
+        wait_for(&s.manager, t2.id, |st| *st == State::Completed).await;
+        wait_for(&s.manager, t3.id, |st| *st == State::Completed).await;
+        s.manager.remove(t2.id);
+
+        let reopened = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+        let t4 = reopened.add(new_download(&s, &server, "Four.mp4"));
+        assert_eq!(t4.id, t3.id + 1, "reopened manager must seed next_id above max persisted id");
+        wait_for(&reopened, t4.id, |st| *st == State::Completed).await;
+
+        reopened.cancel(t4.id);
+        let t5 = reopened.add(new_download(&s, &server, "Five.mp4"));
+        assert_eq!(t5.id, t4.id + 1, "reopened manager must not reuse a cancelled id");
+        wait_for(&reopened, t5.id, |st| *st == State::Completed).await;
     }
 }
