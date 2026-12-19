@@ -524,8 +524,6 @@ class FilterEngine private constructor(
 
         /** The rule with its `badfilter` option removed, or null when `badfilter` is not one of its options. */
         fun badfilterRemoved(line: String): String? {
-            val body = if (line.startsWith("@@")) line.substring(2) else line
-            if (body.length >= 2 && body.startsWith("/") && body.endsWith("/")) return null
             val dollar = line.lastIndexOf('$')
             if (dollar < 0) return null
             val options = line.substring(dollar + 1).split(',')
