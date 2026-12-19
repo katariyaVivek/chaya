@@ -337,6 +337,37 @@ class DownloadManagerStreamSaveTest {
     }
 
     @Test
+    fun `stopping right after export finishes keeps cache intact and removes partial file`() = runBlocking {
+        stream()
+        manager.beforeSaveFinalize = { id ->
+            if (id == 1L) manager.pauseDownload(1)
+        }
+
+        manager.streamCompleted(1)
+
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        val kept = task()
+        assertNull("stopped export must not commit a file path", kept.filePath)
+        assertTrue("stopped export must remain saveable from cache", kept.canSaveAsFile)
+        assertEquals("cached segments must never be removed when stopped", emptyList<Long>(), exporter.removed.toList())
+        assertEquals("no .saving or renamed file may remain", emptyList<String>(), File(context.filesDir, "downloads").list()!!.toList())
+    }
+
+    @Test
+    fun `deleting right after export finishes skips rename and cache removal and leaves no files`() = runBlocking {
+        stream()
+        manager.beforeSaveFinalize = { id ->
+            if (id == 1L) manager.deleteTask(1)
+        }
+
+        manager.streamCompleted(1)
+
+        assertTrue(awaitUntil { manager.downloads.value.isEmpty() && File(context.filesDir, "downloads").list()!!.isEmpty() })
+        assertEquals("deleted task must not commit or call exporter.removeCached after delete", emptyList<Long>(), exporter.removed.toList())
+        assertEquals(emptyList<String>(), File(context.filesDir, "downloads").list()!!.toList())
+    }
+
+    @Test
     fun `cached stream is removed only after Room stores COMPLETED with filePath`() = runBlocking {
         stream()
         holding.holdId = 1

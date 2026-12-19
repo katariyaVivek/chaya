@@ -5,8 +5,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.Download
+import com.chaya.app.ChayaApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -98,6 +101,13 @@ class StreamDownloaderResumeTest {
         shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
         listener = FakeListener()
+        // Wait for ChayaApplication.onCreate()'s restore() so it does not race on SimpleCache with this test.
+        (context as? ChayaApplication)?.let { app ->
+            runBlocking {
+                app.downloadManager.restored.first { it }
+                app.downloadManager.drainBackgroundWork()
+            }
+        }
         // Defensive wipe so no test depends on another's leftover state.
         File(context.cacheDir, "media3-cache").deleteRecursively()
         context.deleteDatabase(StandaloneDatabaseProvider.DATABASE_NAME)
@@ -283,5 +293,65 @@ class StreamDownloaderResumeTest {
 
         val removed = awaitUntil { prefixDownloads(sd).isEmpty() }
         assertTrue("deleteStream left the persisted download in place", removed)
+    }
+
+    @Test
+    fun pauseImmediatelyAfterStartStopsDownloadBeforeCurrentDownloadsUpdates() {
+        val hungUrl = startHangingMediaServer()
+        val sd = newDownloader()
+
+        sd.startStreamDownload(taskId, hungUrl, "application/x-mpegurl", userAgent = null)
+        // currentDownloads has not updated yet because the main looper has not idled.
+        assertTrue(prefixDownloads(sd).isEmpty())
+        sd.pauseStream(taskId)
+
+        val stopped = awaitUntil {
+            prefixDownloads(sd).firstOrNull { it.request.id == contentId }?.state == Download.STATE_STOPPED
+        }
+        assertTrue("early pauseStream was dropped before currentDownloads updated", stopped)
+        assertEquals(1, prefixDownloads(sd).first { it.request.id == contentId }.stopReason)
+        assertTrue("listener should observe paused state", taskId in listener.paused)
+    }
+
+    @Test
+    fun reconcileAndResumeRemovesOrphansAndPausesActiveBeforeResumingManager() {
+        val hungUrl = startHangingMediaServer()
+        val activeId = 101L
+        val orphanId = 102L
+        val previous = StreamDownloader(context, FakeListener())
+        previous.downloadManager.pauseDownloads()
+        previous.startStreamDownload(activeId, hungUrl, "application/x-mpegurl", userAgent = null)
+        previous.startStreamDownload(orphanId, hungUrl, "application/x-mpegurl", userAgent = null)
+        assertTrue(
+            awaitUntil {
+                val ids = prefixDownloads(previous).map { it.request.id }.toSet()
+                "chaya_task_$activeId" in ids && "chaya_task_$orphanId" in ids
+            }
+        )
+        previous.release()
+
+        val sd = StreamDownloader(context, listener, resumeImmediately = false).also { streamDownloader = it }
+        assertTrue("manager must remain paused until reconciliation finishes", sd.downloadManager.downloadsPaused)
+
+        sd.reconcileAndResume { id, state ->
+            when (id) {
+                orphanId -> StreamDownloader.ReconcileAction.REMOVE
+                activeId -> if (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING) {
+                    StreamDownloader.ReconcileAction.PAUSE
+                } else {
+                    StreamDownloader.ReconcileAction.KEEP
+                }
+                else -> StreamDownloader.ReconcileAction.KEEP
+            }
+        }
+
+        assertFalse("manager must resume after reconciliation", sd.downloadManager.downloadsPaused)
+        val reconciled = awaitUntil {
+            val downloads = prefixDownloads(sd)
+            downloads.none { it.request.id == "chaya_task_$orphanId" } &&
+                downloads.firstOrNull { it.request.id == "chaya_task_$activeId" }?.state == Download.STATE_STOPPED
+        }
+        assertTrue("reconcileAndResume did not remove orphan and pause active stream", reconciled)
+        assertNull(sd.downloadManager.downloadIndex.getDownload("chaya_task_$orphanId"))
     }
 }

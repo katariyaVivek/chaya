@@ -10,6 +10,9 @@ import androidx.media3.muxer.FragmentedMp4Muxer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaya.app.TestMedia
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -207,6 +210,81 @@ class StreamExportOnDeviceTest {
         assertThrows(StreamExportException::class.java) {
             runBlocking { exporter.export(taskId, File(dir, "never.mp4")) {} }
         }
+    }
+
+    @Test
+    fun cancellingMidExportCompletesTransformerCancelBeforeDeletingPartialFile() {
+        val (file, initLength) = makeStream()
+        val segmentLength = file.size - initLength
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-TARGETDURATION:3
+            #EXT-X-MEDIA-SEQUENCE:0
+            #EXT-X-PLAYLIST-TYPE:VOD
+            #EXT-X-MAP:URI="stream.mp4",BYTERANGE="$initLength@0"
+            #EXTINF:${TestMedia.AUDIO_SECONDS}.0,
+            #EXT-X-BYTERANGE:$segmentLength@$initLength
+            stream.mp4
+            #EXT-X-ENDLIST
+        """.trimIndent() + "\n"
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/show/media.m3u8" -> MockResponse().setHeader("Content-Type", "application/vnd.apple.mpegurl").setBody(playlist)
+                "/show/stream.mp4" -> ranged(file, request.getHeader("Range"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val done = CountDownLatch(1)
+        var failure: Exception? = null
+        val listener = object : StreamDownloader.Listener {
+            override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+            override fun onStreamCompleted(taskId: Long) = done.countDown()
+            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+                failure = cause ?: Exception("reason $reason")
+                done.countDown()
+            }
+            override fun onStreamPaused(taskId: Long) = Unit
+        }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            streams = StreamDownloader(context, listener).also {
+                it.startStreamDownload(taskId, server.url("/show/media.m3u8").toString(), "application/x-mpegURL", null, null)
+            }
+        }
+        assertTrue("the stream did not download in time", done.await(60, TimeUnit.SECONDS))
+        assertNull("the stream failed: $failure", failure)
+
+        val exporter = Media3StreamExporter(context, streams!!)
+        val partial = File(dir, "cancelled.mp4.saving")
+        var cancelled = false
+        runBlocking {
+            val job = launch(Dispatchers.IO) {
+                try {
+                    exporter.export(taskId, partial) {}
+                } catch (e: CancellationException) {
+                    cancelled = true
+                    partial.delete()
+                    throw e
+                }
+            }
+            // Wait briefly for Transformer to start writing on main thread, then cancel from IO.
+            waitFor { partial.exists() }
+            job.cancel()
+            job.join()
+        }
+        // Main looper idle must not recreate or write to the deleted partial file if transformer.cancel() ran first.
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        if (cancelled) {
+            assertTrue("partial file must remain deleted after synchronous cancel", !partial.exists())
+        }
+        // Cached copy must still be intact and exportable afterward.
+        assertTrue((exporter.cachedBytes(taskId) ?: 0) > 0)
+        val retryOutput = File(dir, "retried.mp4")
+        val retried = runBlocking { exporter.export(taskId, retryOutput) {} }
+        assertTrue(retried.hasVideo)
+        assertTrue(retryOutput.isFile && retryOutput.length() > 0)
     }
 
     private fun waitFor(condition: () -> Boolean): Boolean {
