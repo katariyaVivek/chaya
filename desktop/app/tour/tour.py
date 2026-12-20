@@ -13,8 +13,8 @@ Two ways in:
 - `--via webdriver` (Linux): `tauri-driver` with WebKitWebDriver starts the app, for trying the tour here.
 
 A step that cannot be done (a site that refuses a data centre, a lookup that times out) is noted and the tour
-goes on; only a tour that cannot start the app fails. What each step saw goes into `steps.json` beside the
-pictures.
+goes on; local step failures and an app that cannot start fail the tour. What each step saw goes into `steps.json`
+beside the pictures.
 
     python tour.py --app PATH --out FOLDER [--via devtools|webdriver] [--sites sites.json] [--seed]
 
@@ -49,6 +49,28 @@ SITES = {
     'video_page': 'https://www.w3schools.com/html/html5_video.asp',
     'news': 'https://www.theguardian.com/international',
 }
+
+# Local steps that do not depend on the live internet; any `failed` record for one fails the tour.
+LOCAL_STEPS = frozenset({
+    'player',
+    'chapters',
+    'restored-tab',
+    'ai-model',
+    'translated',
+    'highlights',
+    'clips',
+    'exported',
+    'export-options',
+    'subtitles-fixed',
+    'own-video',
+    'search-lines',
+    'back-from-downloads',
+    'night',
+    'maximize',
+    'closed',
+    'downloads-narrowed',
+    'downloads-grid',
+})
 
 # Where the window's chrome is, in CSS pixels ([left, top, right, bottom]): the first tab and Back start at one edge;
 # the open side sheet's top is the page frame's, and the page ends at its edge (page_to_sheet 0, never below); a page's
@@ -584,8 +606,10 @@ def ai_model(tour, clip):
     time.sleep(0.8)
     # The key out of Credential Manager again, and no service chosen.
     tour.js("document.querySelector('#ai-key-note .ai__link')?.click(); return 1")
-    time.sleep(1)
-    removed = 'Credential Manager' not in (tour.js("return document.getElementById('ai-key-note').innerText") or '')
+    removed = bool(tour.wait(
+        lambda: 'Credential Manager' not in (tour.js("return document.getElementById('ai-key-note').innerText") or ''),
+        10,
+    ))
     tour.js(set_field.format(json.dumps('ai-service'), json.dumps('')))
     tour.steps.append({'step': 'ai-key-removed', 'removed': removed})
     print(f'ai: key removed {removed}', flush=True)
@@ -1100,6 +1124,32 @@ def reload_page(tour):
     return step
 
 
+def maximize_and_restore(tour):
+    """The title bar is Chaya's: its maximize button maximizes the window, and restores it."""
+    tour.click('#caption-max')
+    tour.wait(lambda: tour.js("return document.body.classList.contains('maximized')"), 10)
+    time.sleep(1.5)
+    tour.shot('maximized', label=tour.js("return document.getElementById('caption-max').getAttribute('aria-label')"),
+              page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
+    tour.click('#caption-max')
+    restored = bool(tour.wait(lambda: not tour.js("return document.body.classList.contains('maximized')"), 10))
+    tour.steps.append({'step': 'restored', 'restored': restored})
+    return restored
+
+
+def exit_code(steps):
+    """Exit status for a finished tour: 1 if any mandatory local step failed or restore/key removal failed, else 0."""
+    for entry in steps:
+        name = entry.get('step')
+        if name in LOCAL_STEPS and 'failed' in entry:
+            return 1
+        if name == 'restored' and entry.get('restored') is False:
+            return 1
+        if name == 'ai-key-removed' and entry.get('removed') is False:
+            return 1
+    return 0
+
+
 def looked_up(tour):
     """Whether the card's lookup has ended: its state holds an answer, not the "Finding…" pill, and is not still empty
     from the moment before the lookup began."""
@@ -1312,14 +1362,7 @@ def run(tour, sites, seeded=None):
 
     # The title bar is Chaya's: its maximize button maximizes the window, and restores it.
     try:
-        tour.click('#caption-max')
-        tour.wait(lambda: tour.js("return document.body.classList.contains('maximized')"), 10)
-        time.sleep(1.5)
-        tour.shot('maximized', label=tour.js("return document.getElementById('caption-max').getAttribute('aria-label')"),
-                  page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
-        tour.click('#caption-max')
-        tour.wait(lambda: not tour.js("return document.body.classList.contains('maximized')"), 10)
-        tour.steps.append({'step': 'restored', 'restored': True})
+        maximize_and_restore(tour)
     except Exception as e:
         tour.failed('maximize', e)
 
@@ -1429,7 +1472,7 @@ def main():
             window.close()
         except Exception:
             pass
-    return 0
+    return exit_code(tour.steps)
 
 
 if __name__ == '__main__':
