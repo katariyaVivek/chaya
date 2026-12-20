@@ -214,6 +214,8 @@ class DownloadManagerStreamRestartTest {
         val task = manager.downloads.value.single()
         assertTrue(File(task.filePath!!).isFile)
         assertEquals(listOf(task.id), exporter.exportedIds.toList())
+        // The completed task is stored before its cached copy is removed, so the removal may come a moment later.
+        assertTrue("cached copy never removed", awaitUntil { exporter.removedIds.isNotEmpty() })
         assertEquals(listOf(task.id), exporter.removedIds.toList())
         assertEquals(setOf("/master.m3u8", "/low/index.m3u8", "/low/seg0.ts", "/low/seg1.ts"), requested.toSet())
     }
