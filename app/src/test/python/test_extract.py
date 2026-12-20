@@ -1,5 +1,6 @@
 import json
 
+from gallery_dl import exception as gdl_exception
 import pytest
 
 from chaya_engine import extract as engine
@@ -20,10 +21,27 @@ from chaya_engine import extract as engine
     ('<urlopen error [Errno -2] Name or service not known>', 'network'),
     ('Unable to download webpage: HTTP Error 503', 'network'),
     ('The read operation timed out', 'network'),
-    ('HTTP Error 429: Too Many Requests', 'network'),
-    ('Your IP address is blocked from accessing this post', 'network'),
+    ('HTTP Error 429: Too Many Requests', 'rate_limited'),
+    ('Unable to download webpage: HTTP Error 429: Too Many Requests', 'rate_limited'),
+    ('Error 429 from upstream', 'rate_limited'),
+    ('Rate limit exceeded, try again later', 'rate_limited'),
+    ('API rate-limit reached', 'rate_limited'),
+    ('You are currently rate limited', 'rate_limited'),
+    ('Your IP address is blocked from accessing this post', 'rate_limited'),
     ('Join this channel to get access to members-only content like this video', 'needs_login'),
     ('No video could be found in this tweet', 'unavailable'),
+    ('Unsupported URL: https://example.com/geography/regional/private', 'unsupported'),
+    ('Video unavailable at https://example.com/geography/regional/private', 'unavailable'),
+    ('Please log in to view https://example.com/private/post', 'needs_login'),
+    ('Authentication required: private cookies are missing', 'needs_login'),
+    ('This account is private', 'private'),
+    ('This video is geo-restricted', 'geo'),
+    ('This video is geo-blocked', 'geo'),
+    ('This video is not available in your region', 'geo'),
+    ('This live event will begin in 2 hours', 'live'),
+    ('Premieres in 30 minutes', 'live'),
+    ('This is a live stream and cannot be downloaded', 'live'),
+    ('Live broadcast is currently live', 'live'),
     ('something nobody has seen before', 'unknown'),
 ])
 def test_failures_are_sorted_into_kinds_the_app_can_explain(message, kind):
@@ -298,6 +316,71 @@ def test_a_very_long_failure_message_is_cut(monkeypatch):
     assert len(answer['error']['detail']) <= 400
 
 
+@pytest.mark.parametrize('gdl_error, cookie_file, expected_kind', [
+    (gdl_exception.AuthRequired('cookies', 'login required'), None, 'needs_login'),
+    (gdl_exception.AuthenticationError('Invalid credentials'), None, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), None, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), '/cookies.txt', 'private'),
+    (RuntimeError('HTTP Error 429: Too Many Requests'), None, 'rate_limited'),
+    (RuntimeError('Connection timed out'), None, 'network'),
+])
+def test_gallery_dl_fallback_surfaces_actionable_errors(monkeypatch, gdl_error, cookie_file, expected_kind):
+    class Failing(_FakeYoutubeDL):
+        def extract_info(self, url, download):
+            raise RuntimeError('ERROR: [twitter] 123: No video could be found in this tweet')
+
+    def fail_items(*args, **kwargs):
+        raise gdl_error
+
+    monkeypatch.setattr(engine, 'YoutubeDL', Failing)
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(engine.extract('https://x.com/someone/status/123', '/cache', cookie_file=cookie_file))
+
+    assert answer['error']['kind'] == expected_kind
+    assert 'media' not in answer
+
+
+def test_gallery_dl_fallback_keeps_ytdlp_error_when_fallback_is_not_actionable(monkeypatch):
+    class Failing(_FakeYoutubeDL):
+        def extract_info(self, url, download):
+            raise RuntimeError('ERROR: [twitter] 123: No video could be found in this tweet')
+
+    def fail_items(*args, **kwargs):
+        raise RuntimeError('something completely opaque')
+
+    monkeypatch.setattr(engine, 'YoutubeDL', Failing)
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(engine.extract('https://x.com/someone/status/123', '/cache'))
+
+    assert answer['error']['kind'] == 'unavailable'
+
+
+def test_gallery_dl_errors_are_ignored_when_ytdlp_succeeds_on_carousel_or_pinterest(monkeypatch):
+    def fail_items(*args, **kwargs):
+        raise gdl_exception.AuthRequired('cookies', 'login required')
+
+    monkeypatch.setattr(engine, 'YoutubeDL', _FakeYoutubeDL)
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    _FakeYoutubeDL.result = {
+        '_type': 'playlist',
+        'entries': [{'id': 'v1', 'title': 'Carousel video', 'formats': [{'format_id': 'a', 'url': 'https://x/1.mp4'}]}],
+    }
+    carousel = json.loads(engine.extract('https://x.com/someone/status/123', '/cache'))
+    assert carousel['media']['title'] == 'Carousel video'
+
+    _FakeYoutubeDL.result = {
+        'id': 'p1',
+        'title': 'Pin video',
+        'extractor_key': 'Pinterest',
+        'formats': [{'format_id': 'a', 'url': 'https://pin/1.mp4'}],
+    }
+    pin = json.loads(engine.extract('https://www.pinterest.com/pin/12345/', '/cache'))
+    assert pin['media']['title'] == 'Pin video'
+
+
 # endregion
 
 
@@ -344,12 +427,64 @@ def test_an_instagram_post_of_pictures_comes_back_whole_without_a_sign_in(monkey
     assert media['formats'] == []
 
 
+VIDEO_CAROUSEL_POST = {
+    'code': 'DVideo1',
+    'caption': {'text': 'Two clips'},
+    'user': {'username': 'someone'},
+    'carousel_media': [
+        {'video_versions': [
+            {'url': 'https://scontent.cdninstagram.com/1_480.mp4', 'width': 480, 'height': 600},
+            {'url': 'https://scontent.cdninstagram.com/1_720.mp4', 'width': 720, 'height': 900},
+        ]},
+        {'video_versions': [
+            {'url': 'https://scontent.cdninstagram.com/2_720.mp4', 'width': 720, 'height': 900},
+        ]},
+    ],
+}
+
+
+def test_an_instagram_carousel_of_videos_only_comes_back_whole_without_a_sign_in(monkeypatch):
+    _InstagramYoutubeDL.post = VIDEO_CAROUSEL_POST
+    _InstagramYoutubeDL.result = {
+        '_type': 'playlist',
+        'entries': [
+            {'id': 'DVideo1_1', 'title': 'First clip', 'formats': [{'format_id': 'a', 'url': 'https://x/1.mp4'}]},
+            {'id': 'DVideo1_2', 'title': 'Second clip', 'formats': [{'format_id': 'b', 'url': 'https://x/2.mp4'}]},
+        ],
+    }
+    monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl needs a sign-in here'))
+
+    media = json.loads(engine.extract('https://www.instagram.com/p/DVideo1/', '/cache'))['media']
+
+    assert [i['url'] for i in media['items']] == ['https://scontent.cdninstagram.com/1_720.mp4',
+                                                 'https://scontent.cdninstagram.com/2_720.mp4']
+    assert [i['kind'] for i in media['items']] == ['video', 'video']
+    assert media['title'] == 'Two clips'
+    assert media['formats'] == []
+    assert media['thumbnail'] is None
+
+
 def test_an_instagram_post_of_videos_only_keeps_the_quality_choice(monkeypatch):
     _InstagramYoutubeDL.post = {'code': 'V', 'video_versions': [{'url': 'https://scontent.cdninstagram.com/v.mp4'}]}
     _InstagramYoutubeDL.result = {'id': 'V', 'title': 'Reel', 'formats': [{'format_id': 'a', 'url': 'https://x/a.mp4'}]}
     monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
 
     media = json.loads(engine.extract('https://www.instagram.com/reel/V/', '/cache'))['media']
+
+    assert 'items' not in media
+    assert media['formats'][0]['format_id'] == 'a'
+
+
+def test_a_single_video_instagram_carousel_keeps_the_quality_choice(monkeypatch):
+    _InstagramYoutubeDL.post = {
+        'code': 'V1',
+        'carousel_media': [{'video_versions': [{'url': 'https://scontent.cdninstagram.com/v1.mp4'}]}],
+    }
+    _InstagramYoutubeDL.result = {'id': 'V1', 'title': 'Clip', 'formats': [{'format_id': 'a', 'url': 'https://x/a.mp4'}]}
+    monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
+
+    media = json.loads(engine.extract('https://www.instagram.com/p/V1/', '/cache'))['media']
 
     assert 'items' not in media
     assert media['formats'][0]['format_id'] == 'a'

@@ -1,10 +1,12 @@
 # Model: a looked-up download's refresh, pause and resume (Android)
 
 `DownloadRefresh.tla` is a TLA+ model of a looked-up download in `DownloadManager`: its first store, its runs, the
-fresh addresses it is handed after a 403, the step from a finished picture to its sound and on to the join, while the
-person pauses, resumes, taps Try again (twice) or removes it, late successes and refusals arrive, Room's writes land
-in any order, and Android ends the app at any point. TLC checks every interleaving against eight rules, for one file
-(`DownloadRefresh.cfg`) and for a picture and a sound (`DownloadRefreshTracks.cfg`):
+fresh addresses it is handed after a 403, the step from a finished picture to its sound and on to the join, two-phase
+completion (committing `COMPLETED` in memory, persisting to Room before deleting intermediate tracks, and exporting to
+the gallery asynchronously), while the person pauses, resumes, taps Try again (twice) or removes it, late successes and
+refusals arrive, Room's writes (both address and state) land in any order, and Android ends the app at any point. TLC
+checks every interleaving against ten rules, for one file (`DownloadRefresh.cfg`) and for a picture and a sound
+(`DownloadRefreshTracks.cfg`):
 
 | Rule | What it means for the person |
 |---|---|
@@ -16,8 +18,10 @@ in any order, and Android ends the app at any point. TLC checks every interleavi
 | `RemovedStaysGone` | a removed download does not come back after a restart |
 | `JoinedIsCurrent` | a finished picture-and-sound download holds the file joined from the tracks of the address it has |
 | `NeverStuck` | a download that says it is downloading always has a transfer, a callback, a lookup or a join under way |
+| `ArtifactsKeptUntilPersisted` | intermediate tracks are never deleted before `COMPLETED` is persisted in Room |
+| `NoLeakedGallery` | removing a download never leaves a leaked MediaStore gallery entry once any in-flight export settles |
 
-Run it after changing the run, refresh, pause or resume code, and change the model with the code:
+Run it after changing the run, refresh, pause, resume or completion code, and change the model with the code:
 
 ```sh
 curl -fsSLO https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
@@ -26,8 +30,18 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -c
 java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
 ```
 
-Each ends with "No error has been found" (about 235,000 and 621,000 distinct states, a few seconds each). A rule that
+Each ends with "No error has been found" (about 696,000 and 1,480,000 distinct states, ~11s and ~24s). A rule that
 breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
+
+Modelled completion and recovery actions:
+- `Finish` + `TrackDone`: both single-file and two-track successes enqueue a callback guarded by `StillRunning(c.run)`.
+- `Join` + `CompletePersist`: `Join` (and single-file `TrackDone`) commits `COMPLETED` in memory first while keeping
+  intermediate tracks on disk; `CompletePersist` awaits Room persistence (`dbState' = "done"`), deletes intermediate
+  tracks afterwards, and launches post-commit gallery export (`exporting' = "active"`).
+- `ExportFinish` + `Remove`: `Remove` cancels any in-flight gallery export and deletes an already-exported gallery
+  entry; an export that finishes after cancellation or removal deletes its returned MediaStore entry immediately.
+- `Crash`: restores both `mem` and `state` from Room (`db`, `dbState`), moves active rows to `paused`, cleans leftover
+  work files for completed rows, and restarts pending gallery export when the finished file exists on disk.
 
 Left out: a failure to delete rejected bytes, to join or to write to Room, cancel (removal stands in for it), streams
 and archives.
@@ -38,11 +52,7 @@ own piece of work, and the model should lose the simplification when the code is
 
 - A pause stops a transfer at once; `HttpDownloader` can still write the buffer it had read, and a 206 for the wrong
   range starts the transfer again from inside the old one.
-- Finishing (`completeTask`) is part of the join's step; in the code it is a coroutine (the gallery copy, then Room)
-  that applies the copy it read before the gallery copy, and a restart restores from the row, while the model restores
-  the state in memory. Room holds only the address here, so the model checks what a restart resumes from, not whether
-  it shows Paused or Failed.
-- A single file's success, and the 416 that finishes a whole `.part` asked for again, are assumed to behave.
+- The 416 that finishes a whole `.part` asked for again is assumed to behave.
 - Removal cancels the transfer, then takes the download off the list; a resume already on its way can take it in
   between and start a transfer nothing stops.
 - A refused transfer's callback checks its run, then marks the run's one automatic refresh as used, in two steps; a

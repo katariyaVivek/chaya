@@ -7,7 +7,15 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -15,12 +23,26 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import com.chaya.app.browser.AddressBar
+import com.chaya.app.browser.NewTabPage
 import com.chaya.app.browser.TabSummary
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.ActionsRow
+import com.chaya.app.home.BarAction
+import com.chaya.app.home.BarMiddle
+import com.chaya.app.home.ChayaBar
+import com.chaya.app.home.Place
+import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.platform.PlatformFormatFixtures
+import com.chaya.app.platform.PlatformMatcher
+import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.ui.theme.ChayaTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -139,5 +161,203 @@ class TouchTargetLayoutTest {
             assertTrue("Buttons $idx and ${idx + 1} overlap: $a vs $b", a.right <= b.left + 0.5.dp)
         }
         assertTrue("Last button clips past 360dp: ${buttonBounds.last()}", buttonBounds.last().right <= 360.dp + 0.5.dp)
+    }
+
+    @Test
+    fun `AddressBar PasteChip measures at least 48dp with Button role and invokes onPaste`() {
+        var pasted = 0
+        composeRule.setContent {
+            ChayaTheme {
+                Box(modifier = Modifier.width(360.dp)) {
+                    AddressBar(
+                        url = "",
+                        homeVisible = true,
+                        input = "",
+                        onInputChange = {},
+                        onGo = {},
+                        onPaste = { pasted++ },
+                        onReload = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Paste")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
+
+        assertEquals(1, pasted)
+    }
+
+    @Test
+    fun `NewTabPage HomeChips measure at least 48dp with Button role and invoke callbacks`() {
+        val opened = mutableListOf<String>()
+        composeRule.setContent {
+            ChayaTheme {
+                Box(modifier = Modifier.width(360.dp)) {
+                    NewTabPage(
+                        visible = true,
+                        showOnboardingHint = false,
+                        onDismissOnboardingHint = {},
+                        onSelectUrl = {},
+                        onOpenBookmarks = { opened += "bookmarks" },
+                        onOpenHistory = { opened += "history" },
+                    )
+                }
+            }
+        }
+
+        val bookmarksNode = composeRule.onNodeWithText("Bookmarks")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val historyNode = composeRule.onNodeWithText("History")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+
+        val bookmarksBounds = bookmarksNode.getUnclippedBoundsInRoot()
+        val historyBounds = historyNode.getUnclippedBoundsInRoot()
+        assertTrue("HomeChips overlap: $bookmarksBounds vs $historyBounds", bookmarksBounds.right <= historyBounds.left + 0.5.dp)
+
+        bookmarksNode.performClick()
+        historyNode.performClick()
+        assertEquals(listOf("bookmarks", "history"), opened)
+    }
+
+    @Test
+    fun `editing AddressBar HomeChips measure at least 48dp with Button role and invoke callbacks`() {
+        val opened = mutableListOf<String>()
+        val address = "https://www.example.com/watch?v=1"
+        composeRule.setContent {
+            ChayaTheme {
+                var input by remember { mutableStateOf(address) }
+                Box(modifier = Modifier.width(360.dp)) {
+                    AddressBar(
+                        url = address,
+                        homeVisible = false,
+                        input = input,
+                        onInputChange = { input = it },
+                        onGo = {},
+                        onPaste = {},
+                        onReload = {},
+                        onOpenBookmarks = { opened += "bookmarks" },
+                        onOpenHistory = { opened += "history" },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("example.com").performClick()
+        composeRule.onNodeWithText("Bookmarks")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
+
+        composeRule.onNodeWithText("example.com").performClick()
+        composeRule.onNodeWithText("History")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
+
+        assertEquals(listOf("bookmarks", "history"), opened)
+    }
+
+    @Test
+    fun `ChayaBar page controls and slots measure at least 48dp within 360dp without overlap or clipping`() {
+        composeRule.setContent {
+            ChayaTheme {
+                Box(modifier = Modifier.width(360.dp)) {
+                    ChayaBar(
+                        place = Place.BROWSE,
+                        middle = BarMiddle.Page(canGoBack = true, canGoForward = false, tabCount = 3),
+                        action = BarAction.NewTab,
+                        progress = null,
+                        onPlace = {},
+                        onAction = {},
+                    )
+                }
+            }
+        }
+
+        val orderedDescriptions = listOf("Home", "Back", "Forward", "Tabs (3)", "Library", "New tab")
+        val bounds = orderedDescriptions.map { desc ->
+            val node = composeRule.onNodeWithContentDescription(desc)
+                .assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+            desc to node.getUnclippedBoundsInRoot()
+        }
+
+        assertTrue("First control clipped on left: ${bounds.first()}", bounds.first().second.left >= 0.dp)
+        bounds.zipWithNext().forEach { (a, b) ->
+            assertTrue(
+                "${a.first} overlaps ${b.first}: ${a.second} vs ${b.second}",
+                a.second.right <= b.second.left + 0.5.dp,
+            )
+        }
+        assertTrue("Last control clips past 360dp: ${bounds.last()}", bounds.last().second.right <= 360.dp + 0.5.dp)
+    }
+
+    @Test
+    fun `PlatformSheet Settings action measures at least 48dp with Button role and invokes callback`() {
+        var openedSettings = 0
+        val match = PlatformMatcher.match("https://www.youtube.com/watch?v=dQw4w9WgXcQ")!!
+        val choice = PlatformChoice(
+            label = "1080p",
+            detail = "MP4 · ≈ 48.0 MB",
+            quality = 1080,
+            file = PlatformFormatFixtures.format(id = "1080p", ext = "mp4", width = 1920, height = 1080),
+            audioToMerge = null,
+            isAudioOnly = false,
+        )
+        val state = LinkState.Found(
+            match = match,
+            media = PlatformMedia(
+                id = "dQw4w9WgXcQ",
+                title = "Never Gonna Give You Up",
+                author = "Rick Astley",
+                durationSeconds = 213.0,
+                thumbnailUrl = null,
+                pageUrl = match.url,
+                extractor = "Youtube",
+                isLive = false,
+                formats = emptyList(),
+            ),
+            choices = listOf(choice),
+        )
+
+        composeRule.setContent {
+            ChayaTheme {
+                PlatformSheet(
+                    state = state,
+                    onDismiss = {},
+                    onRetry = {},
+                    onRetryWithSignIn = {},
+                    initialTargetLanguage = "es",
+                    aiConfigured = false,
+                    onOpenAiModel = { openedSettings++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Settings")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
+
+        assertEquals(1, openedSettings)
     }
 }

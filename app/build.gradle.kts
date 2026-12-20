@@ -19,6 +19,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 // together: yt-dlp checks its challenge-solver scripts against the yt-dlp-ejs release it shipped with.
 // gallery-dl finds the pictures in Instagram and X posts and Pinterest pins, which yt-dlp does not see (chaya_engine/posts.py).
 // engine.yml reads the quoted pins from this list.
+val enginePythonVersion = "3.13"
+
 val enginePackages = listOf(
     "yt-dlp==2026.12.12",
     "yt-dlp-ejs==0.9.0",
@@ -45,6 +47,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "ENGINE_PACKAGES", "\"${enginePackages.joinToString(",")}\"")
+        buildConfigField("String", "ENGINE_PYTHON_VERSION", "\"$enginePythonVersion\"")
 
         // The Python runtime, ONNX Runtime and whisper.cpp each ship a native build per ABI. Phones are arm64;
         // x86_64 is for emulators (and the CI walkthrough) and Intel Chromebooks. 32-bit ABIs are left out.
@@ -253,7 +256,7 @@ dependencies {
 // Pinterest link points to; the packages are pinned in enginePackages at the top of this file.
 chaquopy {
     defaultConfig {
-        version = "3.13"
+        version = enginePythonVersion
         pip {
             enginePackages.forEach { install(it) }
         }
@@ -298,6 +301,7 @@ tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricSdks)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdksDir.get().asFile.absolutePath)
+    systemProperty("chaya.benchmarks", providers.gradleProperty("chaya.benchmarks").orElse("false").get())
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

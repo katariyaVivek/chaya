@@ -39,7 +39,7 @@ class EngineUpdater(
     private val pypi: HttpUrl = "https://pypi.org/".toHttpUrl(),
     /** Wheels are only fetched from these hosts; PyPI keeps its files on files.pythonhosted.org. */
     wheelHosts: Set<String> = setOf("files.pythonhosted.org"),
-    private val environment: PyEnvironment = PyEnvironment.ANDROID,
+    private val environment: PyEnvironment = PyEnvironment.forPython(sets.pythonVersion),
     private val clock: () -> Long = System::currentTimeMillis,
     /** Requires HTTPS for PyPI API and wheel URLs; disable only in tests against a local cleartext server. */
     private val requireHttps: Boolean = true,
@@ -95,7 +95,12 @@ class EngineUpdater(
             candidate = versions
 
             val fromPypi = ENGINE_PACKAGES.map { it.name }.filter { !PyVersion.same(versions.getValue(it), bundled(it)) }
-            if (fromPypi.isEmpty() || sets.isKept(versions)) {
+            if (fromPypi.isEmpty()) {
+                sets.pruneSuperseded()
+                sets.recordCheck(clock(), seen, null)
+                return@withContext Outcome.UP_TO_DATE
+            }
+            if (sets.isKept(versions)) {
                 sets.recordCheck(clock(), seen, null)
                 return@withContext Outcome.UP_TO_DATE
             }
@@ -109,7 +114,7 @@ class EngineUpdater(
                 val version = versions.getValue(name)
                 files[name] = sets.fileFor(name, version) ?: fetch(name, version, release(name, version), versions)
             }
-            sets.add(EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW))
+            sets.add(EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW, pythonVersion = sets.pythonVersion))
             val described = fromPypi.joinToString(" and ") { "$it ${versions[it]}" }
             sets.recordCheck(clock(), seen, "Fetched $described; used from the next start")
             Outcome.DOWNLOADED

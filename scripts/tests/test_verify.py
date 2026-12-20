@@ -25,15 +25,20 @@ spec.loader.exec_module(verify)
     ('app/build.gradle.kts', {'android', 'engine', 'desktop'}),
     ('app/src/main/assets/adblock/easylist.txt', {'android', 'desktop'}),
     ('desktop/core/src/download/manager.rs', {'desktop'}),
-    ('desktop/design/chaya-mark.js', {'desktop'}),
+    ('desktop/design/chaya-mark.js', {'desktop', 'site'}),
+    ('desktop/design/fonts/Geist-Variable.woff2', {'desktop', 'site'}),
     ('docs/ROADMAP.md', set()),
+    ('docs/releases/android-1.0.md', {'site'}),
+    ('docs/brand/chaya-icon.svg', {'site'}),
+    ('docs/media/chaya-for-windows.jpg', {'site'}),
     ('README.md', set()),
     ('.github/workflows/build.yml', {'android', 'kit'}),
     ('.github/workflows/desktop.yml', {'desktop', 'kit'}),
     ('.github/workflows/engine.yml', {'android', 'engine', 'kit'}),
+    ('.github/workflows/site.yml', {'site', 'kit'}),
     ('.github/scripts/walkthrough.py', {'android', 'kit'}),
     ('scripts/verify.py', {'android', 'kit'}),
-    ('site/index.html', {'android'}),
+    ('site/index.html', {'site'}),
 ])
 def test_a_path_touches_the_areas_ci_runs_for_it(path, areas):
     assert set(verify.areas_for([path])) == areas
@@ -105,6 +110,8 @@ def test_the_rules_match_the_ones_written_in_ci():
     site_pr_paths = _workflow_event_paths(workflows / 'site.yml', 'pull_request')
     site_push_paths = _workflow_event_paths(workflows / 'site.yml', 'push')
     assert site_pr_paths and site_pr_paths == site_push_paths
+    expected_site_paths = {item[:-2] if item.endswith('/**') else item for item in site_pr_paths}
+    assert set(verify.SITE) == expected_site_paths
 
 
 def test_junit_reports_are_counted_and_failing_classes_named(tmp_path):
@@ -428,6 +435,60 @@ def test_build_workflow_skips_main_code_and_android_for_docs_only_push(tmp_path)
 
     outputs = _run_filter_step(repo, tmp_path, event_name='push', push_before_sha=base)
     assert outputs == {'main_code': 'false', 'android': 'false'}
+
+
+@pytest.mark.parametrize('changed_file', [
+    'site/index.html',
+    '.github/workflows/site.yml',
+])
+def test_build_workflow_skips_android_for_site_only_changes(tmp_path, changed_file):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, changed_file, 'updated\n', f'touch {changed_file}')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='pull_request', pr_base_sha=base)
+    assert outputs == {'main_code': 'false', 'android': 'false'}
+
+
+def test_site_checks_run_node_tests_and_build_into_verify_dir(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    for check in verify.checks_for('site', [], False):
+        check()
+
+    assert list(recorded) == ['site-tests', 'site-build']
+    site_dir = verify.ROOT / 'site'
+    expected_tests = sorted(str(p) for p in (site_dir / 'test').glob('*.test.mjs'))
+    assert expected_tests, 'expected at least one site test file'
+    assert recorded['site-tests'] == (['node', '--test', *expected_tests], site_dir, verify.node_counts)
+    assert recorded['site-build'] == (['bash', str(site_dir / 'build.sh'), str(verify.OUT / 'site')], verify.ROOT, None)
+
+
+@pytest.mark.parametrize('results', [
+    [verify.Result('android-unit-tests', 'flaky', note='failed, then passed when run again: ATest')],
+    [
+        verify.Result('android-unit-tests', 'flaky', note='failed, then passed when run again: ATest'),
+        verify.Result('desktop-app-compiles', 'could not run', note='missing libs'),
+    ],
+])
+def test_main_exits_nonzero_on_flaky_results(tmp_path, monkeypatch, capsys, results):
+    monkeypatch.setattr(verify, 'OUT', tmp_path)
+    monkeypatch.setattr(verify, 'changed_paths', lambda base: ['app/src/test/java/ATest.kt'])
+    monkeypatch.setattr(verify, 'checks_for', lambda area, paths, everything: [lambda r=r: r for r in results])
+
+    code = verify.main(['--only', 'android', '--no-setup'])
+    output = capsys.readouterr().out
+
+    assert code == 1
+    assert 'FAILED (flaky): android-unit-tests' in output
+    assert 'All checks passed' not in output
 
 
 def test_build_workflow_uses_pr_base_sha_for_pull_requests(tmp_path):

@@ -250,4 +250,180 @@ class EngineSetsTest {
     fun `the app's pins are read from BuildConfig's form`() {
         assertEquals(bundled, EngineSets.parsePins("yt-dlp==2026.8.19,yt-dlp-ejs==0.8.0,gallery-dl==1.32.16"))
     }
+
+    @Test
+    fun `statusOf before activate after APK upgrade bumps bundled shows fromApp and new bundled versions`() {
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1")
+        oldSets.activate(FakePython(bundled))
+        oldSets.recordCheck(now = 5000L, seen = emptyMap(), note = "Checked")
+
+        val upgradedBundled = mapOf("yt-dlp" to "2026.12.12", "yt-dlp-ejs" to "0.9.0", "gallery-dl" to "1.32.22")
+        val upgraded = EngineSets(dir, upgradedBundled, pythonVersion = "3.13", appVersionCode = 2)
+
+        val status = upgraded.status.value
+        assertTrue(status.fromApp)
+        assertFalse(status.started)
+        assertEquals(upgradedBundled, status.versions)
+        assertNull(status.waiting)
+        assertNull(status.checkedAt)
+        assertFalse(File(dir, "yt-dlp-2026.9.1.zip").exists())
+        assertFalse(File(dir, "yt-dlp-ejs-0.8.1.zip").exists())
+    }
+
+    @Test
+    fun `activate after APK upgrade drops older full overlays and partial overlays and deletes their zips`() {
+        // 1. Full overlay older than new bundled
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.32.20")
+        oldSets.activate(FakePython(bundled))
+        oldSets.recordTry(4000L)
+        oldSets.recordCheck(5000L, emptyMap(), null)
+
+        val newerBundled = mapOf("yt-dlp" to "2026.12.12", "yt-dlp-ejs" to "0.9.0", "gallery-dl" to "1.32.22")
+        val upgraded = EngineSets(dir, newerBundled, pythonVersion = "3.13", appVersionCode = 2)
+        val python = FakePython(newerBundled)
+        assertNull(upgraded.activate(python))
+        assertEquals(emptyList<String>(), python.calls)
+        assertFalse(File(dir, "yt-dlp-2026.9.1.zip").exists())
+        assertFalse(File(dir, "yt-dlp-ejs-0.8.1.zip").exists())
+        assertFalse(File(dir, "gallery-dl-1.32.20.zip").exists())
+        assertEquals(0L, upgraded.checkedAt())
+        assertEquals(0L, upgraded.triedAt())
+
+        // 2. Partial overlay where only gallery-dl was overlaid, then APK bumps yt-dlp
+        val oldSets2 = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets2, 2, "gallery-dl" to "1.33.0")
+        oldSets2.activate(FakePython(bundled))
+        assertTrue(File(dir, "gallery-dl-1.33.0.zip").exists())
+
+        val ytDlpOnlyBump = bundled + ("yt-dlp" to "2026.12.12") + ("yt-dlp-ejs" to "0.9.0")
+        val upgraded2 = EngineSets(dir, ytDlpOnlyBump, pythonVersion = "3.13", appVersionCode = 2)
+        val python2 = FakePython(ytDlpOnlyBump)
+        assertNull(upgraded2.activate(python2))
+        assertEquals(emptyList<String>(), python2.calls)
+        assertFalse(File(dir, "gallery-dl-1.33.0.zip").exists())
+
+        // 3. Partial overlay where only yt-dlp was overlaid, then APK bumps gallery-dl
+        val oldSets3 = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets3, 3, "yt-dlp" to "2026.9.1")
+        oldSets3.activate(FakePython(bundled))
+        assertTrue(File(dir, "yt-dlp-2026.9.1.zip").exists())
+
+        val galleryOnlyBump = bundled + ("gallery-dl" to "1.32.22")
+        val upgraded3 = EngineSets(dir, galleryOnlyBump, pythonVersion = "3.13", appVersionCode = 2)
+        val python3 = FakePython(galleryOnlyBump)
+        assertNull(upgraded3.activate(python3))
+        assertEquals(emptyList<String>(), python3.calls)
+        assertFalse(File(dir, "yt-dlp-2026.9.1.zip").exists())
+    }
+
+    @Test
+    fun `activate after Python version change invalidates precompiled overlays before calling runtime use`() {
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1")
+        oldSets.activate(FakePython(bundled))
+        oldSets.recordTry(1000L)
+        oldSets.recordCheck(2000L, emptyMap(), null)
+
+        val upgraded = EngineSets(dir, bundled, pythonVersion = "3.14", appVersionCode = 2)
+        val python = FakePython(bundled)
+
+        assertNull(upgraded.activate(python))
+        assertEquals(emptyList<String>(), python.calls)
+        assertFalse(File(dir, "yt-dlp-2026.9.1.zip").exists())
+        assertFalse(File(dir, "yt-dlp-ejs-0.8.1.zip").exists())
+        assertEquals(0L, upgraded.checkedAt())
+        assertEquals(0L, upgraded.triedAt())
+    }
+
+    @Test
+    fun `legacy state without pythonVersion re-runs selftest on compatible TRUSTED sets and drops incompatible ones`() {
+        File(dir, "yt-dlp-2026.9.1.zip").writeText("compiled")
+        File(dir, "yt-dlp-ejs-0.8.1.zip").writeText("compiled")
+        File(dir, "gallery-dl-1.32.10.zip").writeText("compiled")
+        // Write a legacy state.json lacking baseline and pythonVersion on sets.
+        val legacyJson = JSONObject()
+            .put("updatesOn", true)
+            .put("checkedAt", 9000L)
+            .put("triedAt", 8000L)
+            .put("skipped", org.json.JSONArray().put(EngineSets.idOf(bundled + ("gallery-dl" to "1.33.0"))))
+            .put("seen", JSONObject())
+            .put(
+                "sets",
+                org.json.JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("versions", JSONObject(bundled + ("yt-dlp" to "2026.9.1") + ("yt-dlp-ejs" to "0.8.1")))
+                            .put("files", JSONObject(mapOf("yt-dlp" to "yt-dlp-2026.9.1.zip", "yt-dlp-ejs" to "yt-dlp-ejs-0.8.1.zip")))
+                            .put("addedAt", 2L)
+                            .put("status", "TRUSTED")
+                            .put("failures", 0),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("versions", JSONObject(bundled + ("gallery-dl" to "1.32.10")))
+                            .put("files", JSONObject(mapOf("gallery-dl" to "gallery-dl-1.32.10.zip")))
+                            .put("addedAt", 1L)
+                            .put("status", "TRUSTED")
+                            .put("failures", 0),
+                    ),
+            )
+        File(dir, "state.json").writeText(legacyJson.toString(1))
+
+        val sets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 3)
+        // Incompatible legacy set is dropped and its zip deleted; legacy skipped is cleared.
+        assertFalse(sets.isSkipped(bundled + ("gallery-dl" to "1.33.0")))
+        assertFalse(File(dir, "gallery-dl-1.32.10.zip").exists())
+        // Compatible legacy TRUSTED set was downgraded to NEW so activate() runs selftest.status() once.
+        val python = FakePython(bundled)
+        val active = sets.activate(python)!!
+        assertEquals("2026.9.1", active.versions["yt-dlp"])
+        assertEquals("3.13", active.pythonVersion)
+        assertEquals(EngineSets.Status.TRUSTED, active.status)
+        assertEquals(listOf("use yt-dlp-2026.9.1.zip,yt-dlp-ejs-0.8.1.zip", "status"), python.calls)
+
+        // Subsequent launch trusts it without re-running selftest.status().
+        val nextPython = FakePython(bundled)
+        val nextActive = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 3).activate(nextPython)!!
+        assertEquals("2026.9.1", nextActive.versions["yt-dlp"])
+        assertEquals(listOf("use yt-dlp-2026.9.1.zip,yt-dlp-ejs-0.8.1.zip"), nextPython.calls)
+    }
+
+    @Test
+    fun `UI-only APK upgrade keeps valid TRUSTED overlay active and clears skipped`() {
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 3)
+        fetched(oldSets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1")
+        oldSets.activate(FakePython(bundled))
+        val skippedVersions = bundled + ("gallery-dl" to "1.33.0")
+        oldSets.skip(skippedVersions)
+        oldSets.recordCheck(7000L, emptyMap(), null)
+        assertTrue(oldSets.isSkipped(skippedVersions))
+
+        val uiOnlyUpgrade = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 4)
+        assertFalse(uiOnlyUpgrade.isSkipped(skippedVersions))
+        assertEquals(7000L, uiOnlyUpgrade.checkedAt())
+
+        val python = FakePython(bundled)
+        val active = uiOnlyUpgrade.activate(python)!!
+        assertEquals("2026.9.1", active.versions["yt-dlp"])
+        assertEquals(EngineSets.Status.TRUSTED, active.status)
+        // Still trusted without re-running selftest.status().
+        assertEquals(listOf("use yt-dlp-2026.9.1.zip,yt-dlp-ejs-0.8.1.zip"), python.calls)
+    }
+
+    @Test
+    fun `updatesOn false remains false across an APK upgrade`() {
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        fetched(oldSets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1")
+        oldSets.setUpdatesOn(false)
+
+        val newerBundled = mapOf("yt-dlp" to "2026.12.12", "yt-dlp-ejs" to "0.9.0", "gallery-dl" to "1.32.22")
+        val upgraded = EngineSets(dir, newerBundled, pythonVersion = "3.14", appVersionCode = 2)
+
+        assertFalse(upgraded.updatesOn())
+        assertFalse(upgraded.status.value.updatesOn)
+        assertTrue(upgraded.status.value.fromApp)
+        assertEquals(newerBundled, upgraded.status.value.versions)
+    }
 }

@@ -35,6 +35,8 @@ data class PlatformFormat(
     val formatId: String? = null,
     /** yt-dlp's exact `filesize`; null when it had only an estimate (`filesize_approx`), which is no identity. */
     val exactSize: Long? = null,
+    /** A DASH format's pieces in order (its initialization section first), as yt-dlp found them in the manifest; empty for anything else. */
+    val fragments: List<String> = emptyList(),
 ) {
     // yt-dlp writes "none" for a missing track. Anything else, including unknown, counts as present:
     // simple extractors often leave the codecs out of a file that has both.
@@ -53,6 +55,16 @@ data class PlatformFormat(
             if ("m3u8" in proto || "dash" in proto || "m3u" in proto) return false
             return ".m3u8" !in address && ".mpd" !in address
         }
+
+    /** An HLS stream: a playlist of pieces. */
+    val isHls: Boolean
+        get() {
+            val proto = protocol?.lowercase(Locale.ROOT).orEmpty()
+            return "m3u" in proto || ("dash" !in proto && ".m3u8" in url.lowercase(Locale.ROOT))
+        }
+
+    /** A stream the app can save: HLS, whose playlist lists its pieces, or DASH, whose pieces yt-dlp listed. */
+    val isSavableStream: Boolean get() = !isDirectFile && (isHls || fragments.isNotEmpty())
 
     /** A single file with both picture and sound. */
     val isCompleteFile: Boolean get() = isDirectFile && hasVideo && hasAudio
@@ -156,7 +168,10 @@ data class PlatformMedia(
                 thumbnailUrl = media.str("thumbnail"),
                 pageUrl = media.str("webpage_url"),
                 extractor = media.str("extractor_key"),
-                isLive = media.optBoolean("is_live", false),
+                isLive = media.optBoolean("is_live", false) ||
+                    media.str("live_status")?.let {
+                        it.equals("is_live", ignoreCase = true) || it.equals("is_upcoming", ignoreCase = true)
+                    } == true,
                 formats = formats,
                 items = media.optJSONArray("items")?.let { array ->
                     (0 until array.length()).mapNotNull { index -> array.optJSONObject(index)?.let { parseItem(it) } }
@@ -226,6 +241,11 @@ data class PlatformMedia(
                 dynamicRange = f.str("dynamic_range"),
                 formatId = f.str("format_id"),
                 exactSize = f.lng("filesize"),
+                fragments = f.optJSONArray("fragments")?.let { array ->
+                    (0 until array.length()).mapNotNull { index ->
+                        (array.opt(index) as? String)?.takeIf { it.isNotEmpty() }
+                    }
+                }.orEmpty(),
             )
         }
 
@@ -254,6 +274,7 @@ class PlatformException(val kind: Kind, val detail: String? = null) : Exception(
         UNAVAILABLE("This video is unavailable or has been removed."),
         LIVE("This is a live broadcast. Live videos can't be saved yet."),
         NO_FORMAT("Chaya can't save any of this video's formats yet."),
+        RATE_LIMITED("The site is limiting requests right now. Wait a moment and try again."),
         NETWORK("Couldn't reach the site. Check your connection and try again."),
         ENGINE("The video finder couldn't start. Try again in a moment."),
         UNKNOWN("Couldn't find a video to download at this link."),

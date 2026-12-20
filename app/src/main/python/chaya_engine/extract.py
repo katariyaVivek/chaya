@@ -10,6 +10,7 @@ import json
 import re
 from urllib.parse import urljoin, urlparse
 
+from gallery_dl import exception as gdl_exception
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.instagram import InstagramIE
 
@@ -74,24 +75,29 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         # yt-dlp fails on a post of photos ("There is no video in this post"), though it read the post: the
         # pictures are in what it kept. Elsewhere (X), gallery-dl can list it.
         post = _instagram_post_or_none(instagram)
+        fallback_error = None
         if not post and _may_hold_pictures(url, error):
-            post = _post_or_none(url, cache_dir, cookie_file)
-        return json.dumps({'media': post} if post else _error(error))
+            post, fallback_error = _post_or_none(url, cache_dir, cookie_file)
+        if post:
+            return json.dumps({'media': post})
+        if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
+            return json.dumps(fallback_error)
+        return json.dumps(_error(error))
 
     try:
-        # A post with pictures in it is offered whole, pictures and videos in its order.
+        # A multi-item post or one with pictures in it is offered whole, pictures and videos in its order.
         post = _instagram_post_or_none(instagram)
         if post:
             return json.dumps({'media': post})
         # A carousel arrives as a playlist of its videos only; when it holds pictures too, the whole post is wanted.
         if info.get('_type') == 'playlist' and _is_post_site(url):
-            post = _post_or_none(url, cache_dir, cookie_file)
+            post, _ = _post_or_none(url, cache_dir, cookie_file)
             if post:
                 return json.dumps({'media': post})
         # yt-dlp sees only the first video of a Pinterest story pin. A pin that only shows a video from elsewhere
         # (YouTube, Vimeo) is that site's video, and is left as yt-dlp found it.
         if _is_pinterest(url) and info.get('extractor_key') == 'Pinterest':
-            post = _post_or_none(url, cache_dir, cookie_file)
+            post, _ = _post_or_none(url, cache_dir, cookie_file)
             if post and (len(post['items']) > 1 or any(item['kind'] == 'image' for item in post['items'])):
                 return json.dumps({'media': post})
         return json.dumps({'media': _shape(info, fragments, subtitles)})
@@ -121,8 +127,12 @@ def _is_direct_media(url):
     return path.endswith(_DIRECT_MEDIA_EXTENSIONS)
 
 
+def _error_of(kind, error):
+    return {'error': {'kind': kind, 'detail': str(error)[:400]}}
+
+
 def _error(error):
-    return {'error': {'kind': _kind_of(error), 'detail': str(error)[:400]}}
+    return _error_of(_kind_of(error), error)
 
 
 _POST_HOSTS = ('instagram.com', 'x.com', 'twitter.com')
@@ -145,12 +155,12 @@ class _KeepingInstagramIE(InstagramIE):
 
 
 def _instagram_post_or_none(instagram):
-    """The Instagram post yt-dlp read, as the app's media with every item, when it holds a picture; else None,
-    and a post of videos only goes through yt-dlp's formats and the quality choice."""
+    """The Instagram post yt-dlp read, as the app's media with every item, when it has more than one item or
+    holds a picture; else None, so a single-video post keeps yt-dlp's formats and the quality choice."""
     if instagram is None or instagram.post is None:
         return None
     meta, items = posts.instagram_post(instagram.post)
-    if not any(item['kind'] == 'image' for item in items):
+    if not (len(items) > 1 or any(item['kind'] == 'image' for item in items)):
         return None
     media = {key: None for key in _INFO_FIELDS}
     media.update(posts.describe(meta, items))
@@ -182,19 +192,27 @@ def _may_hold_pictures(url, error):
     return _is_post_site(url) and _kind_of(error) in kinds
 
 
+_ACTIONABLE_FALLBACK_KINDS = ('needs_login', 'bot_check', 'private', 'rate_limited', 'network')
+
+
 def _post_or_none(url, cache_dir, cookie_file):
-    """The whole post at [url] as the app's media, or None when gallery-dl cannot list it."""
+    """Returns (media, error) for the post at [url]: media when gallery-dl listed it, a classified
+    error dict when gallery-dl failed, or (None, None) when gallery-dl found nothing."""
     try:
         found = posts.items_of(url, cache_dir, cookie_file)
-    except Exception:  # noqa: BLE001 - yt-dlp's own answer (or error) is used instead
-        return None
+    except (gdl_exception.AuthRequired, gdl_exception.AuthenticationError) as error:
+        return None, _error_of('needs_login', error)
+    except gdl_exception.AuthorizationError as error:
+        return None, _error_of('private' if cookie_file else 'needs_login', error)
+    except Exception as error:  # noqa: BLE001
+        return None, _error(error)
     if not found or not found[1]:
-        return None
+        return None, None
     meta, items = found
     media = {key: None for key in _INFO_FIELDS}
     media.update(posts.describe(meta, items))
     media.update({'is_live': False, 'formats': [], 'items': items})
-    return media
+    return media, None
 
 
 def _shape(info, fragments=False, subtitles=False):
@@ -294,25 +312,36 @@ def _best_thumbnail(info):
     return candidates[-1]['url']
 
 
+_URL_RE = re.compile(r'https?://\S+')
+_HTTP_429_RE = re.compile(r'\b429\b')
+
+
 def _kind_of(error):
-    text = str(error).lower()
+    text = _URL_RE.sub('', str(error).lower())
+    if 'unsupported url' in text:
+        return 'unsupported'
     if "confirm you" in text and 'bot' in text:
         return 'bot_check'
-    if 'private' in text:
+    if any(phrase in text for phrase in ('private video', 'private account', 'is private', 'private post')):
         return 'private'
     if any(word in text for word in (
             'log in', 'login', 'sign in', 'cookies', 'authentication', 'members-only', 'members only',
             'join this channel')):
         return 'needs_login'
-    if any(word in text for word in ('geo', 'not available in your country', 'region')):
+    if any(phrase in text for phrase in (
+            'live event will begin', 'premieres in', 'is a live stream', 'live broadcast', 'currently live')):
+        return 'live'
+    if any(phrase in text for phrase in (
+            'not available in your country', 'geo-restricted', 'geo-blocked', 'not available in your region',
+            'blocked in your country', 'blocked in your region')):
         return 'geo'
-    if 'unsupported url' in text:
-        return 'unsupported'
+    if _HTTP_429_RE.search(text) or any(phrase in text for phrase in (
+            'too many requests', 'rate limit', 'rate-limit', 'rate limited', 'ip address is blocked')):
+        return 'rate_limited'
     if any(word in text for word in (
             'not available', 'unavailable', 'removed', 'not found', 'does not exist', '404', 'no video')):
         return 'unavailable'
     if any(word in text for word in (
-            'timed out', 'timeout', 'unable to download', 'name or service', 'connection',
-            'too many requests', 'ip address is blocked')):
+            'timed out', 'timeout', 'unable to download', 'name or service', 'connection')):
         return 'network'
     return 'unknown'
