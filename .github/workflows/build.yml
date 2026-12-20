@@ -392,6 +392,22 @@ jobs:
           gradle-version: '8.14.3'
           cache-read-only: false
 
+      - name: Build APKs and resolve UTP dependencies
+        run: gradle assembleDebug assembleDebugAndroidTest resolveUtpDependencies --stacktrace
+
+      - name: Compute speech model cache key
+        id: speech-models-key
+        run: echo "key=$(python3 .github/scripts/speech_models.py cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache speech models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/chaya-speech-models
+          key: speech-models-${{ steps.speech-models-key.outputs.key }}
+
+      - name: Verify or fetch speech models
+        run: python3 .github/scripts/speech_models.py fetch --dir ~/.cache/chaya-speech-models
+
       # Without KVM the emulator falls back to software emulation (TCG): boot stalled with
       # "Broken pipe", and the install misread the device ("API level=34 ... < 21").
       - name: Enable KVM
@@ -400,13 +416,38 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The build's Gradle and Kotlin daemons stay alive and hold up to 3 GB each next to a 6 GB emulator; stop
+      # them here so the emulator has the runner's memory (mirrors emulator-check.yml).
+      - name: Stop the build's daemons
+        run: |
+          gradle --stop
+          pkill -f KotlinCompileDaemon || true
+          free -m
+          sudo sysctl -w kernel.print-fatal-signals=1
+
       - name: Run instrumented tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
-          target: google_apis
+          # Plain Android image: the Google image's Play services restart themselves mid-run.
+          target: default
           arch: x86_64
+          profile: pixel_6
+          ram-size: 6144M
+          cores: 3
+          disable-animations: true
           # Not the action's default -gpu swiftshader_indirect: its SwiftShader GL translator segfaults while Android
-          # draws video (see emulator-check.yml).
-          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim
-          script: gradle connectedDebugAndroidTest --stacktrace
+          # draws video, and -HardwareDecoder keeps video decoding inside Android (see emulator-check.yml).
+          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
+          # Each line runs on its own `sh -c`, so every line is whole by itself (see device-tests.yml).
+          script: |
+            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port 18080 --pid-file /tmp/chaya-speech-server.pid
+            adb reverse tcp:18080 tcp:18080
+            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace -Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl=http://127.0.0.1:18080 -Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork
+
+      - name: What ended the emulator
+        if: failure()
+        run: |
+          free -m
+          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process' || echo "no out-of-memory kill recorded"
+          sudo dmesg | grep -iE -A12 'fatal signal' || echo "no process killed by a signal"
