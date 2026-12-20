@@ -315,4 +315,19 @@ class PlatformMediaParseTest {
         assertNull(media.language)
         assertTrue(media.subtitles.isEmpty())
     }
+
+    @Test
+    fun `a DASH format's fragments are read in order and default to empty`() {
+        val media = PlatformMedia.parse(
+            """{"media": {"title": "T", "formats": [
+              {"format_id": "v720", "url": "https://cdn.example/manifest.mpd", "protocol": "http_dash_segments",
+               "fragments": ["https://cdn.example/init.mp4", "https://cdn.example/1.m4s"]},
+              {"format_id": "18", "url": "https://cdn.example/18"}
+            ]}}""",
+        )
+
+        assertEquals(listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"), media.formats[0].fragments)
+        assertTrue(media.formats[0].isSavableStream)
+        assertTrue(media.formats[1].fragments.isEmpty())
+    }
 }

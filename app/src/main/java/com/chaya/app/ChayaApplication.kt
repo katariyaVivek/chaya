@@ -40,7 +40,12 @@ class ChayaApplication : Application() {
 
     /** Which copy of yt-dlp, yt-dlp-ejs and gallery-dl the engine uses: the app's own, or a newer one from PyPI. */
     val engineSets: EngineSets by lazy {
-        EngineSets(File(filesDir, "engine"), bundled = EngineSets.parsePins(BuildConfig.ENGINE_PACKAGES))
+        EngineSets(
+            File(filesDir, "engine"),
+            bundled = EngineSets.parsePins(BuildConfig.ENGINE_PACKAGES),
+            pythonVersion = BuildConfig.ENGINE_PYTHON_VERSION,
+            appVersionCode = BuildConfig.VERSION_CODE,
+        )
     }
 
     /** yt-dlp and gallery-dl running on the phone; one for the whole app, so lookups take turns. */
