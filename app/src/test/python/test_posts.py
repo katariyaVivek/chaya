@@ -431,14 +431,24 @@ def test_a_pin_of_a_picture_that_yt_dlp_refuses_comes_back_as_items(tmp_path, mo
     assert media['title'] == 'Kitchen gadgets'
 
 
-def test_a_short_link_yt_dlp_does_not_know_goes_to_gallery_dl(tmp_path, monkeypatch, ytdlp_fails):
-    ytdlp_fails.message = 'Unsupported URL: https://pin.it/abc'
+def test_a_short_link_yt_dlp_does_not_know_goes_to_gallery_dl(tmp_path, monkeypatch):
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    seen = []
+
+    class PicturePinYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            seen.append(url)
+            raise Exception('ERROR: [Pinterest] 1084663891475263837: No video formats found!')
+
     pin = FakePinExtractor([('https://i.pinimg.com/originals/a.jpg', {'extension': 'jpg'})], meta=PIN)
-    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: pin)
+    links = {'https://pin.it/abc': FakeShortLink(pin_url), pin_url: pin}
+    monkeypatch.setattr(engine, 'YoutubeDL', PicturePinYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
 
     media = json.loads(engine.extract('https://pin.it/abc', str(tmp_path)))['media']
 
-    assert len(media['items']) == 1
+    assert seen == [pin_url]
+    assert [item['url'] for item in media['items']] == ['https://i.pinimg.com/originals/a.jpg']
 
 
 def _found_by_yt_dlp(monkeypatch, info):
@@ -483,6 +493,154 @@ def test_a_pin_showing_a_video_from_elsewhere_is_that_video(tmp_path, monkeypatc
 
     assert media['extractor_key'] == 'Vimeo'
     assert asked == []
+
+
+@pytest.mark.parametrize('target', [
+    'https://www.pinterest.com/pin/1084663891475263837/',
+    'https://pinterest.co.uk/pin/1084663891475263837/',
+    'https://de.pinterest.com/pin/1084663891475263837/',
+    'https://www.pinterest.com.au/pin/1084663891475263837/',
+])
+def test_resolve_pin_returns_verified_pinterest_pin_url(tmp_path, target):
+    links = {'https://pin.it/abc': FakeShortLink(target)}
+    assert posts.resolve_pin('https://pin.it/abc', str(tmp_path), find=links.get) == target
+
+
+@pytest.mark.parametrize('target', [
+    'https://www.pinterest.com/someone/recipes/',
+    'https://www.pinterest.com/someone/',
+    'https://www.pinterest.com/search/pins/?q=origami',
+    'https://pin.it/pin/1084663891475263837/',
+    'https://evil.example/pin/1084663891475263837/',
+    'https://pinterest.com.evil.example/pin/1084663891475263837/',
+    'ftp://www.pinterest.com/pin/1084663891475263837/',
+])
+def test_resolve_pin_rejects_non_pin_and_external_targets(tmp_path, target):
+    links = {'https://pin.it/bad': FakeShortLink(target)}
+    assert posts.resolve_pin('https://pin.it/bad', str(tmp_path), find=links.get) is None
+    assert posts.items_of('https://pin.it/bad', str(tmp_path), find=links.get) == ({}, [])
+
+
+def test_a_pin_it_video_pin_keeps_yt_dlp_quality_choices(tmp_path, monkeypatch):
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    seen = []
+
+    class PinOnlyYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            seen.append(url)
+            if url != pin_url:
+                raise Exception(f'Unsupported URL: {url}')
+            return PIN_VIDEO
+
+    links = {
+        'https://pin.it/vid': FakeShortLink(pin_url),
+        pin_url: FakePinExtractor([], meta=PIN, videos=[STORY_VIDEO]),
+    }
+    monkeypatch.setattr(engine, 'YoutubeDL', PinOnlyYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+
+    media = json.loads(engine.extract('https://pin.it/vid', str(tmp_path)))['media']
+
+    assert seen == [pin_url]
+    assert 'items' not in media
+    assert media['formats'][0]['format_id'] == 'V_720P'
+
+
+@pytest.mark.parametrize('extractor_key', ['Vimeo', 'Youtube'])
+def test_a_pin_it_external_video_pin_returns_the_external_extractor_result(tmp_path, monkeypatch, extractor_key):
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    seen_ytdlp = []
+    asked_gdl = []
+
+    class ExternalYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            seen_ytdlp.append(url)
+            if url != pin_url:
+                raise Exception(f'Unsupported URL: {url}')
+            return {**PIN_VIDEO, 'extractor_key': extractor_key}
+
+    def fake_find(url):
+        asked_gdl.append(url)
+        return FakeShortLink(pin_url) if url == 'https://pin.it/ext' else None
+
+    monkeypatch.setattr(engine, 'YoutubeDL', ExternalYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', fake_find)
+
+    media = json.loads(engine.extract('https://pin.it/ext', str(tmp_path)))['media']
+
+    assert seen_ytdlp == [pin_url]
+    assert asked_gdl == ['https://pin.it/ext']
+    assert media['extractor_key'] == extractor_key
+    assert 'items' not in media
+
+
+def test_a_pin_it_story_pin_returns_all_items(tmp_path, monkeypatch):
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    seen = []
+
+    class StoryYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            seen.append(url)
+            if url != pin_url:
+                raise Exception(f'Unsupported URL: {url}')
+            return PIN_VIDEO
+
+    story = FakePinExtractor([('https://i.pinimg.com/originals/page1.jpg', {'extension': 'jpg'})], meta=PIN,
+                             videos=[STORY_VIDEO])
+    links = {'https://pin.it/story': FakeShortLink(pin_url), pin_url: story}
+    monkeypatch.setattr(engine, 'YoutubeDL', StoryYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+
+    media = json.loads(engine.extract('https://pin.it/story', str(tmp_path)))['media']
+
+    assert seen == [pin_url]
+    assert [item['kind'] for item in media['items']] == ['image', 'video']
+
+
+@pytest.mark.parametrize('target', [
+    'https://www.pinterest.com/someone/recipes/',
+    'https://www.pinterest.com/someone/',
+    'https://www.pinterest.com/search/pins/?q=origami',
+    'https://pin.it/pin/1084663891475263837/',
+    'https://evil.example/pin/1084663891475263837/',
+])
+def test_a_pin_it_redirect_to_unsupported_target_fails_fast_without_following(tmp_path, monkeypatch, target):
+    asked_gdl = []
+
+    class ForbiddenYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            pytest.fail(f'yt-dlp should not run for unsupported pin.it target: {url}')
+
+    def fake_find(url):
+        asked_gdl.append(url)
+        return FakeShortLink(target) if url == 'https://pin.it/bad' else pytest.fail(f'unexpected second lookup: {url}')
+
+    monkeypatch.setattr(engine, 'YoutubeDL', ForbiddenYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', fake_find)
+
+    result = json.loads(engine.extract('https://pin.it/bad', str(tmp_path)))
+
+    assert result['error']['kind'] == 'unsupported'
+    assert asked_gdl == ['https://pin.it/bad']
+
+
+def test_a_pin_it_resolution_network_error_is_classified_not_masked_as_unsupported(tmp_path, monkeypatch):
+    class FailingShortLink:
+        category = 'pinterest'
+
+        def __iter__(self):
+            raise RuntimeError('The read operation timed out')
+
+    class ForbiddenYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            pytest.fail(f'yt-dlp should not run after pin.it resolution failure: {url}')
+
+    monkeypatch.setattr(engine, 'YoutubeDL', ForbiddenYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: FailingShortLink())
+
+    result = json.loads(engine.extract('https://pin.it/timeout', str(tmp_path)))
+
+    assert result['error']['kind'] == 'network'
 
 
 @pytest.mark.parametrize('url', [
