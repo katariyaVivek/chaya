@@ -31,6 +31,11 @@ pub struct Behaviour {
     pub bounded_range_status: Option<u16>,
     /// Answer requests for this path, and only this one, with 403.
     pub refuse_path: Option<String>,
+    /// For bounded range requests starting at a byte offset, answer with this status for the first `Some(n)`
+    /// requests, or always when `None`.
+    pub range_status: HashMap<usize, (u16, Option<usize>)>,
+    /// Pause before answering requests for a range starting at this byte offset.
+    pub range_delay: HashMap<usize, Duration>,
 }
 
 /// One file served at any path, or files at their paths (anything else is not found).
@@ -63,13 +68,15 @@ impl TestServer {
         let seen = requests.clone();
         let files = Arc::new(files);
         let cut = Arc::new(Mutex::new(HashSet::new()));
+        let range_hits = Arc::new(Mutex::new(HashMap::new()));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
         let max_seen = max_in_flight.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (files, behaviour, seen, cut) = (files.clone(), behaviour.clone(), seen.clone(), cut.clone());
+                let (files, behaviour, seen, cut, range_hits) =
+                    (files.clone(), behaviour.clone(), seen.clone(), cut.clone(), range_hits.clone());
                 let (in_flight, max_seen) = (in_flight.clone(), max_seen.clone());
                 thread::spawn(move || {
                     let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -79,7 +86,7 @@ impl TestServer {
                     // server saw one more at once than the client ever sent.
                     let answered = std::sync::Once::new();
                     let answering = || answered.call_once(|| _ = in_flight.fetch_sub(1, Ordering::SeqCst));
-                    let _ = serve(stream, &files, &behaviour, &cut, &seen, &answering);
+                    let _ = serve(stream, &files, &behaviour, &cut, &range_hits, &seen, &answering);
                     answering();
                     if !behaviour.linger.is_zero() {
                         thread::sleep(behaviour.linger);
@@ -111,6 +118,7 @@ fn serve(
     files: &Files,
     behaviour: &Behaviour,
     cut: &Mutex<HashSet<String>>,
+    range_hits: &Mutex<HashMap<usize, usize>>,
     seen: &Mutex<Vec<String>>,
     answering: &dyn Fn(),
 ) -> std::io::Result<()> {
@@ -125,8 +133,19 @@ fn serve(
     }
     let head = head.to_lowercase();
     seen.lock().unwrap().push(head.clone());
+    let range = head.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| {
+        let (start, end) = r.trim().split_once('-')?;
+        Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()))
+    });
     if !behaviour.response_delay.is_zero() {
         thread::sleep(behaviour.response_delay);
+    }
+    if let Some((start, _)) = range {
+        if let Some(delay) = behaviour.range_delay.get(&start) {
+            if !delay.is_zero() {
+                thread::sleep(*delay);
+            }
+        }
     }
     answering();
 
@@ -142,10 +161,16 @@ fn serve(
         let status = status.unwrap_or(404);
         return write!(stream, "HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     };
-    let range = head.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| {
-        let (start, end) = r.trim().split_once('-')?;
-        Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()))
-    });
+    if let Some((start, Some(_))) = range {
+        if let Some(&(status, limit)) = behaviour.range_status.get(&start) {
+            let mut counts = range_hits.lock().unwrap();
+            let hits = counts.entry(start).or_insert(0);
+            *hits += 1;
+            if limit.is_none_or(|limit| *hits <= limit) {
+                return write!(stream, "HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            }
+        }
+    }
     if let Some(status) = behaviour.bounded_range_status.filter(|_| range.is_some_and(|(_, end)| end.is_some())) {
         return write!(stream, "HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
     }
