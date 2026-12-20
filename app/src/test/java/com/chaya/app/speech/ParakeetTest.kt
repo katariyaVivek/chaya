@@ -113,6 +113,27 @@ class ParakeetTest {
     }
 
     @Test
+    fun `a local mirror overrides Hugging Face URLs for both Whisper and Parakeet`() {
+        val dir = folder.newFolder()
+        val mirrored = SpeechModels(dir, mirror = "http://127.0.0.1:18080/")
+        assertEquals(
+            "http://127.0.0.1:18080/ggml-tiny.bin",
+            mirrored.urlFor(SpeechModel.TINY, SpeechModel.TINY.files.single()),
+        )
+        assertEquals(
+            "http://127.0.0.1:18080/parakeet-tdt-0.6b-v3/encoder.int8.onnx",
+            mirrored.urlFor(SpeechModel.PARAKEET, SpeechModel.PARAKEET.files.first()),
+        )
+
+        val defaults = SpeechModels(dir)
+        assertTrue(defaults.urlFor(SpeechModel.TINY, SpeechModel.TINY.files.single()).startsWith(SpeechModels.SOURCE))
+        assertTrue(
+            defaults.urlFor(SpeechModel.PARAKEET, SpeechModel.PARAKEET.files.first())
+                .startsWith(SpeechModel.PARAKEET.source!!),
+        )
+    }
+
+    @Test
     fun `a Parakeet job hears each piece with the model's folder and keeps its lines in the language guessed`() = runBlocking {
         val dir = folder.newFolder()
         // Parakeet's files, as if fetched: only their sizes are looked at
