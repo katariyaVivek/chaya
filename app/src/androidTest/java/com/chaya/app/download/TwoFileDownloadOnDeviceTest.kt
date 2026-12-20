@@ -102,8 +102,10 @@ class TwoFileDownloadOnDeviceTest {
             assertTrue(requests.all { it.getHeader("User-Agent") == "chaya-device-test/1" })
             assertEquals("https://example.com/watch?v=1", requests.first().getHeader("Referer"))
 
-            // A copy sits in the public Movies folder, where the gallery and other apps can see it.
-            val exported = Uri.parse(requireNotNull(done.exportedUri) { "not exported to MediaStore" })
+            // A copy sits in the public Movies folder, where the gallery and other apps can see it. The copy is made
+            // after the download is marked complete (launchGalleryExport), so wait for its address to be recorded.
+            assertTrue("not exported to MediaStore", awaitUntil { exportedUriOf(done.id) != null })
+            val exported = Uri.parse(requireNotNull(exportedUriOf(done.id)))
             context.contentResolver.query(
                 exported,
                 arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
@@ -212,6 +214,8 @@ class TwoFileDownloadOnDeviceTest {
         }
         return condition()
     }
+
+    private fun exportedUriOf(id: Long): String? = manager.downloads.value.firstOrNull { it.id == id }?.exportedUri
 
     private fun exportedRowCount(uri: Uri): Int =
         context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)

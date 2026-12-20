@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaya.app.ui.player.ClipMedia
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -15,19 +16,26 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * whisper.cpp on a real Android, as Windows tests it: the Tiny model fetched from Hugging Face and checked against its
- * pinned sum, the JFK sample decoded by the phone to 16 kHz, listened to, and cut into lines. How long it took goes to
- * logcat under ChayaDevice.
+ * whisper.cpp on a real Android, as Windows tests it: the Tiny model fetched (from CI's local model cache or Hugging
+ * Face) and checked against its pinned sum, the JFK sample decoded by the phone to 16 kHz, listened to, and cut into
+ * lines. How long it took goes to logcat under ChayaDevice.
  */
 @RunWith(AndroidJUnit4::class)
 class WhisperOnDeviceTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val assets = InstrumentationRegistry.getInstrumentation().context.assets
 
+    @After
+    fun tearDown() {
+        File(context.filesDir, "speech").deleteRecursively()
+        File(context.cacheDir, "jfk.m4a").delete()
+    }
+
     @Test
     fun theJfkSampleIsHeardAndCutIntoLines() = runBlocking {
         assertTrue("whisper.cpp is in this build", Whisper.available)
-        val models = SpeechModels(File(context.filesDir, "speech"))
+        val mirror = InstrumentationRegistry.getArguments().getString("chaya.speechModelBaseUrl")
+        val models = SpeechModels(File(context.filesDir, "speech"), mirror = mirror)
         val model = models.fetch(SpeechModel.TINY) { _, _ -> }
         assertEquals(SpeechModel.TINY.size, model.length())
 

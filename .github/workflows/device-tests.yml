@@ -1,13 +1,14 @@
 name: Device tests
 
 # Runs the on-device tests (app/src/androidTest) in a cloud emulator. They check what a plain JVM cannot:
-# Python and yt-dlp running inside the app, the QuickJS engine running yt-dlp's solver scripts, and the real
-# picture-plus-sound join with the phone's own media framework. They are hermetic (a local test server, media
-# made on the spot) apart from one test that needs the internet and skips itself without it.
+# Python and yt-dlp running inside the app, the QuickJS engine running yt-dlp's solver scripts, speech
+# transcription, and the real picture-plus-sound join with the phone's own media framework. Default runs are
+# hermetic (local test servers, synthetic wheels, cached SHA-256-verified speech models, and Gradle --offline);
+# live-network checks (@LiveNetwork) are excluded by default and require the workflow_dispatch `live_network` input.
 #
 #   Pull request: add the `ui-check` label (the same label also runs the emulator walkthrough).
 #                 It re-runs on every push while the label is on.
-#   Manually:     Actions > Device tests > Run workflow.
+#   Manually:     Actions > Device tests > Run workflow (enable `live_network` to include @LiveNetwork tests).
 #
 # Numbers worth knowing, such as how long the solver takes on YouTube's player and how much memory it touches,
 # are in device-numbers.txt in the uploaded evidence.
@@ -16,6 +17,12 @@ on:
   pull_request:
     types: [opened, labeled, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      live_network:
+        description: 'Run @LiveNetwork tests that hit live third-party hosts (e.g. YouTube player benchmark).'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -51,34 +58,74 @@ jobs:
           gradle-version: '8.14.3'
           cache-read-only: false
 
+      - name: Build APKs and resolve UTP dependencies
+        run: gradle assembleDebug assembleDebugAndroidTest resolveUtpDependencies --stacktrace
+
+      - name: Compute speech model cache key
+        id: speech-models-key
+        run: echo "key=$(python3 .github/scripts/speech_models.py cache-key)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache speech models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/chaya-speech-models
+          key: speech-models-${{ steps.speech-models-key.outputs.key }}
+
+      - name: Verify or fetch speech models
+        run: python3 .github/scripts/speech_models.py fetch --dir ~/.cache/chaya-speech-models
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The build's Gradle and Kotlin daemons stay alive and hold up to 3 GB each next to a 6 GB emulator; stop
+      # them here so the emulator has the runner's memory (mirrors emulator-check.yml).
+      - name: Stop the build's daemons
+        run: |
+          gradle --stop
+          pkill -f KotlinCompileDaemon || true
+          free -m
+          # A process killed by a signal is then named in the kernel's log, so a vanished emulator says what ended it
+          sudo sysctl -w kernel.print-fatal-signals=1
+
       - name: Run the device tests in an emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          LIVE_NETWORK: ${{ inputs.live_network == true }}
         with:
           api-level: 34
           # Plain Android image, as in the walkthrough: the Google image's Play services restart themselves.
           target: default
           arch: x86_64
           profile: pixel_6
-          ram-size: 4096M
+          ram-size: 6144M
           cores: 3
           disable-animations: true
           # Not the action's default -gpu swiftshader_indirect: its SwiftShader GL translator segfaults while Android
-          # draws video (see emulator-check.yml).
-          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim
-          # Each line runs on its own. A failed test run is recorded rather than stopping here, so the numbers
-          # are still collected; the last line then fails the step.
+          # draws video, and -HardwareDecoder keeps video decoding inside Android (see emulator-check.yml).
+          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
+          # Each line runs on its own, in its own `sh -c`: no variable, `if`, array, trap or `\` continuation
+          # reaches the next line, so every line is whole by itself. A failed test run is recorded rather than
+          # stopping here, so the numbers are still collected; the last line then fails the step. Without the
+          # live_network input, @LiveNetwork tests are left out.
           script: |
             mkdir -p evidence
+            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port 18080 --pid-file /tmp/chaya-speech-server.pid
+            adb reverse tcp:18080 tcp:18080
             adb logcat -c
-            gradle connectedDebugAndroidTest --stacktrace || echo failed > evidence/failed
+            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace -Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl=http://127.0.0.1:18080 $([ "$LIVE_NETWORK" = true ] || echo -Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork) || echo failed > evidence/failed
             adb logcat -d -s ChayaDevice:I > evidence/device-numbers.txt
+            kill "$(cat /tmp/chaya-speech-server.pid)" || true
             test ! -e evidence/failed
+
+      - name: What ended the emulator
+        if: failure()
+        run: |
+          free -m
+          sudo dmesg | grep -iE 'out of memory|oom-kill|killed process' || echo "no out-of-memory kill recorded"
+          sudo dmesg | grep -iE -A12 'fatal signal' || echo "no process killed by a signal"
 
       - name: Upload evidence
         if: always()

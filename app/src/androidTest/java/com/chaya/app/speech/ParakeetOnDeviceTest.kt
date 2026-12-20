@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaya.app.ui.player.ClipMedia
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -15,19 +16,27 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Parakeet through sherpa-onnx on a real Android: its four files fetched from Hugging Face and checked against their
- * pinned sums, the JFK sample decoded by the phone, evened out, heard, and cut into lines. How long it took goes to
- * logcat under ChayaDevice.
+ * Parakeet through sherpa-onnx on a real Android: its four files fetched (from CI's local model cache or Hugging Face)
+ * and checked against their pinned sums, the JFK sample decoded by the phone, evened out, heard, and cut into lines.
+ * How long it took goes to logcat under ChayaDevice.
  */
 @RunWith(AndroidJUnit4::class)
 class ParakeetOnDeviceTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val assets = InstrumentationRegistry.getInstrumentation().context.assets
 
+    @After
+    fun tearDown() {
+        Parakeet.release()
+        File(context.filesDir, "speech").deleteRecursively()
+        File(context.cacheDir, "jfk.m4a").delete()
+    }
+
     @Test
     fun theJfkSampleIsHeardWithPunctuationAndCutIntoLines() = runBlocking {
         assertTrue("sherpa-onnx is in this build", Parakeet.available)
-        val models = SpeechModels(File(context.filesDir, "speech"))
+        val mirror = InstrumentationRegistry.getArguments().getString("chaya.speechModelBaseUrl")
+        val models = SpeechModels(File(context.filesDir, "speech"), mirror = mirror)
         val folder = models.fetch(SpeechModel.PARAKEET) { _, _ -> }
         assertTrue(models.isFetched(SpeechModel.PARAKEET))
 
@@ -42,9 +51,12 @@ class ParakeetOnDeviceTest {
 
         val started = System.nanoTime()
         var heard = 0
-        val transcript = Parakeet.transcribe(folder, Leveler.even(pieces.single()), Whisper.threads(), heard = { heard = it })
+        val transcript = try {
+            Parakeet.transcribe(folder, Leveler.even(pieces.single()), Whisper.threads(), heard = { heard = it })
+        } finally {
+            Parakeet.release()
+        }
         Log.i("ChayaDevice", "Parakeet heard the JFK sample in ${(System.nanoTime() - started) / 1_000_000} ms")
-        Parakeet.release()
         assertNotNull(transcript)
         assertEquals("en", transcript!!.language)
         val said = transcript.segments.joinToString(" ") { it.text }
