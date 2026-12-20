@@ -32,6 +32,31 @@ def status():
     })
 
 
+def _solver_script(player):
+    """Builds the solver script through ChayaQuickJSJCP._construct_stdin so it matches live extraction."""
+    from types import SimpleNamespace
+    import yt_dlp_ejs.yt.solver as solver
+
+    from .jsc_provider import ChayaQuickJSJCP
+
+    # Built without __init__ so _construct_stdin never touches an extractor, logger, or the network.
+    provider = ChayaQuickJSJCP.__new__(ChayaQuickJSJCP)
+    provider._lib_script = SimpleNamespace(code=solver.lib())
+    provider._core_script = SimpleNamespace(code=solver.core())
+    raw = provider._construct_stdin(player, False, [])
+    lines = raw.rstrip().splitlines()
+    if not lines or not lines[-1].lstrip().startswith('console.log('):
+        raise RuntimeError('Unexpected solver script tail from ChayaQuickJSJCP._construct_stdin; expected console.log(')
+    call = lines[-1].strip()
+    prefix = '\n'.join(lines[:-1])
+    head = f'{prefix}\n' if prefix else ''
+    return (
+        f'{head}'
+        f'try {{ {call} }}\n'
+        "catch (e) { console.log(JSON.stringify({ type: 'error', error: String(e && e.message || e) })); }\n"
+    )
+
+
 def solver_check(player='var player = { value: 1 };'):
     """Runs yt-dlp's real challenge-solver scripts in the embedded QuickJS, on a made-up [player].
 
@@ -42,18 +67,8 @@ def solver_check(player='var player = { value: 1 };'):
     milliseconds, and the script's size.
     """
     from java import jclass  # Chaquopy's bridge; only importable inside the app
-    import yt_dlp_ejs.yt.solver as solver
 
-    data = {'type': 'player', 'player': player, 'requests': [], 'output_preprocessed': True}
-    script = (
-        f'{solver.lib()}\n'
-        'Object.assign(globalThis, lib);\n'
-        f'{solver.core()}\n'
-        'let answer;\n'
-        f'try {{ answer = jsc({json.dumps(data)}); }}\n'
-        "catch (e) { answer = { type: 'error', error: String(e && e.message || e) }; }\n"
-        'console.log(JSON.stringify(answer));\n'
-    )
+    script = _solver_script(player)
     started = time.monotonic()
     printed = str(jclass('com.chaya.app.platform.JsSolver').run(script))
     answer = json.loads(printed)
