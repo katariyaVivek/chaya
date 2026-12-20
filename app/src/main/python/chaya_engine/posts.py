@@ -30,6 +30,9 @@ def items_of(url, cache_dir, cookie_file=None, find=None):
     [meta] is gallery-dl's description of the post (caption, author); each item is a dict the app reads
     (url, kind, ext, width, height, http_headers). [find] stands in for gallery-dl's lookup in tests.
     """
+    from .extract import canonicalize_url
+
+    url = canonicalize_url(url)
     with LOCK:
         _configure(cache_dir, cookie_file)
         return _list(url, find or gdl_extractor.find, hops=1)

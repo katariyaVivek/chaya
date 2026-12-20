@@ -586,4 +586,126 @@ def test_direct_video_link_is_found_over_local_socket(tmp_path):
     assert formats[0]['url'] == url
     assert formats[0]['ext'] == 'mp4'
 
+
+@pytest.mark.parametrize('raw, expected', [
+    ('https://m.instagram.com/p/Cabc123/', 'https://www.instagram.com/p/Cabc123/'),
+    ('http://m.instagram.com/reel/Creel123/?igsh=abc#top', 'http://www.instagram.com/reel/Creel123/?igsh=abc#top'),
+    ('https://M.Instagram.COM/some.one_1/reels/Creel789/;p=1?a=2#frag',
+     'https://www.instagram.com/some.one_1/reels/Creel789/;p=1?a=2#frag'),
+    ('https://m.instagram.com:443/p/Cabc123/', 'https://www.instagram.com/p/Cabc123/'),
+    ('http://m.instagram.com:80/p/Cabc123/', 'http://www.instagram.com/p/Cabc123/'),
+    ('https://m.instagram.com:8443/p/Cabc123/', 'https://www.instagram.com:8443/p/Cabc123/'),
+    ('https://tiktok.com/@someone/video/7123456789012345678',
+     'https://www.tiktok.com/@someone/video/7123456789012345678'),
+    ('https://TikTok.com/t/ZT8abc123/?is_from_webapp=1', 'https://www.tiktok.com/t/ZT8abc123/?is_from_webapp=1'),
+    ('https://m.tiktok.com/@someone/video/7123456789012345678',
+     'https://www.tiktok.com/@someone/video/7123456789012345678'),
+    ('https://M.TIKTOK.COM:443/t/ZT8abc123/', 'https://www.tiktok.com/t/ZT8abc123/'),
+    ('http://m.tiktok.com:8080/t/ZT8abc123/', 'http://www.tiktok.com:8080/t/ZT8abc123/'),
+])
+def test_canonicalize_url_rewrites_mobile_instagram_and_non_www_tiktok_hosts(raw, expected):
+    assert engine.canonicalize_url(raw) == expected
+
+
+@pytest.mark.parametrize('url', [
+    'https://www.instagram.com/p/Cabc123/',
+    'https://instagram.com/p/Cabc123/',
+    'https://www.tiktok.com/@someone/video/7123456789012345678',
+    'https://vm.tiktok.com/ZM8abc123/',
+    'https://vt.tiktok.com/ZS8abc123/',
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    'https://x.com/someone/status/123456',
+    'https://m.instagram.com.evil.example/p/Cabc123/',
+    'https://not-tiktok.com/@someone/video/7123456789012345678',
+    'ftp://m.instagram.com/p/Cabc123/',
+    'https://m.instagram.com:notaport/p/Cabc123/',
+])
+def test_canonicalize_url_leaves_unrelated_hosts_lookalikes_and_malformed_ports_unchanged(url):
+    assert engine.canonicalize_url(url) == url
+
+
+@pytest.mark.parametrize('url', [
+    'https://m.instagram.com/p/Cabc123/',
+    'https://m.instagram.com/reel/Creel123/',
+    'https://m.instagram.com/reels/Creel123/',
+    'https://m.instagram.com/tv/Ctv123/',
+    'https://m.instagram.com/stories/someone/1234567890/',
+    'https://m.instagram.com/some.one_1/p/Cabc123/',
+    'https://m.instagram.com/some.one_1/reel/Creel123/',
+    'https://m.instagram.com/some.one_1/reels/Creel789/',
+    'https://m.instagram.com/some.one_1/tv/Ctv123/',
+    'https://tiktok.com/@someone/video/7123456789012345678',
+    'https://tiktok.com/t/ZT8abc123/',
+    'https://m.tiktok.com/@someone/video/7123456789012345678',
+    'https://m.tiktok.com/t/ZT8abc123/',
+])
+def test_mobile_instagram_and_non_www_tiktok_shapes_pass_the_dedicated_extractor_guard(url):
+    from yt_dlp import YoutubeDL
+
+    with YoutubeDL({'quiet': True}) as ydl:
+        assert engine._has_dedicated_extractor(ydl, url) is True
+
+
+@pytest.mark.parametrize('raw, canonical', [
+    ('https://m.instagram.com/some.one_1/reels/Creel789/?igsh=abc',
+     'https://www.instagram.com/some.one_1/reels/Creel789/?igsh=abc'),
+    ('https://tiktok.com/@someone/video/7123456789012345678',
+     'https://www.tiktok.com/@someone/video/7123456789012345678'),
+    ('https://m.tiktok.com/t/ZT8abc123/',
+     'https://www.tiktok.com/t/ZT8abc123/'),
+])
+def test_extract_canonicalizes_host_before_dedicated_extractor_check_and_lookup(monkeypatch, raw, canonical):
+    from yt_dlp import YoutubeDL
+
+    seen = []
+
+    def fake_extract_info(self, url, download=True, **kwargs):
+        seen.append(url)
+        return {'id': 'x', 'title': 'Clip', 'formats': [{'format_id': 'a', 'url': 'https://cdn.example/a.mp4'}]}
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_extract_info)
+
+    answer = json.loads(engine.extract(raw, '/cache'))
+
+    assert seen == [canonical]
+    assert answer['media']['title'] == 'Clip'
+
+
+def test_mobile_instagram_photo_post_works_with_keeping_extractor_offline(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    seen = []
+
+    def fake_extract_info(self, url, download=True, **kwargs):
+        seen.append(url)
+        self.get_info_extractor('Instagram')._extract_product(PHOTO_POST, video_id='DPhoto1', get_comments=False)
+        raise Exception('ERROR: [Instagram] DPhoto1: There is no video in this post')
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_extract_info)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl should not run here'))
+
+    media = json.loads(engine.extract('https://m.instagram.com/p/DPhoto1/', '/cache'))['media']
+
+    assert seen == ['https://www.instagram.com/p/DPhoto1/']
+    assert [i['url'] for i in media['items']] == ['https://scontent.cdninstagram.com/1.jpg',
+                                                 'https://scontent.cdninstagram.com/2.jpg']
+
+
+@pytest.mark.parametrize('url', [
+    'https://m.instagram.com/accounts/login/',
+    'https://tiktok.com/discover',
+    'https://m.tiktok.com/discover',
+])
+def test_unsupported_path_on_canonicalized_host_still_fails_fast_without_network(monkeypatch, url):
+    from yt_dlp import YoutubeDL
+
+    def fail_extract(*args, **kwargs):
+        pytest.fail('extract_info should not run for an unsupported path on a canonicalized host')
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract)
+
+    answer = json.loads(engine.extract(url, '/cache'))
+
+    assert answer['error']['kind'] == 'unsupported'
+
 # endregion
