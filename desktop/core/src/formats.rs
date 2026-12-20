@@ -84,15 +84,15 @@ fn by_audio_preference(a: &Format, b: &Format) -> Ordering {
 }
 
 fn is_ext(f: &Format, ext: &str) -> bool {
-    f.ext.as_deref() == Some(ext)
+    f.ext.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(ext))
 }
 
-/// Whether a stream's picture can be copied into an MP4 as it is. VP8 and VP9 from WebM cannot: MP4 must be
-/// told the picture's settings, which only a decoder could read from it, and the app's ffmpeg has none for
-/// pictures (it would write an MP4 no player opens).
+/// Whether a stream's picture can be copied into an MP4 as it is. VP8 and VP9 (and anything in a WebM
+/// container) cannot: MP4 must be told the picture's settings, which only a decoder could read from it, and
+/// the app's ffmpeg has none for pictures (it would write an MP4 no player opens).
 fn picture_copies_into_mp4(f: &Format) -> bool {
     let vp = f.video_codec.as_deref().is_some_and(|c| c.to_ascii_lowercase().starts_with("vp"));
-    !is_ext(f, "webm") && !(vp && !is_ext(f, "mp4"))
+    !is_ext(f, "webm") && !vp
 }
 
 /// A VP8 or VP9 picture (from WebM, as YouTube's and many players' streams have it), which a WebM holds as it is.
@@ -113,7 +113,7 @@ fn sound_fits_webm(f: &Format) -> bool {
 
 /// Whether a picture-only track is H.264, the one kind of picture the phone joins to sound.
 pub fn is_h264(f: &Format) -> bool {
-    f.video_codec.as_deref().is_some_and(|c| c.starts_with("avc"))
+    f.video_codec.as_deref().is_some_and(|c| c.to_ascii_lowercase().starts_with("avc"))
 }
 
 /// The best of `formats` by `order`; the first among equals, as a stable sort would give.
@@ -187,7 +187,11 @@ fn choice_for(
     let complete_file = best(candidates.iter().copied().filter(|f| f.is_complete_file()), by_preference);
     let picture_only = best(
         candidates.iter().copied().filter(|f| {
-            f.is_direct_file() && f.audio_codec.as_deref() == Some("none") && is_ext(f, "mp4") && can_join(f)
+            f.is_direct_file()
+                && f.audio_codec.as_deref() == Some("none")
+                && is_ext(f, "mp4")
+                && picture_copies_into_mp4(f)
+                && can_join(f)
         }),
         by_merge_compatibility,
     );
@@ -746,5 +750,82 @@ mod tests {
         assert_eq!(file_size(2048), "2.0 KB");
         assert_eq!(file_size(50_331_648), "48.0 MB");
         assert_eq!(file_size(1_288_490_189), "1.2 GB");
+    }
+
+    #[test]
+    fn vp9_and_vp8_in_mp4_route_to_webm_and_omit_quality_without_webm_audio() {
+        let vp9_in_mp4 = picture_only("vp9-mp4", 2560, 1440, "vp09.00.50.08");
+        let vp8_in_mp4 = picture_only("vp8-mp4", 1280, 720, "vp8");
+        let opus = Format { audio_codec: Some("opus".into()), ..audio("251", "webm") };
+        let vorbis = Format { audio_codec: Some("vorbis".into()), ..audio("171", "webm") };
+        let m4a = audio("140", "m4a");
+
+        let with_opus = media(vec![vp9_in_mp4.clone(), opus, m4a.clone()]);
+        let c = choices(&with_opus, ALWAYS);
+        assert_eq!(labels(&c), ["1440p", "Audio only"]);
+        assert_eq!(c[0].file.id, "vp9-mp4");
+        assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "251");
+        assert_eq!(c[0].saved_as(), Some("webm"));
+        assert_eq!(c[0].detail, "WebM");
+
+        let with_vorbis = media(vec![vp8_in_mp4, vorbis, m4a.clone()]);
+        let c = choices(&with_vorbis, ALWAYS);
+        assert_eq!(labels(&c), ["720p", "Audio only"]);
+        assert_eq!(c[0].file.id, "vp8-mp4");
+        assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "171");
+        assert_eq!(c[0].saved_as(), Some("webm"));
+
+        let without_webm_audio = media(vec![vp9_in_mp4, m4a]);
+        assert_eq!(labels(&choices(&without_webm_audio, ALWAYS)), ["Audio only"]);
+    }
+
+    #[test]
+    fn uppercase_extensions_and_codecs_match_across_choices_and_saved_as() {
+        let avc_upper = Format { ext: Some("MP4".into()), ..picture_only("avc-up", 1920, 1080, "AVC1.640028") };
+        let av1_upper = Format {
+            ext: Some("MP4".into()),
+            bitrate_kbps: Some(9000.0),
+            ..picture_only("av1-up", 1920, 1080, "AV01.0.08M.08")
+        };
+        let m4a_upper = audio("140-up", "M4A");
+        assert!(is_h264(&avc_upper));
+
+        let m = media(vec![av1_upper, avc_upper.clone(), m4a_upper.clone()]);
+        let c = choices(&m, is_h264);
+        assert_eq!(labels(&c), ["1080p", "Audio only"]);
+        assert_eq!(c[0].file.id, "avc-up");
+        assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "140-up");
+        assert_eq!(c[0].saved_as(), Some("mp4"));
+
+        let webm_upper = Format {
+            ext: Some("WEBM".into()),
+            video_codec: Some("VP9".into()),
+            audio_codec: Some("none".into()),
+            width: Some(3840),
+            height: Some(2160),
+            ..format("vp9-up")
+        };
+        let opus_upper = Format {
+            ext: Some("WEBM".into()),
+            video_codec: Some("none".into()),
+            audio_codec: Some("OPUS".into()),
+            ..format("opus-up")
+        };
+        let c = choices(&media(vec![webm_upper.clone(), opus_upper, m4a_upper.clone()]), ALWAYS);
+        assert_eq!(labels(&c), ["2160p", "Audio only"]);
+        assert_eq!(c[0].file.id, "vp9-up");
+        assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "opus-up");
+        assert_eq!(c[0].saved_as(), Some("webm"));
+
+        let webm_unknown_codec = Format {
+            ext: Some("WEBM".into()),
+            video_codec: None,
+            audio_codec: Some("none".into()),
+            width: Some(1280),
+            height: Some(720),
+            ..format("webm-none")
+        };
+        assert!(!picture_copies_into_mp4(&webm_unknown_codec));
+        assert_eq!(labels(&choices(&media(vec![webm_unknown_codec, m4a_upper]), ALWAYS)), ["Audio only"]);
     }
 }

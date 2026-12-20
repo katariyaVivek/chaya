@@ -427,12 +427,64 @@ def test_an_instagram_post_of_pictures_comes_back_whole_without_a_sign_in(monkey
     assert media['formats'] == []
 
 
+VIDEO_CAROUSEL_POST = {
+    'code': 'DVideo1',
+    'caption': {'text': 'Two clips'},
+    'user': {'username': 'someone'},
+    'carousel_media': [
+        {'video_versions': [
+            {'url': 'https://scontent.cdninstagram.com/1_480.mp4', 'width': 480, 'height': 600},
+            {'url': 'https://scontent.cdninstagram.com/1_720.mp4', 'width': 720, 'height': 900},
+        ]},
+        {'video_versions': [
+            {'url': 'https://scontent.cdninstagram.com/2_720.mp4', 'width': 720, 'height': 900},
+        ]},
+    ],
+}
+
+
+def test_an_instagram_carousel_of_videos_only_comes_back_whole_without_a_sign_in(monkeypatch):
+    _InstagramYoutubeDL.post = VIDEO_CAROUSEL_POST
+    _InstagramYoutubeDL.result = {
+        '_type': 'playlist',
+        'entries': [
+            {'id': 'DVideo1_1', 'title': 'First clip', 'formats': [{'format_id': 'a', 'url': 'https://x/1.mp4'}]},
+            {'id': 'DVideo1_2', 'title': 'Second clip', 'formats': [{'format_id': 'b', 'url': 'https://x/2.mp4'}]},
+        ],
+    }
+    monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl needs a sign-in here'))
+
+    media = json.loads(engine.extract('https://www.instagram.com/p/DVideo1/', '/cache'))['media']
+
+    assert [i['url'] for i in media['items']] == ['https://scontent.cdninstagram.com/1_720.mp4',
+                                                 'https://scontent.cdninstagram.com/2_720.mp4']
+    assert [i['kind'] for i in media['items']] == ['video', 'video']
+    assert media['title'] == 'Two clips'
+    assert media['formats'] == []
+    assert media['thumbnail'] is None
+
+
 def test_an_instagram_post_of_videos_only_keeps_the_quality_choice(monkeypatch):
     _InstagramYoutubeDL.post = {'code': 'V', 'video_versions': [{'url': 'https://scontent.cdninstagram.com/v.mp4'}]}
     _InstagramYoutubeDL.result = {'id': 'V', 'title': 'Reel', 'formats': [{'format_id': 'a', 'url': 'https://x/a.mp4'}]}
     monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
 
     media = json.loads(engine.extract('https://www.instagram.com/reel/V/', '/cache'))['media']
+
+    assert 'items' not in media
+    assert media['formats'][0]['format_id'] == 'a'
+
+
+def test_a_single_video_instagram_carousel_keeps_the_quality_choice(monkeypatch):
+    _InstagramYoutubeDL.post = {
+        'code': 'V1',
+        'carousel_media': [{'video_versions': [{'url': 'https://scontent.cdninstagram.com/v1.mp4'}]}],
+    }
+    _InstagramYoutubeDL.result = {'id': 'V1', 'title': 'Clip', 'formats': [{'format_id': 'a', 'url': 'https://x/a.mp4'}]}
+    monkeypatch.setattr(engine, 'YoutubeDL', _InstagramYoutubeDL)
+
+    media = json.loads(engine.extract('https://www.instagram.com/p/V1/', '/cache'))['media']
 
     assert 'items' not in media
     assert media['formats'][0]['format_id'] == 'a'
