@@ -655,6 +655,122 @@ class EngineUpdaterTest {
         assertEquals(emptyList<String>(), compiled)
     }
 
+    @Test
+    fun `check after APK upgrade where PyPI matches bundled returns UP_TO_DATE with no stale overlays kept`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0", requires = listOf("requests>=2.11.0"))
+
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        val oldUpdater = EngineUpdater(
+            sets = oldSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, oldUpdater.check())
+        assertEquals(listOf("gallery-dl-1.33.0.zip", "yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
+
+        // APK upgrades so bundled matches PyPI's latest versions.
+        val upgradedBundled = mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val upgradedSets = EngineSets(dir, upgradedBundled, pythonVersion = "3.13", appVersionCode = 2)
+        val upgradedUpdater = EngineUpdater(
+            sets = upgradedSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        assertTrue(upgradedUpdater.isUpdateDue())
+        assertEquals(EngineUpdater.Outcome.UP_TO_DATE, upgradedUpdater.check())
+        assertNull(upgradedSets.newest())
+        assertEquals(emptyList<String>(), keptFiles())
+        assertTrue(upgradedSets.status.value.fromApp)
+        assertEquals(upgradedBundled, upgradedSets.status.value.versions)
+    }
+
+    @Test
+    fun `a previously skipped release is re-evaluated and downloaded after an APK upgrade satisfies its dependency`() = runBlocking {
+        publish("gallery-dl", "1.33.0", requires = listOf("requests>=2.40.0"))
+
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        val oldUpdater = EngineUpdater(
+            sets = oldSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+        assertEquals(EngineUpdater.Outcome.REFUSED, oldUpdater.check())
+        assertTrue(oldSets.isSkipped(bundled + ("gallery-dl" to "1.33.0")))
+
+        // APK upgrades with a newer bundled requests library.
+        installed["requests"] = "2.41.0"
+        now += day
+        val upgradedSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 2)
+        val upgradedUpdater = EngineUpdater(
+            sets = upgradedSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, upgradedUpdater.check())
+        assertEquals("1.33.0", upgradedSets.newest()!!.versions["gallery-dl"])
+        assertEquals("3.13", upgradedSets.newest()!!.pythonVersion)
+    }
+
+    @Test
+    fun `a release refused for a newer Python is downloaded after an APK upgrades Python`() = runBlocking {
+        publish("gallery-dl", "1.33.0", requiresPython = ">=3.14")
+
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        val oldUpdater = EngineUpdater(
+            sets = oldSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+        assertEquals(EngineUpdater.Outcome.REFUSED, oldUpdater.check())
+        assertTrue(oldSets.isSkipped(bundled + ("gallery-dl" to "1.33.0")))
+
+        now += day
+        val upgradedSets = EngineSets(dir, bundled, pythonVersion = "3.14", appVersionCode = 2)
+        val upgradedUpdater = EngineUpdater(
+            sets = upgradedSets,
+            compile = { wheel, out, _ -> wheel.copyTo(out, overwrite = true) },
+            installedVersion = { installed[it] },
+            client = OkHttpClient.Builder().build(),
+            pypi = server.url("/"),
+            wheelHosts = setOf(server.hostName),
+            clock = { now },
+            requireHttps = false,
+        )
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, upgradedUpdater.check())
+        assertEquals("1.33.0", upgradedSets.newest()!!.versions["gallery-dl"])
+        assertEquals("3.14", upgradedSets.newest()!!.pythonVersion)
+    }
+
     private companion object {
         fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }

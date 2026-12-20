@@ -42,6 +42,10 @@ class EngineSets(
     val dir: File,
     /** The versions inside the app, by package name. */
     val bundled: Map<String, String>,
+    /** The Chaquopy Python minor version inside the app (e.g. "3.13"). */
+    val pythonVersion: String = PyEnvironment.ANDROID.pythonVersion,
+    /** The APK's versionCode; a change clears skipped releases so they can be re-evaluated. */
+    val appVersionCode: Int = 0,
 ) {
     enum class Status { NEW, TRUSTED, BAD }
 
@@ -52,6 +56,7 @@ class EngineSets(
         val addedAt: Long,
         val status: Status,
         val failures: Int = 0,
+        val pythonVersion: String? = null,
     ) {
         val id: String get() = idOf(versions)
     }
@@ -74,6 +79,12 @@ class EngineSets(
         val note: String?,
     )
 
+    private data class Baseline(
+        val appVersionCode: Int,
+        val bundled: Map<String, String>,
+        val pythonVersion: String,
+    )
+
     private data class State(
         val sets: List<EngineSet> = emptyList(),
         val skipped: List<String> = emptyList(),
@@ -83,8 +94,10 @@ class EngineSets(
         val checking: String? = null,
         val updatesOn: Boolean = true,
         val note: String? = null,
+        val baseline: Baseline? = null,
     )
 
+    private val currentBaseline = Baseline(appVersionCode, bundled, pythonVersion)
     private val stateFile = File(dir, "state.json")
 
     // Read from disk on first use, not when the app builds this object on its main thread.
@@ -127,7 +140,7 @@ class EngineSets(
         active = null
         if (state.updatesOn) {
             while (true) {
-                val set = state.sets.filter { it.status != Status.BAD }.maxByOrNull { it.addedAt } ?: break
+                val set = state.sets.filter { it.status != Status.BAD && isCompatible(it) }.maxByOrNull { it.addedAt } ?: break
                 val files = set.files.values.map { File(dir, it) }
                 if (!files.all { it.isFile }) {
                     update { it.copy(sets = it.sets - set) }
@@ -148,7 +161,7 @@ class EngineSets(
                     whyNot(set, JSONObject(runtime.status()))
                 }.getOrElse { "it did not load (${it.message?.lineSequence()?.firstOrNull { l -> l.isNotBlank() } ?: it.javaClass.simpleName})" }
                 if (failure == null) {
-                    val trusted = set.copy(status = Status.TRUSTED)
+                    val trusted = set.copy(status = Status.TRUSTED, pythonVersion = pythonVersion)
                     active = trusted
                     update { s -> s.copy(sets = s.sets.map { if (it.id == set.id) trusted else it }, checking = null, note = "Now using ${describe(set)}") }
                     break
@@ -205,7 +218,7 @@ class EngineSets(
     /** Whether a set of these versions is already kept, in use or waiting for the next start. */
     @Synchronized
     internal fun isKept(versions: Map<String, String>): Boolean =
-        state.sets.any { it.id == idOf(versions) && it.status != Status.BAD }
+        state.sets.any { it.id == idOf(versions) && it.status != Status.BAD && isCompatible(it) }
 
     @Synchronized
     internal fun isSkipped(versions: Map<String, String>): Boolean = idOf(versions) in state.skipped
@@ -217,16 +230,25 @@ class EngineSets(
     /** A compiled package already kept for [name] at [version], to use again in a new set. */
     @Synchronized
     internal fun fileFor(name: String, version: String): String? =
-        state.sets.firstOrNull { it.versions[name] == version && it.files[name] != null && File(dir, it.files[name]!!).isFile }
-            ?.files?.get(name)
+        state.sets.firstOrNull {
+            isCompatible(it) && it.pythonVersion == pythonVersion &&
+                it.versions[name] == version && it.files[name] != null && File(dir, it.files[name]!!).isFile
+        }?.files?.get(name)
 
     /** The newest set that is not skipped, whatever its status; what a check compares PyPI's versions with. */
     @Synchronized
-    internal fun newest(): EngineSet? = state.sets.filter { it.status != Status.BAD }.maxByOrNull { it.addedAt }
+    internal fun newest(): EngineSet? = state.sets.filter { it.status != Status.BAD && isCompatible(it) }.maxByOrNull { it.addedAt }
 
     /** Adds a set fetched from PyPI; it is checked and used from the next start. */
     @Synchronized
-    internal fun add(set: EngineSet) = update { s -> pruned(s.copy(sets = s.sets.filter { it.id != set.id } + set)) }
+    internal fun add(set: EngineSet) {
+        val stamped = if (set.pythonVersion == null) set.copy(pythonVersion = pythonVersion) else set
+        update { s -> pruned(s.copy(sets = s.sets.filter { it.id != stamped.id } + stamped)) }
+    }
+
+    /** Removes any sets no longer compatible with the app's bundled versions and Python, and their unused files. */
+    @Synchronized
+    internal fun pruneSuperseded() = update { pruned(it) }
 
     // ---- state ---- //
 
@@ -251,13 +273,73 @@ class EngineSets(
     )
 
     /**
-     * Keeps the set in use, the two newest trusted sets, and the newest new set if it is newer than those;
-     * deletes the rest and any compiled package no kept set names.
+     * Whether [set] can safely overlay the current APK's [bundled] packages and [pythonVersion].
+     * Incompatible sets are dropped on load and never activated or displayed.
+     */
+    internal fun isCompatible(set: EngineSet): Boolean {
+        if (set.pythonVersion != null && set.pythonVersion != pythonVersion) return false
+        if (set.files.isEmpty()) return false
+        val knownNames = ENGINE_PACKAGES.map { it.name }.toSet()
+        if (set.files.keys.any { it !in knownNames }) return false
+        for (pkg in ENGINE_PACKAGES) {
+            val bundledVersion = bundled[pkg.name] ?: return false
+            val setVersion = set.versions[pkg.name] ?: return false
+            val cmp = PyVersion.compare(setVersion, bundledVersion)
+            if (cmp < 0) return false
+            if (pkg.name in set.files) {
+                if (cmp <= 0) return false
+            } else {
+                if (!PyVersion.same(setVersion, bundledVersion)) return false
+            }
+        }
+        return true
+    }
+
+    private fun sameBaseline(a: Baseline, b: Baseline): Boolean =
+        a.appVersionCode == b.appVersionCode &&
+            a.pythonVersion == b.pythonVersion &&
+            a.bundled.keys == b.bundled.keys &&
+            a.bundled.all { (k, v) -> b.bundled[k]?.let { PyVersion.same(v, it) } == true }
+
+    private fun reconcile(loaded: State): State {
+        val baselineChanged = loaded.baseline == null || !sameBaseline(loaded.baseline, currentBaseline)
+        val (compatible, incompatible) = loaded.sets.partition { isCompatible(it) }
+        if (incompatible.isNotEmpty()) {
+            val keptFiles = compatible.flatMap { it.files.values }.toSet()
+            incompatible.flatMap { it.files.values }
+                .filter { it !in keptFiles }
+                .forEach { File(dir, it).delete() }
+        }
+        val reconciledSets = compatible.map { set ->
+            if (set.pythonVersion == null && set.status == Status.TRUSTED) {
+                set.copy(status = Status.NEW)
+            } else {
+                set
+            }
+        }
+        val compatibleIds = reconciledSets.map { it.id }.toSet()
+        val invalidated = incompatible.isNotEmpty()
+        return loaded.copy(
+            sets = reconciledSets,
+            skipped = if (baselineChanged) emptyList() else loaded.skipped,
+            checkedAt = if (invalidated) 0L else loaded.checkedAt,
+            triedAt = if (invalidated) 0L else loaded.triedAt,
+            checking = loaded.checking?.takeIf { it in compatibleIds },
+            updatesOn = loaded.updatesOn,
+            note = if (invalidated) null else loaded.note,
+            baseline = currentBaseline,
+        )
+    }
+
+    /**
+     * Keeps the set in use, the two newest compatible trusted sets, and the newest compatible new set if it is
+     * newer than those; deletes the rest and any compiled package no kept set names.
      */
     private fun pruned(state: State): State {
-        val trusted = state.sets.filter { it.status == Status.TRUSTED }.sortedByDescending { it.addedAt }.take(KEPT_TRUSTED)
+        val eligible = state.sets.filter { isCompatible(it) }
+        val trusted = eligible.filter { it.status == Status.TRUSTED }.sortedByDescending { it.addedAt }.take(KEPT_TRUSTED)
         val newestTrusted = trusted.firstOrNull()?.addedAt ?: Long.MIN_VALUE
-        val fresh = state.sets.filter { it.status == Status.NEW && it.addedAt > newestTrusted }.maxByOrNull { it.addedAt }
+        val fresh = eligible.filter { it.status == Status.NEW && it.addedAt > newestTrusted }.maxByOrNull { it.addedAt }
         val inUse = active?.let { a -> state.sets.firstOrNull { it.id == a.id } }
         val kept = state.sets.filter { it in trusted || it == fresh || it == inUse }
         val keptFiles = kept.flatMap { it.files.values }.toSet()
@@ -276,9 +358,9 @@ class EngineSets(
         val inUse = when {
             started -> active
             !s.updatesOn -> null
-            else -> s.sets.filter { it.status == Status.TRUSTED }.maxByOrNull { it.addedAt }
+            else -> s.sets.filter { it.status == Status.TRUSTED && isCompatible(it) }.maxByOrNull { it.addedAt }
         }
-        val waiting = s.sets.filter { it.status == Status.NEW }.maxByOrNull { it.addedAt }
+        val waiting = s.sets.filter { it.status == Status.NEW && isCompatible(it) }.maxByOrNull { it.addedAt }
             ?.takeIf { s.updatesOn && it.addedAt > (inUse?.addedAt ?: Long.MIN_VALUE) }
         return EngineStatus(
             versions = inUse?.versions ?: bundled,
@@ -292,12 +374,17 @@ class EngineSets(
     }
 
     private fun load(): State {
-        if (!stateFile.isFile) return State()
-        return runCatching { parse(JSONObject(stateFile.readText())) }.getOrElse {
+        if (!stateFile.isFile) return State(baseline = currentBaseline)
+        val parsed = runCatching { parse(JSONObject(stateFile.readText())) }.getOrElse {
             // Unreadable: start again from the copy in the app, without leaving compiled packages behind.
             dir.listFiles { f -> f.name.endsWith(".zip") }?.forEach { it.delete() }
-            State()
+            return State(baseline = currentBaseline)
         }
+        val reconciled = reconcile(parsed)
+        if (reconciled != parsed) {
+            save(reconciled)
+        }
+        return reconciled
     }
 
     private fun save(state: State) {
@@ -316,6 +403,13 @@ class EngineSets(
         put("triedAt", state.triedAt)
         state.checking?.let { put("checking", it) }
         state.note?.let { put("note", it) }
+        state.baseline?.let { b ->
+            put("baseline", JSONObject().apply {
+                put("appVersionCode", b.appVersionCode)
+                put("bundled", JSONObject(b.bundled))
+                put("pythonVersion", b.pythonVersion)
+            })
+        }
         put("skipped", JSONArray(state.skipped))
         put("seen", JSONObject().apply {
             state.seen.forEach { (name, seen) ->
@@ -330,6 +424,7 @@ class EngineSets(
                     put("addedAt", set.addedAt)
                     put("status", set.status.name)
                     put("failures", set.failures)
+                    set.pythonVersion?.let { put("pythonVersion", it) }
                 })
             }
         })
@@ -340,12 +435,26 @@ class EngineSets(
         val seen = json.optJSONObject("seen") ?: JSONObject()
         val sets = json.optJSONArray("sets") ?: JSONArray()
         val skipped = json.optJSONArray("skipped") ?: JSONArray()
+        val baseline = json.optJSONObject("baseline")?.let { b ->
+            val py = b.optString("pythonVersion").ifEmpty { null }
+            val bundledObj = b.optJSONObject("bundled")
+            if (b.has("appVersionCode") && py != null && bundledObj != null) {
+                Baseline(
+                    appVersionCode = b.getInt("appVersionCode"),
+                    bundled = bundledObj.strings(),
+                    pythonVersion = py,
+                )
+            } else {
+                null
+            }
+        }
         return State(
             updatesOn = json.optBoolean("updatesOn", true),
             checkedAt = json.optLong("checkedAt"),
             triedAt = json.optLong("triedAt"),
             checking = json.optString("checking").ifEmpty { null },
             note = json.optString("note").ifEmpty { null },
+            baseline = baseline,
             skipped = (0 until skipped.length()).map { skipped.getString(it) },
             seen = seen.keys().asSequence().associateWith { name ->
                 val entry = seen.getJSONObject(name)
@@ -359,6 +468,7 @@ class EngineSets(
                     addedAt = set.getLong("addedAt"),
                     status = Status.valueOf(set.getString("status")),
                     failures = set.optInt("failures"),
+                    pythonVersion = set.optString("pythonVersion").ifEmpty { null },
                 )
             },
         )

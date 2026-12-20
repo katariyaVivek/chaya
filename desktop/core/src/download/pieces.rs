@@ -127,7 +127,7 @@ pub async fn fetch(
     };
     // Let writes already in progress finish before any fallback or fresh address can touch the file.
     let _ = stop_pieces.send(true);
-    while running.next().await.is_some() {}
+    drain_running(&mut running, &log, &mut whole).await;
     match result {
         Ok(Outcome::Done) => {
             on_progress(Progress { done: total, total: Some(total) });
@@ -143,6 +143,18 @@ pub async fn fetch(
     }
 }
 
+/// Drains in-flight piece workers, recording any that completed cleanly without masking the primary exit result.
+async fn drain_running<F>(running: &mut FuturesUnordered<F>, log: &Path, whole: &mut BTreeSet<u64>)
+where
+    F: std::future::Future<Output = (u64, Result<(), PieceError>)>,
+{
+    while let Some((i, outcome)) = running.next().await {
+        if outcome.is_ok() && note_whole(log, i).await.is_ok() {
+            whole.insert(i);
+        }
+    }
+}
+
 enum PieceError {
     /// The server answered with something other than the piece.
     Refused,
@@ -150,7 +162,8 @@ enum PieceError {
     Failed(DownloadError),
 }
 
-/// Fetches bytes `start..=end` into their place in `part`, trying a dropped connection twice more.
+/// Fetches bytes `start..=end` into their place in `part`, trying a dropped connection or temporary server error
+/// twice more.
 async fn fetch_piece(
     client: &Client,
     source: &Source,
@@ -163,7 +176,7 @@ async fn fetch_piece(
     loop {
         let mut written = 0;
         match fetch_piece_once(client, source, part, piece, arrived, &mut written, &mut stop).await {
-            Err(PieceError::Failed(DownloadError::Network)) if tries < 2 => {
+            Err(PieceError::Failed(DownloadError::Network | DownloadError::Http(500..=599))) if tries < 2 => {
                 tries += 1;
                 arrived.fetch_sub(written, Ordering::Relaxed);
                 tokio::select! {
@@ -204,6 +217,8 @@ async fn fetch_piece_once(
         206 => {}
         // The address was refused, so another request for the same file will not help.
         status @ (401 | 403 | 404 | 410 | 429) => return Err(PieceError::Failed(DownloadError::Http(status))),
+        // Temporary server errors are retried as piece failures rather than treated as piece-mode refusals.
+        status @ 500..=599 => return Err(PieceError::Failed(DownloadError::Http(status))),
         _ => return Err(PieceError::Refused),
     }
     // "bytes start-end/total": the piece asked for, of a file as long as expected. A size yt-dlp only estimated
@@ -474,5 +489,172 @@ mod tests {
         assert_eq!(result, Ok(PieceOutcome::Finished(Outcome::Stopped)));
         let listed = std::fs::read_to_string(log_path(&part)).unwrap();
         assert!(!listed.trim().is_empty(), "whole pieces are remembered");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transient_503_on_a_piece_is_retried_and_recovers() {
+        let content = body(300_000);
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { range_status: [(100_000, (503, Some(1)))].into(), ..Behaviour::default() },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+
+        let result = fetch(
+            &Client::new(),
+            &source(&server),
+            &part,
+            Layout { total: 300_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+
+        assert_eq!(result, Ok(PieceOutcome::Finished(Outcome::Done)));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        assert!(!log_path(&part).exists());
+        let piece1_requests =
+            server.requests().into_iter().filter(|r| r.contains("range: bytes=100000-199999")).count();
+        assert_eq!(piece1_requests, 2, "piece 1 failed once with 503 and succeeded on retry");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_persistent_503_fails_without_wiping_partial_progress_while_piece_0_is_in_flight() {
+        let content = body(300_000);
+        // Piece 0 stays in flight long enough for piece 1 to exhaust its 2 retries (3s + 5s = 8s),
+        // while piece 2 completes immediately.
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour {
+                range_status: [(100_000, (503, None))].into(),
+                range_delay: [(0, Duration::from_secs(12))].into(),
+                ..Behaviour::default()
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+
+        let result = fetch(
+            &Client::new(),
+            &source(&server),
+            &part,
+            Layout { total: 300_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+
+        assert_eq!(result, Err(DownloadError::Http(503)));
+        let partial = std::fs::read(&part).unwrap();
+        assert_eq!(partial.len(), 300_000, ".part stays preallocated instead of being truncated to 0");
+        assert_eq!(&partial[200_000..300_000], &content[200_000..300_000], "piece 2 bytes stay intact");
+        let logged = logged_pieces(&std::fs::read_to_string(log_path(&part)).unwrap());
+        assert_eq!(logged, BTreeSet::from([2]), "piece 2 stays recorded in <part>.pieces");
+        let piece1_requests =
+            server.requests().into_iter().filter(|r| r.contains("range: bytes=100000-199999")).count();
+        assert_eq!(piece1_requests, 3, "initial request plus two retries");
+
+        // Resuming against a healthy server asks only for the missing pieces (0 and 1).
+        let healthy = TestServer::start(content.clone(), Behaviour::default());
+        let resumed = fetch(
+            &Client::new(),
+            &source(&healthy),
+            &part,
+            Layout { total: 300_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+
+        assert_eq!(resumed, Ok(PieceOutcome::Finished(Outcome::Done)));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        assert!(!log_path(&part).exists());
+        let mut asked: Vec<String> = healthy
+            .requests()
+            .iter()
+            .filter_map(|r| r.lines().find(|l| l.starts_with("range:")).map(String::from))
+            .collect();
+        asked.sort();
+        assert_eq!(asked, ["range: bytes=0-99999", "range: bytes=100000-199999"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn draining_running_records_finished_pieces_and_keeps_leading_pieces_on_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let log = log_path(&part);
+        std::fs::write(&part, vec![0u8; 300_000]).unwrap();
+        std::fs::write(&log, "").unwrap();
+
+        let mut running = FuturesUnordered::new();
+        running.push(std::future::ready((0u64, Ok(()))));
+        running.push(std::future::ready((1u64, Err(PieceError::Stopped))));
+        running.push(std::future::ready((2u64, Ok(()))));
+        let mut whole = BTreeSet::new();
+
+        drain_running(&mut running, &log, &mut whole).await;
+
+        assert_eq!(whole, BTreeSet::from([0, 2]));
+        assert_eq!(logged_pieces(&std::fs::read_to_string(&log).unwrap()), BTreeSet::from([0, 2]));
+
+        // When a leading piece finishes during drain after a refusal, keep_leading_pieces preserves it.
+        keep_leading_pieces(&part, &log, &whole, 100_000).await.unwrap();
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 100_000);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn draining_running_omits_piece_when_log_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory cannot be opened for appending, so note_whole fails.
+        let unwritable_log = dir.path().join("a.mp4.part.pieces");
+        std::fs::create_dir(&unwritable_log).unwrap();
+
+        let mut running = FuturesUnordered::new();
+        running.push(async { (0u64, Ok(())) });
+        let mut whole = BTreeSet::new();
+
+        drain_running(&mut running, &unwritable_log, &mut whole).await;
+
+        assert!(whole.is_empty(), "a piece whose log write failed is not inserted into whole");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_416_bounded_range_refusal_still_falls_back_and_429_does_not_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        let refused =
+            TestServer::start(body(300_000), Behaviour { bounded_range_status: Some(416), ..Behaviour::default() });
+        let part_416 = dir.path().join("refused.mp4.part");
+        let res_416 = fetch(
+            &Client::new(),
+            &source(&refused),
+            &part_416,
+            Layout { total: 300_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+        assert_eq!(res_416, Ok(PieceOutcome::NoPieces));
+        assert_eq!(std::fs::metadata(&part_416).unwrap().len(), 0);
+        assert!(!log_path(&part_416).exists());
+
+        let rate_limited = TestServer::start(body(300_000), Behaviour { status: Some(429), ..Behaviour::default() });
+        let part_429 = dir.path().join("limited.mp4.part");
+        let res_429 = fetch(
+            &Client::new(),
+            &source(&rate_limited),
+            &part_429,
+            Layout { total: 300_000, piece: 100_000, at_once: 1 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+        assert_eq!(res_429, Err(DownloadError::Http(429)));
+        assert_eq!(rate_limited.requests().len(), 1, "429 fails immediately without retry");
     }
 }
