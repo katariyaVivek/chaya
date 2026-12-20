@@ -8,29 +8,28 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.chaya.app.BuildConfig
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeNoException
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Updating the engine on a real Android: wheels fetched from a PyPI served on the phone, compiled by the
+ * Updating the engine on a real Android: wheels fetched from a local PyPI served on the phone, compiled by the
  * phone's Python, checked, and imported in place of the app's copy; and a broken set falling back to it.
  */
 @RunWith(AndroidJUnit4::class)
@@ -46,6 +45,52 @@ class EngineUpdateOnDeviceTest {
 
     private fun status(): JSONObject = JSONObject(python().getModule("chaya_engine.selftest").callAttr("status").toString())
 
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun buildWheel(name: String, version: String, files: Map<String, String>): ByteArray {
+        val dist = "${name.replace('-', '_')}-$version.dist-info"
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((path, content) in files) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("$dist/METADATA"))
+            zip.write("Metadata-Version: 2.1\nName: $name\nVersion: $version\n\nSynthetic wheel.\n".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    private fun syntheticRelease(
+        name: String,
+        version: String,
+        wheelFileName: String,
+        wheelBytes: ByteArray,
+        requiresDist: List<String> = emptyList(),
+    ): JSONObject = JSONObject()
+        .put(
+            "info",
+            JSONObject()
+                .put("name", name)
+                .put("version", version)
+                .put("requires_python", ">=3.9")
+                .put("requires_dist", JSONArray(requiresDist)),
+        )
+        .put(
+            "urls",
+            JSONArray().put(
+                JSONObject()
+                    .put("filename", wheelFileName)
+                    .put("packagetype", "bdist_wheel")
+                    .put("size", wheelBytes.size)
+                    .put("yanked", false)
+                    .put("digests", JSONObject().put("sha256", sha256(wheelBytes))),
+            ),
+        )
+
     @Before
     fun setUp() {
         dir = File(context.cacheDir, "engine-update-test").apply { deleteRecursively() }
@@ -60,28 +105,66 @@ class EngineUpdateOnDeviceTest {
 
     @Test
     fun aNewerSetFromALocalPyPiIsCompiledCheckedAndImportedOnTheNextStart() {
-        // The app's own pins, fetched from the real PyPI and served here as "newer": the app is told it carries
-        // older versions. Needs the network once; skip rather than fail without it.
         val pins = EngineSets.parsePins(BuildConfig.ENGINE_PACKAGES)
-        val releases = HashMap<String, JSONObject>()
-        val wheels = HashMap<String, ByteArray>()
-        val client = OkHttpClient()
-        try {
-            for ((name, version) in pins) {
-                val release = client.newCall(Request.Builder().url("https://pypi.org/pypi/$name/$version/json").build())
-                    .execute().use { JSONObject(it.body!!.string()) }
-                val urls = release.getJSONArray("urls")
-                for (i in 0 until urls.length()) {
-                    val file = urls.getJSONObject(i)
-                    if (!file.getString("filename").endsWith(".whl")) continue
-                    wheels[file.getString("filename")] = client.newCall(Request.Builder().url(file.getString("url")).build())
-                        .execute().use { it.body!!.bytes() }
-                }
-                releases[name] = release
-            }
-        } catch (e: IOException) {
-            assumeNoException("PyPI is not reachable from here", e)
-        }
+        val ytDlpVersion = pins.getValue("yt-dlp")
+        val ejsVersion = pins.getValue("yt-dlp-ejs")
+        val galleryDlVersion = pins.getValue("gallery-dl")
+
+        val ytDlpWheel = buildWheel(
+            "yt-dlp",
+            ytDlpVersion,
+            mapOf(
+                "yt_dlp/__init__.py" to "",
+                "yt_dlp/version.py" to "__version__ = '$ytDlpVersion'\n",
+                "yt_dlp/extractor/__init__.py" to "",
+                "yt_dlp/extractor/youtube/__init__.py" to "",
+                "yt_dlp/extractor/youtube/jsc/__init__.py" to "",
+                "yt_dlp/extractor/youtube/jsc/_registry.py" to
+                    "class _Registry:\n    def __init__(self):\n        self.value = {}\n_jsc_providers = _Registry()\n",
+                "yt_dlp/extractor/youtube/jsc/_builtin/__init__.py" to "",
+                "yt_dlp/extractor/youtube/jsc/_builtin/ejs.py" to
+                    "class EJSBaseJCP:\n    _available = True\n",
+                "yt_dlp/extractor/youtube/jsc/provider.py" to
+                    "from yt_dlp.extractor.youtube.jsc._registry import _jsc_providers\n" +
+                    "class JsChallengeProviderError(Exception):\n    pass\n" +
+                    "def register_provider(cls):\n    _jsc_providers.value[cls.__name__.removesuffix('JCP')] = cls\n    return cls\n" +
+                    "def register_preference(*args, **kwargs):\n    return lambda fn: fn\n",
+            ),
+        )
+        val ejsWheel = buildWheel(
+            "yt-dlp-ejs",
+            ejsVersion,
+            mapOf("yt_dlp_ejs/__init__.py" to "version = '$ejsVersion'\n"),
+        )
+        val galleryDlWheel = buildWheel(
+            "gallery-dl",
+            galleryDlVersion,
+            mapOf(
+                "gallery_dl/__init__.py" to "",
+                "gallery_dl/version.py" to "__version__ = '$galleryDlVersion'\n",
+                "gallery_dl/extractor.py" to "def find(url):\n    return object()\n",
+            ),
+        )
+
+        val ytDlpFile = "yt_dlp-$ytDlpVersion-py3-none-any.whl"
+        val ejsFile = "yt_dlp_ejs-$ejsVersion-py3-none-any.whl"
+        val galleryDlFile = "gallery_dl-$galleryDlVersion-py3-none-any.whl"
+        val wheels = mapOf(
+            ytDlpFile to ytDlpWheel,
+            ejsFile to ejsWheel,
+            galleryDlFile to galleryDlWheel,
+        )
+        val releases = mapOf(
+            "yt-dlp" to syntheticRelease(
+                "yt-dlp",
+                ytDlpVersion,
+                ytDlpFile,
+                ytDlpWheel,
+                requiresDist = listOf("""yt-dlp-ejs==$ejsVersion; extra == "default""""),
+            ),
+            "yt-dlp-ejs" to syntheticRelease("yt-dlp-ejs", ejsVersion, ejsFile, ejsWheel),
+            "gallery-dl" to syntheticRelease("gallery-dl", galleryDlVersion, galleryDlFile, galleryDlWheel),
+        )
 
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
