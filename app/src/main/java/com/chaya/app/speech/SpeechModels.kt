@@ -91,12 +91,20 @@ class SpeechModels(
     private val dir: File,
     private val client: OkHttpClient = defaultClient(),
     private val source: String = SOURCE,
+    private val mirror: String? = null,
 ) {
     /** A Whisper model's file, or the folder holding a model of several files. */
     fun path(model: SpeechModel) = if (model.folder.isEmpty()) File(dir, model.file) else File(dir, model.folder)
 
     private fun fileOf(model: SpeechModel, file: ModelFile) =
         if (model.folder.isEmpty()) file.name else "${model.folder}/${file.name}"
+
+    internal fun urlFor(model: SpeechModel, file: ModelFile): String {
+        val from = mirror?.trimEnd('/')?.takeIf { it.isNotEmpty() }?.let { base ->
+            if (model.folder.isEmpty()) base else "$base/${model.folder}"
+        } ?: model.source ?: source
+        return "$from/${file.name}"
+    }
 
     /** Whether [model] is here, whole. Each file's sum was checked when it arrived, so here only their sizes are. */
     fun isFetched(model: SpeechModel) = model.files.all { File(dir, fileOf(model, it)).length() == it.size }
@@ -109,8 +117,7 @@ class SpeechModels(
         var before = 0L
         for (file in model.files) {
             val name = fileOf(model, file)
-            val from = model.source ?: source
-            fetchPinned(Pin(model.label, name, file.size, file.sha256, "$from/${file.name}")) { done, _ ->
+            fetchPinned(Pin(model.label, name, file.size, file.sha256, urlFor(model, file))) { done, _ ->
                 onProgress(before + done, model.size)
             }
             before += file.size
