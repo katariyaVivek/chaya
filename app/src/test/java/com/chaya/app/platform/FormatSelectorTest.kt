@@ -480,6 +480,116 @@ class FormatSelectorTest {
         assertEquals("WebM · ≈ 102.0 MB", choices.first().detail)
     }
 
+    @Test
+    fun `savable streams report normalized container labels while unsavable DASH preserves raw ext`() {
+        val hlsTs = PlatformFormatFixtures.format(
+            id = "hls-ts", ext = "ts", protocol = "m3u8_native", width = 1920, height = 1080,
+            vcodec = "avc1.640028", acodec = "mp4a.40.2", url = "https://cdn.example/hls/index.m3u8",
+        )
+        val hlsChoice = FormatSelector.choices(media(hlsTs), canMerge = false).single()
+        assertEquals("mp4", hlsChoice.savedAs)
+        assertEquals("MP4", hlsChoice.detail)
+
+        val audioStream = PlatformChoice(
+            label = "Audio only",
+            detail = "",
+            quality = null,
+            file = PlatformFormatFixtures.format(
+                id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+                vcodec = "none", acodec = "mp4a.40.2", url = "https://cdn.example/audio/index.m3u8",
+            ),
+            audioToMerge = null,
+            isAudioOnly = true,
+        )
+        assertEquals("m4a", audioStream.savedAs)
+
+        val unsavableDash = PlatformFormatFixtures.format(
+            id = "dash-raw", ext = "m4v", protocol = "http_dash_segments", width = 1280, height = 720,
+            vcodec = "avc1.4d401f", acodec = "mp4a.40.2", url = "https://cdn.example/manifest.mpd",
+        )
+        val dashChoice = FormatSelector.choices(media(unsavableDash), canMerge = false).single()
+        assertEquals("dash-raw", dashChoice.file.id)
+        assertEquals("m4v", dashChoice.savedAs)
+        assertEquals("M4V", dashChoice.detail)
+    }
+
+    @Test
+    fun `savable streams beat WebM merge and unsavable DASH is last resort`() {
+        val unsavableDash = PlatformFormatFixtures.format(
+            id = "dash-1080", ext = "mp4", protocol = "http_dash_segments", width = 1920, height = 1080,
+            vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 8000.0, url = "https://cdn.example/manifest.mpd",
+        )
+        val hls = stream("hls-1080", 1920, 1080)
+        val vp9 = pictureOnly("248", 1920, 1080, ext = "webm", vcodec = "vp9")
+        val opus = PlatformFormatFixtures.format(
+            id = "251", ext = "webm", vcodec = "none", acodec = "opus", abr = 160.0,
+        )
+
+        // Savable HLS beats both unsavable DASH and VP9 WebM merge.
+        assertEquals("hls-1080", FormatSelector.choices(media(unsavableDash, hls, vp9, opus), canMerge = true).first().file.id)
+
+        // Savable DASH with listed fragments also beats unsavable DASH and VP9 WebM merge.
+        val listedDash = PlatformFormatFixtures.format(
+            id = "dash-listed", ext = "m4v", protocol = "http_dash_segments", width = 1920, height = 1080,
+            vcodec = "avc1.640028", acodec = "mp4a.40.2", url = "https://cdn.example/manifest.mpd",
+            fragments = listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"),
+        )
+        val listedChoice = FormatSelector.choices(media(unsavableDash, listedDash, vp9, opus), canMerge = true).first()
+        assertEquals("dash-listed", listedChoice.file.id)
+        assertEquals("mp4", listedChoice.savedAs)
+
+        // Savable WebM stream normalizes savedAs to "webm".
+        val webmStreamChoice = PlatformChoice(
+            label = "720p",
+            detail = "",
+            quality = 720,
+            file = PlatformFormatFixtures.format(
+                id = "webm-dash", ext = "mkv", protocol = "http_dash_segments", width = 1280, height = 720,
+                vcodec = "vp9", acodec = "opus", url = "https://cdn.example/manifest.mpd",
+                fragments = listOf("https://cdn.example/init.webm"),
+            ),
+            audioToMerge = null,
+            isAudioOnly = false,
+        )
+        assertEquals("webm", webmStreamChoice.savedAs)
+
+        // Without a savable stream, joinable VP9 WebM beats unsavable DASH.
+        val webmWins = FormatSelector.choices(media(unsavableDash, vp9, opus), canMerge = true).first()
+        assertEquals("248", webmWins.file.id)
+        assertEquals("251", webmWins.audioToMerge?.id)
+
+        // When nothing else exists, unsavable DASH is still offered as last resort.
+        val lastResort = FormatSelector.choices(media(unsavableDash), canMerge = true).single()
+        assertEquals("dash-1080", lastResort.file.id)
+    }
+
+    @Test
+    fun `VP9 in MP4 routes to WebM and omits quality without WebM audio, and uppercase extensions match`() {
+        val vp9InMp4 = pictureOnly("vp9-mp4", 2560, 1440, ext = "mp4", vcodec = "vp09.00.50.08")
+        val opus = PlatformFormatFixtures.format(
+            id = "251", ext = "webm", vcodec = "none", acodec = "opus", abr = 160.0,
+        )
+        val m4a = audio("140", ext = "m4a")
+
+        val routed = FormatSelector.choices(media(vp9InMp4, opus, m4a), canMerge = true)
+        assertEquals(listOf("1440p", "Audio only"), routed.map { it.label })
+        assertEquals("vp9-mp4", routed.first().file.id)
+        assertEquals("251", routed.first().audioToMerge?.id)
+        assertEquals("webm", routed.first().savedAs)
+
+        // Without Opus/Vorbis audio, VP9-in-MP4 is omitted rather than paired with M4A.
+        assertEquals(listOf("Audio only"), FormatSelector.choices(media(vp9InMp4, m4a), canMerge = true).map { it.label })
+
+        // Uppercase MP4/M4A/AVC1 metadata matches case-insensitively.
+        val avcUpper = pictureOnly("avc-up", 1920, 1080, ext = "MP4", vcodec = "AVC1.640028")
+        val m4aUpper = audio("140-up", ext = "M4A")
+        val upper = FormatSelector.choices(media(avcUpper, m4aUpper), canMerge = true)
+        assertEquals(listOf("1080p", "Audio only"), upper.map { it.label })
+        assertEquals("avc-up", upper.first().file.id)
+        assertEquals("140-up", upper.first().audioToMerge?.id)
+        assertEquals("mp4", upper.first().savedAs)
+    }
+
     // region fixtures
 
     private fun media(vararg formats: PlatformFormat, live: Boolean = false) = PlatformMedia(
@@ -568,6 +678,7 @@ internal object PlatformFormatFixtures {
         headers: Map<String, String> = emptyMap(),
         formatId: String? = null,
         exactSize: Long? = null,
+        fragments: List<String> = emptyList(),
     ) = PlatformFormat(
         id = id,
         url = url,
@@ -588,5 +699,6 @@ internal object PlatformFormatFixtures {
         dynamicRange = dynamicRange,
         formatId = formatId,
         exactSize = exactSize,
+        fragments = fragments,
     )
 }
