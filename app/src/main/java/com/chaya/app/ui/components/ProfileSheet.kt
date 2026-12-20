@@ -47,11 +47,7 @@ fun ProfileSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp, top = 4.dp)) {
-            Text(
-                text = "@${profile.username}",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SheetHeading(text = "@${profile.username}")
             Text(
                 text = "$site account",
                 style = MaterialTheme.typography.labelMedium,

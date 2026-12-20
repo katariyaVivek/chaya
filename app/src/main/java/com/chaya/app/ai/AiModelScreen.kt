@@ -1,5 +1,9 @@
 package com.chaya.app.ai
 
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.components.politeLiveRegion
+
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import androidx.compose.foundation.layout.Box
@@ -249,7 +253,11 @@ fun AiModelContent(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("Service for translation and highlights", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Service for translation and highlights",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.headingSemantics(),
+            )
             Column(Modifier.selectableGroup()) {
                 AiService.ALL.forEach { option ->
                     Row(
@@ -408,11 +416,16 @@ private fun ServiceFields(
     }
     when (checking) {
         Checking.Idle -> Unit
-        Checking.Asking -> Text("Asking ${service.spoken}…", style = MaterialTheme.typography.bodyMedium)
+        Checking.Asking -> Text(
+            "Asking ${service.spoken}…",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.politeLiveRegion(),
+        )
         is Checking.Said -> Text(
             checking.words,
             style = MaterialTheme.typography.bodyMedium,
             color = if (checking.worked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            modifier = if (checking.worked) Modifier.politeLiveRegion() else Modifier.assertiveLiveRegion(),
         )
     }
 }
@@ -426,7 +439,11 @@ private val OWN_SPEECH_KEY = AiService(OwnSpeech.ID, "your subtitle service", Pr
  */
 @Composable
 private fun OwnSpeechFields(own: OwnSpeech, keySaved: Boolean, checking: Checking, actions: AiModelActions) {
-    Text("Subtitles from another service", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Subtitles from another service",
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.headingSemantics(),
+    )
     Text(
         "Make subtitles can also send a video's sound to a service you name: any that answers OpenAI's " +
             "/audio/transcriptions, such as a Whisper server on your PC. Groq, OpenAI and Gemini need only their key above.",
@@ -463,11 +480,16 @@ private fun OwnSpeechFields(own: OwnSpeech, keySaved: Boolean, checking: Checkin
     Button(onClick = actions.testOwn, enabled = checking != Checking.Asking && own.ready) { Text("Test subtitle service") }
     when (checking) {
         Checking.Idle -> Unit
-        Checking.Asking -> Text("Sending a second of silence…", style = MaterialTheme.typography.bodyMedium)
+        Checking.Asking -> Text(
+            "Sending a second of silence…",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.politeLiveRegion(),
+        )
         is Checking.Said -> Text(
             checking.words,
             style = MaterialTheme.typography.bodyMedium,
             color = if (checking.worked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            modifier = if (checking.worked) Modifier.politeLiveRegion() else Modifier.assertiveLiveRegion(),
         )
     }
 }

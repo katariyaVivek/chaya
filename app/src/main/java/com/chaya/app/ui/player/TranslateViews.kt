@@ -1,5 +1,7 @@
 package com.chaya.app.ui.player
 
+import com.chaya.app.ui.components.assertiveLiveRegion
+
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
@@ -114,7 +116,7 @@ fun TranslateSheet(
                 }
             }
             else -> {
-                if (state is Translating.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
+                if (state is Translating.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(onClick = { onTranslate(to) }, shape = CircleShape, color = NightInk) {
                         Text(

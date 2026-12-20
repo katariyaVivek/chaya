@@ -46,11 +46,7 @@ fun AdBlockSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp, top = 4.dp)) {
-            Text(
-                text = "Ad blocker",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SheetHeading(text = "Ad blocker")
             Text(
                 text = summary(site, blocked, enabled, blocksOnSite),
                 style = MaterialTheme.typography.labelMedium,
