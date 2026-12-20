@@ -85,7 +85,7 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         return json.dumps(_error(error))
 
     try:
-        # A post with pictures in it is offered whole, pictures and videos in its order.
+        # A multi-item post or one with pictures in it is offered whole, pictures and videos in its order.
         post = _instagram_post_or_none(instagram)
         if post:
             return json.dumps({'media': post})
@@ -155,12 +155,12 @@ class _KeepingInstagramIE(InstagramIE):
 
 
 def _instagram_post_or_none(instagram):
-    """The Instagram post yt-dlp read, as the app's media with every item, when it holds a picture; else None,
-    and a post of videos only goes through yt-dlp's formats and the quality choice."""
+    """The Instagram post yt-dlp read, as the app's media with every item, when it has more than one item or
+    holds a picture; else None, so a single-video post keeps yt-dlp's formats and the quality choice."""
     if instagram is None or instagram.post is None:
         return None
     meta, items = posts.instagram_post(instagram.post)
-    if not any(item['kind'] == 'image' for item in items):
+    if not (len(items) > 1 or any(item['kind'] == 'image' for item in items)):
         return None
     media = {key: None for key in _INFO_FIELDS}
     media.update(posts.describe(meta, items))
