@@ -1,6 +1,43 @@
+import io
 import json
+import shutil
+import subprocess
+import urllib.request
 
-from chaya_engine import selftest
+import pytest
+
+from chaya_engine import jsc_provider, selftest
+
+
+def _run_in_bare_js(script):
+    """Runs [script] in a bare Node vm context matching JsSolver.kt (only console bound)."""
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed')
+    runner = (
+        "const fs = require('fs');\n"
+        "const vm = require('vm');\n"
+        "const script = fs.readFileSync(0, 'utf8');\n"
+        "let printed = '';\n"
+        "const console = {\n"
+        "  log: (...args) => { printed += args.join(' ') + '\\n'; },\n"
+        "  info: () => {},\n"
+        "  warn: () => {},\n"
+        "  error: () => {},\n"
+        "  debug: () => {},\n"
+        "};\n"
+        "vm.runInContext(script, vm.createContext({ console }));\n"
+        "process.stdout.write(printed);\n"
+    )
+    completed = subprocess.run(
+        [node, '-e', runner],
+        input=script,
+        text=True,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(f'Bare JS execution failed (exit {completed.returncode}):\n{completed.stderr}')
+    return completed.stdout
 
 
 def test_status_reports_what_the_engine_runs_on_and_that_the_solver_is_registered():
@@ -13,8 +50,14 @@ def test_status_reports_what_the_engine_runs_on_and_that_the_solver_is_registere
     assert status['post_links_known'] is True
 
 
-def test_the_solver_check_hands_yt_dlps_real_scripts_to_kotlin(fake_java):
+def test_the_solver_check_hands_yt_dlps_real_scripts_to_kotlin(fake_java, monkeypatch):
     received = []
+    delegated = []
+    original_construct = jsc_provider.ChayaQuickJSJCP._construct_stdin
+
+    def spy_construct(self, player, preprocessed, requests):
+        delegated.append((player, preprocessed, requests))
+        return original_construct(self, player, preprocessed, requests)
 
     class FakeSolver:
         @staticmethod
@@ -22,15 +65,15 @@ def test_the_solver_check_hands_yt_dlps_real_scripts_to_kotlin(fake_java):
             received.append(script)
             return '{"type": "error", "error": "nothing to solve"}\n'
 
+    monkeypatch.setattr(jsc_provider.ChayaQuickJSJCP, '_construct_stdin', spy_construct)
     fake_java({'com.chaya.app.platform.JsSolver': FakeSolver})
 
     result = json.loads(selftest.solver_check())
 
     script = received[0]
-    # yt-dlp's two solver scripts, wired together the way its own runtimes receive them, then one call.
-    assert 'Object.assign(globalThis, lib);' in script
-    assert 'jsc(' in script
-    assert script.rstrip().endswith(');')
+    assert delegated == [('var player = { value: 1 };', False, [])]
+    assert 'try { console.log(' in script
+    assert 'catch (e) {' in script
     assert len(script) > 100_000  # the real bundle, not a stub
     assert result['type'] == 'error'
     assert result['script_bytes'] == len(script)
@@ -116,12 +159,56 @@ def test_the_player_id_is_found_in_the_escaped_address_the_page_really_writes(fa
 
 
 def test_the_player_benchmark_says_so_when_the_page_has_no_player(monkeypatch):
-    import io
-    import urllib.request
-
-    import pytest
-
     monkeypatch.setattr(urllib.request, 'urlopen', lambda url, timeout=None: io.BytesIO(b'nothing useful'))
 
     with pytest.raises(RuntimeError, match='No player id'):
         selftest.player_benchmark()
+
+
+def test_solver_check_runs_cleanly_in_bare_js_sandbox(fake_java):
+    class BareJsSolver:
+        run = staticmethod(_run_in_bare_js)
+
+    fake_java({'com.chaya.app.platform.JsSolver': BareJsSolver})
+
+    result = json.loads(selftest.solver_check())
+
+    assert result['type'] == 'error'
+    assert result['error'] == 'unexpected structure'
+    assert result['script_bytes'] > 100_000
+    assert result['millis'] >= 0
+
+
+def test_player_benchmark_runs_cleanly_in_bare_js_sandbox(fake_java, monkeypatch):
+    def fake_urlopen(url, timeout=None):
+        if url.endswith('iframe_api'):
+            return io.BytesIO(
+                b'var url = "https://www.youtube.com/s/player/a1b2c3d4/www-widgetapi.vflset/www-widgetapi.js";'
+            )
+        return io.BytesIO(b'var player_marker = 7;')
+
+    class BareJsSolver:
+        run = staticmethod(_run_in_bare_js)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    fake_java({'com.chaya.app.platform.JsSolver': BareJsSolver})
+
+    result = json.loads(selftest.player_benchmark())
+
+    assert result['type'] == 'error'
+    assert result['error'] == 'unexpected structure'
+    assert result['player_id'] == 'a1b2c3d4'
+    assert result['player_bytes'] == len('var player_marker = 7;')
+    assert result['script_bytes'] > 100_000
+
+
+def test_solver_check_rejects_malformed_construct_stdin_tail(fake_java, monkeypatch):
+    monkeypatch.setattr(
+        jsc_provider.ChayaQuickJSJCP,
+        '_construct_stdin',
+        lambda self, player, preprocessed, requests: 'var x = 1;\n',
+    )
+    fake_java({'com.chaya.app.platform.JsSolver': object()})
+
+    with pytest.raises(RuntimeError, match='console\\.log'):
+        selftest.solver_check()

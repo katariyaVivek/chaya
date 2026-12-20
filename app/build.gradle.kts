@@ -296,6 +296,24 @@ val syncRobolectricSdks by tasks.registering(Sync::class) {
     into(robolectricSdksDir)
 }
 
+// Pre-resolve AGP's Unified Test Platform configurations into ~/.gradle/caches before booting an emulator, so
+// connectedDebugAndroidTest can run --offline without hitting Maven Central (HTTP 429) during the test step.
+val resolveUtpDependencies by tasks.registering {
+    description = "Pre-resolves AGP Unified Test Platform configurations into Gradle's cache for offline device tests"
+    doLast {
+        val utpConfigs = configurations
+            .filter { it.name.startsWith("_internal-unified-test-platform-") && it.isCanBeResolved }
+            .sortedBy { it.name }
+        check(utpConfigs.isNotEmpty()) {
+            "No resolvable _internal-unified-test-platform-* configurations found"
+        }
+        utpConfigs.forEach { config ->
+            config.resolve()
+        }
+        logger.lifecycle("Pre-resolved ${utpConfigs.size} UTP configurations into Gradle cache")
+    }
+}
+
 // CI logs show why a unit test failed (its message and stack), not just which line it failed on.
 tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricSdks)

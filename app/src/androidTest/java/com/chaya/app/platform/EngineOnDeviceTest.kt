@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.chaya.app.LiveNetwork
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -16,12 +17,9 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeNoException
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import java.io.IOException
-import java.net.URL
 
 /**
  * The engine on a real Android: Python starting, yt-dlp importing, the QuickJS engine running yt-dlp's
@@ -154,18 +152,9 @@ class EngineOnDeviceTest {
         assertTrue(result.getLong("millis") < 60_000)
     }
 
+    @LiveNetwork
     @Test
     fun theSolverPreprocessesTheCurrentYouTubePlayerInReasonableTime() {
-        // Needs the network; skip rather than fail when there is none.
-        try {
-            URL("https://www.youtube.com/iframe_api").openConnection().apply {
-                connectTimeout = 15_000
-                readTimeout = 15_000
-            }.getInputStream().use { it.readBytes() }
-        } catch (e: IOException) {
-            assumeNoException("YouTube is not reachable from here", e)
-        }
-
         val memoryBefore = peakMemoryKb()
         val result = selftest("player_benchmark")
         log("player benchmark: $result; peak memory $memoryBefore kB -> ${peakMemoryKb()} kB")
