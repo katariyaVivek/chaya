@@ -63,6 +63,9 @@ impl Joiner {
         stop: &watch::Receiver<bool>,
         failed: DownloadError,
     ) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
         let mut command = program(&self.ffmpeg);
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
         for input in inputs {
@@ -82,23 +85,25 @@ impl Joiner {
             .arg(out)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
 
-        let child = command.spawn().map_err(|_| failed)?;
+        let mut child = command.spawn().map_err(|_| failed)?;
         let mut stop = stop.clone();
         let result = tokio::select! {
-            output = child.wait_with_output() => Some(output),
+            status = child.wait() => Some(status),
             _ = stop.wait_for(|stopped| *stopped) => None,
         };
         match result {
-            Some(Ok(output)) if output.status.success() => Ok(Outcome::Done),
+            Some(Ok(status)) if status.success() => Ok(Outcome::Done),
             Some(_) => {
                 let _ = tokio::fs::remove_file(out).await;
                 Err(failed)
             }
-            // Dropping the child stopped ffmpeg; a half-written file is no use.
+            // Wait for ffmpeg to exit before touching files so handles are closed on Windows.
             None => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
                 let _ = tokio::fs::remove_file(out).await;
                 Ok(Outcome::Stopped)
             }
@@ -242,5 +247,169 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("ffmpeg.exe"), "").unwrap();
         assert_eq!(Joiner::find(folder.path()), Some(Joiner { ffmpeg: folder.path().join("ffmpeg.exe") }));
+    }
+
+    #[tokio::test]
+    async fn pre_stopped_join_and_convert_skip_spawning_ffmpeg() {
+        let folder = tempfile::tempdir().unwrap();
+        let out = folder.path().join("Clip.mp4.part");
+        let joiner = Joiner { ffmpeg: folder.path().join("missing-ffmpeg") };
+        let (_tx, stop) = watch::channel(true);
+
+        assert_eq!(joiner.join(Path::new(PICTURE), Path::new(SOUND), &out, &stop).await, Ok(Outcome::Stopped));
+        assert_eq!(joiner.convert(Path::new(STREAM), &out, &stop).await, Ok(Outcome::Stopped));
+        assert!(!out.exists());
+    }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(path: &Path, body: &str) -> Joiner {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Let any concurrent test fork finish exec'ing and close its inherited O_CLOEXEC fd (avoids Linux ETXTBSY).
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Joiner { ffmpeg: path.to_path_buf() }
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_pid_file(path: &Path) -> u32 {
+        for _ in 0..200 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("fake ffmpeg never wrote pid file {}", path.display());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pre_stopped_join_and_convert_do_not_invoke_fake_ffmpeg() {
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("spawned");
+        let out = folder.path().join("Clip.mp4.part");
+        let joiner =
+            fake_ffmpeg(&folder.path().join("fake-ffmpeg"), &format!("echo spawned >> '{}'\nexit 0", marker.display()));
+        let (_tx, stop) = watch::channel(true);
+
+        assert_eq!(joiner.join(Path::new(PICTURE), Path::new(SOUND), &out, &stop).await, Ok(Outcome::Stopped));
+        assert_eq!(joiner.convert(Path::new(STREAM), &out, &stop).await, Ok(Outcome::Stopped));
+        assert!(!marker.exists(), "ffmpeg must not be spawned when already stopped");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_child_first_start_succeeds_even_with_large_stderr() {
+        let folder = tempfile::tempdir().unwrap();
+        let picture = folder.path().join("Clip.mp4.picture");
+        let sound = folder.path().join("Clip.mp4.sound");
+        let stream = folder.path().join("Clip.mp4.stream");
+        std::fs::write(&picture, b"pic").unwrap();
+        std::fs::write(&sound, b"snd").unwrap();
+        std::fs::write(&stream, b"str").unwrap();
+        let script = r#"
+in1=""
+in2=""
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        if [ -z "$in1" ]; then in1="$1"; else in2="$1"; fi
+    else
+        out="$1"
+    fi
+    shift
+done
+exec 3< "$in1"
+if [ -n "$in2" ]; then exec 4< "$in2"; fi
+head -c 131072 /dev/zero | tr '\0' 'e' >&2
+cat "$in1" > "$out"
+if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
+"#;
+        let joiner = fake_ffmpeg(&folder.path().join("fake-ffmpeg"), script);
+        let (_tx, stop) = watch::channel(false);
+
+        let joined_out = folder.path().join("Joined.mp4.part");
+        assert_eq!(joiner.join(&picture, &sound, &joined_out, &stop).await, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&joined_out).unwrap(), b"picsnd");
+
+        let converted_out = folder.path().join("Stream.mp4.part");
+        assert_eq!(joiner.convert(&stream, &converted_out, &stop).await, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&converted_out).unwrap(), b"str");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_join_or_convert_waits_for_child_exit_before_cleanup() {
+        for is_join in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let picture = folder.path().join("Clip.mp4.picture");
+            let sound = folder.path().join("Clip.mp4.sound");
+            let stream = folder.path().join("Clip.mp4.stream");
+            let out = folder.path().join("Clip.mp4.part");
+            let pid_file = folder.path().join("child.pid");
+            std::fs::write(&picture, b"picture-bytes").unwrap();
+            std::fs::write(&sound, b"sound-bytes").unwrap();
+            std::fs::write(&stream, b"stream-bytes").unwrap();
+
+            let script = format!(
+                r#"
+in1=""
+in2=""
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        if [ -z "$in1" ]; then in1="$1"; else in2="$1"; fi
+    else
+        out="$1"
+    fi
+    shift
+done
+exec 3< "$in1"
+if [ -n "$in2" ]; then exec 4< "$in2"; fi
+exec 5> "$out"
+printf 'half-written' >&5
+echo $$ > '{pid}.tmp'
+mv '{pid}.tmp' '{pid}'
+exec sleep 60
+"#,
+                pid = pid_file.display()
+            );
+            let joiner = fake_ffmpeg(&folder.path().join("fake-ffmpeg"), &script);
+            let (tx, stop) = watch::channel(false);
+
+            let run = tokio::spawn({
+                let joiner = joiner.clone();
+                let picture = picture.clone();
+                let sound = sound.clone();
+                let stream = stream.clone();
+                let out = out.clone();
+                async move {
+                    if is_join {
+                        joiner.join(&picture, &sound, &out, &stop).await
+                    } else {
+                        joiner.convert(&stream, &out, &stop).await
+                    }
+                }
+            });
+
+            let pid = wait_for_pid_file(&pid_file).await;
+            assert!(out.exists(), "fake child opened and wrote to out");
+
+            tx.send(true).unwrap();
+            let outcome = run.await.unwrap();
+
+            assert_eq!(outcome, Ok(Outcome::Stopped));
+            assert!(!out.exists(), "partial output is removed after child exit");
+            #[cfg(target_os = "linux")]
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "child pid {pid} must be exited and reaped before Joiner::copy returns"
+            );
+            let _ = pid;
+        }
     }
 }
