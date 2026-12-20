@@ -63,6 +63,32 @@ class PlatformFormatTest {
     }
 
     @Test
+    fun `HLS and DASH with fragments are savable streams while plain files and bare DASH are not`() {
+        val hlsProto = format(protocol = "m3u8_native")
+        val hlsUrl = format(protocol = "https", url = "https://cdn.example/v/index.m3u8?t=1")
+        val bareDash = format(protocol = "http_dash_segments", url = "https://cdn.example/manifest.mpd")
+        val listedDash = format(
+            protocol = "http_dash_segments",
+            url = "https://cdn.example/manifest.mpd",
+            fragments = listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"),
+        )
+        val mpdUrl = format(protocol = "https", url = "https://cdn.example/a.MPD")
+        val direct = format(protocol = "https")
+
+        assertTrue(hlsProto.isHls && hlsProto.isSavableStream)
+        assertTrue(hlsUrl.isHls && hlsUrl.isSavableStream)
+        assertFalse(bareDash.isHls)
+        assertFalse(bareDash.isSavableStream)
+        assertFalse(listedDash.isHls)
+        assertTrue(listedDash.isSavableStream)
+        assertFalse(mpdUrl.isHls)
+        assertFalse(mpdUrl.isSavableStream)
+        assertFalse(direct.isHls)
+        assertFalse(direct.isSavableStream)
+        assertTrue(direct.fragments.isEmpty())
+    }
+
+    @Test
     fun `a complete file is a direct file with picture and sound`() {
         assertTrue(format(vcodec = "avc1", acodec = "mp4a").isCompleteFile)
         assertFalse(format(vcodec = "avc1", acodec = "none").isCompleteFile)
@@ -114,6 +140,7 @@ class PlatformFormatTest {
         acodec: String? = null,
         note: String? = null,
         dynamicRange: String? = null,
+        fragments: List<String> = emptyList(),
     ) = PlatformFormat(
         id = id,
         url = url,
@@ -131,5 +158,6 @@ class PlatformFormatTest {
         language = null,
         headers = emptyMap(),
         dynamicRange = dynamicRange,
+        fragments = fragments,
     )
 }
