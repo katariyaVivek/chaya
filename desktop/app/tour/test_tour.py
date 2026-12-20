@@ -303,3 +303,317 @@ def test_reload_page_returns_falsy_when_initial_origin_is_none(fake_clock, tmp_p
 
     assert step == {'step': 'reload', 'button': False, 'f5': False, 'window kept': True}
     assert fake_clock.sleeps == []
+
+
+class FakeMaximizeWindow:
+    """Fake tour window simulating maximize and restore class toggles."""
+
+    def __init__(self, restore_after_polls=None):
+        self.maximized = False
+        self.restore_clicked = False
+        self.restore_polls = 0
+        self.restore_after_polls = restore_after_polls
+
+    def run(self, script):
+        click_match = re.search(r"document\.querySelectorAll\((.+?)\)\[(\d+)\].*e\.click\(\)", script)
+        if click_match:
+            selector = json.loads(click_match.group(1))
+            if selector == '#caption-max':
+                if not self.maximized:
+                    self.maximized = True
+                else:
+                    self.restore_clicked = True
+                    if self.restore_after_polls == 0:
+                        self.maximized = False
+                return True
+            return False
+
+        if "document.body.classList.contains('maximized')" in script:
+            if self.restore_clicked and self.restore_after_polls is not None:
+                self.restore_polls += 1
+                if self.restore_polls >= self.restore_after_polls:
+                    self.maximized = False
+            return self.maximized
+
+        if "document.getElementById('caption-max').getAttribute('aria-label')" in script:
+            return 'Restore' if self.maximized else 'Maximize'
+
+        if "document.getElementById('page').getBoundingClientRect().top" in script:
+            return 72
+
+        raise AssertionError(f'Unexpected script in FakeMaximizeWindow: {script}')
+
+
+class FakeAiWindow:
+    """Fake tour window simulating Settings › AI model and Credential Manager key removal."""
+
+    def __init__(self, clock, remove_after_polls=None):
+        self.clock = clock
+        self.remove_after_polls = remove_after_polls
+        self.key_saved = False
+        self.remove_clicked = False
+        self.remove_polls = 0
+        self.sleeps_before_remove = None
+        self.sleeps_after_remove = None
+
+    def run(self, script):
+        click_match = re.search(r"document\.querySelectorAll\((.+?)\)\[(\d+)\].*e\.click\(\)", script)
+        if click_match:
+            return True
+
+        if "document.getElementById('ai-service').options.length > 1" in script:
+            return True
+
+        if "document.getElementById('ai-key-save').click()" in script:
+            self.key_saved = True
+            return 1
+
+        if "document.querySelector('#ai-key-note .ai__link')?.click()" in script:
+            self.remove_clicked = True
+            self.sleeps_before_remove = len(self.clock.sleeps)
+            if self.remove_after_polls == 0:
+                self.key_saved = False
+            return 1
+
+        if "document.getElementById('ai-key-note').innerText" in script:
+            if self.remove_clicked:
+                self.remove_polls += 1
+                if self.remove_after_polls is not None and self.remove_polls >= self.remove_after_polls:
+                    self.key_saved = False
+            return 'Saved in Windows Credential Manager · Remove' if self.key_saved else ''
+
+        if "document.getElementById('ai-models').options" in script:
+            return ['stand-in-model']
+
+        if "document.getElementById('ai-note').textContent" in script:
+            return 'Connected'
+
+        if "document.getElementById('settings-ai').scrollIntoView()" in script:
+            return 1
+
+        if "document.getElementById('ai-service-picker')?.innerText" in script:
+            return 'Custom'
+
+        if "document.getElementById('ai-service-list')?.matches(':popover-open')" in script:
+            return True
+
+        if "#ai-service-list .picker__option" in script:
+            return ['Custom']
+
+        if "#ai-service-list [aria-selected=\"true\"]" in script:
+            return 'Custom'
+
+        if "getComputedStyle(l)" in script:
+            return ['rgb(255, 255, 255)', 'rgb(0, 0, 0)']
+
+        if "hidePopover()" in script:
+            return 1
+
+        if "dispatchEvent(new Event('change'))" in script:
+            if self.remove_clicked and self.sleeps_after_remove is None:
+                self.sleeps_after_remove = self.clock.sleeps[self.sleeps_before_remove:]
+            return 1
+
+        raise AssertionError(f'Unexpected script in FakeAiWindow: {script}')
+
+
+class FakeStandInService:
+    """No-socket replacement for StandInService in unit tests."""
+
+    def __init__(self):
+        self.address = 'http://127.0.0.1:0/v1'
+        self.keys = ['Bearer chaya-tour-key-123']
+        self.shutdown_called = False
+
+        class _Server:
+            def __init__(self, outer):
+                self._outer = outer
+
+            def shutdown(self):
+                self._outer.shutdown_called = True
+
+        self.server = _Server(self)
+
+
+def _patch_ai_substeps(monkeypatch):
+    monkeypatch.setattr(tour, 'StandInService', FakeStandInService)
+    for name in ('translate', 'find_highlights', 'make_clips', 'export_clips', 'export_options', 'fix_subtitles'):
+        monkeypatch.setattr(tour, name, lambda t, clip: None)
+
+
+EXPECTED_LOCAL_STEPS = {
+    'player',
+    'chapters',
+    'restored-tab',
+    'ai-model',
+    'translated',
+    'highlights',
+    'clips',
+    'exported',
+    'export-options',
+    'subtitles-fixed',
+    'own-video',
+    'search-lines',
+    'back-from-downloads',
+    'night',
+    'maximize',
+    'closed',
+    'downloads-narrowed',
+    'downloads-grid',
+}
+
+
+def test_local_steps_constant_matches_required_set():
+    assert tour.LOCAL_STEPS == EXPECTED_LOCAL_STEPS
+
+
+@pytest.mark.parametrize('step_name', sorted(EXPECTED_LOCAL_STEPS))
+def test_exit_code_returns_one_for_any_mandatory_local_failure(step_name):
+    steps = [
+        {'step': 'home', 'picture': '01-home.png', 'title': 'Chaya'},
+        {'step': step_name, 'failed': 'boom'},
+    ]
+    assert tour.exit_code(steps) == 1
+
+
+def test_exit_code_returns_zero_when_only_live_network_steps_fail():
+    steps = [
+        {'step': 'home', 'picture': '01-home.png', 'title': 'Chaya'},
+        {'step': 'link-looked-up', 'failed': 'timeout'},
+        {'step': 'download', 'failed': 'network error'},
+        {'step': 'pin-looked-up', 'failed': 'blocked'},
+        {'step': 'page', 'failed': 'dns error'},
+        {'step': 'news', 'failed': '503'},
+        {'step': 'reload', 'failed': 'timeout'},
+        {'step': 'shield', 'failed': 'timeout'},
+        {'step': 'tabs', 'failed': 'timeout'},
+        {'step': 'restored', 'restored': True},
+        {'step': 'ai-key-removed', 'removed': True},
+    ]
+    assert tour.exit_code(steps) == 0
+
+
+def test_exit_code_checks_restored_and_ai_key_removed_booleans():
+    assert tour.exit_code([{'step': 'restored', 'restored': False}]) == 1
+    assert tour.exit_code([{'step': 'restored', 'restored': True}]) == 0
+    assert tour.exit_code([{'step': 'ai-key-removed', 'removed': False}]) == 1
+    assert tour.exit_code([{'step': 'ai-key-removed', 'removed': True}]) == 0
+
+
+def test_exit_code_ignores_other_soft_boolean_fields():
+    steps = [
+        {'step': 'back-from-downloads', 'to the page': False},
+        {'step': 'viewer-closed', 'closed': False},
+        {'step': 'reload', 'button': False, 'f5': False, 'window kept': False},
+    ]
+    assert tour.exit_code(steps) == 0
+
+
+@pytest.mark.parametrize('failing_step', [
+    {'step': 'player', 'failed': 'video missing'},
+    {'step': 'restored', 'restored': False},
+    {'step': 'ai-key-removed', 'removed': False},
+])
+def test_main_returns_exit_code_from_recorded_steps_and_writes_steps_json(monkeypatch, tmp_path, failing_step):
+    closed = []
+
+    class DummyWindow:
+        def __init__(self, app, driver):
+            self.app = app
+            self.driver = driver
+
+        def close(self):
+            closed.append(True)
+
+    recorded_steps = [
+        {'step': 'home', 'picture': '01-home.png', 'title': 'Chaya'},
+        failing_step,
+    ]
+
+    def fake_run(t, sites, seeded):
+        t.steps.extend(recorded_steps)
+
+    monkeypatch.setattr(tour, 'WebDriverWindow', DummyWindow)
+    monkeypatch.setattr(tour, 'run', fake_run)
+    monkeypatch.setattr(tour.sys, 'argv', ['tour.py', '--app', 'chaya.exe', '--out', str(tmp_path), '--via', 'webdriver'])
+
+    rc = tour.main()
+
+    assert rc == 1
+    assert closed == [True]
+    written = json.loads((tmp_path / 'steps.json').read_text(encoding='utf-8'))
+    assert written == recorded_steps
+
+
+def test_main_returns_zero_when_only_network_step_fails(monkeypatch, tmp_path):
+    class DummyWindow:
+        def __init__(self, app, driver):
+            pass
+
+        def close(self):
+            pass
+
+    recorded_steps = [
+        {'step': 'home', 'picture': '01-home.png', 'title': 'Chaya'},
+        {'step': 'link-looked-up', 'failed': 'youtube blocked'},
+        {'step': 'restored', 'restored': True},
+        {'step': 'ai-key-removed', 'removed': True},
+    ]
+
+    def fake_run(t, sites, seeded):
+        t.steps.extend(recorded_steps)
+
+    monkeypatch.setattr(tour, 'WebDriverWindow', DummyWindow)
+    monkeypatch.setattr(tour, 'run', fake_run)
+    monkeypatch.setattr(tour.sys, 'argv', ['tour.py', '--app', 'chaya.exe', '--out', str(tmp_path), '--via', 'webdriver'])
+
+    assert tour.main() == 0
+    written = json.loads((tmp_path / 'steps.json').read_text(encoding='utf-8'))
+    assert written == recorded_steps
+
+
+def test_maximize_and_restore_records_false_on_restore_timeout(fake_clock, tmp_path):
+    window = FakeMaximizeWindow(restore_after_polls=None)
+    t = tour.Tour(window, tmp_path)
+
+    restored = tour.maximize_and_restore(t)
+
+    assert restored is False
+    assert t.steps[-1] == {'step': 'restored', 'restored': False}
+
+
+def test_maximize_and_restore_records_true_when_restored_within_timeout(fake_clock, tmp_path):
+    window = FakeMaximizeWindow(restore_after_polls=3)
+    t = tour.Tour(window, tmp_path)
+
+    restored = tour.maximize_and_restore(t)
+
+    assert restored is True
+    assert t.steps[-1] == {'step': 'restored', 'restored': True}
+
+
+def test_ai_model_polls_until_key_removed_without_fixed_one_second_sleep(fake_clock, tmp_path, monkeypatch):
+    _patch_ai_substeps(monkeypatch)
+    # Disappears on the 4th poll (after 3 * 0.5s = 1.5s, which a fixed 1s sleep would miss or blindly wait through).
+    window = FakeAiWindow(fake_clock, remove_after_polls=4)
+    t = tour.Tour(window, tmp_path)
+
+    tour.ai_model(t, '1')
+
+    assert t.steps[-1] == {'step': 'ai-key-removed', 'removed': True}
+    assert window.remove_polls == 4
+    assert window.sleeps_after_remove == [0.5, 0.5, 0.5]
+    assert 1 not in (window.sleeps_after_remove or [])
+
+
+def test_ai_model_records_removed_false_when_credential_manager_persists(fake_clock, tmp_path, monkeypatch):
+    _patch_ai_substeps(monkeypatch)
+    window = FakeAiWindow(fake_clock, remove_after_polls=None)
+    t = tour.Tour(window, tmp_path)
+
+    tour.ai_model(t, '1')
+
+    assert t.steps[-1] == {'step': 'ai-key-removed', 'removed': False}
+    assert window.remove_polls == 20
+    assert window.sleeps_after_remove == [0.5] * 20
+
