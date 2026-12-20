@@ -5,7 +5,9 @@ import hashlib
 import importlib.util
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -87,6 +89,43 @@ def test_emulator_job_isolates_memory_preresolves_utp_and_runs_offline(workflow_
     assert 'free -m' in block and 'dmesg' in block and 'oom-kill' in block and 'fatal signal' in block, (
         f'{workflow_path.name}:{job_name} must capture free -m and dmesg OOM/signal logs on failure'
     )
+
+
+def _emulator_script_lines(block: str) -> list[str]:
+    """The lines of the android-emulator-runner step's `script: |` block, as the action receives them."""
+    match = re.search(r'^(\s+)script:\s*\|\s*$', block, re.M)
+    assert match, 'emulator step has no script: | block'
+    indent = len(match.group(1))
+    lines = []
+    for line in block[match.end():].splitlines()[1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        if line.strip():
+            lines.append(line.strip())
+    return lines
+
+
+@pytest.mark.parametrize('workflow_path, job_name', [
+    (DEVICE_TESTS_YML, 'device'),
+    (BUILD_YML, 'instrumented-tests'),
+])
+def test_every_emulator_script_line_runs_whole_on_its_own(workflow_path: Path, job_name: str):
+    # android-emulator-runner runs each line of `script` in its own `sh -c` (the job logs show
+    # "/usr/bin/sh -c <line>"): a variable, trap, array, multi-line `if` or `\` continuation never reaches the
+    # next line, and bash syntax does not parse at all.
+    sh = shutil.which('sh')
+    if sh is None:
+        pytest.skip('sh is not installed')
+    lines = _emulator_script_lines(_job_block(workflow_path.read_text(encoding='utf-8'), job_name))
+    assert lines, f'{workflow_path.name}:{job_name} has an empty emulator script'
+    for line in lines:
+        assert not line.endswith('\\'), f'{workflow_path.name}:{job_name}: continued line: {line}'
+        assert not re.match(r'^[A-Za-z_][A-Za-z0-9_]*(\+)?=', line), (
+            f'{workflow_path.name}:{job_name}: an assignment is lost before the next line: {line}'
+        )
+        assert not line.startswith('trap '), f'{workflow_path.name}:{job_name}: a trap ends with its own line: {line}'
+        parsed = subprocess.run([sh, '-n', '-c', line], capture_output=True, text=True)
+        assert parsed.returncode == 0, f'{workflow_path.name}:{job_name}: sh cannot parse {line!r}: {parsed.stderr}'
 
 
 def test_device_tests_workflow_exposes_live_network_dispatch_input_and_accurate_header():

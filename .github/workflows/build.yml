@@ -439,15 +439,11 @@ jobs:
           # Not the action's default -gpu swiftshader_indirect: its SwiftShader GL translator segfaults while Android
           # draws video, and -HardwareDecoder keeps video decoding inside Android (see emulator-check.yml).
           emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
+          # Each line runs on its own `sh -c`, so every line is whole by itself (see device-tests.yml).
           script: |
-            SPEECH_PORT=18080
-            SPEECH_PID_FILE=/tmp/chaya-speech-server.pid
-            trap 'kill "$(cat "$SPEECH_PID_FILE" 2>/dev/null)" 2>/dev/null || true' EXIT
-            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port "$SPEECH_PORT" --pid-file "$SPEECH_PID_FILE"
-            adb reverse "tcp:${SPEECH_PORT}" "tcp:${SPEECH_PORT}"
-            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace \
-              -Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl="http://127.0.0.1:${SPEECH_PORT}" \
-              -Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork
+            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port 18080 --pid-file /tmp/chaya-speech-server.pid
+            adb reverse tcp:18080 tcp:18080
+            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace -Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl=http://127.0.0.1:18080 -Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork
 
       - name: What ended the emulator
         if: failure()

@@ -106,22 +106,18 @@ jobs:
           # Not the action's default -gpu swiftshader_indirect: its SwiftShader GL translator segfaults while Android
           # draws video, and -HardwareDecoder keeps video decoding inside Android (see emulator-check.yml).
           emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim -feature -HardwareDecoder
-          # Each line runs on its own. A failed test run is recorded rather than stopping here, so the numbers
-          # are still collected; the last line then fails the step.
+          # Each line runs on its own, in its own `sh -c`: no variable, `if`, array, trap or `\` continuation
+          # reaches the next line, so every line is whole by itself. A failed test run is recorded rather than
+          # stopping here, so the numbers are still collected; the last line then fails the step. Without the
+          # live_network input, @LiveNetwork tests are left out.
           script: |
             mkdir -p evidence
-            SPEECH_PORT=18080
-            SPEECH_PID_FILE=/tmp/chaya-speech-server.pid
-            trap 'kill "$(cat "$SPEECH_PID_FILE" 2>/dev/null)" 2>/dev/null || true' EXIT
-            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port "$SPEECH_PORT" --pid-file "$SPEECH_PID_FILE"
-            adb reverse "tcp:${SPEECH_PORT}" "tcp:${SPEECH_PORT}"
+            python3 .github/scripts/speech_models.py serve --dir ~/.cache/chaya-speech-models --port 18080 --pid-file /tmp/chaya-speech-server.pid
+            adb reverse tcp:18080 tcp:18080
             adb logcat -c
-            RUNNER_ARGS=("-Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl=http://127.0.0.1:${SPEECH_PORT}")
-            if [ "${LIVE_NETWORK:-false}" != "true" ]; then
-              RUNNER_ARGS+=("-Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork")
-            fi
-            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace "${RUNNER_ARGS[@]}" || echo failed > evidence/failed
+            gradle connectedDebugAndroidTest --no-daemon --offline --stacktrace -Pandroid.testInstrumentationRunnerArguments.chaya.speechModelBaseUrl=http://127.0.0.1:18080 $([ "$LIVE_NETWORK" = true ] || echo -Pandroid.testInstrumentationRunnerArguments.notAnnotation=com.chaya.app.LiveNetwork) || echo failed > evidence/failed
             adb logcat -d -s ChayaDevice:I > evidence/device-numbers.txt
+            kill "$(cat /tmp/chaya-speech-server.pid)" || true
             test ! -e evidence/failed
 
       - name: What ended the emulator
