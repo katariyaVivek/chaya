@@ -44,11 +44,7 @@ fun NotificationRationaleSheet(
             modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = "Track this download?",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SheetHeading(text = "Track this download?")
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "Chaya shows progress for \"$fileName\" in a notification so you can follow it outside the app.",

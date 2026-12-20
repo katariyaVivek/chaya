@@ -136,10 +136,9 @@ private fun Looking(state: LinkState.Looking) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
             Spacer(Modifier.width(16.dp))
-            Text(
+            SheetHeading(
                 text = "Finding the ${state.match.lookingFor}…",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.politeLiveRegion(),
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -480,10 +479,9 @@ private fun FoundHeader(state: LinkState.Found) {
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
+            SheetHeading(
                 text = media.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 22.sp),
-                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -554,10 +552,8 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item(key = "post") {
             Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 12.dp)) {
-                Text(
+                SheetHeading(
                     text = state.media.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -695,16 +691,13 @@ private fun Failed(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Couldn't get this video",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                SheetHeading(text = "Couldn't get this video")
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = state.problem.message ?: "The site didn't say why. The video may be private, removed or not shown where you are.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.assertiveLiveRegion(),
                 )
             }
         }

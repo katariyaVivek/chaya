@@ -204,12 +204,3 @@ fun FixedBar(said: String, canUndo: Boolean, onUndo: () -> Unit, modifier: Modif
         }
     }
 }
-
-@Composable
-internal fun Heading(text: String) {
-    Text(
-        text = text,
-        color = NightMuted,
-        style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
-    )
-}

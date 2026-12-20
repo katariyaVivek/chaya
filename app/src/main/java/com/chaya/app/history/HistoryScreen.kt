@@ -1,5 +1,7 @@
 package com.chaya.app.history
 
+import com.chaya.app.ui.components.headingSemantics
+
 import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.components.HeaderButton
 import androidx.compose.foundation.background
@@ -282,7 +284,7 @@ private fun HistoryScaffold(
                         text = day,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp).headingSemantics(),
                     )
                 }
                 items(pages, key = { "page:${it.url}" }) { page ->

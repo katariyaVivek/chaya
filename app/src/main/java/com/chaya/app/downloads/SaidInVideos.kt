@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.clockOf
 
 /** "Said 12 times in 3 videos", "Said once in 1 video": how often the words searched for are said. */
@@ -98,7 +99,7 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
         Text(
             text = saidSummary(results),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp).headingSemantics(),
         )
         if (results.total > results.hits.size) {
             Text(
@@ -119,7 +120,7 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).headingSemantics(),
                     )
                 }
                 itemsIndexed(hits, key = { index, hit -> "line:${hit.id}:$index" }) { _, hit ->

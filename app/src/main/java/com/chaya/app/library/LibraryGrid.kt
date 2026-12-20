@@ -1,5 +1,7 @@
 package com.chaya.app.library
 
+import com.chaya.app.ui.components.headingSemantics
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -101,7 +103,7 @@ fun LibraryGrid(
                     text = day.title,
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier.padding(top = 6.dp).headingSemantics(),
                 )
             }
             items(day.items, key = { it.key }) { item ->

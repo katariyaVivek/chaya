@@ -1,5 +1,7 @@
 package com.chaya.app.ui.player
 
+import com.chaya.app.ui.components.assertiveLiveRegion
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -124,7 +126,7 @@ fun ExportPanel(
                 Text(state.file.name, color = NightMuted, style = TextStyle(fontSize = 13.sp))
             }
             Exporting.Idle, is Exporting.Failed -> {
-                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
+                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
                 Surface(
                     onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }, activeLook) },
                     shape = CircleShape,

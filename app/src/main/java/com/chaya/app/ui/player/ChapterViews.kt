@@ -132,12 +132,7 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
     val list = rememberLazyListState()
     LaunchedEffect(Unit) { current?.let { list.scrollToItem(it) } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
-        Text(
-            text = "CHAPTERS",
-            color = NightMuted,
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
-            modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
-        )
+        Heading("CHAPTERS", modifier = Modifier.padding(start = 24.dp, bottom = 8.dp))
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxWidth().navigationBarsPadding(),

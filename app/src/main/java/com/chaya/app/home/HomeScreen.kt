@@ -70,6 +70,7 @@ import com.chaya.app.library.LibraryItem
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCover
+import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.player.clockOf
 import kotlinx.coroutines.launch
@@ -350,6 +351,7 @@ private fun Recent(items: List<LibraryItem>, files: LibraryFiles?, onSeeAll: () 
                 text = "Recently saved",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.headingSemantics(),
             )
             TextButton(onClick = onSeeAll) {
                 Text("See all", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
