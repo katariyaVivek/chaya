@@ -1,5 +1,6 @@
 package com.chaya.app.platform
 
+import com.chaya.app.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -92,5 +93,16 @@ class PyPackagingTest {
         assertTrue(applies("toml; python_version < \"3.11\" or os_name == \"posix\""))
         // A name it does not know: the requirement is treated as one that applies.
         assertTrue(applies("x; platform_release >= '5'"))
+    }
+
+    @Test
+    fun `PyEnvironment ANDROID matches BuildConfig ENGINE_PYTHON_VERSION`() {
+        assertEquals(BuildConfig.ENGINE_PYTHON_VERSION, PyEnvironment.ANDROID.pythonVersion)
+        val py314 = PyEnvironment.forPython("3.14")
+        assertEquals("3.14", py314.pythonVersion)
+        assertEquals("3.14.0", py314.pythonFullVersion)
+        val py3142 = PyEnvironment.forPython("3.14.2")
+        assertEquals("3.14", py3142.pythonVersion)
+        assertEquals("3.14.2", py3142.pythonFullVersion)
     }
 }
