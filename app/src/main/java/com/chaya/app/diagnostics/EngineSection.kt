@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chaya.app.platform.ENGINE_PACKAGES
 import com.chaya.app.platform.EngineSets
+import com.chaya.app.ui.components.headingSemantics
 import java.text.DateFormat
 import java.util.Date
 
@@ -34,6 +35,7 @@ fun EngineSection(
             text = "Video-site engine",
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.headingSemantics(),
         )
         Text(
             text = versionsLine(status.versions),

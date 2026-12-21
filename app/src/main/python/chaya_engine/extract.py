@@ -8,7 +8,7 @@ A post with pictures (an Instagram carousel, a tweet of photos, a Pinterest pict
 """
 import json
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from gallery_dl import exception as gdl_exception
 from yt_dlp import YoutubeDL
@@ -28,6 +28,33 @@ _INFO_FIELDS = (
     'live_status',
 )
 
+# Mobile and apex hostnames that Android/Windows accept, rewritten to the hostnames yt-dlp and gallery-dl match.
+_CANONICAL_HOSTS = {
+    'm.instagram.com': 'www.instagram.com',
+    'tiktok.com': 'www.tiktok.com',
+    'm.tiktok.com': 'www.tiktok.com',
+}
+
+
+def canonicalize_url(url):
+    """Rewrites mobile Instagram and non-www TikTok hostnames to their canonical www hosts."""
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ('http', 'https'):
+        return url
+    host = (parsed.hostname or '').lower()
+    canonical_host = _CANONICAL_HOSTS.get(host)
+    if not canonical_host:
+        return url
+    try:
+        port = parsed.port
+    except ValueError:
+        return url
+    userinfo = parsed.netloc.rsplit('@', 1)[0] + '@' if '@' in parsed.netloc else ''
+    default_port = 443 if scheme == 'https' else 80
+    netloc = f'{userinfo}{canonical_host}' if port is None or port == default_port else f'{userinfo}{canonical_host}:{port}'
+    return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
+
 
 def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, referer=None, subtitles=False):
     """Returns a JSON string describing [url]: its title, poster, and the formats it can be saved in.
@@ -45,6 +72,7 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     Chaya for Windows saves them next to the video, and the phone keeps them with its download. So are its chapters
     (`_chapters`), which Windows marks on the seek bar and the clip timeline.
     """
+    url = canonicalize_url(url)
     options = {
         'quiet': True,
         'no_warnings': True,
@@ -107,6 +135,7 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
 
 def _has_dedicated_extractor(ydl, url):
     """Whether a site-specific (non-Generic) yt-dlp extractor claims [url], avoiding slow generic HTML scraping."""
+    url = canonicalize_url(url)
     ies = getattr(ydl, '_ies', None)
     if ies is None:
         return True

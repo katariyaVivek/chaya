@@ -372,6 +372,73 @@ fn selectors_that_could_break_out_of_their_css_rule_are_refused() {
     assert_eq!(e.generic_css(&e.page("https://news.example/"), [".a", ".b"]), "");
 }
 
+#[test]
+fn leading_name_scans_unicode_tokens_and_stops_at_combinators_or_punctuation() {
+    use super::cosmetic::leading_name;
+
+    assert_eq!(leading_name(".ad-café"), Some(".ad-café"));
+    assert_eq!(leading_name("#ad-café > span"), Some("#ad-café"));
+    assert_eq!(leading_name(".реклама"), Some(".реклама"));
+    assert_eq!(leading_name("#广告"), Some("#广告"));
+    assert_eq!(leading_name(".реклама>div"), Some(".реклама"));
+    assert_eq!(leading_name(".ad-café.wide"), Some(".ad-café"));
+    assert_eq!(leading_name("#广告[data-ad]"), Some("#广告"));
+    assert_eq!(leading_name(".реклама:hover"), Some(".реклама"));
+
+    assert_eq!(leading_name(""), None);
+    assert_eq!(leading_name("."), None);
+    assert_eq!(leading_name("#"), None);
+    assert_eq!(leading_name(".[data-ad]"), None);
+    assert_eq!(leading_name("# > div"), None);
+    assert_eq!(leading_name("div.ad-café"), None);
+}
+
+#[test]
+fn generic_rules_with_unicode_classes_and_ids_match_by_full_name_and_stay_out_of_page_css() {
+    let e = engine(&[
+        "##.ad-café",
+        "###ad-café > span",
+        "##.реклама",
+        "###广告",
+        "##.реклама:hover",
+        "#@#.реклама:hover",
+        "safe.example#@##广告",
+    ]);
+    let news = e.page("https://news.example/");
+    let safe = e.page("https://safe.example/");
+
+    // Non-ASCII-leading rules must be indexed by token rather than emitted unconditionally in page_css.
+    assert_eq!(e.page_css(&news), "");
+
+    // Truncated ASCII prefixes must not match mixed Unicode selectors.
+    assert_eq!(e.generic_css(&news, [".ad-caf", "#ad-caf"]), "");
+
+    // Full Unicode names match in generic_css, while generic exceptions stay suppressed.
+    let css = e.generic_css(&news, [".ad-café", "#ad-café", ".реклама", "#广告"]);
+    assert!(css.contains(".ad-café{display:none!important}"));
+    assert!(css.contains("#ad-café > span{display:none!important}"));
+    assert!(css.contains(".реклама{display:none!important}"));
+    assert!(css.contains("#广告{display:none!important}"));
+    assert!(!css.contains(".реклама:hover"), "generic exception suppresses non-ASCII selector");
+
+    // Site-specific exceptions suppress non-ASCII selectors on that site only.
+    let safe_css = e.generic_css(&safe, [".реклама", "#广告"]);
+    assert!(safe_css.contains(".реклама{display:none!important}"));
+    assert!(!safe_css.contains("#广告"), "site exception suppresses non-ASCII selector on safe.example");
+
+    // Runtime entry point: Blocker::hiding_css combines page_css and generic_css.
+    let b = AdBlocker::new(Settings::in_memory(), sites);
+    b.use_engine(e);
+    assert_eq!(b.hiding_css("https://news.example/article", true, []), "");
+    let hidden = b.hiding_css("https://news.example/article", true, [".ad-café", "#ad-café", ".реклама", "#广告"]);
+    assert!(hidden.contains(".ad-café{display:none!important}"));
+    assert!(hidden.contains("#ad-café > span{display:none!important}"));
+    assert!(hidden.contains(".реклама{display:none!important}"));
+    assert!(hidden.contains("#广告{display:none!important}"));
+    assert!(!hidden.contains(".реклама:hover"));
+    assert_eq!(b.hiding_css("https://safe.example/article", true, ["#广告"]), "");
+}
+
 // ── What uBlock Origin's lists use ──────────────────────────────────────────────────────────
 
 #[test]

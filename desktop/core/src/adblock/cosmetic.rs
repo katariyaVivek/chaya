@@ -300,11 +300,12 @@ pub(crate) fn is_styled(rule: &str) -> bool {
 
 /// `.ad-box` for `.ad-box > span`, `#banner` for `#banner.wide`; None when the selector starts otherwise.
 pub(crate) fn leading_name(selector: &str) -> Option<&str> {
-    let bytes = selector.as_bytes();
-    if bytes.len() < 2 || (bytes[0] != b'.' && bytes[0] != b'#') {
-        return None;
-    }
-    let end = 1 + bytes[1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'-' || **c == b'_').count();
+    let rest = selector.strip_prefix(['.', '#'])?;
+    let end = 1 + rest
+        .chars()
+        .take_while(|&c| c.is_alphanumeric() || c == '-' || c == '_')
+        .map(char::len_utf8)
+        .sum::<usize>();
     (end > 1).then(|| &selector[..end])
 }
 

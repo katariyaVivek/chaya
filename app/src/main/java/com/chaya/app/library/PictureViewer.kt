@@ -1,5 +1,7 @@
 package com.chaya.app.library
 
+import com.chaya.app.ui.components.politeLiveRegion
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -141,6 +143,7 @@ fun PictureViewer(
                         text = "${pager.currentPage + 1} of ${pages.size}",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = VIEWER_COUNTER_ALPHA),
+                        modifier = Modifier.politeLiveRegion(),
                     )
                 }
             }

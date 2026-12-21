@@ -484,4 +484,47 @@ def test_a_pin_showing_a_video_from_elsewhere_is_that_video(tmp_path, monkeypatc
     assert media['extractor_key'] == 'Vimeo'
     assert asked == []
 
+
+@pytest.mark.parametrize('url', [
+    'https://m.instagram.com/p/Cabc123/',
+    'https://m.instagram.com/reel/Creel123/',
+    'https://m.instagram.com/some.one_1/p/Cabc123/',
+])
+def test_posts_items_of_resolves_pinned_gallery_dl_extractor_for_mobile_instagram(tmp_path, url):
+    from gallery_dl import extractor as gdl_extractor
+
+    seen = []
+
+    def find(candidate):
+        seen.append(candidate)
+        found = gdl_extractor.find(candidate)
+        assert found is not None and found.category == 'instagram'
+        return CAROUSEL
+
+    _, items = posts.items_of(url, str(tmp_path), find=find)
+
+    assert seen == [engine.canonicalize_url(url)]
+    assert [item['kind'] for item in items] == ['image', 'video', 'image']
+
+
+def test_extract_passes_canonical_url_to_gallery_dl_fallback_for_mobile_instagram(tmp_path, monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    def fail_extract_info(self, url, download=True, **kwargs):
+        raise RuntimeError('ERROR: [Instagram] Cabc123: There is no video in this post')
+
+    asked = []
+
+    def fake_find(url):
+        asked.append(url)
+        return CAROUSEL
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract_info)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', fake_find)
+
+    media = json.loads(engine.extract('https://m.instagram.com/p/Cabc123/', str(tmp_path)))['media']
+
+    assert asked == ['https://www.instagram.com/p/Cabc123/']
+    assert [item['kind'] for item in media['items']] == ['image', 'video', 'image']
+
 # endregion

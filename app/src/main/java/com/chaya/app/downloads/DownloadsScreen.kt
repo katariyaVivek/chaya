@@ -116,6 +116,9 @@ import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.ChayaBarClearance
 import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Place
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaExtendedColors
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
@@ -606,7 +609,7 @@ private fun SectionLabel(title: String) {
         text = title,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp)
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp).headingSemantics()
     )
 }
 
@@ -645,7 +648,8 @@ private fun EmptyDownloads(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.politeLiveRegion()
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -1013,7 +1017,7 @@ private fun SubtitleFailedLine(stage: SubtitleRowStage) {
             color = MaterialTheme.colorScheme.error,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier.weight(1f, fill = false).assertiveLiveRegion(),
         )
     }
 }
@@ -1120,7 +1124,9 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
             else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            modifier = Modifier.weight(1f, fill = false).then(
+                if (state == DownloadState.FAILED) Modifier.assertiveLiveRegion() else Modifier
+            )
         )
     }
 }

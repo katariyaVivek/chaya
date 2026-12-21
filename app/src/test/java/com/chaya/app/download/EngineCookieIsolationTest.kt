@@ -10,6 +10,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.offline.Download
 import androidx.room.Room
+import com.chaya.app.ChayaApplication
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.DownloadDao
 import com.chaya.app.model.DetectedMedia
@@ -19,6 +20,7 @@ import com.chaya.app.streaming.StreamExport
 import com.chaya.app.streaming.StreamExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -86,6 +88,12 @@ class EngineCookieIsolationTest {
         shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
 
+        (context as? ChayaApplication)?.let { app ->
+            runBlocking {
+                app.downloadManager.restored.first { it }
+                app.downloadManager.drainBackgroundWork()
+            }
+        }
         File(context.cacheDir, StreamDownloader.DEFAULT_CACHE_DIR_NAME).deleteRecursively()
         File(context.cacheDir, StreamDownloader.ENGINE_CACHE_DIR_NAME).deleteRecursively()
         File(context.filesDir, "downloads").deleteRecursively()

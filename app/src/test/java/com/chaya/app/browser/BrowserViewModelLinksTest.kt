@@ -1,5 +1,6 @@
 package com.chaya.app.browser
 
+import com.chaya.app.ChayaApplication
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.platform.LinkFinder
@@ -16,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -62,6 +64,12 @@ class BrowserViewModelLinksTest {
     @After
     fun tearDown() {
         scope.cancel()
+        (RuntimeEnvironment.getApplication() as? ChayaApplication)?.let { app ->
+            runBlocking {
+                app.downloadManager.restored.first { it }
+                app.downloadManager.drainBackgroundWork()
+            }
+        }
     }
 
     private fun media() = PlatformMedia(
@@ -339,11 +347,15 @@ class BrowserViewModelLinksTest {
         viewModel.downloadLink(manifest)
 
         val task = waitForDownload { it.url == "https://cdn.example/master.m3u8?token=1" }
-        assertEquals(video, task.lookup?.url)
-        assertEquals(false, task.lookup?.usedSignIn)
-        assertEquals("720p", task.lookup?.choice)
-        assertEquals("hls-720", task.lookup?.picture?.formatId)
-        assertEquals(headers, task.requestHeaders)
+        try {
+            assertEquals(video, task.lookup?.url)
+            assertEquals(false, task.lookup?.usedSignIn)
+            assertEquals("720p", task.lookup?.choice)
+            assertEquals("hls-720", task.lookup?.picture?.formatId)
+            assertEquals(headers, task.requestHeaders)
+        } finally {
+            (RuntimeEnvironment.getApplication() as? ChayaApplication)?.downloadManager?.deleteTask(task.id)
+        }
     }
 
     @Test

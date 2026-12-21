@@ -1,5 +1,7 @@
 package com.chaya.app.diagnostics
 
+import com.chaya.app.ui.components.headingSemantics
+
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.ScreenHeader
 import android.content.Intent
@@ -102,6 +104,7 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
                     text = "Crash reports",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.headingSemantics(),
                 )
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
