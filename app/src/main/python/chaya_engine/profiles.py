@@ -56,6 +56,8 @@ def list_profile(platform, username, cache_dir, cookie_file, out_path, stop_path
                     if not file_url:
                         continue
                     item = posts._item(file_url, message[2])
+                    if not item:
+                        continue
                     item['name'] = entry_name(message[2], item['ext'])
                     out.write(json.dumps(item) + '\n')
                     out.flush()

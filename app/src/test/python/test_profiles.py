@@ -2,6 +2,7 @@
 import datetime
 import json
 
+import pytest
 from gallery_dl import exception as gdl_exception
 from gallery_dl.extractor.message import Message
 
@@ -110,3 +111,41 @@ def test_names_are_safe_for_any_file_system():
     assert profiles.entry_name({'tweet_id': 42, 'num': 3}, 'jpg') == '42 3.jpg'
     assert profiles.entry_name({'post_shortcode': 'a/b:c', 'num': 1}, 'jpg') == 'a_b_c 1.jpg'
     assert profiles.entry_name({}, 'png') == '1.png'
+
+
+@pytest.mark.parametrize('cookie_file', ['cookies.txt', None])
+def test_non_media_items_are_skipped_without_aborting_the_listing(tmp_path, cookie_file):
+    mixed = [
+        FILES[0],
+        ('https://cdn/track.mp3', {'extension': 'mp3', 'post_shortcode': 'Caud1', 'num': 1, 'post_date': DAY}),
+        ('text:story caption', {'extension': 'txt', 'post_shortcode': 'Ctxt1', 'num': 1, 'post_date': DAY}),
+        ('https://cdn/audio.m4a', {'extension': 'm4a', 'post_shortcode': 'Caud2', 'num': 1, 'post_date': DAY}),
+        ('ftp://cdn/unsupported.jpg', {'extension': 'jpg', 'post_shortcode': 'Cftp1', 'num': 1, 'post_date': DAY}),
+        FILES[1],
+        FILES[2],
+    ]
+
+    result, out = _list(tmp_path, FakeExtractor(mixed), cookie_file=cookie_file)
+
+    assert result == {'count': 3}
+    assert out.exists()
+    assert not (tmp_path / 'list.jsonl.partial').exists()
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [line['name'] for line in lines] == ['2024-05-01 Cabc 1.jpg', '2024-05-01 Cabc 2.mp4', '2024-05-01 Cdef 1.jpg']
+    assert [line['kind'] for line in lines] == ['image', 'video', 'image']
+
+
+@pytest.mark.parametrize('cookie_file', ['cookies.txt', None])
+def test_a_stream_with_only_non_media_items_finishes_empty_instead_of_failing(tmp_path, cookie_file):
+    non_media = [
+        ('https://cdn/track.mp3', {'extension': 'mp3', 'post_shortcode': 'Caud1', 'num': 1, 'post_date': DAY}),
+        ('https://cdn/voice.m4a', {'extension': 'm4a', 'post_shortcode': 'Caud2', 'num': 1, 'post_date': DAY}),
+        ('text:not a url', {'extension': 'jpg', 'post_shortcode': 'Ctxt1', 'num': 1, 'post_date': DAY}),
+    ]
+
+    result, out = _list(tmp_path, FakeExtractor(non_media), cookie_file=cookie_file)
+
+    assert result == {'count': 0}
+    assert out.exists()
+    assert out.read_text() == ''
+    assert not (tmp_path / 'list.jsonl.partial').exists()
