@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The longest title kept in a name, so the whole path stays well inside Windows' limits.
 const MAX_STEM_CHARS: usize = 120;
 
-/// Maximum numbered collision attempts (`(2)`..=`(MAX_COLLISION_ATTEMPTS + 1)`) before falling back.
+/// Maximum numbered collision attempts (`(2)`..=`(MAX_COLLISION_ATTEMPTS + 1)`) before falling back to a name from the clock.
 pub(crate) const MAX_COLLISION_ATTEMPTS: usize = 1_000;
 
 /// "Title (720p).mp4", or "Title.m4a" without a `label`. Characters Windows forbids become spaces, and a
@@ -91,7 +92,10 @@ pub(crate) fn unique_path_with(folder: &Path, name: &str, mut is_taken: impl FnM
             return folder.join(candidate);
         }
     }
-    folder.join(format!("{stem} (fallback){ext}"))
+    // Past the cap, a name from the clock rather than a fixed one: a fixed name would be taken after one use, and
+    // the download's rename and ffmpeg's `-y` replace whatever file they land on.
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    folder.join(format!("{stem} ({stamp}){ext}"))
 }
 
 #[cfg(test)]
@@ -186,7 +190,27 @@ mod tests {
             true
         });
         assert_eq!(checks, MAX_COLLISION_ATTEMPTS + 1);
-        assert_eq!(path, folder.path().join("NUL_.video (fallback).mp4"));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("NUL_.video (") && name.ends_with(").mp4"), "{name}");
         assert!(!path.exists(), "unique_path must not create placeholder files on disk");
+    }
+
+    #[test]
+    fn past_the_cap_the_name_is_not_one_already_on_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let none = HashSet::new();
+        // Every numbered name the loop tries, and a file from an earlier time the cap was reached.
+        let mut names = vec!["Clip.mp4".to_string()];
+        names.extend((2..=MAX_COLLISION_ATTEMPTS + 1).map(|n| format!("Clip ({n}).mp4")));
+        let earlier = unique_path(folder.path(), "Clip.mp4", &names.iter().map(|n| n.to_lowercase()).collect());
+        for name in &names {
+            std::fs::write(folder.path().join(name), b"keep").unwrap();
+        }
+        std::fs::write(&earlier, b"keep").unwrap();
+
+        let path = unique_path(folder.path(), "Clip.mp4", &none);
+
+        assert!(!path.exists(), "{} would replace a file already there", path.display());
+        assert_eq!(path.parent(), Some(folder.path()));
     }
 }

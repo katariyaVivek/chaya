@@ -1191,7 +1191,8 @@ mod tests {
             true
         });
         assert_eq!(checks, names::MAX_COLLISION_ATTEMPTS + 1);
-        assert_eq!(path, dir.path().join("NUL_.2024 - Intro (fallback).mp4"));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("NUL_.2024 - Intro (") && name.ends_with(").mp4"), "{name}");
         assert!(!path.exists(), "export::file_for must not create placeholder files on disk");
     }
 
