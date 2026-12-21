@@ -342,6 +342,33 @@ def test_desktop_format_checks_all_workspace_crates(monkeypatch):
     assert 'cargo fmt --all --check' in desktop_workflow
 
 
+@pytest.mark.parametrize('paths, everything, expect_offline', [
+    ([], False, True),
+    (['desktop/core/src/download/manager.rs'], False, True),
+    (['desktop/core/src/speech/models.json'], False, False),
+    (['desktop/engine/check_models.py'], False, False),
+    (['desktop/core/src/download/manager.rs'], True, False),
+])
+def test_desktop_model_pins_runs_offline_unless_pins_or_checker_changed_or_all(
+    monkeypatch, paths, everything, expect_offline
+):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = command
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: False)
+    for check in verify.checks_for('desktop', paths, everything):
+        check()
+
+    expected = [str(verify.venv_python()), 'desktop/engine/check_models.py']
+    if expect_offline:
+        expected.append('--offline')
+    assert recorded['desktop-model-pins'] == expected
+
+
 def _build_workflow_filter_step() -> tuple[dict[str, str], str]:
     """Extract the env mapping and bash script of the 'Check changed paths' step in build.yml."""
     text = (ROOT / '.github' / 'workflows' / 'build.yml').read_text()
