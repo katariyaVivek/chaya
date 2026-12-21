@@ -20,6 +20,11 @@ data class ZipItem(
  */
 object ZipContents {
 
+    /** Maximum decompressed size allowed when taking a single file out of a ZIP (512 MiB). */
+    const val MAX_ENTRY_BYTES: Long = 512L * 1024 * 1024
+
+    private const val COPY_BUFFER_BYTES: Int = 64 * 1024
+
     /** The files in [zip], in the order they were packed; folders and empty names are left out. */
     fun list(zip: File): List<ZipItem> = ZipFile(zip).use { file ->
         file.entries().asSequence()
@@ -33,21 +38,43 @@ object ZipContents {
 
     /**
      * [item] taken out of [zip] into [dir], or the copy already there. The name comes from the entry's last part
-     * only, so an entry named "../x" can never land outside [dir].
+     * only, so an entry named "../x" can never land outside [dir]. Fails and removes any partial file if the
+     * inflated output exceeds [maxBytes] or if reading or renaming fails.
      */
-    fun extract(zip: File, item: ZipItem, dir: File): File {
+    fun extract(zip: File, item: ZipItem, dir: File, maxBytes: Long = MAX_ENTRY_BYTES): File {
+        require(maxBytes >= 0) { "maxBytes must be non-negative" }
         val name = safeName(item.path) ?: throw IOException("Unusable name in the ZIP: ${item.path}")
         dir.mkdirs()
         val target = File(dir, name)
         if (target.canonicalFile.parentFile != dir.canonicalFile) throw IOException("Unusable name in the ZIP: ${item.path}")
-        if (target.isFile && target.length() == item.size) return target
+        if (target.isFile && target.length() == item.size && target.length() <= maxBytes) return target
         ZipFile(zip).use { file ->
             val entry = file.getEntry(item.path) ?: throw IOException("${item.name} is not in the ZIP")
             val partial = File(dir, "$name.part")
-            file.getInputStream(entry).use { input -> partial.outputStream().use { input.copyTo(it) } }
-            if (!partial.renameTo(target)) {
-                target.delete()
-                if (!partial.renameTo(target)) throw IOException("Couldn't keep ${item.name}")
+            var renamed = false
+            try {
+                file.getInputStream(entry).use { input ->
+                    partial.outputStream().use { output ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IOException("${item.name} is larger than $maxBytes bytes")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                if (!partial.renameTo(target)) {
+                    target.delete()
+                    if (!partial.renameTo(target)) throw IOException("Couldn't keep ${item.name}")
+                }
+                renamed = true
+            } finally {
+                if (!renamed) partial.delete()
             }
         }
         return target
