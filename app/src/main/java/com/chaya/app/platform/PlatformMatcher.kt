@@ -1,7 +1,26 @@
 package com.chaya.app.platform
 
-import java.net.URI
+import com.chaya.app.subtitles.Subtitles
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
+
+internal data class ParsedHttpUrl(
+    val trimmed: String,
+    val httpUrl: HttpUrl,
+) {
+    val host: String
+        get() = httpUrl.host.lowercase(Locale.ROOT)
+
+    val segments: List<String>
+        get() = httpUrl.encodedPathSegments.filter { it.isNotEmpty() }
+}
+
+internal fun parseHttpUrl(input: String): ParsedHttpUrl? {
+    val trimmed = input.trim(Subtitles::isSpace)
+    val httpUrl = trimmed.toHttpUrlOrNull() ?: return null
+    return ParsedHttpUrl(trimmed, httpUrl)
+}
 
 /** The sites chaya can fetch a video from when given a link to it. */
 enum class Platform(val displayName: String) {
@@ -52,18 +71,16 @@ object PlatformMatcher {
     private val pinterestHost = Regex("""(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})|pin\.it""")
 
     fun match(input: String): PlatformMatch? {
-        val url = input.trim()
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        val parsed = parseHttpUrl(input) ?: return null
+        val host = parsed.host
+        val url = parsed.trimmed
 
         return when {
-            host in youtubeHosts || host.endsWith(".youtube.com") || host == "youtu.be" -> matchYouTube(uri, host, url)
-            host in tiktokHosts -> matchTikTok(uri, host, url)
-            host in instagramHosts -> matchInstagram(uri, url)
-            host in twitterHosts -> matchTwitter(uri, host, url)
-            pinterestHost.matches(host) -> matchPinterest(uri, host, url)
+            host in youtubeHosts || host.endsWith(".youtube.com") || host == "youtu.be" -> matchYouTube(parsed, host, url)
+            host in tiktokHosts -> matchTikTok(parsed, host, url)
+            host in instagramHosts -> matchInstagram(parsed, url)
+            host in twitterHosts -> matchTwitter(parsed, host, url)
+            pinterestHost.matches(host) -> matchPinterest(parsed, host, url)
             else -> null
         }
     }
@@ -75,13 +92,10 @@ object PlatformMatcher {
      */
     fun matchAny(input: String): PlatformMatch? {
         match(input)?.let { return it }
-        val url = input.trim()
-        val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
-        if (isKnownSiteHost(host)) return null
-        return PlatformMatch(Platform.OTHER, id = url, url = url, host = normalizeHost(host))
+        val parsed = parseHttpUrl(input) ?: return null
+        val host = parsed.host
+        if (host.isEmpty() || isKnownSiteHost(host)) return null
+        return PlatformMatch(Platform.OTHER, id = parsed.trimmed, url = parsed.trimmed, host = normalizeHost(host))
     }
 
     /** Normalizes a hostname for display: lowercase, without a leading `www.`. */
@@ -97,20 +111,20 @@ object PlatformMatcher {
             host in twitterHosts ||
             pinterestHost.matches(host)
 
-    private fun matchYouTube(uri: URI, host: String, url: String): PlatformMatch? {
+    private fun matchYouTube(parsed: ParsedHttpUrl, host: String, url: String): PlatformMatch? {
         if (host == "youtu.be") {
-            return segments(uri).firstOrNull()?.let { PlatformMatch(Platform.YOUTUBE, it, url) }
+            return parsed.segments.firstOrNull()?.let { PlatformMatch(Platform.YOUTUBE, it, url) }
         }
-        queryParam(uri, "v")?.let { return PlatformMatch(Platform.YOUTUBE, it, url) }
-        val parts = segments(uri)
+        queryParam(parsed.httpUrl, "v")?.let { return PlatformMatch(Platform.YOUTUBE, it, url) }
+        val parts = parsed.segments
         if (parts.size >= 2 && parts[0] in setOf("shorts", "embed", "live")) {
             return PlatformMatch(Platform.YOUTUBE, parts[1], url)
         }
         return null
     }
 
-    private fun matchTikTok(uri: URI, host: String, url: String): PlatformMatch? {
-        val parts = segments(uri)
+    private fun matchTikTok(parsed: ParsedHttpUrl, host: String, url: String): PlatformMatch? {
+        val parts = parsed.segments
         val videoIndex = parts.indexOf("video")
         if (videoIndex >= 0 && parts.getOrNull(videoIndex + 1) != null) {
             return PlatformMatch(Platform.TIKTOK, parts[videoIndex + 1], url)
@@ -124,8 +138,8 @@ object PlatformMatcher {
         return null
     }
 
-    private fun matchInstagram(uri: URI, url: String): PlatformMatch? {
-        val parts = segments(uri)
+    private fun matchInstagram(parsed: ParsedHttpUrl, url: String): PlatformMatch? {
+        val parts = parsed.segments
         if (parts.size >= 2 && parts[0] in setOf("p", "reel", "reels", "tv", "stories")) {
             return PlatformMatch(Platform.INSTAGRAM, parts.take(3).joinToString("/"), url)
         }
@@ -135,11 +149,11 @@ object PlatformMatcher {
         return null
     }
 
-    private fun matchTwitter(uri: URI, host: String, url: String): PlatformMatch? {
+    private fun matchTwitter(parsed: ParsedHttpUrl, host: String, url: String): PlatformMatch? {
         if (host == "t.co") {
-            return segments(uri).firstOrNull()?.let { PlatformMatch(Platform.TWITTER, it, url) }
+            return parsed.segments.firstOrNull()?.let { PlatformMatch(Platform.TWITTER, it, url) }
         }
-        val parts = segments(uri)
+        val parts = parsed.segments
         val statusIndex = parts.indexOf("status")
         if (statusIndex >= 0 && parts.getOrNull(statusIndex + 1) != null) {
             return PlatformMatch(Platform.TWITTER, parts[statusIndex + 1], url)
@@ -147,8 +161,8 @@ object PlatformMatcher {
         return null
     }
 
-    private fun matchPinterest(uri: URI, host: String, url: String): PlatformMatch? {
-        val parts = segments(uri)
+    private fun matchPinterest(parsed: ParsedHttpUrl, host: String, url: String): PlatformMatch? {
+        val parts = parsed.segments
         if (host == "pin.it") {
             return parts.firstOrNull()?.let { PlatformMatch(Platform.PINTEREST, it, url) }
         }
@@ -159,11 +173,8 @@ object PlatformMatcher {
         return null
     }
 
-    private fun segments(uri: URI): List<String> =
-        (uri.rawPath ?: "").split('/').filter { it.isNotEmpty() }
-
-    private fun queryParam(uri: URI, name: String): String? =
-        uri.rawQuery?.split('&')
+    private fun queryParam(url: HttpUrl, name: String): String? =
+        url.encodedQuery?.split('&')
             ?.map { it.substringBefore('=') to it.substringAfter('=', "") }
             ?.firstOrNull { (key, value) -> key == name && value.isNotEmpty() }
             ?.second

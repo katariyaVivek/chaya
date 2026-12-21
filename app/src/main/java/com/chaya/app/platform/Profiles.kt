@@ -10,7 +10,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
-import java.net.URI
 import java.util.Locale
 
 /** An account on Instagram or X, whose posts can be saved together as one ZIP. */
@@ -70,11 +69,9 @@ object ProfileMatcher {
     private val xUsername = Regex("[A-Za-z0-9_]{1,15}")
 
     fun match(input: String): ProfileMatch? {
-        val uri = runCatching { URI(input.trim()) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") return null
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
-        val parts = (uri.rawPath ?: "").split('/').filter { it.isNotEmpty() }
+        val parsed = parseHttpUrl(input) ?: return null
+        val host = parsed.host
+        val parts = parsed.segments
         val name = parts.firstOrNull() ?: return null
         val tab = parts.getOrNull(1)
         if (parts.size > 2) return null
@@ -86,7 +83,7 @@ object ProfileMatcher {
             else -> return null
         }
         if (!isUsername(platform, name)) return null
-        return ProfileMatch(platform, name, input.trim())
+        return ProfileMatch(platform, name, parsed.trimmed)
     }
 
     internal fun isUsername(platform: Platform, name: String): Boolean = when (platform) {
