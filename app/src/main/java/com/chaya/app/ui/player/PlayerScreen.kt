@@ -140,6 +140,7 @@ import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.subtitles.keepOnlyTranslation
+import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -172,6 +173,24 @@ fun PlayerScreen(
     startAtMs: Long? = null,
     /** Opens Settings › AI model, from *Translate* before a model is set up. */
     onOpenAiModel: () -> Unit = {},
+) {
+    ChayaTheme(darkTheme = true) {
+        PlayerScreenContent(
+            taskId = taskId,
+            onNavigateBack = onNavigateBack,
+            startAtMs = startAtMs,
+            onOpenAiModel = onOpenAiModel,
+        )
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun PlayerScreenContent(
+    taskId: Long,
+    onNavigateBack: () -> Unit,
+    startAtMs: Long?,
+    onOpenAiModel: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as ChayaApplication
@@ -666,7 +685,7 @@ fun PlayerScreen(
     }
 
     when (layout) {
-        PlayerLayout.ACROSS, PlayerLayout.TALL -> Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        PlayerLayout.ACROSS, PlayerLayout.TALL -> Box(modifier = Modifier.fillMaxSize().background(PlayerBackdrop)) {
             Picture(
                 modifier = Modifier.fillMaxSize(),
                 // Above the slim bar while it shows

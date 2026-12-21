@@ -12,7 +12,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -42,6 +41,7 @@ import com.chaya.app.library.openTargetOf
 import com.chaya.app.settings.SettingsScreen
 import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.PlayerBackdrop
 
 /** Fade-through transitions: soft rise + scale on enter, quick fade on exit. */
 private fun <T> enterTween() = tween<T>(ChayaMotion.DurationMedium, easing = ChayaMotion.EasingStandard)
@@ -181,7 +181,7 @@ fun ChayaNavHost(navController: NavHostController) {
             // closed the app, it would otherwise find none and close.
             val restored by app.downloadManager.restored.collectAsState()
             if (!restored) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                Box(modifier = Modifier.fillMaxSize().background(PlayerBackdrop))
             } else {
                 PlayerScreen(
                     taskId = taskId,
