@@ -44,8 +44,10 @@ Store account, no third-party SDKs.
 ## What Chaya stores, and where
 
 All Chaya data on Android — databases, files, preferences, external app storage, and WebView data — is excluded from
-Android cloud backups and device-to-device transfers, so nothing leaves your phone automatically or moves to a new
-phone.
+Android cloud backups and device-to-device transfers, so none of it leaves your phone that way or moves to a new
+phone. The copies of finished downloads in your phone's public media folders (see *Storage* above) are not Chaya's
+data: like any file there, they go wherever you or your phone send those folders, such as a photo backup or a move to
+a new phone.
 
 - Download history: **on your phone only**.
 - Frames taken from your videos for the downloads grid, and files taken out of an account's ZIP
