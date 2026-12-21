@@ -5,8 +5,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.Download
+import com.chaya.app.ChayaApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -82,6 +85,12 @@ class StreamDownloaderDownloadTest {
         shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
         listener = RecordingListener()
+        (context as? ChayaApplication)?.let { app ->
+            runBlocking {
+                app.downloadManager.restored.first { it }
+                app.downloadManager.drainBackgroundWork()
+            }
+        }
         File(context.cacheDir, "media3-cache").deleteRecursively()
         context.deleteDatabase(StandaloneDatabaseProvider.DATABASE_NAME)
         server = MockWebServer()
@@ -445,6 +454,39 @@ class StreamDownloaderDownloadTest {
         } finally {
             runCatching { secondServer.shutdown() }
         }
+    }
+
+    @Test
+    fun resumeAndStartOnCompletedDownloadCompleteFromCacheWithoutNetworkWhenManifestExpired() {
+        var expiredStatus: Int? = null
+        serve { path ->
+            expiredStatus?.let { code -> MockResponse().setResponseCode(code) } ?: hlsStream(path)
+        }
+        val manifestUrl = server.url("/master.m3u8").toString()
+        val first = newDownloader()
+        first.startStreamDownload(taskId, manifestUrl, "application/x-mpegURL", userAgent = "chaya-test")
+        assertTrue("initial download failed: ${listener.failed}", awaitUntil { taskId in listener.completed })
+        first.release()
+        streamDownloader = null
+
+        // Manifest URL now returns 403 Forbidden (e.g. signed URL expired while app was killed mid-SavingAsMp4).
+        expiredStatus = 403
+        requested.clear()
+        listener.completed.clear()
+        listener.failed.clear()
+
+        val restarted = newDownloader()
+        restarted.resumeStream(taskId, manifestUrl, "application/x-mpegURL", userAgent = "chaya-test")
+        assertTrue("resumeStream did not complete from cache", awaitUntil { taskId in listener.completed })
+        assertTrue("resumeStream must not fail: ${listener.failed}", listener.failed.isEmpty())
+        assertTrue("resumeStream must not hit the network: $requested", requested.isEmpty())
+
+        // Also verify startStreamDownload on an already-completed download with 410 Gone.
+        expiredStatus = 410
+        listener.completed.clear()
+        restarted.startStreamDownload(taskId, manifestUrl, "application/x-mpegURL", userAgent = "chaya-test")
+        assertTrue("startStreamDownload did not complete from cache", awaitUntil { taskId in listener.completed })
+        assertTrue("startStreamDownload must not hit the network: $requested", requested.isEmpty())
     }
 
     private companion object {

@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
+import com.chaya.app.ui.components.headingSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +111,7 @@ private fun SettingHeading(icon: ImageVector, title: String, value: String) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f))
+        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f).headingSemantics())
         Text(value, color = NightMuted, style = TextStyle(fontSize = 14.sp))
     }
 }

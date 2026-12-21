@@ -152,11 +152,7 @@ private fun SheetHeader(count: Int) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Stage's name for it, as Chaya for Windows has it
-        Text(
-            text = "Found on this page",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        SheetHeading(text = "Found on this page")
         if (count > 0) {
             Spacer(Modifier.width(8.dp))
             Text(
@@ -389,7 +385,7 @@ private fun SectionLabel(text: String) {
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp).headingSemantics(),
     )
 }
 

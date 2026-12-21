@@ -1,6 +1,6 @@
 // The Chaya window: the address bar, what it recognises, the built-in browser, downloads, and the appearance
 // settings.
-import { DownloadButton, setTheme, setMotion, stagger, leave } from './design/chaya-motion.js';
+import { DownloadButton, setTheme, setMotion, stagger, leave, scrollBehavior } from './design/chaya-motion.js';
 import { selection, snap, moveEdge, stepEdge, rows, clipOf, nameFrom, view as clipView, exact } from './clips.js';
 import { chapterAt, stepChapter, snapEdges, dividers } from './chapters.js';
 import {
@@ -245,7 +245,7 @@ settingsButton.addEventListener('click', () => panels.toggle('settings'));
 document.getElementById('settings-close').addEventListener('click', () => showSettings(false));
 settingsPanel.querySelector('.settings__jump').addEventListener('click', (e) => {
   const to = e.target.closest('[data-jump]');
-  if (to) document.getElementById(to.dataset.jump)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  if (to) document.getElementById(to.dataset.jump)?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
 });
 document.addEventListener('click', (e) => {
   // A choice in the panel can draw the panel again, taking the button clicked out of the page: still inside.
@@ -2538,7 +2538,7 @@ function followLine() {
   const current = line < 0 ? null : playerLines.querySelector(`[data-line="${line}"]`);
   if (!current) return;
   current.setAttribute('aria-current', 'true');
-  if (performance.now() - linesScrolled > 4000) current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (performance.now() - linesScrolled > 4000) current.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
 }
 
 /** The player's subtitles again, as they are next to the video now, showing those in `language`. */

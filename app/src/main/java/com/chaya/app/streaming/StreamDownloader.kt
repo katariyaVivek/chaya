@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -50,7 +51,13 @@ class StreamDownloader(
     private val onFetch: (String) -> Unit = {},
     /** The cookies the browser would send to an address; asked at every request and redirect. */
     cookiesFor: (url: String) -> String? = ::browserCookies,
+    /**
+     * Whether Media3's [DownloadManager] resumes queued downloads immediately on construction. Pass `false` on
+     * restart so persisted entries can be reconciled via [reconcileAndResume] before Media3 resumes anything.
+     */
+    resumeImmediately: Boolean = true,
 ) {
+    enum class ReconcileAction { KEEP, PAUSE, REMOVE }
     interface Listener {
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
         fun onStreamCompleted(taskId: Long)
@@ -108,8 +115,10 @@ class StreamDownloader(
         requirements = Requirements(Requirements.NETWORK)
         // Used directly instead of through a DownloadService, Media3's manager starts out paused, so every
         // download would sit in the queue at 0% for ever. Pausing is per download (stop reasons, below),
-        // so nothing pauses the manager as a whole.
-        resumeDownloads()
+        // so nothing pauses the manager as a whole once any startup reconciliation has finished.
+        if (resumeImmediately) {
+            resumeDownloads()
+        }
 
         addListener(object : DownloadManager.Listener {
             override fun onRequirementsStateChanged(
@@ -183,6 +192,26 @@ class StreamDownloader(
         }
     }
 
+    /**
+     * Reconciles persisted Media3 [DownloadIndex] entries against Room before resuming Media3's manager.
+     * Iterates `downloadIndex.getDownloads()` directly because `currentDownloads` omits completed and failed entries.
+     */
+    fun reconcileAndResume(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
+        downloadManager.downloadIndex.getDownloads().use { cursor ->
+            while (cursor.moveToNext()) {
+                val download = cursor.download
+                val contentId = download.request.id
+                val taskId = taskIdFor(contentId) ?: continue
+                when (actionFor(taskId, download.state)) {
+                    ReconcileAction.REMOVE -> downloadManager.removeDownload(contentId)
+                    ReconcileAction.PAUSE -> downloadManager.setStopReason(contentId, STOP_REASON_PAUSED)
+                    ReconcileAction.KEEP -> Unit
+                }
+            }
+        }
+        downloadManager.resumeDownloads()
+    }
+
     fun startStreamDownload(
         taskId: Long,
         url: String,
@@ -192,6 +221,10 @@ class StreamDownloader(
         streamKeys: List<StreamKey>? = null
     ) {
         applyHeaders(url, userAgent, referer)
+        if (completedDownload(taskId) != null) {
+            listener.onStreamCompleted(taskId)
+            return
+        }
         val contentId = contentIdFor(taskId)
         if (downloadManager.currentDownloads.any { it.request.id == contentId }) {
             // Already known to Media3 (e.g. resume after process death) —
@@ -208,14 +241,10 @@ class StreamDownloader(
 
     fun pauseStream(taskId: Long) {
         val contentId = contentIdFor(taskId)
-        // DownloadManager call sites also receive HTTP task ids, which are
-        // never stream downloads — skip ids absent from Media3's index rather
-        // than forwarding them.
-        if (downloadManager.currentDownloads.none { it.request.id == contentId }) return
         // setStopReason targets a single content id (verified against the
-        // media3-exoplayer 1.5.1 API) — earlier this called the app-wide
-        // pauseDownloads(), which silently paused every other active stream
-        // download too whenever the user paused just one of them.
+        // media3-exoplayer 1.5.1 API) and is queued in FIFO order after
+        // addDownload() — unknown ids are safe no-ops in Media3, so pausing
+        // immediately after start works even before currentDownloads updates.
         downloadManager.setStopReason(contentId, STOP_REASON_PAUSED)
     }
 
@@ -227,6 +256,10 @@ class StreamDownloader(
         referer: String? = null
     ) {
         applyHeaders(url, userAgent, referer)
+        if (completedDownload(taskId) != null) {
+            listener.onStreamCompleted(taskId)
+            return
+        }
         val contentId = contentIdFor(taskId)
         val stopped = downloadManager.currentDownloads.any {
             it.request.id == contentId && it.state == Download.STATE_STOPPED
@@ -234,7 +267,7 @@ class StreamDownloader(
         if (stopped) {
             downloadManager.setStopReason(contentId, Download.STOP_REASON_NONE)
         } else {
-            // Either the download is gone (completed/failed/removed) or was
+            // Either the download is gone (failed/removed) or was
             // never a stream download — (re)start is correct in both cases
             // and reuses the same derived content id either way.
             startStreamDownload(taskId, url, mimeType, userAgent, referer)
@@ -281,6 +314,7 @@ class StreamDownloader(
     }
 
     fun release() {
+        scope.cancel()
         downloadManager.release()
         cache.release()
     }
@@ -318,6 +352,15 @@ class StreamDownloader(
 
     companion object {
         private const val REPORTED_REQUESTS = 6
+
+        /** True when a previous process left Media3's cache or download database on disk and no live cache holds it. */
+        fun hasPersistedState(context: Context): Boolean {
+            val cacheDir = File(context.cacheDir, "media3-cache")
+            if (SimpleCache.isCacheFolderLocked(cacheDir)) return false
+            val hasCache = cacheDir.isDirectory && !cacheDir.list().isNullOrEmpty()
+            val hasDb = context.getDatabasePath(StandaloneDatabaseProvider.DATABASE_NAME).exists()
+            return hasCache || hasDb
+        }
 
         /** Judges the path only, so signed manifests such as `master.m3u8?token=…` still route as streams. */
         fun isStreamingUrl(url: String): Boolean {

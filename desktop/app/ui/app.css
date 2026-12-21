@@ -585,7 +585,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   height: 14px;
   border-radius: 50%;
   background: var(--text);
-  transition: transform var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
+  transition: transform var(--dur-motion-fast) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
 }
 .paste-subs__check:checked {
   background: var(--text);
@@ -837,7 +837,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
     -1px 1px 0 var(--subtitle-outline), 1px 1px 0 var(--subtitle-outline),
     0 0 6px var(--subtitle-outline);
   pointer-events: none;
-  transition: bottom var(--dur-enter) var(--ease-out);
+  transition: bottom var(--dur-morph) var(--ease-out);
 }
 /* Each language's own colour, font and size (the Subtitles tab), the original and its translation one over the other */
 .caption__line {

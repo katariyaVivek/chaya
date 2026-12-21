@@ -121,6 +121,7 @@
   --stagger: 30ms;
   --rise: 6px;
   --dur-morph: var(--dur-enter); /* the download button changing shape */
+  --dur-motion-fast: var(--dur-hover); /* small spatial transitions (chevron rotate, toggle thumb) */
   --shimmer-period: 1.6s;
   --orbit-period: 8s;
   /* Animations by name, so reduced motion can swap each for an opacity-only one in one place */
@@ -130,6 +131,7 @@
   --anim-orbit: chaya-orbit;
   --anim-draw: chaya-draw;
   --anim-breathe: chaya-breathe;
+  --anim-glow: chaya-glow;
 }
 
 /* Night, when Windows is dark and the person has not picked Day */
@@ -183,11 +185,13 @@
     --rise: 0px;
     --stagger: 0ms;
     --dur-morph: 0ms;
+    --dur-motion-fast: 0ms;
     --anim-enter: chaya-fade-in;
     --anim-exit: chaya-fade-out;
     --anim-shimmer: chaya-breathe;
     --anim-orbit: none;
     --anim-draw: chaya-fade-in;
+    --anim-glow: none;
   }
 }
 
@@ -196,9 +200,11 @@
   --rise: 0px;
   --stagger: 0ms;
   --dur-morph: 0ms;
+  --dur-motion-fast: 0ms;
   --anim-enter: chaya-fade-in;
   --anim-exit: chaya-fade-out;
   --anim-shimmer: chaya-breathe;
   --anim-orbit: none;
   --anim-draw: chaya-fade-in;
+  --anim-glow: none;
 }

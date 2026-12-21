@@ -212,13 +212,13 @@ body {
 
 /* Downloading: the arc's light breathes */
 .dl[data-state="progress"] .dl__arc {
-  animation: chaya-glow 2s var(--ease-out) infinite;
+  animation: var(--anim-glow) 2s var(--ease-out) infinite;
 }
 
 /* Paused: the ring stops where it is and dims to half */
 .dl[data-state="paused"] .dl__ring { opacity: 0.5; }
 .dl[data-state="paused"] .dl__arc {
-  animation: chaya-glow 2s var(--ease-out) infinite paused;
+  animation: var(--anim-glow) 2s var(--ease-out) infinite paused;
   transition: none;
 }
 
@@ -447,7 +447,7 @@ body {
   stroke-width: 1.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform var(--dur-hover) var(--ease-out);
+  transition: transform var(--dur-motion-fast) var(--ease-out);
 }
 .picker.is-open .picker__chevron { transform: rotate(180deg); }
 

@@ -1,5 +1,7 @@
 package com.chaya.app.ui.player
 
+import com.chaya.app.ui.components.assertiveLiveRegion
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -147,7 +149,7 @@ fun HighlightsSheet(
                 TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
             }
             else -> {
-                if (state is Finding.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp))
+                if (state is Finding.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
                 Heading(if (found == null) "FIND THE MOMENTS WORTH WATCHING" else "FIND AGAIN")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     HIGHLIGHT_COUNTS.forEach { n ->

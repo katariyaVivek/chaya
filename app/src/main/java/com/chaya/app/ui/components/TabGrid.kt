@@ -173,7 +173,7 @@ fun TabGrid(
                         text = if (open == 1) "1 tab" else "$open tabs",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).headingSemantics(),
                     )
                     Box {
                         var menuOpen by remember { mutableStateOf(false) }

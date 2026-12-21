@@ -10,6 +10,8 @@
  * attributes on the elements it holds, from frameAt(), a pure function of time. An ES module with no dependencies.
  */
 
+import { isReducedMotion } from './chaya-motion.js';
+
 /** The geometry, in a 64-unit box. */
 export const MARK = Object.freeze({
   box: 64,
@@ -177,13 +179,6 @@ export function markMarkup(id, { size = 64, label = 'Chaya', paint = 'css', gap 
     `</svg>`;
 }
 
-/** Whether motion is reduced: Chaya's own setting, or Windows' when Chaya follows it. */
-function reducedMotion() {
-  if (typeof document === 'undefined') return false;
-  if (document.documentElement.dataset.motion === 'reduce') return true;
-  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
 /**
  * Brings a mark's markup to life. Returns { set(state), stop() }. state is { mode, p, saved }: mode as target()
  * takes it, p the progress (0..1), saved how many downloads have finished so far, so that a finished one settles
@@ -222,7 +217,7 @@ export function mountMark(svg, { blink = true } = {}) {
     clearTimeout(timer);
     timer = 0;
     if (raf || !svg.isConnected) return;
-    if (reducedMotion()) return draw(target(rec.mode, rec.p, 0, REST));
+    if (isReducedMotion()) return draw(target(rec.mode, rec.p, 0, REST));
     if (typeof document !== 'undefined' && document.hidden) return;
     raf = requestAnimationFrame(frame);
   }
@@ -230,7 +225,7 @@ export function mountMark(svg, { blink = true } = {}) {
   function frame() {
     raf = 0;
     if (!svg.isConnected) return stop(); // gone from the page: let go of everything
-    if (reducedMotion()) return draw(target(rec.mode, rec.p, 0, REST));
+    if (isReducedMotion()) return draw(target(rec.mode, rec.p, 0, REST));
     const t = clock();
     draw(frameAt(rec, t));
     if (moving(t)) {

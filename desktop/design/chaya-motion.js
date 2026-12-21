@@ -219,3 +219,14 @@ export function setMotion(motion, root = document.documentElement) {
   if (motion === 'reduce') root.dataset.motion = 'reduce';
   else root.removeAttribute('data-motion');
 }
+
+/** Whether motion is reduced: Chaya's own setting, or Windows' when Chaya follows it. */
+export function isReducedMotion(root = typeof document !== 'undefined' ? document.documentElement : null) {
+  if (root?.dataset?.motion === 'reduce') return true;
+  return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** Scroll behavior for scrollIntoView(): instant under reduced motion, smooth otherwise. */
+export function scrollBehavior(root) {
+  return isReducedMotion(root) ? 'auto' : 'smooth';
+}

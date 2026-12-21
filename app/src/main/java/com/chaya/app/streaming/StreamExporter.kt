@@ -4,8 +4,6 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
-import android.os.Handler
-import android.os.Looper
 import androidx.media3.common.util.Clock
 import com.chaya.app.diagnostics.DiagnosticLog
 import androidx.media3.common.util.UnstableApi
@@ -19,6 +17,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.InAppMuxer
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -108,6 +107,11 @@ class Media3StreamExporter(
                 }
                 try {
                     run(transformer, download.request.toMediaItem(), output)
+                } catch (e: CancellationException) {
+                    // Cancel synchronously on Dispatchers.Main before export() exits so the muxer
+                    // stops writing before the caller deletes the partial file.
+                    transformer.cancel()
+                    throw e
                 } finally {
                     progress.cancel()
                 }
@@ -137,8 +141,6 @@ class Media3StreamExporter(
                     }
                 }
             })
-            // The transformer belongs to the main thread; a cancel can arrive from any other.
-            continuation.invokeOnCancellation { Handler(Looper.getMainLooper()).post { transformer.cancel() } }
             transformer.start(item, output.absolutePath)
         }
 

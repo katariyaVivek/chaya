@@ -3685,4 +3685,254 @@ mod tests {
         assert_eq!(t5.id, t4.id + 1, "reopened manager must not reuse a cancelled id");
         wait_for(&reopened, t5.id, |st| *st == State::Completed).await;
     }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(path: &Path, body: &str) -> Joiner {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Let any concurrent test fork finish exec'ing and close its inherited O_CLOEXEC fd (avoids Linux ETXTBSY).
+        std::thread::sleep(Duration::from_millis(20));
+        Joiner { ffmpeg: path.to_path_buf() }
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_pid_file(path: &Path) -> u32 {
+        for _ in 0..400 {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return pid;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("fake ffmpeg never wrote pid file {}", path.display());
+    }
+
+    #[cfg(unix)]
+    async fn wait_until_not_running(manager: &Manager, id: u64) {
+        for _ in 0..400 {
+            if !lock(&manager.inner.running).contains_key(&id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("download {id} never released its running slot");
+    }
+
+    #[cfg(unix)]
+    fn two_phase_fake_ffmpeg(folder: &Path, pid1_file: &Path, overlap_file: &Path, runs_file: &Path) -> Joiner {
+        let script = format!(
+            r#"
+in1=""
+in2=""
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        if [ -z "$in1" ]; then in1="$1"; else in2="$1"; fi
+    else
+        out="$1"
+    fi
+    shift
+done
+echo $$ >> '{runs}'
+if [ ! -f '{pid1}' ]; then
+    exec 3< "$in1"
+    if [ -n "$in2" ]; then exec 4< "$in2"; fi
+    exec 5> "$out"
+    printf 'half-written' >&5
+    echo $$ > '{pid1}.tmp'
+    mv '{pid1}.tmp' '{pid1}'
+    exec sleep 60
+fi
+old_pid=$(cat '{pid1}')
+if [ -d "/proc/$old_pid" ] || kill -0 "$old_pid" 2>/dev/null; then
+    echo "overlap:$old_pid" > '{overlap}'
+    exit 1
+fi
+exec 3< "$in1"
+if [ -n "$in2" ]; then exec 4< "$in2"; fi
+cat "$in1" > "$out"
+if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
+"#,
+            pid1 = pid1_file.display(),
+            overlap = overlap_file.display(),
+            runs = runs_file.display(),
+        );
+        fake_ffmpeg(&folder.join("fake-ffmpeg"), &script)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_start_joining_and_saving_complete_with_fake_ffmpeg() {
+        let script = r#"
+in1=""
+in2=""
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        if [ -z "$in1" ]; then in1="$1"; else in2="$1"; fi
+    else
+        out="$1"
+    fi
+    shift
+done
+exec 3< "$in1"
+if [ -n "$in2" ]; then exec 4< "$in2"; fi
+cat "$in1" > "$out"
+if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
+"#;
+
+        // Joining (picture + sound)
+        let (picture, sound) = (
+            TestServer::start(b"PIC".to_vec(), Behaviour::default()),
+            TestServer::start(b"SND".to_vec(), Behaviour::default()),
+        );
+        let s = setup(AT_ONCE);
+        s.manager.set_joiner(Some(fake_ffmpeg(&s.folder.path().join("fake-ffmpeg"), script)));
+        let task = s.manager.add(joined_download(&s, &picture, &sound));
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"PICSND");
+        assert!(done.leftovers().iter().all(|f| !f.exists()));
+
+        // Stream saving
+        let stream_srv = stream_server();
+        let s2 = setup(AT_ONCE);
+        s2.manager.set_joiner(Some(fake_ffmpeg(&s2.folder.path().join("fake-ffmpeg"), script)));
+        let task2 = s2.manager.add(stream_download(&s2, &stream_srv));
+        let done2 = wait_for(&s2.manager, task2.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done2.path).unwrap().len(), STREAM.len());
+        assert!(done2.leftovers().iter().all(|f| !f.exists()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_during_joining_and_saving_waits_for_child_exit_and_deletes_leftovers() {
+        for is_join in [true, false] {
+            let s = setup(AT_ONCE);
+            let pid_file = s.folder.path().join("child.pid");
+            let overlap_file = s.folder.path().join("overlap");
+            let runs_file = s.folder.path().join("runs");
+            s.manager.set_joiner(Some(two_phase_fake_ffmpeg(s.folder.path(), &pid_file, &overlap_file, &runs_file)));
+
+            let task = if is_join {
+                let (picture, sound) = (
+                    TestServer::start(b"PIC".to_vec(), Behaviour::default()),
+                    TestServer::start(b"SND".to_vec(), Behaviour::default()),
+                );
+                s.manager.add(joined_download(&s, &picture, &sound))
+            } else {
+                let stream_srv = stream_server();
+                s.manager.add(stream_download(&s, &stream_srv))
+            };
+
+            let pid = wait_for_pid_file(&pid_file).await;
+            let expected_step = if is_join { Step::Joining } else { Step::Saving };
+            assert_eq!(s.manager.get(task.id).and_then(|t| t.step), Some(expected_step));
+            assert!(lock(&s.manager.inner.running).contains_key(&task.id));
+
+            s.manager.cancel(task.id);
+            wait_until_not_running(&s.manager, task.id).await;
+
+            assert!(s.manager.get(task.id).is_none());
+            #[cfg(target_os = "linux")]
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "child pid {pid} must exit before running slot is released"
+            );
+            let _ = pid;
+            assert!(task.leftovers().iter().all(|f| !f.exists()), "leftovers remained: {:?}", task.leftovers());
+            assert!(!task.path.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_and_resuming_during_joining_and_saving_keeps_halves_and_completes() {
+        for is_join in [true, false] {
+            let s = setup(AT_ONCE);
+            let pid_file = s.folder.path().join("child.pid");
+            let overlap_file = s.folder.path().join("overlap");
+            let runs_file = s.folder.path().join("runs");
+            s.manager.set_joiner(Some(two_phase_fake_ffmpeg(s.folder.path(), &pid_file, &overlap_file, &runs_file)));
+
+            let task = if is_join {
+                let (picture, sound) = (
+                    TestServer::start(b"PIC".to_vec(), Behaviour::default()),
+                    TestServer::start(b"SND".to_vec(), Behaviour::default()),
+                );
+                s.manager.add(joined_download(&s, &picture, &sound))
+            } else {
+                let stream_srv = stream_server();
+                s.manager.add(stream_download(&s, &stream_srv))
+            };
+
+            let pid = wait_for_pid_file(&pid_file).await;
+            s.manager.pause(task.id);
+            wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_until_not_running(&s.manager, task.id).await;
+
+            #[cfg(target_os = "linux")]
+            assert!(!Path::new(&format!("/proc/{pid}")).exists(), "paused child pid {pid} must exit");
+            let _ = pid;
+            assert!(!task.part_path().exists(), "partial output removed on pause");
+            if is_join {
+                assert!(task.half("picture").exists() && task.half("sound").exists());
+            } else {
+                assert!(task.half("stream").exists());
+            }
+
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert!(!overlap_file.exists(), "second run overlapped with first child");
+            assert!(done.leftovers().iter().all(|f| !f.exists()));
+            if is_join {
+                assert_eq!(std::fs::read(&done.path).unwrap(), b"PICSND");
+            } else {
+                assert_eq!(std::fs::read(&done.path).unwrap().len(), STREAM.len());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rapid_pause_and_resume_during_joining_and_saving_waits_for_first_child_before_second_run() {
+        for is_join in [true, false] {
+            let s = setup(AT_ONCE);
+            let pid_file = s.folder.path().join("child.pid");
+            let overlap_file = s.folder.path().join("overlap");
+            let runs_file = s.folder.path().join("runs");
+            s.manager.set_joiner(Some(two_phase_fake_ffmpeg(s.folder.path(), &pid_file, &overlap_file, &runs_file)));
+
+            let task = if is_join {
+                let (picture, sound) = (
+                    TestServer::start(b"PIC".to_vec(), Behaviour::default()),
+                    TestServer::start(b"SND".to_vec(), Behaviour::default()),
+                );
+                s.manager.add(joined_download(&s, &picture, &sound))
+            } else {
+                let stream_srv = stream_server();
+                s.manager.add(stream_download(&s, &stream_srv))
+            };
+
+            let _pid = wait_for_pid_file(&pid_file).await;
+            assert!(lock(&s.manager.inner.running).contains_key(&task.id));
+
+            s.manager.pause(task.id);
+            s.manager.resume(task.id);
+
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert!(!overlap_file.exists(), "second ffmpeg started before first child exited");
+            let runs = std::fs::read_to_string(&runs_file).unwrap();
+            assert_eq!(runs.lines().count(), 2, "expected first stopped run and second completed run");
+            assert!(done.leftovers().iter().all(|f| !f.exists()));
+            if is_join {
+                assert_eq!(std::fs::read(&done.path).unwrap(), b"PICSND");
+            } else {
+                assert_eq!(std::fs::read(&done.path).unwrap().len(), STREAM.len());
+            }
+        }
+    }
 }

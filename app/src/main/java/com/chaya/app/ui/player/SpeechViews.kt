@@ -1,5 +1,7 @@
 package com.chaya.app.ui.player
 
+import com.chaya.app.ui.components.assertiveLiveRegion
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -133,7 +135,7 @@ fun MakeSubtitlesCard(
                         color = NightInk,
                         style = TextStyle(fontSize = 15.sp),
                     )
-                    if (state is Making.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                    if (state is Making.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.assertiveLiveRegion())
                     if (partial != null) {
                         // Stopped, or ended with the app: carry on where it got to, or start again with another engine
                         Text(

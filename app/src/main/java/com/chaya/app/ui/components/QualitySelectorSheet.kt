@@ -103,7 +103,7 @@ fun QualitySelectorSheet(
             Text(
                 text = "Choose quality",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp).headingSemantics()
             )
 
             when (state) {
@@ -124,7 +124,8 @@ fun QualitySelectorSheet(
                         Text(
                             "Analyzing stream…",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.politeLiveRegion()
                         )
                     }
                 }
@@ -139,7 +140,8 @@ fun QualitySelectorSheet(
                         Text(
                             text = state.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.assertiveLiveRegion()
                         )
                         Spacer(Modifier.height(18.dp))
                         FilledTonalButton(
@@ -272,7 +274,8 @@ private fun TrackSectionHeader(kind: TrackKind) {
         Text(
             text = if (kind == TrackKind.VIDEO) "Video" else "Audio",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.headingSemantics()
         )
     }
 }

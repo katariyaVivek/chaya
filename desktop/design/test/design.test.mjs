@@ -254,11 +254,15 @@ test('reduced motion is the same whether Windows or Chaya asks for it', () => {
 });
 
 test('reduced motion leaves nothing that moves, scales or rotates', () => {
+  assert.equal(day.get('--dur-motion-fast'), 'var(--dur-hover)');
+  assert.equal(day.get('--anim-glow'), 'chaya-glow');
   assert.equal(reducedPicked.get('--press-scale'), '1');
   assert.equal(reducedPicked.get('--rise'), '0px');
   assert.equal(reducedPicked.get('--stagger'), '0ms');
   assert.equal(reducedPicked.get('--dur-morph'), '0ms');
+  assert.equal(reducedPicked.get('--dur-motion-fast'), '0ms');
   assert.equal(reducedPicked.get('--anim-orbit'), 'none');
+  assert.equal(reducedPicked.get('--anim-glow'), 'none');
   assert.equal(reducedPicked.get('--anim-shimmer'), 'chaya-breathe');
   // Every animation still running under reduced motion changes opacity and nothing else
   for (const [name, value] of reducedPicked) {
@@ -268,6 +272,128 @@ test('reduced motion leaves nothing that moves, scales or rotates', () => {
     const properties = [...frames.matchAll(/([\w-]+)\s*:/g)].map((m) => m[1]);
     assert.deepEqual([...new Set(properties)], ['opacity'], `${value} animates ${properties}`);
   }
+});
+
+test('every animation and transition in components.css is opacity-only or instant under both reduced-motion modes', () => {
+  const splitComma = (value) => {
+    const out = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < value.length; i++) {
+      if (value[i] === '(') depth++;
+      else if (value[i] === ')') depth--;
+      else if (value[i] === ',' && depth === 0) {
+        out.push(value.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    out.push(value.slice(start).trim());
+    return out.filter(Boolean);
+  };
+
+  const resolveToken = (tokens, value) => {
+    let current = value.trim();
+    for (let depth = 0; depth < 8 && /^var\(--[\w-]+\)$/.test(current); depth++) {
+      const ref = current.slice(4, -1).trim();
+      const next = tokens.get(ref);
+      assert.ok(next !== undefined, `unresolved token ${ref}`);
+      current = next.trim();
+    }
+    return current;
+  };
+
+  const stripKeyframes = (css) => {
+    let out = '';
+    let i = 0;
+    while (i < css.length) {
+      const at = css.indexOf('@keyframes', i);
+      if (at === -1) {
+        out += css.slice(i);
+        break;
+      }
+      out += css.slice(i, at);
+      const open = css.indexOf('{', at);
+      if (open === -1) break;
+      let depth = 0;
+      let j = open;
+      for (; j < css.length; j++) {
+        if (css[j] === '{') depth++;
+        else if (css[j] === '}' && --depth === 0) {
+          j++;
+          break;
+        }
+      }
+      i = j;
+    }
+    return out;
+  };
+
+  const reducedModes = [
+    ['prefers-reduced-motion: reduce', new Map([...day, ...reducedSystem])],
+    ['data-motion="reduce"', new Map([...day, ...reducedPicked])],
+  ];
+  const safeProps = new Set(['opacity', 'color', 'background-color', 'border-color', 'box-shadow']);
+  // Progress indicators stay functional under reduced motion because progress is information (README.md).
+  const progressExceptions = new Set(['.dl__arc|stroke-dashoffset', '.row__bar > span|width']);
+  const isZeroTime = (tokens, val) => /^0(?:m?s)?$/.test(resolveToken(tokens, val));
+
+  const clean = stripKeyframes(componentsCss.replace(/\/\*[\s\S]*?\*\//g, ''));
+  let animCount = 0;
+  let transCount = 0;
+
+  for (const [, rawSelector, body] of clean.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    const selector = rawSelector.replace(/\s+/g, ' ').trim();
+
+    for (const [, rawAnim] of body.matchAll(/(?<![\w-])animation(?:-name)?\s*:\s*([^;]+);/g)) {
+      for (const item of splitComma(rawAnim)) {
+        animCount++;
+        if (item === 'none') continue;
+        const m = item.match(/^var\((--anim-[\w-]+)\)(?:\s|$)/);
+        assert.ok(m, `${selector}: animation "${item}" must use a --anim-* token`);
+        for (const [mode, tokens] of reducedModes) {
+          const resolved = resolveToken(tokens, `var(${m[1]})`);
+          if (resolved === 'none') continue;
+          const frames = componentsCss.match(new RegExp(`@keyframes ${resolved} \\{(.*)\\}`))?.[1];
+          assert.ok(frames, `${selector} (${mode}): ${m[1]} -> ${resolved} has no keyframes`);
+          const props = [...frames.matchAll(/([\w-]+)\s*:/g)].map((p) => p[1]);
+          assert.deepEqual([...new Set(props)], ['opacity'], `${selector} (${mode}): ${resolved} animates ${props}`);
+        }
+      }
+    }
+
+    for (const [, rawTrans] of body.matchAll(/(?<![\w-])transition\s*:\s*([^;]+);/g)) {
+      for (const item of splitComma(rawTrans)) {
+        transCount++;
+        if (item === 'none') continue;
+        const [prop, duration = '', ...rest] = item.split(/\s+/);
+        if (safeProps.has(prop)) continue;
+        if (progressExceptions.has(`${selector}|${prop}`)) continue;
+        if (prop === 'transform' && duration === 'var(--dur-spring)' && rest.includes('var(--spring-press)')) {
+          for (const [mode, tokens] of reducedModes) {
+            assert.equal(resolveToken(tokens, 'var(--press-scale)'), '1', `${selector} (${mode}): press spring must be a no-op`);
+          }
+          continue;
+        }
+        for (const [mode, tokens] of reducedModes) {
+          assert.ok(
+            duration && isZeroTime(tokens, duration),
+            `${selector} (${mode}): transition "${item}" must resolve to 0ms under reduced motion`,
+          );
+          for (const part of rest) {
+            if (/^var\(--dur-[\w-]+\)$/.test(part) || /^\d+(?:\.\d+)?m?s$/.test(part)) {
+              assert.ok(
+                isZeroTime(tokens, part),
+                `${selector} (${mode}): transition delay "${part}" in "${item}" must resolve to 0ms`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  assert.ok(animCount >= 7, `expected to audit components.css animations, found ${animCount}`);
+  assert.ok(transCount >= 15, `expected to audit components.css transitions, found ${transCount}`);
 });
 
 test('every animation a token names has keyframes', () => {
