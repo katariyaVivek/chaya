@@ -239,7 +239,7 @@ pub(crate) fn is_pinterest_host(host: &str) -> bool {
         return true;
     }
     let labels: Vec<&str> = host.split('.').collect();
-    let Some(at) = labels.iter().position(|l| *l == "pinterest") else { return false };
+    let Some(at) = labels.iter().rposition(|l| *l == "pinterest") else { return false };
     let label = |l: &str| !l.is_empty() && l.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     let country = |l: &str| l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase());
     labels[..at].iter().all(|l| label(l))
@@ -368,6 +368,7 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/links.json");
+    const PARITY_FIXTURE: &str = include_str!("../tests/fixtures/links-parity.json");
 
     #[derive(Deserialize)]
     struct Fixture {
@@ -375,6 +376,18 @@ mod tests {
         not_media: Vec<String>,
         match_any_other: Vec<OtherCase>,
         not_match_any: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct ParityFixture {
+        media: Vec<MediaCase>,
+        not_media: Vec<String>,
+        match_any_other: Vec<OtherCase>,
+        not_match_any: Vec<String>,
+        accounts: Vec<AccountCase>,
+        not_accounts: Vec<String>,
+        recognise_web: Vec<WebCase>,
+        recognise_text: Vec<TextCase>,
     }
 
     #[derive(Deserialize)]
@@ -390,6 +403,27 @@ mod tests {
     struct OtherCase {
         url: String,
         host: String,
+        expected_url: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct AccountCase {
+        url: String,
+        platform: String,
+        username: String,
+        expected_url: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct WebCase {
+        url: String,
+        expected_url: String,
+    }
+
+    #[derive(Deserialize)]
+    struct TextCase {
+        input: String,
+        expected_text: String,
     }
 
     fn parse_platform(name: &str) -> Platform {
@@ -527,5 +561,80 @@ mod tests {
         assert_eq!(json["kind"], "account");
         assert_eq!(json["username"], "someone");
         assert_eq!(json["platform"], "x");
+    }
+
+    #[test]
+    fn shared_parity_fixture_matches() {
+        let fixture: ParityFixture = serde_json::from_str(PARITY_FIXTURE).unwrap();
+
+        for case in &fixture.media {
+            let expected_platform = parse_platform(&case.platform);
+            let expected_url = case.expected_url.as_deref().unwrap_or(&case.url);
+            let link = match_media(&case.url).unwrap_or_else(|| panic!("{} did not match", case.url));
+            assert_eq!(link.platform, expected_platform, "platform of {}", case.url);
+            assert_eq!(link.id, case.id, "id of {}", case.url);
+            assert_eq!(link.url, expected_url, "url of {}", case.url);
+            if let Some(looking_for) = &case.looking_for {
+                assert_eq!(link.looking_for(), looking_for, "looking_for of {}", case.url);
+            }
+            assert_eq!(match_any_media(&case.url), Some(link.clone()), "match_any_media of {}", case.url);
+            assert_eq!(
+                recognise(&case.url),
+                Link::Media { site: link.platform.display_name(), looking_for: link.looking_for(), link },
+                "recognise of {}",
+                case.url
+            );
+        }
+
+        for url in &fixture.not_media {
+            assert_eq!(match_media(url), None, "match_media({url})");
+        }
+
+        for case in &fixture.match_any_other {
+            let expected_url = case.expected_url.as_deref().unwrap_or(&case.url);
+            let link = match_any_media(&case.url).unwrap_or_else(|| panic!("{} did not match_any", case.url));
+            assert_eq!(link.platform, Platform::Other, "platform of {}", case.url);
+            assert_eq!(link.host.as_deref(), Some(case.host.as_str()), "host of {}", case.url);
+            assert_eq!(link.site_name(), case.host, "site_name of {}", case.url);
+            assert_eq!(link.url, expected_url, "url of {}", case.url);
+            assert_eq!(match_media(&case.url), None, "match_media({}) should be None", case.url);
+            assert_eq!(recognise(&case.url), Link::Web { url: expected_url.to_string() }, "recognise of {}", case.url);
+        }
+
+        for url in &fixture.not_match_any {
+            assert_eq!(match_any_media(url), None, "match_any_media({url})");
+        }
+
+        for case in &fixture.accounts {
+            let expected_platform = parse_platform(&case.platform);
+            let expected_url = case.expected_url.as_deref().unwrap_or(&case.url);
+            let account = match_account(&case.url).unwrap_or_else(|| panic!("{} did not match account", case.url));
+            assert_eq!(account.platform, expected_platform, "platform of {}", case.url);
+            assert_eq!(account.username, case.username, "username of {}", case.url);
+            assert_eq!(account.url, expected_url, "url of {}", case.url);
+            assert_eq!(
+                recognise(&case.url),
+                Link::Account { site: account.platform.display_name(), link: account },
+                "recognise of {}",
+                case.url
+            );
+        }
+
+        for url in &fixture.not_accounts {
+            assert_eq!(match_account(url), None, "match_account({url})");
+        }
+
+        for case in &fixture.recognise_web {
+            assert_eq!(recognise(&case.url), Link::Web { url: case.expected_url.clone() }, "recognise({})", case.url);
+        }
+
+        for case in &fixture.recognise_text {
+            assert_eq!(
+                recognise(&case.input),
+                Link::Text { text: case.expected_text.clone() },
+                "recognise({})",
+                case.input
+            );
+        }
     }
 }

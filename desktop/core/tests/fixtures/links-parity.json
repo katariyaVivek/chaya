@@ -1,0 +1,63 @@
+{
+  "media": [
+    { "url": "https://pinterest.pinterest.com/pin/123/", "platform": "pinterest", "id": "123", "looking_for": "pin" },
+    { "url": "https://a.pinterest.b.pinterest.co.uk/pin/title--456/", "platform": "pinterest", "id": "456", "looking_for": "pin" },
+    { "url": "\u00a0https://www.youtube.com/watch?v=nbsp123\u00a0", "platform": "youtube", "id": "nbsp123", "expected_url": "https://www.youtube.com/watch?v=nbsp123", "looking_for": "video" },
+    { "url": "\u2003https://youtu.be/emspace1\u3000", "platform": "youtube", "id": "emspace1", "expected_url": "https://youtu.be/emspace1" },
+    { "url": "https://www.pinterest.com/foo/../pin/789/", "platform": "pinterest", "id": "789", "looking_for": "pin" },
+    { "url": "https://www.instagram.com/ignored/../p/Cdot123/", "platform": "instagram", "id": "p/Cdot123", "looking_for": "post" },
+    { "url": "https://www.youtube.com/./shorts/dotShort1", "platform": "youtube", "id": "dotShort1" },
+    { "url": "https:///www.youtube.com/watch?v=triple1", "platform": "youtube", "id": "triple1" },
+    { "url": "https://youtu.be///triple2", "platform": "youtube", "id": "triple2" },
+    { "url": "https://www.youtube.com/watch?v=pipe123&list=a|b", "platform": "youtube", "id": "pipe123" },
+    { "url": "https://www.youtube.com/watch?v=brack123&meta=[1]", "platform": "youtube", "id": "brack123" },
+    { "url": "https://www.youtube.com/watch?v=enc%20123&feature=share", "platform": "youtube", "id": "enc%20123" },
+    { "url": "https://x.com/user/status/999888?q=a|b", "platform": "x", "id": "999888", "looking_for": "post" },
+    { "url": "https://sub_domain.youtube.com/watch?v=under123", "platform": "youtube", "id": "under123" }
+  ],
+  "not_media": [
+    "https://pinterest.com.evil.example/pin/123/",
+    "https://pinterest.pinterest.example/pin/123/",
+    "https://bad_label.pinterest.com/pin/123/",
+    "https://pinterest.pinterest.com/someone/boards/",
+    "https://www.pinterest.com/pin/../explore/"
+  ],
+  "match_any_other": [
+    { "url": "https://sub_domain.example.com/video/1", "host": "sub_domain.example.com" },
+    { "url": "\u00a0https://www.vimeo.com/123456\u00a0", "host": "vimeo.com", "expected_url": "https://www.vimeo.com/123456" },
+    { "url": "https:///vimeo.com/654321", "host": "vimeo.com" },
+    { "url": "https://vimeo.com/111222?filter=a|b", "host": "vimeo.com" },
+    { "url": "https://pinterest.com.evil.example/pin/123/", "host": "pinterest.com.evil.example" },
+    { "url": "https://bad_label.pinterest.com/pin/123/", "host": "bad_label.pinterest.com" }
+  ],
+  "not_match_any": [
+    "https://pinterest.pinterest.com/someone/boards/",
+    "\u00a0https://www.youtube.com/@creator\u00a0",
+    "https://www.pinterest.com/pin/../explore/",
+    "\u00a0ftp://vimeo.com/123\u00a0"
+  ],
+  "accounts": [
+    { "url": "\u00a0https://www.instagram.com/some.one_1/\u00a0", "platform": "instagram", "username": "some.one_1", "expected_url": "https://www.instagram.com/some.one_1/" },
+    { "url": "\u2003https://x.com/Some_One\u3000", "platform": "x", "username": "Some_One", "expected_url": "https://x.com/Some_One" },
+    { "url": "https://www.instagram.com/foo/../someone/reels/", "platform": "instagram", "username": "someone" },
+    { "url": "https://x.com/./Some_One/media", "platform": "x", "username": "Some_One" },
+    { "url": "https:///x.com/someone", "platform": "x", "username": "someone" },
+    { "url": "https://www.instagram.com///someone///posts", "platform": "instagram", "username": "someone" },
+    { "url": "https://www.instagram.com/someone/?ref=a|b", "platform": "instagram", "username": "someone" },
+    { "url": "https://x.com/Some_One?s=[20]", "platform": "x", "username": "Some_One" }
+  ],
+  "not_accounts": [
+    "https://www.instagram.com/someone/../p/Cabc123/",
+    "https://x.com/someone/../home",
+    "\u00a0https://x.com/someone/status/123\u00a0",
+    "https://pinterest.pinterest.com/someone/"
+  ],
+  "recognise_web": [
+    { "url": "\u00a0https://pinterest.pinterest.com/someone/\u00a0", "expected_url": "https://pinterest.pinterest.com/someone/" },
+    { "url": "https://sub_domain.example.com/page?q=a|b", "expected_url": "https://sub_domain.example.com/page?q=a|b" }
+  ],
+  "recognise_text": [
+    { "input": "\u00a0not a link\u00a0", "expected_text": "not a link" },
+    { "input": "\u00a0ftp://vimeo.com/123\u00a0", "expected_text": "ftp://vimeo.com/123" }
+  ]
+}

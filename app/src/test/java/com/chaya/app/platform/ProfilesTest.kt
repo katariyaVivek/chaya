@@ -1,5 +1,6 @@
 package com.chaya.app.platform
 
+import com.chaya.app.SharedFixtures
 import com.chaya.app.download.ArchiveListingException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -44,6 +45,29 @@ class ProfilesTest {
             "https://x.com/name_that_is_far_too_long",
             "ftp://x.com/someone",
         ).forEach { assertNull(it, ProfileMatcher.match(it)) }
+    }
+
+    @Test
+    fun `shared parity fixture account cases match`() {
+        val parityFixture = SharedFixtures.load("links-parity.json")
+
+        for (case in parityFixture.objList("accounts")) {
+            val url = case.str("url")
+            val expectedPlatform = when (case.str("platform")) {
+                "instagram" -> Platform.INSTAGRAM
+                "x" -> Platform.TWITTER
+                else -> error("Unknown account platform '${case.str("platform")}'")
+            }
+            val expectedUrl = case.optStr("expected_url") ?: url
+            val match = ProfileMatcher.match(url)
+            assertEquals("platform of $url", expectedPlatform, match?.platform)
+            assertEquals("username of $url", case.str("username"), match?.username)
+            assertEquals("url of $url", expectedUrl, match?.url)
+        }
+
+        for (url in parityFixture.strList("not_accounts")) {
+            assertNull("ProfileMatcher.match() should be null for $url", ProfileMatcher.match(url))
+        }
     }
 
     @Test
