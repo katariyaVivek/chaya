@@ -332,4 +332,27 @@ mod tests {
         assert_eq!(percent_decode("100%25"), "100%");
         assert_eq!(percent_decode("bad%zz"), "bad%zz");
     }
+
+    #[test]
+    fn page_downloads_with_dotted_reserved_names_are_neutralized() {
+        let direct = page_download(
+            "https://cdn.example/v/NUL.video.mp4",
+            "https://example.com/watch",
+            "Watch",
+            Path::new("D"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(direct.file_name, "NUL_.video.mp4");
+
+        let stream = page_download(
+            "https://cdn.example/v/master.m3u8",
+            "https://example.com/watch",
+            "COM\u{00B9}.clip",
+            Path::new("D"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(stream.file_name, "COM\u{00B9}_.clip.mp4");
+    }
 }

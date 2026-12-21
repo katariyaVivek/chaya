@@ -26,6 +26,7 @@ use chaya_core::download::archive::{Account, ListRequest, Lister};
 use chaya_core::download::error::DownloadError;
 use chaya_core::download::join::Joiner;
 use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, Task, TaskView};
+use chaya_core::download::names;
 use chaya_core::download::plan::{fresh, plan};
 use chaya_core::engine::{AnswerCache, Engine};
 use chaya_core::library;
@@ -271,7 +272,7 @@ fn save_account(url: String, use_sign_in: bool, downloads: State<'_, Downloads>)
     let site = link.platform.display_name();
     let task = downloads.manager.add_archive(NewArchive {
         title: format!("@{} · {site} posts", link.username),
-        file_name: format!("{} ({site}).zip", link.username),
+        file_name: names::archive_file_name(&link.username, site),
         account: Account { platform: link.platform, username: link.username, sign_in: use_sign_in },
         page_url: link.url,
         folder: downloads.folder.clone(),
