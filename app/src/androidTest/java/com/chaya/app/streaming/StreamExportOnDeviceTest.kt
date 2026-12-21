@@ -66,38 +66,55 @@ class StreamExportOnDeviceTest {
      * The picture and sound TestMedia makes, as one fragmented MP4, and where its first fragment starts: the init
      * segment is everything before it. Media3's writer records each fragment's data offset from the start of the
      * file, so the stream serves the file in byte ranges, as HLS does with one file, rather than cut into pieces.
+     * Passing [repeats] > 1 repeats the encoded clip with monotonically increasing timestamps so Media3 writes a
+     * multi-fragment stream without re-running the device encoders.
      */
-    private fun makeStream(): Pair<ByteArray, Int> {
+    private fun makeStream(repeats: Int = 1): Pair<ByteArray, Int> {
         val picture = File(dir, "picture.mp4").also { TestMedia.pictureOnly(it) }
         val sound = File(dir, "sound.m4a").also { TestMedia.soundOnly(it) }
         val fragmented = File(dir, "stream.mp4")
         val sources = listOf(picture, sound).map { file -> MediaExtractor().apply { setDataSource(file.absolutePath); selectTrack(0) } }
+        val formats = sources.map { MediaFormatUtil.createFormatFromMediaFormat(it.getTrackFormat(0)) }
+        val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
+        val samples = ArrayList<EncodedSample>()
+        // In time order across both tracks, as a real stream interleaves them.
+        while (true) {
+            val next = sources.indices.filter { sources[it].sampleTime >= 0 }.minByOrNull { sources[it].sampleTime } ?: break
+            val source = sources[next]
+            buffer.clear()
+            val size = source.readSampleData(buffer, 0)
+            val bytes = ByteArray(size)
+            buffer.position(0)
+            buffer.get(bytes)
+            val flags = if ((source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+            samples += EncodedSample(next, bytes, source.sampleTime, flags)
+            source.advance()
+        }
+        sources.forEach { it.release() }
+        val clipDurationUs = maxOf(
+            TestMedia.AUDIO_SECONDS * 1_000_000L,
+            (samples.maxOfOrNull { it.timeUs } ?: 0L) + 100_000L,
+        )
         FileOutputStream(fragmented).use { out ->
             val muxer = FragmentedMp4Muxer.Builder(out).build()
-            val tracks = sources.map { muxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(it.getTrackFormat(0))) }
-            val buffer = ByteBuffer.allocateDirect(2 * 1024 * 1024)
-            // In time order across both tracks, as a real stream interleaves them.
-            while (true) {
-                val next = sources.indices.filter { sources[it].sampleTime >= 0 }.minByOrNull { sources[it].sampleTime } ?: break
-                val source = sources[next]
-                buffer.clear()
-                val size = source.readSampleData(buffer, 0)
-                val info = MediaCodec.BufferInfo().apply {
-                    set(0, size, source.sampleTime, if ((source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            val tracks = formats.map { muxer.addTrack(it) }
+            for (clipIndex in 0 until repeats) {
+                val offsetUs = clipIndex * clipDurationUs
+                for (sample in samples) {
+                    val info = MediaCodec.BufferInfo().apply {
+                        set(0, sample.data.size, sample.timeUs + offsetUs, sample.flags)
+                    }
+                    // The muxer keeps each buffer until it writes the fragment, so every sample gets its own.
+                    muxer.writeSampleData(tracks[sample.track], ByteBuffer.wrap(sample.data), info)
                 }
-                buffer.position(0)
-                buffer.limit(size)
-                // The muxer keeps each buffer until it writes the fragment, so every sample gets its own.
-                val sample = ByteBuffer.allocateDirect(size).put(buffer).apply { flip() }
-                muxer.writeSampleData(tracks[next], sample, info)
-                source.advance()
             }
             muxer.close()
         }
-        sources.forEach { it.release() }
         val bytes = fragmented.readBytes()
         return bytes to topLevelBoxes(bytes).first { it.second == "moof" }.first
     }
+
+    private class EncodedSample(val track: Int, val data: ByteArray, val timeUs: Long, val flags: Int)
 
     /** [bytes], or the part a `Range: bytes=a-b` header asks for, as a server answers it. */
     private fun ranged(bytes: ByteArray, range: String?): MockResponse {
@@ -214,20 +231,26 @@ class StreamExportOnDeviceTest {
 
     @Test
     fun cancellingMidExportCompletesTransformerCancelBeforeDeletingPartialFile() {
-        val (file, initLength) = makeStream()
-        val segmentLength = file.size - initLength
-        val playlist = """
-            #EXTM3U
-            #EXT-X-VERSION:7
-            #EXT-X-TARGETDURATION:3
-            #EXT-X-MEDIA-SEQUENCE:0
-            #EXT-X-PLAYLIST-TYPE:VOD
-            #EXT-X-MAP:URI="stream.mp4",BYTERANGE="$initLength@0"
-            #EXTINF:${TestMedia.AUDIO_SECONDS}.0,
-            #EXT-X-BYTERANGE:$segmentLength@$initLength
-            stream.mp4
-            #EXT-X-ENDLIST
-        """.trimIndent() + "\n"
+        val (file, initLength) = makeStream(repeats = CANCELLATION_CLIP_REPEATS)
+        val moofOffsets = topLevelBoxes(file).filter { it.second == "moof" }.map { it.first }
+        assertTrue("expected multiple fragments in test stream", moofOffsets.size >= 2)
+        val playlist = buildString {
+            appendLine("#EXTM3U")
+            appendLine("#EXT-X-VERSION:7")
+            appendLine("#EXT-X-TARGETDURATION:3")
+            appendLine("#EXT-X-MEDIA-SEQUENCE:0")
+            appendLine("#EXT-X-PLAYLIST-TYPE:VOD")
+            appendLine("""#EXT-X-MAP:URI="stream.mp4",BYTERANGE="$initLength@0"""")
+            for (index in moofOffsets.indices) {
+                val start = moofOffsets[index]
+                val end = if (index + 1 < moofOffsets.size) moofOffsets[index + 1] else file.size
+                val length = end - start
+                appendLine("#EXTINF:${TestMedia.AUDIO_SECONDS}.0,")
+                appendLine("#EXT-X-BYTERANGE:$length@$start")
+                appendLine("stream.mp4")
+            }
+            appendLine("#EXT-X-ENDLIST")
+        }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                 "/show/media.m3u8" -> MockResponse().setHeader("Content-Type", "application/vnd.apple.mpegurl").setBody(playlist)
@@ -258,27 +281,34 @@ class StreamExportOnDeviceTest {
 
         val exporter = Media3StreamExporter(context, streams!!)
         val partial = File(dir, "cancelled.mp4.saving")
+        val writing = CountDownLatch(1)
         var cancelled = false
         runBlocking {
             val job = launch(Dispatchers.IO) {
                 try {
-                    exporter.export(taskId, partial) {}
+                    exporter.export(taskId, partial) { progress ->
+                        if (progress < 1f && partial.exists()) {
+                            writing.countDown()
+                        }
+                    }
                 } catch (e: CancellationException) {
                     cancelled = true
                     partial.delete()
                     throw e
                 }
             }
-            // Wait briefly for Transformer to start writing on main thread, then cancel from IO.
-            waitFor { partial.exists() }
+            // Wait until Transformer reports mid-flight progress while writing, then cancel from off-main.
+            assertTrue(
+                "export did not report mid-flight progress before completing",
+                writing.await(30, TimeUnit.SECONDS),
+            )
             job.cancel()
             job.join()
         }
+        assertTrue("export must be cancelled mid-flight", cancelled)
         // Main looper idle must not recreate or write to the deleted partial file if transformer.cancel() ran first.
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-        if (cancelled) {
-            assertTrue("partial file must remain deleted after synchronous cancel", !partial.exists())
-        }
+        assertTrue("partial file must remain deleted after synchronous cancel", !partial.exists())
         // Cached copy must still be intact and exportable afterward.
         assertTrue((exporter.cachedBytes(taskId) ?: 0) > 0)
         val retryOutput = File(dir, "retried.mp4")
@@ -291,5 +321,9 @@ class StreamExportOnDeviceTest {
         val deadline = System.currentTimeMillis() + 10_000
         while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(50)
         return condition()
+    }
+
+    private companion object {
+        const val CANCELLATION_CLIP_REPEATS = 100
     }
 }
