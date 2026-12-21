@@ -729,6 +729,13 @@ mod tests {
     }
 
     #[test]
+    fn timeline_produces_expected_span_counts_on_nested_tracks() {
+        assert_eq!(timeline(&nested_track(1_000)).len(), 1_999);
+        assert_eq!(timeline(&nested_track(10_000)).len(), 19_999);
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with cargo test -p chaya-core --release subtitles::tests -- --ignored --nocapture"]
     fn timeline_scales_subquadratically_on_long_tracks() {
         // Ten times the lines: O(N log N) takes about 13 times as long, O(N^2) 100 times. A 5x step left
         // 6x against 25x, and other tests running alongside once stretched a sound build to 16x.

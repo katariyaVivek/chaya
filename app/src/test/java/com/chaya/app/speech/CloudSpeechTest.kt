@@ -357,22 +357,26 @@ class CloudSpeechTest {
     @Test
     fun `cancel during Retry-After backoff stops immediately and does not block later calls`() {
         server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60").setBody("{}"))
-        val listener = CloudListener()
+        val backoffStarted = CountDownLatch(1)
+        val observedWaitMs = AtomicReference<Long>()
+        val listener = CloudListener { millis, latch ->
+            observedWaitMs.set(millis)
+            backoffStarted.countDown()
+            latch.await(millis, TimeUnit.MILLISECONDS)
+        }
         val result = AtomicReference<AiResult<Transcript>>()
         val done = CountDownLatch(1)
-        val started = System.nanoTime()
         val worker = thread {
             result.set(listener.transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(10), null))
             done.countDown()
         }
-        // Wait until the server has received the first request and returned 429, then cancel during the 60s wait
+        // Wait until the worker enters Retry-After backoff, then cancel deterministically
         server.takeRequest(5, TimeUnit.SECONDS)
-        Thread.sleep(80)
+        assertTrue("worker must enter Retry-After backoff", backoffStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(60_000L, observedWaitMs.get())
         listener.cancel()
         assertTrue("cancel must wake retry wait immediately", done.await(5, TimeUnit.SECONDS))
         worker.join(2_000)
-        val elapsedMs = (System.nanoTime() - started) / 1_000_000
-        assertTrue("cancelled quickly (${elapsedMs}ms)", elapsedMs < 5_000)
         assertEquals(AiResult.Failed(AiError.Unreachable), result.get())
 
         // Subsequent transcribe on the same listener resets cancellation state and succeeds

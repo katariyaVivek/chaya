@@ -1552,17 +1552,10 @@ async fn ten_sources_and_their_sub_lists_are_fetched_concurrently_within_the_con
         .collect();
     let lists = Lists::new(f.bundled.clone(), f.fetched.clone(), sources);
 
-    let started = std::time::Instant::now();
     assert!(lists.update_if_due(&client(), NOW).await);
-    let elapsed = started.elapsed();
 
-    // 16 requests at 100 ms each would take >= 1600 ms sequentially; with 6 permits it completes in ~3 waves.
-    assert!(
-        elapsed < std::time::Duration::from_millis(1_000),
-        "expected concurrent fetch to finish well under sequential time, took {elapsed:?}"
-    );
     let peak = server.max_in_flight();
-    assert!(peak > 1, "expected concurrent in-flight requests, saw max {peak}");
+    assert!(peak >= 4, "expected concurrent in-flight requests (>= 4), saw max {peak}");
     assert!(
         peak <= lists::MAX_CONCURRENCY,
         "in-flight requests ({peak}) must not exceed MAX_CONCURRENCY ({})",
