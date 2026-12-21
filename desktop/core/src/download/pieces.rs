@@ -74,9 +74,36 @@ pub async fn fetch(
     let Layout { total, piece, at_once } = layout;
     let log = log_path(part);
     let count = total.div_ceil(piece);
+    let has_log = tokio::fs::try_exists(&log).await.map_err(io)?;
     let mut whole = whole_pieces(part, &log, layout).await?;
+    let range = |i: u64| (i * piece, ((i + 1) * piece).min(total) - 1);
+    let mut waiting: Vec<u64> = (0..count).filter(|i| !whole.contains(i)).collect();
+    waiting.reverse();
+
+    let mut stop_signal = stop.clone();
+    let first_confirmed = if !has_log {
+        // Without a piece log, do not trust an inferred completion from .part's length; let the ordinary
+        // HTTP path confirm completion or fetch the rest from the server.
+        let Some(first_i) = waiting.pop() else {
+            return Ok(PieceOutcome::NoPieces);
+        };
+        if *stop_signal.borrow() {
+            return Ok(PieceOutcome::Finished(Outcome::Stopped));
+        }
+        let (start, end) = range(first_i);
+        match request_piece_with_retry(client, source, (start, end, total), &mut stop_signal).await {
+            Ok((response, tries)) => Some((first_i, response, tries)),
+            // The server would not serve this piece at `total`; leave .part untouched for the ordinary way.
+            Err(PieceError::Refused) => return Ok(PieceOutcome::NoPieces),
+            Err(PieceError::Stopped) => return Ok(PieceOutcome::Finished(Outcome::Stopped)),
+            Err(PieceError::Failed(error)) => return Err(error),
+        }
+    } else {
+        None
+    };
+
     // Keep a log even before the first piece has arrived. From now on the length no longer says what arrived.
-    if !tokio::fs::try_exists(&log).await.map_err(io)? {
+    if !has_log {
         let mut file = OpenOptions::new().create_new(true).write(true).open(&log).await.map_err(io)?;
         for i in &whole {
             file.write_all(format!("{i}\n").as_bytes()).await.map_err(io)?;
@@ -88,24 +115,27 @@ pub async fn fetch(
     file.set_len(total).await.map_err(io)?;
     drop(file);
 
-    let range = |i: u64| (i * piece, ((i + 1) * piece).min(total) - 1);
     let arrived = Arc::new(AtomicU64::new(whole.iter().map(|i| range(*i).1 - range(*i).0 + 1).sum()));
-    let mut waiting: Vec<u64> = (0..count).filter(|i| !whole.contains(i)).collect();
-    waiting.reverse();
     let mut running = FuturesUnordered::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(200));
-    let mut stop_signal = stop.clone();
     let (stop_pieces, piece_stop) = watch::channel(false);
     on_progress(Progress { done: arrived.load(Ordering::Relaxed), total: Some(total) });
 
+    let mut first_confirmed = first_confirmed;
     let result = loop {
         while running.len() < at_once {
-            let Some(i) = waiting.pop() else { break };
+            let (i, initial) = match first_confirmed.take() {
+                Some((i, response, tries)) => (i, Some((response, tries))),
+                None => match waiting.pop() {
+                    Some(i) => (i, None),
+                    None => break,
+                },
+            };
             let (start, end) = range(i);
             let (client, source, part, arrived) = (client.clone(), source.clone(), part.to_path_buf(), arrived.clone());
             let stop = piece_stop.clone();
             running.push(async move {
-                (i, fetch_piece(&client, &source, &part, (start, end, total), &arrived, stop).await)
+                (i, fetch_piece(&client, &source, &part, (start, end, total), &arrived, stop, initial).await)
             });
         }
         if running.is_empty() {
@@ -162,6 +192,30 @@ enum PieceError {
     Failed(DownloadError),
 }
 
+/// Sends a piece request with the same retry policy as `fetch_piece`, returning the confirmed response and the
+/// number of retries already spent.
+async fn request_piece_with_retry(
+    client: &Client,
+    source: &Source,
+    piece: (u64, u64, u64),
+    stop: &mut watch::Receiver<bool>,
+) -> Result<(reqwest::Response, u64), PieceError> {
+    let mut tries = 0;
+    loop {
+        match request_piece(client, source, piece, stop).await {
+            Err(PieceError::Failed(DownloadError::Network | DownloadError::Http(500..=599))) if tries < 2 => {
+                tries += 1;
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(1 + 2 * tries)) => {}
+                    _ = until_stopped(stop) => return Err(PieceError::Stopped),
+                }
+            }
+            Err(error) => return Err(error),
+            Ok(response) => return Ok((response, tries)),
+        }
+    }
+}
+
 /// Fetches bytes `start..=end` into their place in `part`, trying a dropped connection or temporary server error
 /// twice more.
 async fn fetch_piece(
@@ -171,11 +225,19 @@ async fn fetch_piece(
     piece: (u64, u64, u64),
     arrived: &AtomicU64,
     mut stop: watch::Receiver<bool>,
+    mut initial: Option<(reqwest::Response, u64)>,
 ) -> Result<(), PieceError> {
-    let mut tries = 0;
+    let mut tries = initial.as_ref().map_or(0, |(_, tries)| *tries);
     loop {
         let mut written = 0;
-        match fetch_piece_once(client, source, part, piece, arrived, &mut written, &mut stop).await {
+        let result = match initial.take() {
+            Some((response, _)) => write_piece_response(response, part, piece, arrived, &mut written, &mut stop).await,
+            None => match request_piece(client, source, piece, &mut stop).await {
+                Ok(response) => write_piece_response(response, part, piece, arrived, &mut written, &mut stop).await,
+                Err(error) => Err(error),
+            },
+        };
+        match result {
             Err(PieceError::Failed(DownloadError::Network | DownloadError::Http(500..=599))) if tries < 2 => {
                 tries += 1;
                 arrived.fetch_sub(written, Ordering::Relaxed);
@@ -193,16 +255,14 @@ async fn fetch_piece(
     }
 }
 
-/// `piece` is (first byte, last byte, the file's length).
-async fn fetch_piece_once(
+/// Sends a bounded `Range` request for `piece` (`(first byte, last byte, the file's length)`) and checks that the
+/// server answered `206` with that exact `Content-Range`.
+async fn request_piece(
     client: &Client,
     source: &Source,
-    part: &Path,
     (start, end, total): (u64, u64, u64),
-    arrived: &AtomicU64,
-    written: &mut u64,
     stop: &mut watch::Receiver<bool>,
-) -> Result<(), PieceError> {
+) -> Result<reqwest::Response, PieceError> {
     let failed = |e: &reqwest::Error| PieceError::Failed(DownloadError::from_http(e));
     let mut request = client.get(&source.url).header(RANGE, format!("bytes={start}-{end}"));
     for (name, value) in &source.headers {
@@ -226,7 +286,18 @@ async fn fetch_piece_once(
     if http::byte_range(response.headers()) != Some((start, end, Some(total))) {
         return Err(PieceError::Refused);
     }
+    Ok(response)
+}
 
+/// Streams a confirmed piece response into `part` at `start..=end`.
+async fn write_piece_response(
+    response: reqwest::Response,
+    part: &Path,
+    (start, end, _total): (u64, u64, u64),
+    arrived: &AtomicU64,
+    written: &mut u64,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<(), PieceError> {
     let mut file = OpenOptions::new().write(true).open(part).await.map_err(|e| PieceError::Failed(io(e)))?;
     file.seek(SeekFrom::Start(start)).await.map_err(|e| PieceError::Failed(io(e)))?;
     let mut body = response.bytes_stream();
@@ -437,7 +508,7 @@ mod tests {
         .await;
 
         assert_eq!(result, Ok(PieceOutcome::NoPieces));
-        assert_eq!(std::fs::metadata(&part).unwrap().len(), 0, "no whole piece to keep");
+        assert!(!part.exists(), "a refusal before confirmation does not create .part");
         assert!(!log_path(&part).exists());
     }
 
@@ -459,8 +530,8 @@ mod tests {
         .await;
 
         assert_eq!(result, Err(DownloadError::Http(403)));
-        assert_eq!(std::fs::metadata(&part).unwrap().len(), 300_000);
-        assert_eq!(std::fs::read_to_string(log_path(&part)).unwrap(), "", "no pieces arrived");
+        assert!(!part.exists(), "a 403 before confirmation does not preallocate .part");
+        assert!(!log_path(&part).exists(), "a 403 before confirmation does not create <part>.pieces");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -535,6 +606,9 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("a.mp4.part");
+        // Piece mode is already confirmed (log present), so all 3 pieces launch in parallel.
+        std::fs::write(&part, vec![0u8; 300_000]).unwrap();
+        std::fs::write(log_path(&part), "").unwrap();
         let (_tx, stop) = watch::channel(false);
 
         let result = fetch(
@@ -640,7 +714,7 @@ mod tests {
         )
         .await;
         assert_eq!(res_416, Ok(PieceOutcome::NoPieces));
-        assert_eq!(std::fs::metadata(&part_416).unwrap().len(), 0);
+        assert!(!part_416.exists());
         assert!(!log_path(&part_416).exists());
 
         let rate_limited = TestServer::start(body(300_000), Behaviour { status: Some(429), ..Behaviour::default() });
@@ -656,5 +730,86 @@ mod tests {
         .await;
         assert_eq!(res_429, Err(DownloadError::Http(429)));
         assert_eq!(rate_limited.requests().len(), 1, "429 fails immediately without retry");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn absent_log_with_part_covering_total_returns_no_pieces_without_modifying_part() {
+        let content = body(300_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        for existing_len in [200_000usize, 250_000usize] {
+            let part = dir.path().join(format!("existing-{existing_len}.mp4.part"));
+            std::fs::write(&part, &content[..existing_len]).unwrap();
+
+            let result = fetch(
+                &Client::new(),
+                &source(&server),
+                &part,
+                Layout { total: 200_000, piece: 100_000, at_once: 3 },
+                &stop,
+                &mut |_| {},
+            )
+            .await;
+
+            assert_eq!(result, Ok(PieceOutcome::NoPieces));
+            assert_eq!(std::fs::read(&part).unwrap(), &content[..existing_len], ".part is untouched");
+            assert!(!log_path(&part).exists());
+        }
+        assert!(server.requests().is_empty(), "no piece requests sent when waiting is empty without a log");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_piece_content_range_mismatch_preserves_existing_part_bytes_without_preallocating() {
+        let content = body(320_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("partial.mp4.part");
+        std::fs::write(&part, &content[..150_000]).unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        let result = fetch(
+            &Client::new(),
+            &source(&server),
+            &part,
+            Layout { total: 250_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+
+        assert_eq!(result, Ok(PieceOutcome::NoPieces));
+        assert_eq!(server.requests().len(), 1, "only the first piece probe is sent before confirmation");
+        assert_eq!(
+            std::fs::read(&part).unwrap(),
+            &content[..150_000],
+            "existing bytes past piece boundary are neither truncated nor preallocated"
+        );
+        assert!(!log_path(&part).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_start_content_range_mismatch_does_not_preallocate_or_create_log() {
+        let content = body(260_000);
+        let server = TestServer::start(content, Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("fresh.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+
+        let result = fetch(
+            &Client::new(),
+            &source(&server),
+            &part,
+            Layout { total: 300_000, piece: 100_000, at_once: 3 },
+            &stop,
+            &mut |_| {},
+        )
+        .await;
+
+        assert_eq!(result, Ok(PieceOutcome::NoPieces));
+        assert_eq!(server.requests().len(), 1, "only the first piece probe is sent");
+        assert!(!part.exists());
+        assert!(!log_path(&part).exists());
     }
 }
