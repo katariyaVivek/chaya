@@ -580,4 +580,87 @@ class ChayaDatabaseMigrationTest {
         val restored = DownloadEntity.fromTask(task).toTask()
         assertEquals(pipeline, restored.subtitlePipeline)
     }
+
+    @Test
+    fun `DownloadEntity fromTask strips credential headers from video and audio columns`() {
+        val task = com.chaya.app.download.DownloadTask(
+            id = 43L,
+            url = "https://cdn.example/v.mp4",
+            pageUrl = "https://example.com/watch?v=1",
+            fileName = "v.mp4",
+            mimeType = "video/mp4",
+            requestHeaders = mapOf(
+                "User-Agent" to "UA/video",
+                "Referer" to "https://example.com/watch?v=1",
+                "Accept" to "*/*",
+                "Cookie" to "sid=video-secret",
+                "cookie2" to "old=secret",
+                "AUTHORIZATION" to "Bearer video-token",
+                "Proxy-Authorization" to "Basic proxy-secret",
+            ),
+            audioUrl = "https://cdn.example/a.m4a",
+            audioRequestHeaders = mapOf(
+                "User-Agent" to "UA/audio",
+                "Cookie" to "sid=audio-secret",
+                "Authorization" to "Bearer audio-token",
+            ),
+        )
+
+        val entity = DownloadEntity.fromTask(task)
+
+        assertFalse(entity.requestHeaders.orEmpty().contains("secret", ignoreCase = true))
+        assertFalse(entity.requestHeaders.orEmpty().contains("token", ignoreCase = true))
+        assertFalse(entity.audioRequestHeaders.orEmpty().contains("secret", ignoreCase = true))
+        assertFalse(entity.audioRequestHeaders.orEmpty().contains("token", ignoreCase = true))
+        val restored = entity.toTask()
+        assertEquals(
+            mapOf(
+                "User-Agent" to "UA/video",
+                "Referer" to "https://example.com/watch?v=1",
+                "Accept" to "*/*",
+            ),
+            restored.requestHeaders,
+        )
+        assertEquals(mapOf("User-Agent" to "UA/audio"), restored.audioRequestHeaders)
+    }
+
+    @Test
+    fun `DownloadEntity toTask strips legacy credential headers stored in SQLite`() {
+        val legacyRow = DownloadEntity(
+            id = 44L,
+            url = "https://cdn.example/v.mp4",
+            pageUrl = "https://example.com/watch?v=1",
+            fileName = "v.mp4",
+            mimeType = "video/mp4",
+            filePath = null,
+            totalBytes = null,
+            requestHeaders = listOf(
+                "User-Agent: UA/legacy",
+                "Cookie: sid=leaked",
+                "COOKIE2: old=leaked",
+                "Referer: https://example.com/watch?v=1",
+                "Authorization: Bearer leaked",
+                "proxy-authorization: Basic leaked",
+                "Accept: */*",
+            ).joinToString("\n"),
+            audioUrl = "https://cdn.example/a.m4a",
+            audioRequestHeaders = listOf(
+                "User-Agent: UA/audio-legacy",
+                "Cookie: sid=audio-leaked",
+                "Authorization: Bearer audio-leaked",
+            ).joinToString("\n"),
+        )
+
+        val task = legacyRow.toTask()
+
+        assertEquals(
+            mapOf(
+                "User-Agent" to "UA/legacy",
+                "Referer" to "https://example.com/watch?v=1",
+                "Accept" to "*/*",
+            ),
+            task.requestHeaders,
+        )
+        assertEquals(mapOf("User-Agent" to "UA/audio-legacy"), task.audioRequestHeaders)
+    }
 }

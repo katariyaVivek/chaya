@@ -7,14 +7,80 @@ import org.junit.Test
 class RequestHeadersTest {
 
     @Test
-    fun `headers survive being stored as text`() {
+    fun `non-credential headers survive being stored as text`() {
         val headers = mapOf(
             "User-Agent" to "Mozilla/5.0 (Linux; Android 14) Chrome/148.0",
             "Referer" to "https://www.tiktok.com/@creator/video/1",
-            "Cookie" to "tt_chain_token=abc==; other=1",
+            "Accept" to "*/*",
         )
 
         assertEquals(headers, HeaderCodec.decode(HeaderCodec.encode(headers)))
+    }
+
+    @Test
+    fun `credential headers are stripped when encoding regardless of capitalisation`() {
+        val encoded = HeaderCodec.encode(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0",
+                "Referer" to "https://example.com/watch",
+                "Accept" to "*/*",
+                "Cookie" to "session=secret",
+                "COOKIE2" to "legacy=secret",
+                "Authorization" to "Bearer top-secret",
+                "proxy-authorization" to "Basic dXNlcjpwYXNz",
+                " CoOkIe " to "padded=secret",
+            ),
+        )
+
+        assertEquals(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0",
+                "Referer" to "https://example.com/watch",
+                "Accept" to "*/*",
+            ),
+            HeaderCodec.decode(encoded),
+        )
+        assertEquals("User-Agent: Mozilla/5.0\nReferer: https://example.com/watch\nAccept: */*", encoded)
+    }
+
+    @Test
+    fun `encoding only credential headers gives null`() {
+        assertNull(
+            HeaderCodec.encode(
+                mapOf(
+                    "Cookie" to "a=b",
+                    "Cookie2" to "c=d",
+                    "Authorization" to "Bearer tok",
+                    "Proxy-Authorization" to "Basic xyz",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `credential headers are stripped when decoding legacy text regardless of capitalisation`() {
+        val legacy = """
+            User-Agent: Mozilla/5.0
+            COOKIE: session=secret
+            cookie2: legacy=secret
+            Referer: https://example.com/watch
+            aUtHoRiZaTiOn: Bearer top-secret
+            Proxy-Authorization: Basic dXNlcjpwYXNz
+            Accept: */*
+        """.trimIndent()
+
+        assertEquals(
+            mapOf(
+                "User-Agent" to "Mozilla/5.0",
+                "Referer" to "https://example.com/watch",
+                "Accept" to "*/*",
+            ),
+            HeaderCodec.decode(legacy),
+        )
+        assertEquals(
+            emptyMap<String, String>(),
+            HeaderCodec.decode("Cookie: a=b\nAuthorization: Bearer tok"),
+        )
     }
 
     @Test
