@@ -351,31 +351,83 @@ mod tests {
     }
 
     #[test]
-    fn a_long_transcript_goes_as_the_lines_around_the_batch() {
-        let source: Vec<String> = (1..=3000).map(|n| format!("A rather long line of the talk, number {n}.")).collect();
-        let job = Job { title: "Long", lines: &source, into: "Hindi", model: "m" };
-        let asked: Vec<usize> = (1500..1540).collect();
-        let question = question(&job, &asked);
-        assert!(question.len() < AROUND + 8_000, "{}", question.len());
-        assert!(question.contains("1490: ") && question.contains("1550: "));
-        assert!(!question.contains("\n1: "), "not the start of a long video");
-    }
+    fn shared_fixture_cases_match() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            batches: Vec<BatchCase>,
+            char_limit_batch: CharLimitCase,
+            read: Vec<ReadCase>,
+            question_long_transcript: QuestionCase,
+        }
 
-    #[test]
-    fn batches_are_runs_of_lines_not_yet_translated() {
-        let source = lines(10);
-        let mut done = vec![None; 10];
-        done[2] = Some("x".into());
-        done[3] = Some("x".into());
-        assert_eq!(batches(&source, &done), [vec![0, 1], vec![4, 5, 6, 7, 8, 9]]);
-        let long: Vec<String> = (0..5).map(|_| "x".repeat(1_400)).collect();
-        assert_eq!(batches(&long, &[None, None, None, None, None]), [vec![0, 1], vec![2, 3], vec![4]], "by characters");
-    }
+        #[derive(serde::Deserialize)]
+        struct BatchCase {
+            name: String,
+            lines: Vec<String>,
+            done: Vec<Option<String>>,
+            expected: Vec<Vec<usize>>,
+        }
 
-    #[test]
-    fn a_reply_s_lines_are_read_by_number_whatever_the_number_s_type() {
-        let reply = json!({"lines": [{"n": 1, "text": " Hola "}, {"n": "2", "text": "Adiós"}, {"n": 9, "text": "x"},
-                                     {"n": 3, "text": ""}]});
-        assert_eq!(read(&reply, 3), [(0, "Hola".to_string()), (1, "Adiós".to_string())]);
+        #[derive(serde::Deserialize)]
+        struct CharLimitCase {
+            count: usize,
+            repeat_char: String,
+            repeat_count: usize,
+            expected: Vec<Vec<usize>>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct ReadCase {
+            name: String,
+            reply: Value,
+            count: usize,
+            expected: Vec<(usize, String)>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct QuestionCase {
+            title: String,
+            line_count: usize,
+            line_prefix: String,
+            line_suffix: String,
+            into: String,
+            model: String,
+            asked_start: usize,
+            asked_end: usize,
+            max_length_over_around: usize,
+            must_contain: Vec<String>,
+            must_not_contain: Vec<String>,
+        }
+
+        const FIXTURE: &str = include_str!("../tests/fixtures/translate.json");
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+
+        for case in &fixture.batches {
+            assert_eq!(batches(&case.lines, &case.done), case.expected, "batch case {}", case.name);
+        }
+
+        let char_case = &fixture.char_limit_batch;
+        let long: Vec<String> =
+            (0..char_case.count).map(|_| char_case.repeat_char.repeat(char_case.repeat_count)).collect();
+        let none = vec![None; char_case.count];
+        assert_eq!(batches(&long, &none), char_case.expected, "by characters");
+
+        for case in &fixture.read {
+            assert_eq!(read(&case.reply, case.count), case.expected, "read case {}", case.name);
+        }
+
+        let q = &fixture.question_long_transcript;
+        let source: Vec<String> =
+            (1..=q.line_count).map(|n| format!("{}{n}{}", q.line_prefix, q.line_suffix)).collect();
+        let job = Job { title: &q.title, lines: &source, into: &q.into, model: &q.model };
+        let asked: Vec<usize> = (q.asked_start..q.asked_end).collect();
+        let text = question(&job, &asked);
+        assert!(text.len() < AROUND + q.max_length_over_around, "{}", text.len());
+        for needle in &q.must_contain {
+            assert!(text.contains(needle), "question missing {needle:?}");
+        }
+        for needle in &q.must_not_contain {
+            assert!(!text.contains(needle), "question should not contain {needle:?}");
+        }
     }
 }

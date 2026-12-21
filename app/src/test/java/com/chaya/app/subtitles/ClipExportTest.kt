@@ -12,13 +12,13 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import com.chaya.app.SharedFixtures
 import com.chaya.app.ui.player.ClipEditor
 import com.chaya.app.ui.player.ExportKind
 import com.chaya.app.ui.player.ExportPanel
 import com.chaya.app.ui.player.Exporting
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,7 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 
-/** `core::export`'s cases that are not ffmpeg's, ported: a size to fit, a clip's SRT, its name; and the panel. */
+/** Shared cases from `desktop/core/tests/fixtures/export.json`, plus Android bitrate and Compose export panel tests. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ClipExportTest {
@@ -38,59 +38,65 @@ class ClipExportTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    /** The walk in the park Windows' tests use. */
-    private val walk = listOf(
-        SubtitleLine(1_000, 4_000, "This is a walk in the park."),
-        SubtitleLine(5_000, 8_000, "The numbers count the seconds."),
-        SubtitleLine(9_000, 12_000, "Chaya draws these lines itself,"),
-        SubtitleLine(13_000, 16_000, "and lists them\nbeside the video."),
-    )
+    private val fixture = SharedFixtures.load("export.json")
+
+    private val walk = fixture.objList("walk").map {
+        SubtitleLine(it.long("start"), it.long("end"), it.str("text"))
+    }
 
     @Test
-    fun `a size to fit sets the bit rates and makes the picture smaller until each pixel has enough`() {
-        // A minute in 10 MB: 1.27 Mb/s, 96 kb/s of it sound; 1080p and 720p would be too thin, 540p is not.
-        assertEquals(ClipExport.Fit(960, 540, 1_170_666, 96_000), ClipExport.fit(10_000_000, 60_000, 1920, 1080, true))
-        // Twenty seconds in 25 MB, no sound: room enough for 720p as it is.
-        assertEquals(ClipExport.Fit(1280, 720, 9_500_000, 0), ClipExport.fit(25_000_000, 20_000, 1280, 720, false))
-        // A standing phone video keeps its shape.
-        val standing = ClipExport.fit(10_000_000, 60_000, 1080, 1920, true)!!
-        assertEquals(540 to 960, standing.width to standing.height)
-        // Half an hour in 10 MB is not a video any more.
-        assertNull(ClipExport.fit(10_000_000, 1_800_000, 1920, 1080, true))
+    fun `shared fit fixture cases match, and Android bitRate floors and caps`() {
+        for (case in fixture.objList("fit")) {
+            val name = case.str("name")
+            val expected = case.optObj("expected")?.let {
+                ClipExport.Fit(it.int("width"), it.int("height"), it.int("video"), it.int("audio"))
+            }
+            assertEquals(
+                name,
+                expected,
+                ClipExport.fit(
+                    case.long("bytes"),
+                    case.long("duration_ms"),
+                    case.int("width"),
+                    case.int("height"),
+                    case.bool("has_sound"),
+                ),
+            )
+        }
         assertEquals(8_000_000, ClipExport.bitRate(1920, 1080))
         assertEquals(1_500_000, ClipExport.bitRate(320, 180))
     }
 
     @Test
-    fun `an SRT for a clip is timed from its start and cut at its edges`() {
-        assertEquals(
-            "1\n00:00:00,000 --> 00:00:02,000\nThe numbers count the seconds.\n\n" +
-                "2\n00:00:03,000 --> 00:00:06,000\nChaya draws these lines itself,\n\n" +
-                "3\n00:00:07,000 --> 00:00:07,500\nand lists them\nbeside the video.\n\n",
-            ClipExport.srt(walk, 6_000, 13_500),
-        )
-    }
-
-    @Test
-    fun `a translation goes in the same SRT, each line with its own under it`() {
-        val french = listOf("FR This is a walk in the park.", "FR The numbers count the seconds.", null, null)
-        assertEquals(
-            "1\n00:00:00,000 --> 00:00:03,000\nThis is a walk in the park.\nFR This is a walk in the park.\n\n" +
-                "2\n00:00:04,000 --> 00:00:07,000\nThe numbers count the seconds.\nFR The numbers count the seconds.\n\n" +
-                "3\n00:00:08,000 --> 00:00:11,000\nChaya draws these lines itself,\n\n",
-            ClipExport.srt(walk, 1_000, 12_000, french),
-        )
+    fun `shared srt and srt_together fixture cases match`() {
+        for (case in fixture.objList("srt")) {
+            assertEquals(
+                case.str("name"),
+                case.str("expected"),
+                ClipExport.srt(walk, case.long("start_ms"), case.long("end_ms")),
+            )
+        }
+        for (case in fixture.objList("srt_together")) {
+            val secondLines = case.arr("second_lines").map { it as String? }
+            assertEquals(
+                case.str("name"),
+                case.str("expected"),
+                ClipExport.srt(walk, case.long("start_ms"), case.long("end_ms"), secondLines),
+            )
+        }
         assertEquals("a translation that no longer fits is left out", walk, ClipExport.together(walk, listOf("x")))
     }
 
     @Test
-    fun `a clip is named after its video and never over another`() {
-        val dir = folder.newFolder()
-        val first = ClipExport.fileFor(dir, "A walk: in the park?", "The \"best\" bit", "mp4")
-        assertEquals("A walk in the park - The best bit.mp4", first.name)
-        first.writeText("")
-        assertEquals("A walk in the park - The best bit (2).mp4", ClipExport.fileFor(dir, "A walk: in the park?", "The \"best\" bit", "mp4").name)
-        assertEquals("Clip.srt", ClipExport.fileFor(dir, "", "", "srt").name)
+    fun `shared file_names fixture cases match`() {
+        for (case in fixture.objList("file_names")) {
+            val dir = folder.newFolder()
+            for (existing in case.strList("existing_files")) {
+                File(dir, existing).writeText("")
+            }
+            val file = ClipExport.fileFor(dir, case.str("video"), case.str("clip"), case.str("extension"))
+            assertEquals(case.str("name"), case.str("expected_file_name"), file.name)
+        }
     }
 
     @Test

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.chaya.app.SharedFixtures
 import com.chaya.app.ai.AiClient
 import com.chaya.app.ai.AiError
 import com.chaya.app.ai.AiResult
@@ -28,7 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** `core::highlights`' cases, ported, against a stand-in model; the highlights kept, and their sheet. */
+/** Shared cases from `desktop/core/tests/fixtures/highlights.json`, plus Android highlight storage and sheet tests. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class HighlightsTest {
@@ -37,6 +38,8 @@ class HighlightsTest {
 
     @get:Rule
     val folder = TemporaryFolder()
+
+    private val fixture = SharedFixtures.load("highlights.json")
 
     private val server = MockWebServer()
 
@@ -56,69 +59,66 @@ class HighlightsTest {
         )
     }
 
-    private suspend fun run(lines: List<SubtitleLine>, count: Int) =
-        HighlightFinder(AiClient()).find(endpoint(), "m", HighlightFinder.Video("A talk", lines, "French"), count)
+    private suspend fun run(title: String, lines: List<SubtitleLine>, language: String, count: Int) =
+        HighlightFinder(AiClient()).find(endpoint(), "m", HighlightFinder.Video(title, lines, language), count)
 
     @Test
-    fun `highlights come back in order, timed by their lines`() = runTest {
-        answering(
-            """[{"from": 30, "to": 34, "title": "The turn", "reason": "Where it changes.", "score": 7},
-                {"from": 3, "to": 6, "title": "A clear claim", "reason": "With numbers.", "score": 9}]""",
-        )
-        val found = (run(lines(50), 2) as AiResult.Done).value
-        assertEquals("in the order they come in the video", listOf("A clear claim", "The turn"), found.map { it.title })
-        // Lines 3 to 6: from line 3's start to line 6's end.
-        assertEquals(Highlight("A clear claim", "With numbers.", 2, 5, 10_000, 29_000), found[0])
-        val user = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages").getJSONObject(1).getString("content")
-        assertTrue(user.contains("Video title: A talk"))
-        assertTrue("numbered, with times", user.contains("3 [0:10] Line 3 of the talk."))
-        assertTrue(user.contains("Find the 2 best highlights"))
-        assertTrue(user.contains("Write the titles and reasons in French."))
-    }
-
-    @Test
-    fun `ranges outside the video, backwards, overlapping or untitled are put right or left out`() = runTest {
-        answering(
-            """[{"from": 0, "to": 3, "title": "Before the first line", "score": 9},
-                {"from": 48, "to": 60, "title": "Past the end", "score": 9},
-                {"from": 12, "to": 10, "title": "Backwards", "score": 8},
-                {"from": 11, "to": 14, "title": "Overlaps a better one", "score": 6},
-                {"from": 20, "to": 22, "title": "", "score": 9},
-                {"from": "40", "to": "42", "title": "\"Numbers as words\"", "score": 5}]""",
-        )
-        val found = (run(lines(50), 5) as AiResult.Done).value
-        assertEquals(listOf(Triple("Backwards", 9, 11), Triple("Numbers as words", 39, 41)), found.map { Triple(it.title, it.first, it.last) })
-    }
-
-    @Test
-    fun `no more than asked for, the best by score`() = runTest {
-        answering(
-            """[{"from": 1, "to": 2, "title": "Fine", "score": 4},
-                {"from": 10, "to": 12, "title": "Best", "score": 10},
-                {"from": 20, "to": 22, "title": "Good", "score": 8}]""",
-        )
-        assertEquals(listOf("Best", "Good"), (run(lines(30), 2) as AiResult.Done).value.map { it.title })
-    }
-
-    @Test
-    fun `a model that answers in prose is asked once more, then said so`() = runTest {
-        repeat(2) {
-            server.enqueue(MockResponse().setBody("""{"choices": [{"message": {"content": "Here are some great moments from the talk!"}}]}"""))
+    fun `shared find_cases fixture cases match`() = runTest {
+        for (case in fixture.objList("find_cases")) {
+            val name = case.str("name")
+            val replyHighlights = JSONObject(case.toJsonString()).getJSONArray("reply_highlights").toString()
+            answering(replyHighlights)
+            val found = (run(case.str("title"), lines(case.int("line_count")), case.str("language"), case.int("ask_count")) as AiResult.Done).value
+            val expected = case.objList("expected").map {
+                Highlight(it.str("title"), it.str("reason"), it.int("first"), it.int("last"), it.long("start"), it.long("end"))
+            }
+            assertEquals(name, expected, found)
+            val user = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages").getJSONObject(1).getString("content")
+            for (needle in case.strList("prompt_contains")) {
+                assertTrue("$name prompt missing: $needle", user.contains(needle))
+            }
         }
-        assertEquals(AiResult.Failed(AiError.NotJson), run(lines(10), 3))
-        assertEquals(2, server.requestCount)
     }
 
     @Test
-    fun `a long video goes in parts, each asked for its share`() {
-        val long = (0 until 6_000).map { SubtitleLine(it * 3_000L, it * 3_000L + 2_500, "A fairly ordinary line of a long talk.") }
+    fun `shared prose_reply fixture case matches`() = runTest {
+        val prose = fixture.obj("prose_reply")
+        val expectedRequests = prose.int("expected_requests")
+        val body = JSONObject().put(
+            "choices",
+            JSONArray().put(JSONObject().put("message", JSONObject().put("content", prose.str("prose")))),
+        ).toString()
+        repeat(expectedRequests) {
+            server.enqueue(MockResponse().setBody(body))
+        }
+        assertEquals(
+            AiResult.Failed(AiError.NotJson),
+            run(prose.str("title"), lines(prose.int("line_count")), prose.str("language"), prose.int("ask_count")),
+        )
+        assertEquals(expectedRequests, server.requestCount)
+    }
+
+    @Test
+    fun `shared long_video_parts fixture case matches`() {
+        val longCase = fixture.obj("long_video_parts")
+        val stepMs = longCase.long("step_ms")
+        val durationMs = longCase.long("duration_ms")
+        val lineText = longCase.str("line_text")
+        val long = (0 until longCase.int("line_count")).map {
+            SubtitleLine(it * stepMs, it * stepMs + durationMs, lineText)
+        }
         val parts = HighlightFinder.parts(long)
         assertTrue("$parts", parts.size > 1)
         assertEquals(0, parts.first().first)
         assertEquals(long.size, parts.last().second)
         assertTrue("every line in one part", parts.zipWithNext().all { (a, b) -> a.second == b.first })
-        val question = HighlightFinder.question(HighlightFinder.Video("Long", long, "English"), parts[1].first, parts[1].second, 2)
-        assertTrue(question.length < HighlightFinder.PART + 30_000)
+        val question = HighlightFinder.question(
+            HighlightFinder.Video(longCase.str("title"), long, longCase.str("language")),
+            parts[1].first,
+            parts[1].second,
+            longCase.int("ask_count"),
+        )
+        assertTrue(question.length < HighlightFinder.PART + longCase.int("max_overhead"))
         assertTrue(question.contains("using only the numbers ${parts[1].first + 1} to ${parts[1].second}"))
     }
 

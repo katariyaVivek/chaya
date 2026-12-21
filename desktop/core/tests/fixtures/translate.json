@@ -1,0 +1,67 @@
+{
+  "batches": [
+    {
+      "name": "runs_around_already_done",
+      "lines": [
+        "Line number 1 of the talk.",
+        "Line number 2 of the talk.",
+        "Line number 3 of the talk.",
+        "Line number 4 of the talk.",
+        "Line number 5 of the talk.",
+        "Line number 6 of the talk.",
+        "Line number 7 of the talk.",
+        "Line number 8 of the talk.",
+        "Line number 9 of the talk.",
+        "Line number 10 of the talk."
+      ],
+      "done": [null, null, "x", "x", null, null, null, null, null, null],
+      "expected": [[0, 1], [4, 5, 6, 7, 8, 9]]
+    }
+  ],
+  "char_limit_batch": {
+    "count": 5,
+    "repeat_char": "x",
+    "repeat_count": 1400,
+    "expected": [[0, 1], [2, 3], [4]]
+  },
+  "read": [
+    {
+      "name": "mixed_number_types_and_invalid_entries",
+      "reply": {
+        "lines": [
+          { "n": 1, "text": " Hola " },
+          { "n": "2", "text": "Adiós" },
+          { "n": 9, "text": "x" },
+          { "n": 3, "text": "" }
+        ]
+      },
+      "count": 3,
+      "expected": [[0, "Hola"], [1, "Adiós"]]
+    },
+    {
+      "name": "zero_and_whitespace_only_ignored",
+      "reply": {
+        "lines": [
+          { "n": 0, "text": "Zero" },
+          { "n": 1, "text": "   " },
+          { "n": " 2 ", "text": "  Ok  " }
+        ]
+      },
+      "count": 2,
+      "expected": [[1, "Ok"]]
+    }
+  ],
+  "question_long_transcript": {
+    "title": "Long",
+    "line_count": 3000,
+    "line_prefix": "A rather long line of the talk, number ",
+    "line_suffix": ".",
+    "into": "Hindi",
+    "model": "m",
+    "asked_start": 1500,
+    "asked_end": 1540,
+    "max_length_over_around": 8000,
+    "must_contain": ["Video title: Long", "into Hindi", "1490: ", "1550: "],
+    "must_not_contain": ["\n1: "]
+  }
+}

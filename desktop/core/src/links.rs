@@ -363,130 +363,85 @@ fn query_param<'a>(url: &'a Url, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
 
-    fn assert_media(url: &str, platform: Platform, id: &str) {
-        let link = match_media(url).unwrap_or_else(|| panic!("{url} did not match"));
-        assert_eq!(link.platform, platform, "platform of {url}");
-        assert_eq!(link.id, id, "id of {url}");
+    const FIXTURE: &str = include_str!("../tests/fixtures/links.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        media: Vec<MediaCase>,
+        not_media: Vec<String>,
+        match_any_other: Vec<OtherCase>,
+        not_match_any: Vec<String>,
     }
 
-    #[test]
-    fn links_from_the_android_table_match() {
-        assert_media("https://www.youtube.com/watch?v=dQw4w9WgXcQ", Platform::YouTube, "dQw4w9WgXcQ");
-        assert_media("https://youtu.be/dQw4w9WgXcQ", Platform::YouTube, "dQw4w9WgXcQ");
-        assert_media("https://youtube.com/shorts/abc123", Platform::YouTube, "abc123");
-        assert_media("https://music.youtube.com/watch?v=music123", Platform::YouTube, "music123");
-        assert_media(
-            "https://www.tiktok.com/@creator/video/7390123456789012345",
-            Platform::TikTok,
-            "7390123456789012345",
-        );
-        assert_media("https://vm.tiktok.com/ZMabc123/", Platform::TikTok, "ZMabc123");
-        assert_media("https://www.tiktok.com/t/ZPabc123/", Platform::TikTok, "ZPabc123");
-        assert_media("https://www.instagram.com/p/Cabc123/", Platform::Instagram, "p/Cabc123");
-        assert_media("https://www.instagram.com/reel/Cdef456/", Platform::Instagram, "reel/Cdef456");
-        assert_media(
-            "https://www.instagram.com/stories/account/123456789/",
-            Platform::Instagram,
-            "stories/account/123456789",
-        );
-        assert_media("https://twitter.com/user/status/1234567890", Platform::X, "1234567890");
-        assert_media("https://x.com/user/status/1234567890", Platform::X, "1234567890");
-        assert_media("https://t.co/abc123", Platform::X, "abc123");
+    #[derive(Deserialize)]
+    struct MediaCase {
+        url: String,
+        platform: String,
+        id: String,
+        expected_url: Option<String>,
+        looking_for: Option<String>,
     }
 
-    #[test]
-    fn pins_match_on_every_pinterest_site_and_as_short_links() {
-        assert_media("https://www.pinterest.com/pin/664281013778109217/", Platform::Pinterest, "664281013778109217");
-        assert_media("https://pinterest.com/pin/1084663891475263837", Platform::Pinterest, "1084663891475263837");
-        assert_media("https://www.pinterest.co.uk/pin/123/sent/?invite_code=abc", Platform::Pinterest, "123");
-        assert_media("https://de.pinterest.com/pin/456/", Platform::Pinterest, "456");
-        assert_media("https://www.pinterest.com.au/pin/789/", Platform::Pinterest, "789");
-        assert_media("https://www.pinterest.fr/pin/42/", Platform::Pinterest, "42");
-        assert_media(
-            "https://pinterest.com/pin/blue-lagoon-nails-video--2885187256207927",
-            Platform::Pinterest,
-            "2885187256207927",
-        );
-        assert_media("https://pin.it/4aBcDeF", Platform::Pinterest, "4aBcDeF");
-        assert_eq!(match_media("https://www.pinterest.com/pin/123/").unwrap().looking_for(), "pin");
+    #[derive(Deserialize)]
+    struct OtherCase {
+        url: String,
+        host: String,
     }
 
-    #[test]
-    fn pinterests_other_pages_and_look_alike_sites_do_not_match() {
-        for url in [
-            "https://www.pinterest.com/",
-            "https://www.pinterest.com/someone/recipes/",
-            "https://www.pinterest.com/search/pins/?q=cats",
-            "https://notpinterest.com/pin/123/",
-            "https://pinterest.com.evil.example/pin/123/",
-            "https://pinterest.example/pin/123/",
-            "https://pin.it/",
-        ] {
-            assert_eq!(match_media(url), None, "{url}");
+    fn parse_platform(name: &str) -> Platform {
+        match name {
+            "youtube" => Platform::YouTube,
+            "instagram" => Platform::Instagram,
+            "tiktok" => Platform::TikTok,
+            "x" => Platform::X,
+            "pinterest" => Platform::Pinterest,
+            other => panic!("unknown platform in links.json: {other}"),
         }
+    }
+
+    #[test]
+    fn shared_fixture_links_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+
+        for case in &fixture.media {
+            let link = match_media(&case.url).unwrap_or_else(|| panic!("{} did not match", case.url));
+            assert_eq!(link.platform, parse_platform(&case.platform), "platform of {}", case.url);
+            assert_eq!(link.id, case.id, "id of {}", case.url);
+            if let Some(expected_url) = &case.expected_url {
+                assert_eq!(&link.url, expected_url, "url of {}", case.url);
+            }
+            if let Some(looking_for) = &case.looking_for {
+                assert_eq!(link.looking_for(), looking_for, "looking_for of {}", case.url);
+            }
+            assert_eq!(match_any_media(&case.url), Some(link), "match_any_media of {}", case.url);
+        }
+
+        for url in &fixture.not_media {
+            assert_eq!(match_media(url), None, "match_media({url})");
+        }
+
+        for case in &fixture.match_any_other {
+            let link = match_any_media(&case.url).unwrap_or_else(|| panic!("{} did not match_any", case.url));
+            assert_eq!(link.platform, Platform::Other, "platform of {}", case.url);
+            assert_eq!(link.host.as_deref(), Some(case.host.as_str()), "host of {}", case.url);
+            assert_eq!(link.site_name(), case.host, "site_name of {}", case.url);
+            assert_eq!(link.url, case.url, "url of {}", case.url);
+            assert_eq!(match_media(&case.url), None, "match_media({}) should be None", case.url);
+        }
+
+        for url in &fixture.not_match_any {
+            assert_eq!(match_any_media(url), None, "match_any_media({url})");
+        }
+    }
+
+    #[test]
+    fn pinterest_profile_is_not_an_account() {
         // A board or a profile on Pinterest is a web page, not an account Chaya saves.
         assert_eq!(match_account("https://www.pinterest.com/someone/"), None);
-    }
-
-    #[test]
-    fn other_link_shapes_people_share_also_match() {
-        assert_media("https://m.youtube.com/watch?v=abc123&t=42s", Platform::YouTube, "abc123");
-        assert_media("https://www.youtube.com/live/liveid99", Platform::YouTube, "liveid99");
-        assert_media("https://www.youtube.com/embed/embedid1", Platform::YouTube, "embedid1");
-        assert_media("https://www.youtube.com/watch?feature=share&v=late123", Platform::YouTube, "late123");
-        assert_media("https://www.instagram.com/reels/Creel789/", Platform::Instagram, "reels/Creel789");
-        assert_media("https://mobile.twitter.com/user/status/987654321?s=20", Platform::X, "987654321");
-        assert_media("https://vt.tiktok.com/ZSabc/", Platform::TikTok, "ZSabc");
-    }
-
-    #[test]
-    fn hosts_are_matched_ignoring_case_and_surrounding_spaces() {
-        assert_media("  HTTPS://WWW.YOUTUBE.COM/watch?v=Case1  ", Platform::YouTube, "Case1");
-    }
-
-    #[test]
-    fn the_link_is_kept_as_given_apart_from_trimming() {
-        let link = match_media("  https://youtu.be/abc123?si=xyz  ").unwrap();
-        assert_eq!(link.url, "https://youtu.be/abc123?si=xyz");
-    }
-
-    #[test]
-    fn pages_that_are_not_a_single_video_do_not_match() {
-        for url in [
-            "https://www.youtube.com/",
-            "https://www.youtube.com/@creator",
-            "https://www.youtube.com/results?search_query=cats",
-            "https://www.instagram.com/someone/",
-            "https://www.tiktok.com/@creator",
-            "https://x.com/home",
-        ] {
-            assert_eq!(match_media(url), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn unsupported_and_malformed_links_do_not_match() {
-        for url in [
-            "https://example.com/watch?v=123",
-            "not-a-url",
-            "",
-            "ftp://youtube.com/watch?v=abc",
-            "https://notyoutube.com/watch?v=abc",
-            "https://youtube.com.evil.example/watch?v=abc",
-        ] {
-            assert_eq!(match_media(url), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn a_post_may_hold_only_pictures_so_its_lookup_is_for_the_post() {
-        let looking_for = |url| match_media(url).unwrap().looking_for();
-        assert_eq!(looking_for("https://www.instagram.com/p/DAbc123/"), "post");
-        assert_eq!(looking_for("https://x.com/someone/status/123"), "post");
-        assert_eq!(looking_for("https://www.instagram.com/reel/DAbc123/"), "video");
-        assert_eq!(looking_for("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "video");
     }
 
     #[test]
@@ -502,6 +457,10 @@ mod tests {
         assert_eq!(match_account("https://instagram.com/someone/posts").unwrap().username, "someone");
         assert_eq!(match_account("https://x.com/Some_One").unwrap().platform, Platform::X);
         assert_eq!(match_account("https://twitter.com/Some_One/media").unwrap().username, "Some_One");
+        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().platform, Platform::X);
+        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().username, "someone");
+        assert_eq!(match_account("https://www.instagram.com/someone/").unwrap().platform, Platform::Instagram);
+        assert_eq!(match_account("https://www.instagram.com/someone/reels/").unwrap().username, "someone");
     }
 
     #[test]
@@ -528,6 +487,23 @@ mod tests {
     fn the_address_bar_tells_media_accounts_pages_and_words_apart() {
         assert!(matches!(recognise("https://youtu.be/abc"), Link::Media { site: "YouTube", .. }));
         assert!(matches!(recognise("https://x.com/someone"), Link::Account { site: "X", .. }));
+        assert!(matches!(recognise("https://mobile.x.com/someone"), Link::Account { site: "X", .. }));
+        assert!(matches!(
+            recognise("https://www.instagram.com/someone/reels/"),
+            Link::Account { site: "Instagram", .. }
+        ));
+        assert!(matches!(
+            recognise("https://mobile.x.com/user/status/987654321?s=20"),
+            Link::Media { site: "X", looking_for: "post", .. }
+        ));
+        assert!(matches!(
+            recognise("https://www.instagram.com/some.one_1/p/Cabc123/"),
+            Link::Media { site: "Instagram", looking_for: "post", .. }
+        ));
+        assert!(matches!(
+            recognise("https://www.instagram.com/some.one_1/reel/Cdef456/"),
+            Link::Media { site: "Instagram", looking_for: "video", .. }
+        ));
         assert_eq!(recognise(" https://example.com/page "), Link::Web { url: "https://example.com/page".into() });
         assert_eq!(recognise("monsoon timelapse"), Link::Text { text: "monsoon timelapse".into() });
         assert_eq!(recognise("ftp://example.com"), Link::Text { text: "ftp://example.com".into() });
@@ -551,84 +527,5 @@ mod tests {
         assert_eq!(json["kind"], "account");
         assert_eq!(json["username"], "someone");
         assert_eq!(json["platform"], "x");
-    }
-
-    #[test]
-    fn match_any_media_recognises_other_yt_dlp_sites_with_normalized_host() {
-        for (url, expected_host) in [
-            ("https://vimeo.com/123456789", "vimeo.com"),
-            ("https://www.twitch.tv/videos/123456789", "twitch.tv"),
-            ("https://www.reddit.com/r/videos/comments/abc/title/", "reddit.com"),
-            ("https://soundcloud.com/artist/track", "soundcloud.com"),
-            ("https://www.bilibili.com/video/BV1xx411c7mD", "bilibili.com"),
-        ] {
-            let link = match_any_media(url).unwrap_or_else(|| panic!("{url} did not match"));
-            assert_eq!(link.platform, Platform::Other);
-            assert_eq!(link.host.as_deref(), Some(expected_host));
-            assert_eq!(link.site_name(), expected_host);
-            assert_eq!(link.url, url);
-            // Passive five-site matcher stays None for non-five-site URLs.
-            assert_eq!(match_media(url), None);
-        }
-        // Known-site non-media pages still return None.
-        assert_eq!(match_any_media("https://www.youtube.com/@creator"), None);
-        assert_eq!(match_any_media("https://x.com/home"), None);
-        assert_eq!(match_any_media("https://mobile.x.com/home"), None);
-        assert_eq!(match_any_media("https://mobile.x.com/someone"), None);
-        assert_eq!(match_any_media("https://www.instagram.com/someone/"), None);
-        assert_eq!(match_any_media("https://www.instagram.com/someone/reels/"), None);
-        assert_eq!(match_any_media("not-a-url"), None);
-        assert_eq!(match_any_media("ftp://vimeo.com/123"), None);
-    }
-
-    #[test]
-    fn mobile_x_status_and_username_prefixed_instagram_links_match() {
-        let mobile_x = "https://mobile.x.com/user/status/987654321?s=20";
-        assert_media(mobile_x, Platform::X, "987654321");
-        assert_eq!(match_any_media(mobile_x), match_media(mobile_x));
-        assert_eq!(match_media(mobile_x).unwrap().looking_for(), "post");
-        assert!(matches!(recognise(mobile_x), Link::Media { site: "X", looking_for: "post", .. }));
-
-        let ig_post = "https://www.instagram.com/some.one_1/p/Cabc123/";
-        let ig_reel = "https://www.instagram.com/some.one_1/reel/Cdef456/";
-        let ig_reels = "https://m.instagram.com/some.one_1/reels/Creel789/";
-        let ig_tv = "https://instagram.com/some.one_1/tv/Ctv012/";
-        assert_media(ig_post, Platform::Instagram, "p/Cabc123");
-        assert_media(ig_reel, Platform::Instagram, "reel/Cdef456");
-        assert_media(ig_reels, Platform::Instagram, "reels/Creel789");
-        assert_media(ig_tv, Platform::Instagram, "tv/Ctv012");
-        assert_eq!(match_any_media(ig_post), match_media(ig_post));
-        assert_eq!(match_any_media(ig_reel), match_media(ig_reel));
-        assert_eq!(match_media(ig_post).unwrap().looking_for(), "post");
-        assert_eq!(match_media(ig_reel).unwrap().looking_for(), "video");
-        assert_eq!(match_media(ig_reels).unwrap().looking_for(), "video");
-        assert_eq!(match_media(ig_tv).unwrap().looking_for(), "video");
-        assert!(matches!(recognise(ig_post), Link::Media { site: "Instagram", looking_for: "post", .. }));
-        assert!(matches!(recognise(ig_reel), Link::Media { site: "Instagram", looking_for: "video", .. }));
-        // Stories paths still keep their three-segment id even when the account name is a media keyword.
-        assert_media("https://www.instagram.com/stories/p/123456789/", Platform::Instagram, "stories/p/123456789");
-    }
-
-    #[test]
-    fn mobile_x_and_instagram_profile_pages_stay_out_of_media_matching() {
-        for url in [
-            "https://mobile.x.com/home",
-            "https://mobile.x.com/someone",
-            "https://www.instagram.com/someone/",
-            "https://www.instagram.com/someone/reels/",
-            "https://www.instagram.com/someone/posts/",
-        ] {
-            assert_eq!(match_media(url), None, "match_media({url})");
-            assert_eq!(match_any_media(url), None, "match_any_media({url})");
-        }
-        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().platform, Platform::X);
-        assert_eq!(match_account("https://mobile.x.com/someone").unwrap().username, "someone");
-        assert_eq!(match_account("https://www.instagram.com/someone/").unwrap().platform, Platform::Instagram);
-        assert_eq!(match_account("https://www.instagram.com/someone/reels/").unwrap().username, "someone");
-        assert!(matches!(recognise("https://mobile.x.com/someone"), Link::Account { site: "X", .. }));
-        assert!(matches!(
-            recognise("https://www.instagram.com/someone/reels/"),
-            Link::Account { site: "Instagram", .. }
-        ));
     }
 }

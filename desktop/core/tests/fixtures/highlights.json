@@ -1,0 +1,80 @@
+{
+  "find_cases": [
+    {
+      "name": "ordered_and_timed",
+      "title": "A talk",
+      "language": "French",
+      "line_count": 50,
+      "ask_count": 2,
+      "reply_highlights": [
+        { "from": 30, "to": 34, "title": "The turn", "reason": "Where it changes.", "score": 7 },
+        { "from": 3, "to": 6, "title": "A clear claim", "reason": "With numbers.", "score": 9 }
+      ],
+      "expected": [
+        { "title": "A clear claim", "reason": "With numbers.", "first": 2, "last": 5, "start": 10000, "end": 29000 },
+        { "title": "The turn", "reason": "Where it changes.", "first": 29, "last": 33, "start": 145000, "end": 169000 }
+      ],
+      "prompt_contains": [
+        "Video title: A talk",
+        "3 [0:10] Line 3 of the talk.",
+        "Find the 2 best highlights",
+        "Write the titles and reasons in French."
+      ]
+    },
+    {
+      "name": "sanitized_ranges_and_string_numbers",
+      "title": "A talk",
+      "language": "French",
+      "line_count": 50,
+      "ask_count": 5,
+      "reply_highlights": [
+        { "from": 0, "to": 3, "title": "Before the first line", "score": 9 },
+        { "from": 48, "to": 60, "title": "Past the end", "score": 9 },
+        { "from": 12, "to": 10, "title": "Backwards", "score": 8 },
+        { "from": 11, "to": 14, "title": "Overlaps a better one", "score": 6 },
+        { "from": 20, "to": 22, "title": "", "score": 9 },
+        { "from": "40", "to": "42", "title": "\"Numbers as words\"", "score": 5 }
+      ],
+      "expected": [
+        { "title": "Backwards", "reason": "", "first": 9, "last": 11, "start": 45000, "end": 59000 },
+        { "title": "Numbers as words", "reason": "", "first": 39, "last": 41, "start": 195000, "end": 209000 }
+      ],
+      "prompt_contains": []
+    },
+    {
+      "name": "top_scored_capped_to_count",
+      "title": "A talk",
+      "language": "French",
+      "line_count": 30,
+      "ask_count": 2,
+      "reply_highlights": [
+        { "from": 1, "to": 2, "title": "Fine", "score": 4 },
+        { "from": 10, "to": 12, "title": "Best", "score": 10 },
+        { "from": 20, "to": 22, "title": "Good", "score": 8 }
+      ],
+      "expected": [
+        { "title": "Best", "reason": "", "first": 9, "last": 11, "start": 45000, "end": 59000 },
+        { "title": "Good", "reason": "", "first": 19, "last": 21, "start": 95000, "end": 109000 }
+      ],
+      "prompt_contains": []
+    }
+  ],
+  "prose_reply": {
+    "title": "A talk",
+    "language": "French",
+    "line_count": 10,
+    "ask_count": 3,
+    "prose": "Here are some great moments from the talk!",
+    "expected_requests": 2
+  },
+  "long_video_parts": {
+    "title": "Long",
+    "language": "English",
+    "line_count": 6000,
+    "step_ms": 3000,
+    "duration_ms": 2500,
+    "line_text": "A fairly ordinary line of a long talk.",
+    "ask_count": 2,
+    "max_overhead": 30000
+  }
+}

@@ -5,10 +5,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.chaya.app.SharedFixtures
 import com.chaya.app.speech.SpeechModel
 import com.chaya.app.ui.player.SpeechModelsDialog
 import com.chaya.app.ui.player.TranslateSheet
 import com.chaya.app.ui.player.Transcript
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -29,6 +31,55 @@ class DeleteAndSentencesTest {
 
     @get:Rule
     val folder = TemporaryFolder()
+
+    private val fixture = SharedFixtures.load("translate.json")
+
+    @Test
+    fun `shared translate batches fixture cases match`() {
+        for (case in fixture.objList("batches")) {
+            val name = case.str("name")
+            val lines = case.strList("lines")
+            val done = case.arr("done").map { it as String? }
+            val expected = case.arr("expected").map { batch ->
+                (batch as List<*>).map { (it as Number).toInt() }
+            }
+            assertEquals(name, expected, Translator.batches(lines, done))
+        }
+        val charLimit = fixture.obj("char_limit_batch")
+        val count = charLimit.int("count")
+        val text = charLimit.str("repeat_char").repeat(charLimit.int("repeat_count"))
+        val expected = charLimit.arr("expected").map { batch ->
+            (batch as List<*>).map { (it as Number).toInt() }
+        }
+        assertEquals(expected, Translator.batches(List(count) { text }, List(count) { null }))
+    }
+
+    @Test
+    fun `shared translate read and long transcript question fixture cases match`() {
+        for (case in fixture.objList("read")) {
+            val name = case.str("name")
+            val reply = JSONObject(case.obj("reply").toJsonString())
+            val expected = case.arr("expected").map { entry ->
+                val pair = entry as List<*>
+                (pair[0] as Number).toInt() to (pair[1] as String)
+            }
+            assertEquals(name, expected, Translator.read(reply, case.int("count")))
+        }
+        val qCase = fixture.obj("question_long_transcript")
+        val prefix = qCase.str("line_prefix")
+        val suffix = qCase.str("line_suffix")
+        val lines = (1..qCase.int("line_count")).map { "$prefix$it$suffix" }
+        val asked = (qCase.int("asked_start") until qCase.int("asked_end")).toList()
+        val job = Translator.Job(qCase.str("title"), lines, qCase.str("into"), qCase.str("model"))
+        val question = Translator.question(job, asked)
+        assertTrue(question.length < Translator.AROUND + qCase.int("max_length_over_around"))
+        for (needle in qCase.strList("must_contain")) {
+            assertTrue("question missing: $needle", needle in question)
+        }
+        for (needle in qCase.strList("must_not_contain")) {
+            assertFalse("question unexpectedly contained: $needle", needle in question)
+        }
+    }
 
     @Test
     fun `deleting subtitles takes what was made from them, and leaves chapters and clips`() {

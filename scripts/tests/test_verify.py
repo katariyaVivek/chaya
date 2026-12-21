@@ -25,6 +25,7 @@ spec.loader.exec_module(verify)
     ('app/build.gradle.kts', {'android', 'engine', 'desktop'}),
     ('app/src/main/assets/adblock/easylist.txt', {'android', 'desktop'}),
     ('desktop/core/src/download/manager.rs', {'desktop'}),
+    ('desktop/core/tests/fixtures/links.json', {'android', 'desktop'}),
     ('desktop/design/chaya-mark.js', {'desktop', 'site'}),
     ('desktop/design/fonts/Geist-Variable.woff2', {'desktop', 'site'}),
     ('docs/ROADMAP.md', set()),
@@ -94,6 +95,7 @@ def test_the_rules_match_the_ones_written_in_ci():
     workflows = ROOT / '.github' / 'workflows'
     build = (workflows / 'build.yml').read_text()
     assert verify.NOT_ANDROID.pattern.strip('^') in build.replace("'", '').replace('\\\\', '\\')
+    assert verify.ANDROID_SHARED_FIXTURES in build
     for path in verify.ANDROID_MAIN_CODE:
         assert path.rstrip('/') in build
     for name, paths in (('engine.yml', verify.ENGINE), ('desktop.yml', verify.DESKTOP)):
@@ -498,6 +500,17 @@ def test_build_workflow_uses_pr_base_sha_for_pull_requests(tmp_path):
     base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
     _commit_file(repo, 'app/src/test/java/com/chaya/app/MainTest.kt', 'class MainTest\n', 'test only')
     _commit_file(repo, 'README.md', 'docs\n', 'docs only')
+
+    outputs = _run_filter_step(repo, tmp_path, event_name='pull_request', pr_base_sha=base)
+    assert outputs == {'main_code': 'false', 'android': 'true'}
+
+
+def test_build_workflow_triggers_android_for_shared_fixture_only_pr(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init')
+    base = _commit_file(repo, 'README.md', 'initial\n', 'initial')
+    _commit_file(repo, 'desktop/core/tests/fixtures/links.json', '{}\n', 'shared fixture only')
 
     outputs = _run_filter_step(repo, tmp_path, event_name='pull_request', pr_base_sha=base)
     assert outputs == {'main_code': 'false', 'android': 'true'}

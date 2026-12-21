@@ -46,8 +46,10 @@ LINUX_APP_PACKAGES = ['libwebkit2gtk-4.1-dev', 'libgtk-3-dev', 'librsvg2-dev', '
 # Which areas a change touches: CI's path rules, written once here
 # ---------------------------------------------------------------------------------------------------------------- #
 
-# build.yml: everything but Chaya for Windows, the website, the docs and top-level Markdown builds the phone.
+# build.yml: everything but Chaya for Windows, the website, the docs and top-level Markdown builds the phone,
+# except shared JSON fixtures under desktop/core/tests/fixtures/ which Android unit tests also read.
 NOT_ANDROID = re.compile(r'^(desktop/|docs/|site/|\.github/workflows/(desktop[^/]*|site)\.yml$|[^/]+\.md$)')
+ANDROID_SHARED_FIXTURES = 'desktop/core/tests/fixtures/'
 # build.yml: only these make the build run Android Lint.
 ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.gradle.kts', 'settings.gradle.kts',
                      'gradle.properties')
@@ -68,7 +70,7 @@ def areas_for(paths: list[str]) -> dict[str, str]:
         found.setdefault(area, path)
 
     for path in paths:
-        if not NOT_ANDROID.match(path):
+        if path.startswith(ANDROID_SHARED_FIXTURES) or not NOT_ANDROID.match(path):
             note('android', path)
         if path.startswith(ENGINE):
             note('engine', path)

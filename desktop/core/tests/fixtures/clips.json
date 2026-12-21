@@ -1,0 +1,185 @@
+{
+  "scenarios": [
+    {
+      "name": "ordered_named_and_ids_never_reused",
+      "steps": [
+        {
+          "op": "add",
+          "items": [
+            { "name": "The turn", "start": 60000, "end": 75000 },
+            { "name": "  ", "start": 10000, "end": 20000 }
+          ],
+          "duration": 300000,
+          "expected_ids": [1, 2],
+          "expected_clips": [
+            { "id": 2, "name": "Clip 2", "start": 10000, "end": 20000 },
+            { "id": 1, "name": "The turn", "start": 60000, "end": 75000 }
+          ]
+        },
+        {
+          "op": "remove",
+          "id": 1,
+          "expected_removed": true,
+          "expected_clips": [
+            { "id": 2, "name": "Clip 2", "start": 10000, "end": 20000 }
+          ]
+        },
+        {
+          "op": "remove",
+          "id": 1,
+          "expected_removed": false,
+          "expected_clips": [
+            { "id": 2, "name": "Clip 2", "start": 10000, "end": 20000 }
+          ]
+        },
+        {
+          "op": "add",
+          "items": [
+            { "name": "", "start": 0, "end": 5000 }
+          ],
+          "duration": null,
+          "expected_ids": [3],
+          "expected_clips": [
+            { "id": 3, "name": "Clip 3", "start": 0, "end": 5000 },
+            { "id": 2, "name": "Clip 2", "start": 10000, "end": 20000 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ranges_fixed_backwards_too_short_and_past_end",
+      "steps": [
+        {
+          "op": "add",
+          "items": [
+            { "name": "Backwards", "start": 9000, "end": 4000 },
+            { "name": "Too short", "start": 30000, "end": 30100 },
+            { "name": "Past the end", "start": 95000, "end": 120000 }
+          ],
+          "duration": 100000,
+          "expected_ids": [1, 2, 3],
+          "expected_clips": [
+            { "id": 1, "name": "Backwards", "start": 4000, "end": 9000 },
+            { "id": 2, "name": "Too short", "start": 30000, "end": 30500 },
+            { "id": 3, "name": "Past the end", "start": 95000, "end": 100000 }
+          ]
+        },
+        {
+          "op": "add",
+          "items": [
+            { "name": "Last moment", "start": 99900, "end": 100000 }
+          ],
+          "duration": 100000,
+          "expected_ids": [4],
+          "expected_clips": [
+            { "id": 1, "name": "Backwards", "start": 4000, "end": 9000 },
+            { "id": 2, "name": "Too short", "start": 30000, "end": 30500 },
+            { "id": 3, "name": "Past the end", "start": 95000, "end": 100000 },
+            { "id": 4, "name": "Last moment", "start": 99500, "end": 100000 }
+          ]
+        },
+        {
+          "op": "add",
+          "items": [
+            { "name": "", "start": 0, "end": 300 }
+          ],
+          "duration": 300,
+          "expected_ids": [null],
+          "expected_clips": [
+            { "id": 1, "name": "Backwards", "start": 4000, "end": 9000 },
+            { "id": 2, "name": "Too short", "start": 30000, "end": 30500 },
+            { "id": 3, "name": "Past the end", "start": 95000, "end": 100000 },
+            { "id": 4, "name": "Last moment", "start": 99500, "end": 100000 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "overlapping_kept_duplicates_reused",
+      "steps": [
+        {
+          "op": "add",
+          "items": [
+            { "name": "Whole answer", "start": 10000, "end": 40000 },
+            { "name": "Its best part", "start": 20000, "end": 30000 }
+          ],
+          "duration": null,
+          "expected_ids": [1, 2],
+          "expected_clips": [
+            { "id": 1, "name": "Whole answer", "start": 10000, "end": 40000 },
+            { "id": 2, "name": "Its best part", "start": 20000, "end": 30000 }
+          ]
+        },
+        {
+          "op": "add",
+          "items": [
+            { "name": "Whole answer, again", "start": 10000, "end": 40000 },
+            { "name": "", "start": 40000, "end": 10000 }
+          ],
+          "duration": null,
+          "expected_ids": [1, 1],
+          "expected_clips": [
+            { "id": 1, "name": "Whole answer", "start": 10000, "end": 40000 },
+            { "id": 2, "name": "Its best part", "start": 20000, "end": 30000 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "changed_clip_fixed_reordered_and_blank_name_kept",
+      "steps": [
+        {
+          "op": "add",
+          "items": [
+            { "name": "First", "start": 10000, "end": 20000 },
+            { "name": "Second", "start": 30000, "end": 40000 }
+          ],
+          "duration": null,
+          "expected_ids": [1, 2],
+          "expected_clips": [
+            { "id": 1, "name": "First", "start": 10000, "end": 20000 },
+            { "id": 2, "name": "Second", "start": 30000, "end": 40000 }
+          ]
+        },
+        {
+          "op": "change",
+          "clip": { "id": 1, "name": "  First,   later ", "start": 52000, "end": 45000 },
+          "duration": 50000,
+          "expected_changed": true,
+          "expected_clips": [
+            { "id": 2, "name": "Second", "start": 30000, "end": 40000 },
+            { "id": 1, "name": "First, later", "start": 45000, "end": 50000 }
+          ]
+        },
+        {
+          "op": "change",
+          "clip": { "id": 2, "name": "", "start": 30000, "end": 41000 },
+          "duration": null,
+          "expected_changed": true,
+          "expected_clips": [
+            { "id": 2, "name": "Second", "start": 30000, "end": 41000 },
+            { "id": 1, "name": "First, later", "start": 45000, "end": 50000 }
+          ]
+        },
+        {
+          "op": "change",
+          "clip": { "id": 9, "name": "None", "start": 0, "end": 1000 },
+          "duration": null,
+          "expected_changed": false,
+          "expected_clips": [
+            { "id": 2, "name": "Second", "start": 30000, "end": 41000 },
+            { "id": 1, "name": "First, later", "start": 45000, "end": 50000 }
+          ]
+        }
+      ]
+    }
+  ],
+  "limits": {
+    "repeat_word": "word ",
+    "repeat_count": 40,
+    "expected_name_length": 80,
+    "extra_over_most": 4,
+    "expected_most": 500,
+    "expected_rejected": 5
+  }
+}
