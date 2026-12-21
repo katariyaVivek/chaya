@@ -518,7 +518,7 @@ fn remove_download(
     speaking.forget(id);
 }
 
-/// Tries a failed download again. The sites' addresses expire, so the link is looked up again first for a
+/// Tries a failed download again. When the failure suggests an expired address, the link is looked up again first for a
 /// fresh one (both halves' for a joined download); if that lookup fails, the old addresses are tried.
 #[tauri::command]
 fn retry_download(id: u64, downloads: State<'_, Downloads>) {

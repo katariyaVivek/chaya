@@ -104,7 +104,10 @@ impl DownloadError {
 
     /// Whether the download's address may have expired, so Retry should look the link up again.
     pub fn address_expired(self) -> bool {
-        matches!(self, DownloadError::Http(401 | 403 | 410))
+        matches!(
+            self,
+            DownloadError::Http(401 | 403 | 410) | DownloadError::RefusedAgain | DownloadError::OldAddressRefused
+        )
     }
 
     pub fn from_io(error: &std::io::Error) -> DownloadError {
@@ -184,6 +187,41 @@ mod tests {
         ] {
             let message = error.message();
             assert!(message.ends_with('.') && !message.contains('—'), "{error:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn address_expired_matches_only_expiry_and_refusal_errors() {
+        for error in [
+            DownloadError::Http(401),
+            DownloadError::Http(403),
+            DownloadError::Http(410),
+            DownloadError::RefusedAgain,
+            DownloadError::OldAddressRefused,
+        ] {
+            assert!(error.address_expired(), "{error:?} should trigger a pre-fetch refresh on retry");
+        }
+        for error in [
+            DownloadError::Network,
+            DownloadError::Http(404),
+            DownloadError::Http(429),
+            DownloadError::Http(500),
+            DownloadError::Http(503),
+            DownloadError::StorageFull,
+            DownloadError::CantWrite,
+            DownloadError::Incomplete,
+            DownloadError::CouldNotJoin,
+            DownloadError::CouldNotConvert,
+            DownloadError::UnreadableStream,
+            DownloadError::Protected,
+            DownloadError::SignInNeeded(Platform::Instagram),
+            DownloadError::SignInAgain(Platform::Instagram),
+            DownloadError::PrivateAccount,
+            DownloadError::NoSuchAccount,
+            DownloadError::NothingToSave,
+            DownloadError::CouldNotList,
+        ] {
+            assert!(!error.address_expired(), "{error:?} should not trigger a pre-fetch refresh on retry");
         }
     }
 }

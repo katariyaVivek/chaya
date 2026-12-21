@@ -560,16 +560,22 @@ impl Manager {
         }
     }
 
-    /// Tries a failed download again, after looking up fresh addresses when it came from a link.
+    /// Tries a failed download again, looking up fresh addresses first when it came from a link and its address may have
+    /// expired.
     pub fn retry(&self, id: u64) {
         {
             let mut tasks = lock(&self.inner.tasks);
             let Some(task) = tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Failed(_))) else {
                 return;
             };
+            let State::Failed(error) = task.state else {
+                return;
+            };
             if task.lookup_from().is_some() {
-                lock(&self.inner.retries).insert(id);
-            } else if matches!(task.state, State::Failed(error) if error.refused()) {
+                if error.address_expired() {
+                    lock(&self.inner.retries).insert(id);
+                }
+            } else if error.refused() {
                 return;
             }
             task.state = State::Queued;
@@ -1927,7 +1933,7 @@ mod tests {
     #[tokio::test]
     async fn a_retry_uses_the_old_address_when_the_lookup_fails() {
         let s = setup(AT_ONCE);
-        let server = TestServer::start(Vec::new(), Behaviour { status: Some(503), ..Behaviour::default() });
+        let server = TestServer::start(Vec::new(), Behaviour { status: Some(410), ..Behaviour::default() });
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
         s.manager.set_refresh(Arc::new(move |task| {
@@ -1935,7 +1941,7 @@ mod tests {
             Box::pin(async { None })
         }));
         let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
-        let failed = State::Failed(DownloadError::Http(503));
+        let failed = State::Failed(DownloadError::Http(410));
         wait_for(&s.manager, task.id, |state| *state == failed).await;
 
         s.manager.retry(task.id);
@@ -3969,6 +3975,403 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             } else {
                 assert_eq!(std::fs::read(&done.path).unwrap().len(), STREAM.len());
             }
+        }
+    }
+
+    fn test_joiner(folder: &Path) -> Option<Joiner> {
+        if let Some(j) = joiner() {
+            return Some(j);
+        }
+        #[cfg(unix)]
+        {
+            let script = r#"
+in1=""
+in2=""
+out=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-i" ]; then
+        shift
+        if [ -z "$in1" ]; then in1="$1"; else in2="$1"; fi
+    else
+        out="$1"
+    fi
+    shift
+done
+cat "$in1" > "$out"
+if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
+"#;
+            Some(fake_ffmpeg(&folder.join("test-ffmpeg"), script))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = folder;
+            None
+        }
+    }
+
+    fn seed_failed_task(manager: &Manager, task: Task) {
+        lock(&manager.inner.tasks).push(task);
+        manager.save();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_transient_single_file_errors_keeps_partial_file_with_refresh_enabled() {
+        for error in
+            [DownloadError::StorageFull, DownloadError::CantWrite, DownloadError::Network, DownloadError::Http(503)]
+        {
+            let s = setup(AT_ONCE);
+            let content = body(80_000);
+            let saved_len = 25_000usize;
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let seen = refresh_calls.clone();
+            let fresh_url = server.url("/fresh");
+            s.manager.set_refresh(Arc::new(move |_| {
+                *seen.lock().unwrap() += 1;
+                let source = Source { url: fresh_url.clone(), ..Source::default() };
+                Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+            }));
+
+            let folder = s.folder.path().join("Downloads");
+            let task = Task {
+                id: 1,
+                title: "Clip".into(),
+                page_url: "https://example.com/watch".into(),
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: "Audio only".into(),
+                kind: Kind::Audio,
+                path: folder.join("Clip.mp4"),
+                source: Source { url: server.url("/file"), ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Failed(error),
+                done: saved_len as u64,
+                total: Some(content.len() as u64),
+                added: 1,
+                ended: Some(2),
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            write_partial(&task, &content[..saved_len], None);
+            seed_failed_task(&s.manager, task.clone());
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(*refresh_calls.lock().unwrap(), 0, "retry after {error:?} must not pre-fetch refresh");
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1, "expected a single resumed request for {error:?}, got {requests:?}");
+            assert!(
+                requests[0].starts_with("get /file ") && requests[0].contains(&format!("range: bytes={saved_len}-")),
+                "retry after {error:?} must resume from .part; got {requests:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_transient_joined_errors_keeps_halves_with_refresh_enabled() {
+        for error in [DownloadError::CouldNotJoin, DownloadError::StorageFull, DownloadError::Http(503)] {
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            let (picture, sound) = (
+                TestServer::start(PICTURE.to_vec(), Behaviour::default()),
+                TestServer::start(SOUND.to_vec(), Behaviour::default()),
+            );
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let seen = refresh_calls.clone();
+            let (fresh_pic, fresh_snd) = (picture.url("/fresh-133"), sound.url("/fresh-140"));
+            s.manager.set_refresh(Arc::new(move |_| {
+                *seen.lock().unwrap() += 1;
+                let source = Source { url: fresh_pic.clone(), ..Source::default() };
+                let sound = Some(Source { url: fresh_snd.clone(), ..Source::default() });
+                Box::pin(async move { Some(Fresh { source, sound, subtitles: None }) })
+            }));
+            s.manager.set_joiner(Some(joiner));
+
+            let folder = s.folder.path().join("Downloads");
+            std::fs::create_dir_all(&folder).unwrap();
+            let task = Task {
+                id: 1,
+                title: "Joined".into(),
+                page_url: "https://example.com/watch".into(),
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: "240p".into(),
+                kind: Kind::Video,
+                path: folder.join("Joined.mp4"),
+                source: Source {
+                    url: picture.url("/133"),
+                    expected_size: Some(PICTURE.len() as u64),
+                    ..Source::default()
+                },
+                thumbnail: None,
+                group: None,
+                state: State::Failed(error),
+                done: (PICTURE.len() + SOUND.len()) as u64,
+                total: Some((PICTURE.len() + SOUND.len()) as u64),
+                added: 1,
+                ended: Some(2),
+                sound: Some(Source {
+                    url: sound.url("/140"),
+                    expected_size: Some(SOUND.len() as u64),
+                    ..Source::default()
+                }),
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            std::fs::write(task.half("picture"), PICTURE).unwrap();
+            std::fs::write(task.half("sound"), SOUND).unwrap();
+            seed_failed_task(&s.manager, task.clone());
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(*refresh_calls.lock().unwrap(), 0, "retry after {error:?} must not pre-fetch refresh");
+            assert!(picture.requests().is_empty(), "picture half must not be discarded or re-fetched for {error:?}");
+            assert!(sound.requests().is_empty(), "sound half must not be discarded or re-fetched for {error:?}");
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_transient_stream_errors_keeps_saved_stream_with_refresh_enabled() {
+        for error in [
+            DownloadError::StorageFull,
+            DownloadError::CantWrite,
+            DownloadError::Network,
+            DownloadError::Http(503),
+            DownloadError::CouldNotConvert,
+        ] {
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            let server = stream_server();
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let seen = refresh_calls.clone();
+            let fresh_url = server.url("/index.m3u8");
+            s.manager.set_refresh(Arc::new(move |_| {
+                *seen.lock().unwrap() += 1;
+                let source = Source { url: fresh_url.clone(), stream: true, ..Source::default() };
+                Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+            }));
+            s.manager.set_joiner(Some(joiner));
+
+            let folder = s.folder.path().join("Downloads");
+            std::fs::create_dir_all(&folder).unwrap();
+            let task = Task {
+                id: 1,
+                title: "Stream".into(),
+                page_url: "https://example.com/watch".into(),
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: "720p".into(),
+                kind: Kind::Video,
+                path: folder.join("Stream.mp4"),
+                source: Source { url: server.url("/index.m3u8"), stream: true, ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Failed(error),
+                done: STREAM.len() as u64,
+                total: Some(STREAM.len() as u64),
+                added: 1,
+                ended: Some(2),
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            std::fs::write(task.half("stream"), STREAM).unwrap();
+            seed_failed_task(&s.manager, task.clone());
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(*refresh_calls.lock().unwrap(), 0, "retry after {error:?} must not pre-fetch refresh");
+            assert!(server.requests().is_empty(), "saved .stream must not be discarded or re-fetched for {error:?}");
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_reopening_downloads_json_keeps_partial_file_with_refresh_enabled() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let downloads_dir = folder.path().join("Downloads");
+        let content = body(80_000);
+        let saved_len = 20_000usize;
+        let server = TestServer::start(content.clone(), Behaviour::default());
+
+        let task = Task {
+            id: 9,
+            title: "Restored".into(),
+            page_url: "https://example.com/watch".into(),
+            lookup_from: Some(LookupFrom::Link { sign_in: false }),
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            path: downloads_dir.join("Restored.mp4"),
+            source: Source { url: server.url("/file"), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: State::Failed(DownloadError::StorageFull),
+            done: saved_len as u64,
+            total: Some(content.len() as u64),
+            added: 1,
+            ended: Some(2),
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        };
+        write_partial(&task, &content[..saved_len], None);
+        std::fs::write(&store, serde_json::to_vec(&vec![task.clone()]).unwrap()).unwrap();
+
+        let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+        let refresh_calls = Arc::new(Mutex::new(0usize));
+        let seen = refresh_calls.clone();
+        let fresh_url = server.url("/fresh");
+        manager.set_refresh(Arc::new(move |_| {
+            *seen.lock().unwrap() += 1;
+            let source = Source { url: fresh_url.clone(), ..Source::default() };
+            Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+        }));
+
+        manager.retry(task.id);
+        let done = wait_for(&manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(*refresh_calls.lock().unwrap(), 0, "reopened retry after StorageFull must not pre-fetch refresh");
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("get /file ") && requests[0].contains(&format!("range: bytes={saved_len}-")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_transient_error_falls_back_to_refresh_when_old_url_returns_403() {
+        let s = setup(AT_ONCE);
+        let content = body(80_000);
+        let saved_len = 25_000usize;
+        let server =
+            TestServer::start(content.clone(), Behaviour { refuse_path: Some("/file".into()), ..Behaviour::default() });
+        let refresh_calls = Arc::new(Mutex::new(0usize));
+        let seen = refresh_calls.clone();
+        let fresh_url = server.url("/fresh");
+        s.manager.set_refresh(Arc::new(move |task| {
+            *seen.lock().unwrap() += 1;
+            let source = Source { url: fresh_url.clone(), ..task.source };
+            Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+        }));
+
+        let folder = s.folder.path().join("Downloads");
+        let task = Task {
+            id: 1,
+            title: "ExpiredLater".into(),
+            page_url: "https://example.com/watch".into(),
+            lookup_from: Some(LookupFrom::Link { sign_in: false }),
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            path: folder.join("ExpiredLater.mp4"),
+            source: Source {
+                url: server.url("/file"),
+                format_id: Some("140".into()),
+                exact_size: Some(content.len() as u64),
+                version: Some("321".into()),
+                ..Source::default()
+            },
+            thumbnail: None,
+            group: None,
+            state: State::Failed(DownloadError::Network),
+            done: saved_len as u64,
+            total: Some(content.len() as u64),
+            added: 1,
+            ended: Some(2),
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        };
+        write_partial(&task, &content[..saved_len], None);
+        seed_failed_task(&s.manager, task.clone());
+
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(*refresh_calls.lock().unwrap(), 1, "403 on the old URL must fall back to refresh");
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3, "old URL 403, fresh spot-check, fresh Range resume; got {requests:?}");
+        assert!(
+            requests[0].starts_with("get /file ") && requests[0].contains(&format!("range: bytes={saved_len}-")),
+            "old URL must be tried first with Range; got {:?}",
+            requests[0]
+        );
+        assert!(requests[1].starts_with("get /fresh ") && requests[1].contains("range: bytes=0-24999"));
+        assert!(requests[2].starts_with("get /fresh ") && requests[2].contains(&format!("range: bytes={saved_len}-")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_after_expired_address_and_refusal_variants_refreshes_before_fetching() {
+        for error in [
+            DownloadError::Http(401),
+            DownloadError::Http(403),
+            DownloadError::Http(410),
+            DownloadError::RefusedAgain,
+            DownloadError::OldAddressRefused,
+        ] {
+            let s = setup(AT_ONCE);
+            let content = body(40_000);
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour { refuse_path: Some("/file".into()), ..Behaviour::default() },
+            );
+            let refresh_calls = Arc::new(Mutex::new(0usize));
+            let seen = refresh_calls.clone();
+            let fresh_url = server.url("/fresh");
+            s.manager.set_refresh(Arc::new(move |task| {
+                *seen.lock().unwrap() += 1;
+                let source = Source { url: fresh_url.clone(), ..task.source };
+                Box::pin(async move { Some(Fresh { source, sound: None, subtitles: None }) })
+            }));
+
+            let folder = s.folder.path().join("Downloads");
+            let task = Task {
+                id: 1,
+                title: "Expired".into(),
+                page_url: "https://example.com/watch".into(),
+                lookup_from: Some(LookupFrom::Link { sign_in: false }),
+                choice: "Audio only".into(),
+                kind: Kind::Audio,
+                path: folder.join("Expired.mp4"),
+                source: Source { url: server.url("/file"), ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Failed(error),
+                done: 0,
+                total: None,
+                added: 1,
+                ended: Some(2),
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            seed_failed_task(&s.manager, task.clone());
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(*refresh_calls.lock().unwrap(), 1, "retry after {error:?} must refresh before fetching");
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1, "old URL must not be requested on retry after {error:?}; got {requests:?}");
+            assert!(requests[0].starts_with("get /fresh "), "expected /fresh for {error:?}, got {:?}", requests[0]);
         }
     }
 }
