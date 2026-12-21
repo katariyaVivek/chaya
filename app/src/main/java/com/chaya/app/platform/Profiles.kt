@@ -55,7 +55,7 @@ object ProfileMatcher {
     private val xHosts = setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "mobile.x.com")
 
     private val instagramPages = setOf(
-        "p", "reel", "reels", "tv", "stories", "explore", "accounts", "direct", "about", "developer", "legal",
+        "p", "reel", "reels", "tv", "stories", "share", "explore", "accounts", "direct", "about", "developer", "legal",
         "web", "challenge", "emails", "privacy", "terms", "session", "oauth", "directory",
     )
     private val xPages = setOf(

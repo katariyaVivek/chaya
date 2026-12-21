@@ -159,6 +159,17 @@ pub fn match_media(input: &str) -> Option<MediaLink> {
         return None;
     }
     if INSTAGRAM_HOSTS.contains(&host.as_str()) {
+        if parts.first() == Some(&"share") {
+            if parts.len() == 2 && !matches!(parts[1], "p" | "reel" | "reels" | "tv") {
+                let id = format!("share/{}", parts[1]);
+                return found(Platform::Instagram, &id);
+            }
+            if parts.len() >= 3 && matches!(parts[1], "p" | "reel" | "reels" | "tv") {
+                let id = parts[1..3].join("/");
+                return found(Platform::Instagram, &id);
+            }
+            return None;
+        }
         if parts.len() >= 2 && matches!(parts[0], "p" | "reel" | "reels" | "tv" | "stories") {
             let id = parts.iter().take(3).copied().collect::<Vec<_>>().join("/");
             return found(Platform::Instagram, &id);
@@ -260,6 +271,7 @@ const INSTAGRAM_PAGES: &[&str] = &[
     "reels",
     "tv",
     "stories",
+    "share",
     "explore",
     "accounts",
     "direct",

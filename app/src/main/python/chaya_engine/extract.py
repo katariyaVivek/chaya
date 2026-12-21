@@ -81,6 +81,16 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         if not resolved:
             return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
         url = resolved
+    elif _is_instagram_share_link(url):
+        try:
+            resolved = posts.resolve_instagram_share(url, cache_dir, cookie_file)
+        except (gdl_exception.AuthRequired, gdl_exception.AuthenticationError) as error:
+            return json.dumps(_error_of('needs_login', error))
+        except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
+            return json.dumps(_error(error))
+        if not resolved:
+            return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
+        url = canonicalize_url(resolved)
     options = {
         'quiet': True,
         'no_warnings': True,
@@ -220,6 +230,11 @@ def _is_pinterest(url):
 
 def _is_pin_short_link(url):
     return (urlparse(url).hostname or '').lower() == 'pin.it'
+
+
+def _is_instagram_share_link(url):
+    parts = posts._instagram_parts(url)
+    return bool(parts and parts[0] == 'share')
 
 
 def _is_post_site(url):
