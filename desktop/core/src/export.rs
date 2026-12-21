@@ -1104,62 +1104,129 @@ mod tests {
     }
 
     #[test]
-    fn a_size_to_fit_sets_the_bit_rates_and_makes_the_picture_smaller_until_each_pixel_has_enough() {
-        // A minute in 10 MB: 1.27 Mb/s, 96 kb/s of it sound; 1080p and 720p would be too thin, 540p is not.
-        assert_eq!(
-            fit(10_000_000, 60_000, 1920, 1080, true),
-            Some(Fit { width: 960, height: 540, video: 1_170_666, audio: 96_000 })
-        );
-        // Twenty seconds in 25 MB, no sound: room enough for 720p as it is.
-        assert_eq!(
-            fit(25_000_000, 20_000, 1280, 720, false),
-            Some(Fit { width: 1280, height: 720, video: 9_500_000, audio: 0 })
-        );
-        // A standing phone video keeps its shape.
-        let standing = fit(10_000_000, 60_000, 1080, 1920, true).unwrap();
-        assert_eq!((standing.width, standing.height), (540, 960));
-        // Half an hour in 10 MB is not a video any more.
-        assert_eq!(fit(10_000_000, 1_800_000, 1920, 1080, true), None);
+    fn shared_fixture_cases_match() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            walk: Vec<FixtureLine>,
+            fit: Vec<FitCase>,
+            srt: Vec<SrtCase>,
+            srt_together: Vec<SrtTogetherCase>,
+            file_names: Vec<FileNameCase>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct FixtureLine {
+            start: u64,
+            end: u64,
+            text: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct FitCase {
+            name: String,
+            bytes: u64,
+            duration_ms: u64,
+            width: u32,
+            height: u32,
+            has_sound: bool,
+            expected: Option<ExpectedFit>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct ExpectedFit {
+            width: u32,
+            height: u32,
+            video: u32,
+            audio: u32,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct SrtCase {
+            name: String,
+            start_ms: u64,
+            end_ms: u64,
+            expected: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct SrtTogetherCase {
+            name: String,
+            second_lines: Vec<Option<String>>,
+            start_ms: u64,
+            end_ms: u64,
+            expected: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct FileNameCase {
+            name: String,
+            video: String,
+            clip: String,
+            extension: String,
+            existing_files: Vec<String>,
+            expected_file_name: String,
+        }
+
+        const FIXTURE: &str = include_str!("../tests/fixtures/export.json");
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let walk: Vec<Line> =
+            fixture.walk.iter().map(|l| Line { start: l.start, end: l.end, text: l.text.clone() }).collect();
+
+        for case in &fixture.fit {
+            let expected = case.expected.as_ref().map(|e| Fit {
+                width: e.width,
+                height: e.height,
+                video: e.video,
+                audio: e.audio,
+            });
+            assert_eq!(
+                fit(case.bytes, case.duration_ms, case.width, case.height, case.has_sound),
+                expected,
+                "fit case {}",
+                case.name
+            );
+        }
+
+        for case in &fixture.srt {
+            assert_eq!(srt(&walk, case.start_ms, case.end_ms), case.expected, "srt case {}", case.name);
+        }
+
+        for case in &fixture.srt_together {
+            let second: Vec<Line> = walk
+                .iter()
+                .zip(&case.second_lines)
+                .filter_map(|(l, t)| t.as_ref().map(|text| Line { text: text.clone(), ..l.clone() }))
+                .collect();
+            assert_eq!(
+                srt_together(&walk, &second, false, case.start_ms, case.end_ms),
+                case.expected,
+                "srt_together case {}",
+                case.name
+            );
+        }
+
+        for case in &fixture.file_names {
+            let dir = tempfile::tempdir().unwrap();
+            for existing in &case.existing_files {
+                std::fs::write(dir.path().join(existing), b"").unwrap();
+            }
+            let path = file_for(dir.path(), &case.video, &case.clip, &case.extension);
+            assert_eq!(
+                path.file_name().unwrap().to_str().unwrap(),
+                case.expected_file_name,
+                "file_name case {}",
+                case.name
+            );
+        }
     }
 
     #[test]
-    fn two_languages_go_in_one_srt_line_by_line_either_on_top() {
+    fn two_languages_go_in_one_srt_with_second_on_top() {
         let english = walk();
         let french: Vec<Line> =
             english.iter().take(2).map(|l| Line { text: format!("FR {}", l.text), ..l.clone() }).collect();
-        let srt = srt_together(&english, &french, false, 1_000, 12_000);
-        assert_eq!(
-            srt,
-            "1\n00:00:00,000 --> 00:00:03,000\nThis is a walk in the park.\nFR This is a walk in the park.\n\n\
-             2\n00:00:04,000 --> 00:00:07,000\nThe numbers count the seconds.\nFR The numbers count the seconds.\n\n\
-             3\n00:00:08,000 --> 00:00:11,000\nChaya draws these lines itself,\n\n"
-        );
         let on_top = srt_together(&english, &french, true, 1_000, 4_000);
         assert!(on_top.contains("FR This is a walk in the park.\nThis is a walk in the park."), "{on_top}");
-    }
-
-    #[test]
-    fn an_srt_for_a_clip_is_timed_from_its_start_and_cut_at_its_edges() {
-        let srt = srt(&walk(), 6_000, 13_500);
-        assert_eq!(
-            srt,
-            "1\n00:00:00,000 --> 00:00:02,000\nThe numbers count the seconds.\n\n\
-             2\n00:00:03,000 --> 00:00:06,000\nChaya draws these lines itself,\n\n\
-             3\n00:00:07,000 --> 00:00:07,500\nand lists them\nbeside the video.\n\n"
-        );
-    }
-
-    #[test]
-    fn a_clip_is_named_after_its_video_and_never_over_another() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = file_for(dir.path(), "A walk: in the park?", "The \"best\" bit", "mp4");
-        assert_eq!(first.file_name().unwrap(), "A walk in the park - The best bit.mp4");
-        std::fs::write(&first, b"").unwrap();
-        assert_eq!(
-            file_for(dir.path(), "A walk: in the park?", "The \"best\" bit", "mp4").file_name().unwrap(),
-            "A walk in the park - The best bit (2).mp4"
-        );
-        assert_eq!(file_for(dir.path(), "", "", "srt").file_name().unwrap(), "Clip.srt");
     }
 
     #[test]

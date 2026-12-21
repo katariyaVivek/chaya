@@ -1,5 +1,7 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.JsonObj
+import com.chaya.app.SharedFixtures
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,73 +13,74 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** `core::clips`' cases, ported; the timeline's snap from Windows' clips.js; the sound's loudness; clips kept. */
+/** Shared cases from `desktop/core/tests/fixtures/clips.json`, plus snap, naming, loudness, and storage tests. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ClipsTest {
     @get:Rule
     val folder = TemporaryFolder()
 
+    private val fixture = SharedFixtures.load("clips.json")
+
     private fun new(name: String, start: Long, end: Long) = NewClip(name, start, end)
-    private fun times(clips: List<Clip>) = clips.map { listOf(it.id.toLong(), it.start, it.end) to it.name }
 
-    @Test
-    fun `clips are kept in order, named, each with its own number`() {
-        var (clips, ids) = Clips.add(emptyList(), listOf(new("The turn", 60_000, 75_000), new("  ", 10_000, 20_000)), 300_000)
-        assertEquals(listOf(1, 2), ids)
-        assertEquals(listOf(listOf(2L, 10_000L, 20_000L) to "Clip 2", listOf(1L, 60_000L, 75_000L) to "The turn"), times(clips))
-        // A number is never given again, even after its clip goes.
-        clips = Clips.remove(clips, 1)!!
-        assertNull(Clips.remove(clips, 1))
-        val (again, newIds) = Clips.add(clips, listOf(new("", 0, 5_000)), null)
-        assertEquals(listOf(3), newIds)
-        assertEquals(listOf(3L, 0L, 5_000L) to "Clip 3", times(again)[0])
+    private fun parseClips(list: List<JsonObj>) = list.map {
+        Clip(it.int("id"), it.str("name"), it.long("start"), it.long("end"))
     }
 
     @Test
-    fun `a range is put right, backwards, too short or past the end`() {
-        val (clips, _) = Clips.add(
-            emptyList(),
-            listOf(new("Backwards", 9_000, 4_000), new("Too short", 30_000, 30_100), new("Past the end", 95_000, 120_000)),
-            100_000,
-        )
-        assertEquals(
-            listOf(listOf(1L, 4_000L, 9_000L) to "Backwards", listOf(2L, 30_000L, 30_500L) to "Too short", listOf(3L, 95_000L, 100_000L) to "Past the end"),
-            times(clips),
-        )
-        // At the very end, it is made long enough by starting earlier.
-        val (more, ids) = Clips.add(clips, listOf(new("Last moment", 99_900, 100_000)), 100_000)
-        assertEquals(listOf(4), ids)
-        assertEquals(99_500L to 100_000L, more.last().let { it.start to it.end })
-        // A video shorter than a clip can be has none.
-        assertEquals(listOf<Int?>(null), Clips.add(more, listOf(new("", 0, 300)), 300).second)
+    fun `shared scenarios fixture cases match`() {
+        for (scenario in fixture.objList("scenarios")) {
+            val scenarioName = scenario.str("name")
+            var clips = emptyList<Clip>()
+            for ((idx, step) in scenario.objList("steps").withIndex()) {
+                val label = "$scenarioName step $idx"
+                when (val op = step.str("op")) {
+                    "add" -> {
+                        val items = step.objList("items").map {
+                            new(it.str("name"), it.long("start"), it.long("end"))
+                        }
+                        val (next, ids) = Clips.add(clips, items, step.optLong("duration"))
+                        val expectedIds = step.arr("expected_ids").map { (it as? Number)?.toInt() }
+                        assertEquals("$label ids", expectedIds, ids)
+                        clips = next
+                    }
+                    "remove" -> {
+                        val removed = Clips.remove(clips, step.int("id"))
+                        assertEquals("$label removed", step.bool("expected_removed"), removed != null)
+                        if (removed != null) clips = removed
+                    }
+                    "change" -> {
+                        val c = step.obj("clip")
+                        val changed = Clips.change(
+                            clips,
+                            Clip(c.int("id"), c.str("name"), c.long("start"), c.long("end")),
+                            step.optLong("duration"),
+                        )
+                        assertEquals("$label changed", step.bool("expected_changed"), changed != null)
+                        if (changed != null) clips = changed
+                    }
+                    else -> error("Unknown op '$op' in $label")
+                }
+                assertEquals("$label clips", parseClips(step.objList("expected_clips")), clips)
+            }
+        }
     }
 
     @Test
-    fun `overlapping clips are both kept, the same one only once`() {
-        val (clips, _) = Clips.add(emptyList(), listOf(new("Whole answer", 10_000, 40_000), new("Its best part", 20_000, 30_000)), null)
-        val (again, ids) = Clips.add(clips, listOf(new("Whole answer, again", 10_000, 40_000), new("", 40_000, 10_000)), null)
-        assertEquals(listOf(1, 1), ids)
-        assertEquals(clips, again)
-    }
-
-    @Test
-    fun `a clip changed is put right and moved into its place`() {
-        val (clips, _) = Clips.add(emptyList(), listOf(new("First", 10_000, 20_000), new("Second", 30_000, 40_000)), null)
-        val moved = Clips.change(clips, Clip(1, "  First,   later ", 52_000, 45_000), 50_000)!!
-        assertEquals(listOf(listOf(2L, 30_000L, 40_000L) to "Second", listOf(1L, 45_000L, 50_000L) to "First, later"), times(moved))
-        // A name left empty keeps the one it had.
-        assertEquals("Second", Clips.change(moved, Clip(2, "", 30_000, 41_000), null)!![0].name)
-        assertNull(Clips.change(moved, Clip(9, "None", 0, 1_000), null))
-    }
-
-    @Test
-    fun `a long name is cut, and there is a most`() {
-        val (clips, _) = Clips.add(emptyList(), listOf(new("word ".repeat(40), 0, 1_000)), null)
-        assertEquals(Clips.LONGEST_NAME, clips[0].name.length)
-        val (many, ids) = Clips.add(clips, (1L..Clips.MOST + 4L).map { new("", it * 1_000, it * 1_000 + 800) }, null)
-        assertEquals(Clips.MOST, many.size)
-        assertEquals(5, ids.count { it == null })
+    fun `shared limits fixture case matches`() {
+        val limits = fixture.obj("limits")
+        val longName = limits.str("repeat_word").repeat(limits.int("repeat_count"))
+        val expectedNameLength = limits.int("expected_name_length")
+        val expectedMost = limits.int("expected_most")
+        assertEquals(expectedNameLength, Clips.LONGEST_NAME)
+        assertEquals(expectedMost, Clips.MOST)
+        val (clips, _) = Clips.add(emptyList(), listOf(new(longName, 0, 1_000)), null)
+        assertEquals(expectedNameLength, clips[0].name.length)
+        val extra = limits.int("extra_over_most")
+        val (many, ids) = Clips.add(clips, (1L..expectedMost + extra).map { new("", it * 1_000, it * 1_000 + 800) }, null)
+        assertEquals(expectedMost, many.size)
+        assertEquals(limits.int("expected_rejected"), ids.count { it == null })
     }
 
     @Test

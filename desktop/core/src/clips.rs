@@ -107,79 +107,87 @@ pub fn remove(clips: &mut Vec<Clip>, id: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
 
-    fn new(name: &str, start: u64, end: u64) -> NewClip {
-        NewClip { name: name.into(), start, end }
+    const FIXTURE: &str = include_str!("../tests/fixtures/clips.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        scenarios: Vec<Scenario>,
+        limits: LimitsCase,
     }
 
-    fn times(clips: &[Clip]) -> Vec<(u32, &str, u64, u64)> {
-        clips.iter().map(|c| (c.id, c.name.as_str(), c.start, c.end)).collect()
+    #[derive(Deserialize)]
+    struct Scenario {
+        name: String,
+        steps: Vec<Step>,
     }
 
-    #[test]
-    fn clips_are_kept_in_order_named_each_with_its_own_number() {
-        let mut clips = Vec::new();
-        let ids = add(&mut clips, &[new("The turn", 60_000, 75_000), new("  ", 10_000, 20_000)], Some(300_000));
-        assert_eq!(ids, [Some(1), Some(2)]);
-        assert_eq!(times(&clips), [(2, "Clip 2", 10_000, 20_000), (1, "The turn", 60_000, 75_000)]);
-        // A number is never given again, even after its clip goes.
-        assert!(remove(&mut clips, 1));
-        assert!(!remove(&mut clips, 1));
-        assert_eq!(add(&mut clips, &[new("", 0, 5_000)], None), [Some(3)]);
-        assert_eq!(times(&clips)[0], (3, "Clip 3", 0, 5_000));
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum Step {
+        Add { items: Vec<NewClip>, duration: Option<u64>, expected_ids: Vec<Option<u32>>, expected_clips: Vec<Clip> },
+        Remove { id: u32, expected_removed: bool, expected_clips: Vec<Clip> },
+        Change { clip: Clip, duration: Option<u64>, expected_changed: bool, expected_clips: Vec<Clip> },
     }
 
-    #[test]
-    fn a_range_is_put_right_backwards_too_short_or_past_the_end() {
-        let mut clips = Vec::new();
-        add(
-            &mut clips,
-            &[new("Backwards", 9_000, 4_000), new("Too short", 30_000, 30_100), new("Past the end", 95_000, 120_000)],
-            Some(100_000),
-        );
-        assert_eq!(
-            times(&clips),
-            [(1, "Backwards", 4_000, 9_000), (2, "Too short", 30_000, 30_500), (3, "Past the end", 95_000, 100_000)]
-        );
-        // At the very end, it is made long enough by starting earlier.
-        assert_eq!(add(&mut clips, &[new("Last moment", 99_900, 100_000)], Some(100_000)), [Some(4)]);
-        assert_eq!((clips[3].start, clips[3].end), (99_500, 100_000));
-        // A video shorter than a clip can be has none.
-        assert_eq!(add(&mut clips, &[new("", 0, 300)], Some(300)), [None]);
+    #[derive(Deserialize)]
+    struct LimitsCase {
+        repeat_word: String,
+        repeat_count: usize,
+        expected_name_length: usize,
+        extra_over_most: usize,
+        expected_most: usize,
+        expected_rejected: usize,
     }
 
     #[test]
-    fn overlapping_clips_are_both_kept_the_same_one_only_once() {
-        let mut clips = Vec::new();
-        add(&mut clips, &[new("Whole answer", 10_000, 40_000), new("Its best part", 20_000, 30_000)], None);
-        // A highlight added twice, or a selection made into a clip again, is the clip there already.
-        let again = add(&mut clips, &[new("Whole answer, again", 10_000, 40_000), new("", 40_000, 10_000)], None);
-        assert_eq!(again, [Some(1), Some(1)]);
-        assert_eq!(times(&clips), [(1, "Whole answer", 10_000, 40_000), (2, "Its best part", 20_000, 30_000)]);
+    fn shared_fixture_scenarios_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        for scenario in &fixture.scenarios {
+            let mut clips = Vec::new();
+            for (step_idx, step) in scenario.steps.iter().enumerate() {
+                match step {
+                    Step::Add { items, duration, expected_ids, expected_clips } => {
+                        let ids = add(&mut clips, items, *duration);
+                        assert_eq!(&ids, expected_ids, "{} step {step_idx}", scenario.name);
+                        assert_eq!(&clips, expected_clips, "{} step {step_idx}", scenario.name);
+                    }
+                    Step::Remove { id, expected_removed, expected_clips } => {
+                        assert_eq!(remove(&mut clips, *id), *expected_removed, "{} step {step_idx}", scenario.name);
+                        assert_eq!(&clips, expected_clips, "{} step {step_idx}", scenario.name);
+                    }
+                    Step::Change { clip, duration, expected_changed, expected_clips } => {
+                        assert_eq!(
+                            change(&mut clips, clip, *duration),
+                            *expected_changed,
+                            "{} step {step_idx}",
+                            scenario.name
+                        );
+                        assert_eq!(&clips, expected_clips, "{} step {step_idx}", scenario.name);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_clip_changed_is_put_right_and_moved_into_its_place() {
+    fn shared_fixture_limits_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let limits = &fixture.limits;
         let mut clips = Vec::new();
-        add(&mut clips, &[new("First", 10_000, 20_000), new("Second", 30_000, 40_000)], None);
-        let moved = Clip { id: 1, name: "  First,   later ".into(), start: 52_000, end: 45_000 };
-        assert!(change(&mut clips, &moved, Some(50_000)));
-        assert_eq!(times(&clips), [(2, "Second", 30_000, 40_000), (1, "First, later", 45_000, 50_000)]);
-        // A name left empty keeps the one it had.
-        assert!(change(&mut clips, &Clip { id: 2, name: String::new(), start: 30_000, end: 41_000 }, None));
-        assert_eq!(clips[0].name, "Second");
-        assert!(!change(&mut clips, &Clip { id: 9, name: "None".into(), start: 0, end: 1_000 }, None));
-    }
-
-    #[test]
-    fn a_long_name_is_cut_and_there_is_a_most() {
-        let mut clips = Vec::new();
-        add(&mut clips, &[new(&"word ".repeat(40), 0, 1_000)], None);
-        assert_eq!(clips[0].name.chars().count(), LONGEST_NAME);
-        let many: Vec<NewClip> = (1..MOST as u64 + 5).map(|i| new("", i * 1_000, i * 1_000 + 800)).collect();
+        let long_name = limits.repeat_word.repeat(limits.repeat_count);
+        add(&mut clips, &[NewClip { name: long_name, start: 0, end: 1_000 }], None);
+        assert_eq!(clips[0].name.chars().count(), limits.expected_name_length);
+        assert_eq!(limits.expected_name_length, LONGEST_NAME);
+        let many: Vec<NewClip> = (1..=(limits.expected_most + limits.extra_over_most) as u64)
+            .map(|i| NewClip { name: String::new(), start: i * 1_000, end: i * 1_000 + 800 })
+            .collect();
         let ids = add(&mut clips, &many, None);
-        assert_eq!(clips.len(), MOST);
-        assert_eq!(ids.iter().filter(|id| id.is_none()).count(), 5);
+        assert_eq!(clips.len(), limits.expected_most);
+        assert_eq!(limits.expected_most, MOST);
+        assert_eq!(ids.iter().filter(|id| id.is_none()).count(), limits.expected_rejected);
     }
 }

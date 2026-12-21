@@ -129,7 +129,52 @@ pub fn file_of(video: &Path, language: Option<&str>) -> Option<std::path::PathBu
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/fix.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        walk: Vec<FixtureLine>,
+        retime: Vec<RetimeCase>,
+        with_text: Vec<WithTextCase>,
+        long_text: LongTextCase,
+    }
+
+    #[derive(Deserialize)]
+    struct FixtureLine {
+        start: u64,
+        end: u64,
+        text: String,
+    }
+
+    #[derive(Deserialize)]
+    struct RetimeCase {
+        name: String,
+        ask: Ask,
+        expected_scale: f64,
+        expected_offset: f64,
+        expected_times: Vec<(u64, u64)>,
+    }
+
+    #[derive(Deserialize)]
+    struct WithTextCase {
+        name: String,
+        index: usize,
+        text: String,
+        expected_texts: Option<Vec<String>>,
+        preserves_times: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct LongTextCase {
+        index: usize,
+        repeat_char: String,
+        repeat_count: usize,
+        expected_length: usize,
+    }
 
     fn line(start: u64, end: u64, text: &str) -> Line {
         Line { start, end, text: text.into() }
@@ -139,46 +184,40 @@ mod tests {
         lines.iter().map(|l| (l.start, l.end)).collect()
     }
 
-    fn walk() -> Vec<Line> {
-        vec![
-            line(1_000, 4_000, "One"),
-            line(5_000, 8_000, "Two"),
-            line(20_000, 24_000, "Three"),
-            line(60_000, 64_000, "Four"),
-        ]
-    }
-
     #[test]
-    fn a_shift_moves_every_line_and_leaves_out_what_would_end_before_the_video() {
+    fn shared_fixture_cases_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let walk: Vec<Line> =
+            fixture.walk.iter().map(|l| Line { start: l.start, end: l.end, text: l.text.clone() }).collect();
+
+        for case in &fixture.retime {
+            let retime = Retime::of(case.ask);
+            assert!((retime.scale - case.expected_scale).abs() < 1e-9, "scale for {}", case.name);
+            assert!((retime.offset - case.expected_offset).abs() < 1e-9, "offset for {}", case.name);
+            assert_eq!(times(&retime.apply(&walk)), case.expected_times, "times for {}", case.name);
+        }
+
+        for case in &fixture.with_text {
+            let fixed = with_text(&walk, case.index, &case.text);
+            match (&fixed, &case.expected_texts) {
+                (Some(lines), Some(expected)) => {
+                    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+                    assert_eq!(texts, expected.iter().map(String::as_str).collect::<Vec<_>>(), "{}", case.name);
+                    if case.preserves_times {
+                        assert_eq!(times(lines), times(&walk), "times for {}", case.name);
+                    }
+                }
+                (None, None) => {}
+                _ => panic!("mismatch for {}: got {fixed:?}", case.name),
+            }
+        }
+
+        let long = fixture.long_text.repeat_char.repeat(fixture.long_text.repeat_count);
         assert_eq!(
-            times(&Retime::shift(1_500).apply(&walk())),
-            [(2_500, 5_500), (6_500, 9_500), (21_500, 25_500), (61_500, 65_500)]
+            with_text(&walk, fixture.long_text.index, &long).unwrap()[fixture.long_text.index].text.len(),
+            fixture.long_text.expected_length
         );
-        let earlier = Retime::shift(-4_500).apply(&walk());
-        // "One" ended at 4 s: now before the start, it is gone; "Two" starts at 0.5 s.
-        assert_eq!(times(&earlier), [(500, 3_500), (15_500, 19_500), (55_500, 59_500)]);
-        assert_eq!(times(&Retime::shift(-1_500).apply(&walk()))[0], (0, 2_500), "cut at the start, not gone");
-    }
-
-    #[test]
-    fn two_lines_put_right_stretch_the_rest_between_and_beyond_them() {
-        // "Three" was put right at 20 s; "Four" is said at 61.5 s, not 60: everything after 20 s stretches by 1.5/40.
-        let retime = Retime::of(Ask::Through { fixed: 20_000, from: 60_000, to: 61_500 });
-        assert!((retime.scale - 1.0375).abs() < 1e-9);
-        let lines = retime.apply(&walk());
-        assert_eq!(lines[2].start, 20_000, "the first line put right stays");
-        assert_eq!(lines[3].start, 61_500, "the second goes where it was said");
-        assert_eq!(lines[3].end, 65_650);
-        assert_eq!(lines[0].start, 288, "before the first, the stretch carries on backwards");
-    }
-
-    #[test]
-    fn a_stretch_too_close_or_too_wild_is_a_shift() {
-        // 2 s apart: a stretch from so close would magnify any slip, so the second line is shifted to.
-        assert_eq!(Retime::of(Ask::Through { fixed: 20_000, from: 22_000, to: 23_000 }), Retime::shift(1_000));
-        // Twice as fast is not a frame rate: a shift.
-        assert_eq!(Retime::of(Ask::Through { fixed: 0, from: 30_000, to: 60_000 }), Retime::shift(30_000));
-        assert_eq!(Retime::of(Ask::Shift { by: -250 }), Retime::shift(-250));
+        assert_eq!(fixture.long_text.expected_length, LONGEST_TEXT);
     }
 
     #[test]
@@ -189,17 +228,6 @@ mod tests {
             serde_json::from_str(r#"{"kind": "through", "fixed": 6200, "from": 26200, "to": 27000}"#).unwrap();
         assert_eq!(through, Ask::Through { fixed: 6_200, from: 26_200, to: 27_000 });
         assert!(serde_json::from_str::<Ask>(r#"{"kind": "spin", "by": 1}"#).is_err());
-    }
-
-    #[test]
-    fn a_line_is_corrected_or_taken_out() {
-        let fixed = with_text(&walk(), 1, "  Two, said right \r\n\r\n second half  ").unwrap();
-        assert_eq!(fixed[1].text, "Two, said right\nsecond half");
-        assert_eq!(times(&fixed), times(&walk()), "its time stays");
-        let without = with_text(&walk(), 0, "   ").unwrap();
-        assert_eq!(without.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Two", "Three", "Four"]);
-        assert_eq!(with_text(&walk(), 4, "No such line"), None);
-        assert_eq!(with_text(&walk(), 2, &"x".repeat(900)).unwrap()[2].text.len(), LONGEST_TEXT);
     }
 
     #[test]

@@ -1,0 +1,88 @@
+{
+  "walk": [
+    { "start": 1000, "end": 4000, "text": "One" },
+    { "start": 5000, "end": 8000, "text": "Two" },
+    { "start": 20000, "end": 24000, "text": "Three" },
+    { "start": 60000, "end": 64000, "text": "Four" }
+  ],
+  "retime": [
+    {
+      "name": "shift_later",
+      "ask": { "kind": "shift", "by": 1500 },
+      "expected_scale": 1.0,
+      "expected_offset": 1500.0,
+      "expected_times": [[2500, 5500], [6500, 9500], [21500, 25500], [61500, 65500]]
+    },
+    {
+      "name": "shift_earlier_drops_before_zero",
+      "ask": { "kind": "shift", "by": -4500 },
+      "expected_scale": 1.0,
+      "expected_offset": -4500.0,
+      "expected_times": [[500, 3500], [15500, 19500], [55500, 59500]]
+    },
+    {
+      "name": "shift_earlier_clips_start",
+      "ask": { "kind": "shift", "by": -1500 },
+      "expected_scale": 1.0,
+      "expected_offset": -1500.0,
+      "expected_times": [[0, 2500], [3500, 6500], [18500, 22500], [58500, 62500]]
+    },
+    {
+      "name": "through_stretch",
+      "ask": { "kind": "through", "fixed": 20000, "from": 60000, "to": 61500 },
+      "expected_scale": 1.0375,
+      "expected_offset": -750.0,
+      "expected_times": [[288, 3400], [4438, 7550], [20000, 24150], [61500, 65650]]
+    },
+    {
+      "name": "through_too_close_becomes_shift",
+      "ask": { "kind": "through", "fixed": 20000, "from": 22000, "to": 23000 },
+      "expected_scale": 1.0,
+      "expected_offset": 1000.0,
+      "expected_times": [[2000, 5000], [6000, 9000], [21000, 25000], [61000, 65000]]
+    },
+    {
+      "name": "through_too_wild_becomes_shift",
+      "ask": { "kind": "through", "fixed": 0, "from": 30000, "to": 60000 },
+      "expected_scale": 1.0,
+      "expected_offset": 30000.0,
+      "expected_times": [[31000, 34000], [35000, 38000], [50000, 54000], [90000, 94000]]
+    },
+    {
+      "name": "shift_negative_small",
+      "ask": { "kind": "shift", "by": -250 },
+      "expected_scale": 1.0,
+      "expected_offset": -250.0,
+      "expected_times": [[750, 3750], [4750, 7750], [19750, 23750], [59750, 63750]]
+    }
+  ],
+  "with_text": [
+    {
+      "name": "correct_and_normalize",
+      "index": 1,
+      "text": "  Two, said right \r\n\r\n second half  ",
+      "expected_texts": ["One", "Two, said right\nsecond half", "Three", "Four"],
+      "preserves_times": true
+    },
+    {
+      "name": "blank_removes_line",
+      "index": 0,
+      "text": "   ",
+      "expected_texts": ["Two", "Three", "Four"],
+      "preserves_times": false
+    },
+    {
+      "name": "out_of_bounds_is_null",
+      "index": 4,
+      "text": "No such line",
+      "expected_texts": null,
+      "preserves_times": false
+    }
+  ],
+  "long_text": {
+    "index": 2,
+    "repeat_char": "x",
+    "repeat_count": 900,
+    "expected_length": 500
+  }
+}

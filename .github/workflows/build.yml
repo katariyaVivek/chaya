@@ -69,8 +69,11 @@ jobs:
           fi
           # A pull request that changes only Chaya for Windows (desktop/, its workflows), the website (site/, its
           # workflow) or the docs builds nothing of the phone's: it skips the build below (a skipped job, so it never
-          # holds up a merge).
+          # holds up a merge). Shared fixtures under desktop/core/tests/fixtures/ are read by Android unit tests too,
+          # so edits there still trigger the Android build.
           if git diff --name-only "$BASE" HEAD \
+            | grep -E '^desktop/core/tests/fixtures/' | grep -q . \
+            || git diff --name-only "$BASE" HEAD \
             | grep -v -E '^(desktop/|docs/|site/|\.github/workflows/(desktop[^/]*|site)\.yml$|[^/]+\.md$)' | grep -q .; then
             echo "android=true" >> "$GITHUB_OUTPUT"
           else

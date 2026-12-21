@@ -64,7 +64,39 @@ fn ms(seconds: f64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/chapters.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        read: Vec<ReadCase>,
+        long_title: LongTitleCase,
+    }
+
+    #[derive(Deserialize)]
+    struct ReadCase {
+        name: String,
+        items: Vec<Value>,
+        duration: Option<f64>,
+        expected: Vec<ExpectedChapter>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExpectedChapter {
+        start: u64,
+        end: u64,
+        title: String,
+    }
+
+    #[derive(Deserialize)]
+    struct LongTitleCase {
+        repeat_char: String,
+        repeat_count: usize,
+        expected_length: usize,
+    }
 
     fn listed(json: &str) -> Vec<Value> {
         serde_json::from_str(json).unwrap()
@@ -75,40 +107,24 @@ mod tests {
     }
 
     #[test]
-    fn chapters_are_read_in_milliseconds_and_in_order() {
-        let chapters = read(
-            &listed(
-                r#"[{"start": 42.0, "end": 300.5, "title": "The   walk"},
-                    {"start": 0, "end": 42, "title": "Intro"},
-                    {"start": 300.5, "end": 420, "title": ""}]"#,
-            ),
-            Some(420.0),
+    fn shared_fixture_cases_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        for case in &fixture.read {
+            let chapters = read(&case.items, case.duration);
+            let expected: Vec<(u64, u64, &str)> =
+                case.expected.iter().map(|c| (c.start, c.end, c.title.as_str())).collect();
+            assert_eq!(times(&chapters), expected, "case {}", case.name);
+        }
+        let long = format!(
+            r#"[{{"start": 0, "end": 1, "title": "{}"}}, {{"start": 1, "end": 2}}]"#,
+            fixture.long_title.repeat_char.repeat(fixture.long_title.repeat_count)
         );
-        assert_eq!(
-            times(&chapters),
-            [(0, 42_000, "Intro"), (42_000, 300_500, "The walk"), (300_500, 420_000, "Chapter 3")]
-        );
+        assert_eq!(read(&listed(&long), None)[0].title.len(), fixture.long_title.expected_length);
+        assert_eq!(fixture.long_title.expected_length, LONGEST_TITLE);
     }
 
     #[test]
-    fn a_chapter_ends_where_the_next_begins_and_none_runs_past_the_video() {
-        let chapters = read(
-            &listed(
-                r#"[{"start": 0, "end": 60, "title": "One"}, {"start": 50, "end": 120, "title": "Two"},
-                    {"start": 50, "end": 70, "title": "Two again"}, {"start": 110, "end": 200, "title": "Three"},
-                    {"start": 130, "end": 140, "title": "After the end"}]"#,
-            ),
-            Some(120.0),
-        );
-        assert_eq!(times(&chapters), [(0, 50_000, "One"), (50_000, 110_000, "Two"), (110_000, 120_000, "Three")]);
-    }
-
-    #[test]
-    fn one_chapter_or_nonsense_is_no_chapters() {
-        assert!(read(&listed(r#"[{"start": 0, "end": 420, "title": "The video"}]"#), Some(420.0)).is_empty());
+    fn non_object_json_items_are_ignored() {
         assert!(read(&listed(r#"[{"start": "a"}, {"end": 5}, 7, {"start": -1, "end": 3}]"#), None).is_empty());
-        assert!(read(&[], None).is_empty());
-        let long = format!(r#"[{{"start": 0, "end": 1, "title": "{}"}}, {{"start": 1, "end": 2}}]"#, "x".repeat(300));
-        assert_eq!(read(&listed(&long), None)[0].title.len(), LONGEST_TITLE);
     }
 }

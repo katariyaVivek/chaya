@@ -433,181 +433,162 @@ mod tests {
     }
 
     #[test]
-    fn an_srt_is_read_with_its_times_and_lines() {
-        let srt =
-            "\u{feff}1\r\n00:00:01,000 --> 00:00:02,500\r\nHello there.\r\n\r\n2\r\n00:01:02,050 --> 01:00:04,000\r\n\
-                   Two lines,\r\nof one subtitle.\r\n\r\n";
-        let lines = parse(srt);
-        assert_eq!(
-            lines,
-            [
-                Line { start: 1000, end: 2500, text: "Hello there.".into() },
-                Line { start: 62_050, end: 3_604_000, text: "Two lines,\nof one subtitle.".into() },
-            ]
-        );
-    }
+    fn shared_fixture_cases_match() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            parse: Vec<ParseCase>,
+            words: Vec<WordsCase>,
+            clean: Vec<CleanCase>,
+            times: Vec<TimeCase>,
+            timings: Vec<TimingCase>,
+            to_srt: Vec<ToSrtCase>,
+            timelines: Vec<TimelineCase>,
+            pick: Vec<PickCase>,
+            file_language: Vec<FileLanguageCase>,
+        }
 
-    #[test]
-    fn a_vtt_is_read_without_its_header_notes_styles_or_cue_settings() {
-        let vtt = "WEBVTT - made by hand\nKind: captions\nLanguage: en\n\nSTYLE\n::cue { color: yellow }\n\n\
-                   NOTE a note,\nover two lines\n\nintro\n00:01.000 --> 00:04.000 align:start position:10%\n\
-                   <v Roger>Hi, <i>Bob</i>.</v>\n\n00:00:04.500 --> 00:00:06.000\n<c.yellow>Hello</c> &amp; goodbye\n";
-        let lines = parse(vtt);
-        assert_eq!(texts(&lines), ["Hi, Bob.", "Hello & goodbye"]);
-        assert_eq!((lines[0].start, lines[0].end), (1000, 4000));
-        assert_eq!((lines[1].start, lines[1].end), (4500, 6000));
-    }
+        #[derive(Deserialize)]
+        struct FixtureLine {
+            start: u64,
+            end: u64,
+            text: String,
+        }
 
-    #[test]
-    fn styling_tags_and_overrides_come_off_and_entities_are_read() {
-        let srt =
-            "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<font color=\"#ffff00\">Up <b>here</b></font>&nbsp;&lt;3\n\n\
-                   2\n00:00:03,000 --> 00:00:04,000\n<i></i>\n\n";
-        assert_eq!(texts(&parse(srt)), ["Up here <3"], "a line with nothing left is left out");
-    }
+        #[derive(Deserialize)]
+        struct ParseCase {
+            name: String,
+            input: String,
+            expected: Vec<FixtureLine>,
+        }
 
-    #[test]
-    fn times_are_read_in_every_spelling_the_files_use() {
-        assert_eq!(time("01:02:03,456"), Some(3_723_456));
-        assert_eq!(time("01:02:03.456"), Some(3_723_456));
-        assert_eq!(time("02:03.4"), Some(123_400));
-        assert_eq!(time("00:00:05"), Some(5000));
-        assert_eq!(time("1:2"), Some(62_000));
-        assert_eq!(time("00:61.000"), None);
-        assert_eq!(time("aa:00.000"), None);
-        assert_eq!(time("00:00:01.0000"), None);
-        assert_eq!(timing("00:01.000 --> 00:02.000 line:0"), Some((1000, 2000)));
-        assert_eq!(timing("not --> a time"), None);
-    }
+        #[derive(Deserialize)]
+        struct WordsCase {
+            input: String,
+            expected: Vec<String>,
+        }
 
-    #[test]
-    fn broken_blocks_are_skipped_and_the_rest_kept() {
-        let srt = "1\n00:00:01,000 -> 00:00:02,000\nNo arrow.\n\n2\n00:00:05,000 --> 00:00:03,000\nBackwards.\n\n\
-                   3\n00:00:06,000 --> 00:00:07,000\nKept.\n";
-        assert_eq!(texts(&parse(srt)), ["Kept."]);
-    }
+        #[derive(Deserialize)]
+        struct CleanCase {
+            input: String,
+            expected: String,
+        }
 
-    #[test]
-    fn blocks_parted_by_spaces_rather_than_empty_lines_still_part() {
-        let srt = "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n \n2\n00:00:03,000 --> 00:00:04,000\nSecond.\n";
-        assert_eq!(texts(&parse(srt)), ["First.", "Second."]);
-    }
+        #[derive(Deserialize)]
+        struct TimeCase {
+            input: String,
+            expected: Option<u64>,
+        }
 
-    #[test]
-    fn lines_come_in_the_order_they_start() {
-        let srt = "2\n00:00:05,000 --> 00:00:06,000\nLater.\n\n1\n00:00:01,000 --> 00:00:02,000\nSooner.\n";
-        assert_eq!(texts(&parse(srt)), ["Sooner.", "Later."]);
-    }
+        #[derive(Deserialize)]
+        struct TimingCase {
+            input: String,
+            expected: Option<(u64, u64)>,
+        }
 
-    /// YouTube's machine captions, as yt-dlp's VTT has them: each cue repeats the line before, with word times.
-    const ROLLING: &str = "WEBVTT\nKind: captions\nLanguage: en\n\n\
-        00:00:00.000 --> 00:00:02.490 align:start position:0%\n \nall<00:00:00.400><c> right</c><00:00:00.800><c> so</c>\n\n\
-        00:00:02.490 --> 00:00:02.500 align:start position:0%\nall right so\n \n\n\
-        00:00:02.500 --> 00:00:05.000 align:start position:0%\nall right so\nhere<00:00:03.000><c> we</c><00:00:03.500><c> are</c>\n\n\
-        00:00:05.000 --> 00:00:05.010 align:start position:0%\nhere we are\n \n\n\
-        00:00:05.010 --> 00:00:07.000 align:start position:0%\nhere we are\nin<00:00:05.500><c> front</c>\n";
+        #[derive(Deserialize)]
+        struct ToSrtCase {
+            name: String,
+            lines: Vec<FixtureLine>,
+            expected: String,
+        }
 
-    #[test]
-    fn youtubes_rolling_captions_become_one_line_after_another() {
-        let lines = parse(ROLLING);
-        assert_eq!(texts(&lines), ["all right so", "here we are", "in front"]);
-        assert_eq!((lines[1].start, lines[1].end), (2500, 5000));
-    }
+        #[derive(Deserialize)]
+        struct TimelineQuery {
+            at: u64,
+            expected: Option<usize>,
+        }
 
-    #[test]
-    fn a_line_said_twice_in_a_film_stays_twice() {
-        let srt = "1\n00:00:01,000 --> 00:00:02,000\nNo!\n\n2\n00:00:02,000 --> 00:00:03,000\nNo!\n";
-        assert_eq!(texts(&parse(srt)), ["No!", "No!"]);
-    }
+        #[derive(Deserialize)]
+        struct TimelineCase {
+            name: String,
+            lines: Vec<(u64, u64)>,
+            expected_spans: Vec<(u64, u64, usize)>,
+            queries: Vec<TimelineQuery>,
+        }
 
-    #[test]
-    fn written_as_srt_and_read_again_the_lines_are_the_same() {
-        let lines = parse(ROLLING);
-        let srt = to_srt(&lines);
-        assert!(srt.starts_with("1\n00:00:00,000 --> 00:00:02,490\nall right so\n\n2\n"), "{srt}");
-        assert_eq!(parse(&srt), lines);
-        assert_eq!(
-            to_srt(&[Line { start: 3_723_456, end: 3_724_000, text: "a".into() }]).lines().nth(1),
-            Some("01:02:03,456 --> 01:02:04,000")
-        );
+        #[derive(Deserialize)]
+        struct FixtureTrack {
+            language: String,
+            automatic: bool,
+        }
+
+        #[derive(Deserialize)]
+        struct PickCase {
+            name: String,
+            tracks: Vec<FixtureTrack>,
+            video_language: Option<String>,
+            expected: Option<String>,
+        }
+
+        #[derive(Deserialize)]
+        struct FileLanguageCase {
+            input: String,
+            expected: Option<String>,
+        }
+
+        const FIXTURE: &str = include_str!("../tests/fixtures/subtitles.json");
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+
+        for case in &fixture.parse {
+            let expected: Vec<Line> =
+                case.expected.iter().map(|l| Line { start: l.start, end: l.end, text: l.text.clone() }).collect();
+            assert_eq!(parse(&case.input), expected, "parse case {}", case.name);
+        }
+
+        for case in &fixture.words {
+            let words: Vec<&str> = case.input.split_whitespace().collect();
+            assert_eq!(words, case.expected, "words case {:?}", case.input);
+        }
+
+        for case in &fixture.clean {
+            assert_eq!(clean(&case.input), case.expected, "clean case {:?}", case.input);
+        }
+
+        for case in &fixture.times {
+            assert_eq!(time(&case.input), case.expected, "time case {:?}", case.input);
+        }
+
+        for case in &fixture.timings {
+            assert_eq!(timing(&case.input), case.expected, "timing case {:?}", case.input);
+        }
+
+        for case in &fixture.to_srt {
+            let lines: Vec<Line> =
+                case.lines.iter().map(|l| Line { start: l.start, end: l.end, text: l.text.clone() }).collect();
+            let srt = to_srt(&lines);
+            assert_eq!(srt, case.expected, "to_srt case {}", case.name);
+            assert_eq!(parse(&srt), lines, "to_srt round-trip {}", case.name);
+        }
+
+        for case in &fixture.timelines {
+            let lines: Vec<Line> = case.lines.iter().map(|&(s, e)| line(s, e)).collect();
+            let spans = timeline(&lines);
+            let expected: Vec<Span> =
+                case.expected_spans.iter().map(|&(start, end, line)| Span { start, end, line }).collect();
+            assert_eq!(spans, expected, "timeline case {}", case.name);
+            assert_eq!(spans, reference_timeline(&lines), "timeline oracle {}", case.name);
+            for query in &case.queries {
+                assert_eq!(line_at(&spans, query.at), query.expected, "line_at {} @ {}", case.name, query.at);
+            }
+        }
+
+        for case in &fixture.pick {
+            let tracks: Vec<SubtitleTrack> = case.tracks.iter().map(|t| track(&t.language, t.automatic)).collect();
+            assert_eq!(
+                pick(&tracks, case.video_language.as_deref()).map(|t| t.language.as_str()),
+                case.expected.as_deref(),
+                "pick case {}",
+                case.name
+            );
+        }
+
+        for case in &fixture.file_language {
+            assert_eq!(file_language(&case.input), case.expected, "file_language {:?}", case.input);
+        }
     }
 
     fn line(start: u64, end: u64) -> Line {
         Line { start, end, text: format!("{start}") }
-    }
-
-    #[test]
-    fn the_line_at_a_time_is_the_one_running_then_and_none_between_lines() {
-        let lines = [line(1000, 2000), line(3000, 4000)];
-        let spans = timeline(&lines);
-        assert_eq!(line_at(&spans, 0), None);
-        assert_eq!(line_at(&spans, 1000), Some(0));
-        assert_eq!(line_at(&spans, 1999), Some(0));
-        assert_eq!(line_at(&spans, 2000), None, "a line ends at its end");
-        assert_eq!(line_at(&spans, 3500), Some(1));
-        assert_eq!(line_at(&spans, 9000), None);
-        assert_eq!(line_at(&[], 1000), None);
-    }
-
-    #[test]
-    fn where_lines_overlap_the_later_shows_and_the_earlier_comes_back_after_it() {
-        // A long line, a short one said over it, then one that starts as the long one ends.
-        let lines = [line(0, 5000), line(1000, 2000), line(5000, 6000)];
-        let spans = timeline(&lines);
-        assert_eq!(
-            spans,
-            [
-                Span { start: 0, end: 1000, line: 0 },
-                Span { start: 1000, end: 2000, line: 1 },
-                Span { start: 2000, end: 5000, line: 0 },
-                Span { start: 5000, end: 6000, line: 2 },
-            ]
-        );
-        assert_eq!(line_at(&spans, 1500), Some(1));
-        assert_eq!(line_at(&spans, 2500), Some(0));
-        // Two lines starting together: the one listed later, as the file has them.
-        assert_eq!(line_at(&timeline(&[line(0, 3000), line(0, 1000)]), 500), Some(1));
-    }
-
-    #[test]
-    fn timeline_handles_edge_cases_and_unsorted_inputs() {
-        // Empty input
-        assert_eq!(timeline(&[]), []);
-
-        // Touching intervals produce contiguous non-overlapping spans
-        let touching = [line(0, 1000), line(1000, 2000), line(2000, 3500)];
-        assert_eq!(
-            timeline(&touching),
-            [
-                Span { start: 0, end: 1000, line: 0 },
-                Span { start: 1000, end: 2000, line: 1 },
-                Span { start: 2000, end: 3500, line: 2 },
-            ]
-        );
-
-        // Identical spans: the last index in `lines` wins
-        let identical = [line(500, 1500), line(500, 1500), line(500, 1500)];
-        assert_eq!(timeline(&identical), [Span { start: 500, end: 1500, line: 2 }]);
-
-        // Zero-length and reversed intervals never appear and never split a winning line's span
-        let degenerate_only = [line(1000, 1000), line(2000, 1000)];
-        assert_eq!(timeline(&degenerate_only), []);
-
-        let mixed_degenerate = [line(0, 5000), line(2000, 2000), line(4000, 1000), line(3000, 3000)];
-        assert_eq!(timeline(&mixed_degenerate), [Span { start: 0, end: 5000, line: 0 }]);
-
-        // Unsorted inputs still follow largest-index-wins semantics identically to the reference scan
-        let unsorted = [line(2000, 5000), line(0, 4000), line(1000, 3000)];
-        assert_eq!(timeline(&unsorted), reference_timeline(&unsorted));
-        assert_eq!(
-            timeline(&unsorted),
-            [
-                Span { start: 0, end: 1000, line: 1 },
-                Span { start: 1000, end: 3000, line: 2 },
-                Span { start: 3000, end: 4000, line: 1 },
-                Span { start: 4000, end: 5000, line: 0 },
-            ]
-        );
     }
 
     /// Original O(N^2) backward scan kept as a test-only oracle for equivalence and benchmarking.
@@ -810,44 +791,6 @@ mod tests {
 
     fn track(language: &str, automatic: bool) -> SubtitleTrack {
         SubtitleTrack { language: language.into(), url: format!("https://subs.example/{language}"), automatic }
-    }
-
-    #[test]
-    fn the_videos_own_language_is_saved_made_subtitles_before_machine_captions() {
-        let tracks = [track("es", false), track("en-US", false), track("en-orig", true), track("en", true)];
-        assert_eq!(pick(&tracks, Some("en")).map(|t| t.language.as_str()), Some("en-US"));
-        let only_machine = [track("de", true), track("en", true), track("en-orig", true)];
-        assert_eq!(pick(&only_machine, Some("en")).map(|t| t.language.as_str()), Some("en-orig"));
-        assert_eq!(pick(&[track("en", true)], Some("en-GB")).map(|t| t.language.as_str()), Some("en"));
-        // A Spanish video with only English subtitles and Spanish captions: the captions, in the words spoken.
-        let spanish = [track("en", false), track("es-orig", true), track("en", true)];
-        assert_eq!(pick(&spanish, Some("es")).map(|t| t.language.as_str()), Some("es-orig"));
-    }
-
-    #[test]
-    fn without_the_videos_language_the_first_subtitles_or_the_original_captions_are_saved() {
-        assert_eq!(pick(&[track("fr", false), track("en", false)], None).map(|t| t.language.as_str()), Some("fr"));
-        assert_eq!(
-            pick(&[track("fr", true), track("ja-orig", true)], None).map(|t| t.language.as_str()),
-            Some("ja-orig")
-        );
-        assert_eq!(pick(&[track("fr", true)], None), None, "a machine translation never");
-        assert_eq!(pick(&[track("fr", false)], Some("de")), None, "nothing in the video's language");
-        assert_eq!(pick(&[], Some("en")), None);
-    }
-
-    #[test]
-    fn languages_are_written_into_names_as_players_read_them() {
-        assert_eq!(file_language("en").as_deref(), Some("en"));
-        assert_eq!(file_language("en-orig").as_deref(), Some("en"));
-        assert_eq!(file_language("pt-BR").as_deref(), Some("pt-BR"));
-        assert_eq!(file_language("zh-Hans").as_deref(), Some("zh-Hans"));
-        assert_eq!(file_language("es-419").as_deref(), Some("es-419"));
-        assert_eq!(file_language("en-nP7-2PuUl7o").as_deref(), Some("en"));
-        assert_eq!(file_language("EN").as_deref(), Some("en"));
-        assert_eq!(file_language("live_chat"), None);
-        assert_eq!(file_language("../x"), None);
-        assert_eq!(file_language(""), None);
     }
 
     #[test]

@@ -161,11 +161,65 @@ fn best(mut found: Vec<(f64, Highlight)>, count: usize) -> Vec<Highlight> {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
     use serde_json::json;
 
     use super::*;
     use crate::ai::stand_in::{Answer, StandIn};
     use crate::ai::Settings;
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/highlights.json");
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        find_cases: Vec<FindCase>,
+        prose_reply: ProseReplyCase,
+        long_video_parts: LongVideoPartsCase,
+    }
+
+    #[derive(Deserialize)]
+    struct FindCase {
+        name: String,
+        title: String,
+        language: String,
+        line_count: usize,
+        ask_count: usize,
+        reply_highlights: Value,
+        expected: Vec<ExpectedHighlight>,
+        prompt_contains: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct ExpectedHighlight {
+        title: String,
+        reason: String,
+        first: usize,
+        last: usize,
+        start: u64,
+        end: u64,
+    }
+
+    #[derive(Deserialize)]
+    struct ProseReplyCase {
+        title: String,
+        language: String,
+        line_count: usize,
+        ask_count: usize,
+        prose: String,
+        expected_requests: usize,
+    }
+
+    #[derive(Deserialize)]
+    struct LongVideoPartsCase {
+        title: String,
+        language: String,
+        line_count: usize,
+        step_ms: u64,
+        duration_ms: u64,
+        line_text: String,
+        ask_count: usize,
+        max_overhead: usize,
+    }
 
     fn endpoint(stand_in: &StandIn) -> Endpoint {
         let settings =
@@ -186,72 +240,65 @@ mod tests {
         StandIn::start(vec![("/v1/chat/completions", Answer::ok(body))])
     }
 
-    async fn run(stand_in: &StandIn, lines: &[Line], count: usize) -> Result<Vec<Highlight>, AiError> {
+    async fn run(
+        stand_in: &StandIn,
+        title: &str,
+        lines: &[Line],
+        language: &str,
+        count: usize,
+    ) -> Result<Vec<Highlight>, AiError> {
         let (_tx, stop) = watch::channel(false);
-        let video = Video { title: "A talk", lines, language: "French" };
+        let video = Video { title, lines, language };
         find(&endpoint(stand_in), "m", &video, count, &stop).await
     }
 
     #[tokio::test]
-    async fn highlights_come_back_in_order_timed_by_their_lines() {
-        let stand_in = answering(json!([
-            {"from": 30, "to": 34, "title": "The turn", "reason": "Where it changes.", "score": 7},
-            {"from": 3, "to": 6, "title": "A clear claim", "reason": "With numbers.", "score": 9},
-        ]));
-        let found = run(&stand_in, &lines(50), 2).await.unwrap();
-        let titles: Vec<&str> = found.iter().map(|h| h.title.as_str()).collect();
-        assert_eq!(titles, ["A clear claim", "The turn"], "in the order they come in the video");
-        // Lines 3 to 6: from line 3's start to line 6's end.
-        assert_eq!((found[0].first, found[0].last, found[0].start, found[0].end), (2, 5, 10_000, 29_000));
-        let body: Value = serde_json::from_str(&stand_in.sent()[0].body).unwrap();
-        let user = body["messages"][1]["content"].as_str().unwrap();
-        assert!(user.contains("Video title: A talk"));
-        assert!(user.contains("3 [0:10] Line 3 of the talk."), "numbered, with times");
-        assert!(user.contains("Find the 2 best highlights"));
-        assert!(user.contains("Write the titles and reasons in French."));
+    async fn shared_fixture_find_cases_match() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        for case in &fixture.find_cases {
+            let stand_in = answering(case.reply_highlights.clone());
+            let found =
+                run(&stand_in, &case.title, &lines(case.line_count), &case.language, case.ask_count).await.unwrap();
+            let actual: Vec<(&str, &str, usize, usize, u64, u64)> =
+                found.iter().map(|h| (h.title.as_str(), h.reason.as_str(), h.first, h.last, h.start, h.end)).collect();
+            let expected: Vec<(&str, &str, usize, usize, u64, u64)> = case
+                .expected
+                .iter()
+                .map(|h| (h.title.as_str(), h.reason.as_str(), h.first, h.last, h.start, h.end))
+                .collect();
+            assert_eq!(actual, expected, "case {}", case.name);
+            if !case.prompt_contains.is_empty() {
+                let body: Value = serde_json::from_str(&stand_in.sent()[0].body).unwrap();
+                let user = body["messages"][1]["content"].as_str().unwrap();
+                for needle in &case.prompt_contains {
+                    assert!(user.contains(needle), "case {} prompt missing {needle:?}", case.name);
+                }
+            }
+        }
     }
 
     #[tokio::test]
-    async fn ranges_outside_the_video_backwards_overlapping_or_untitled_are_put_right_or_left_out() {
-        let stand_in = answering(json!([
-            {"from": 0, "to": 3, "title": "Before the first line", "score": 9},
-            {"from": 48, "to": 60, "title": "Past the end", "score": 9},
-            {"from": 12, "to": 10, "title": "Backwards", "score": 8},
-            {"from": 11, "to": 14, "title": "Overlaps a better one", "score": 6},
-            {"from": 20, "to": 22, "title": "", "score": 9},
-            {"from": "40", "to": "42", "title": "\"Numbers as words\"", "score": 5},
-        ]));
-        let found = run(&stand_in, &lines(50), 5).await.unwrap();
-        let kept: Vec<(&str, usize, usize)> = found.iter().map(|h| (h.title.as_str(), h.first, h.last)).collect();
-        assert_eq!(kept, [("Backwards", 9, 11), ("Numbers as words", 39, 41)]);
-    }
-
-    #[tokio::test]
-    async fn no_more_than_asked_for_the_best_by_score() {
-        let stand_in = answering(json!([
-            {"from": 1, "to": 2, "title": "Fine", "score": 4},
-            {"from": 10, "to": 12, "title": "Best", "score": 10},
-            {"from": 20, "to": 22, "title": "Good", "score": 8},
-        ]));
-        let found = run(&stand_in, &lines(30), 2).await.unwrap();
-        assert_eq!(found.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Best", "Good"]);
-    }
-
-    #[tokio::test]
-    async fn a_model_that_answers_in_prose_is_asked_once_more_then_said_so() {
-        let body = json!({"choices": [{"message": {"content": "Here are some great moments from the talk!"}}]});
+    async fn shared_fixture_prose_reply_is_retried_once() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let case = &fixture.prose_reply;
+        let body = json!({"choices": [{"message": {"content": case.prose}}]});
         let stand_in = StandIn::start(vec![("/v1/chat/completions", Answer::ok(body.to_string()))]);
-        assert_eq!(run(&stand_in, &lines(10), 3).await, Err(AiError::NotJson));
-        assert_eq!(stand_in.sent().len(), 2);
+        assert_eq!(
+            run(&stand_in, &case.title, &lines(case.line_count), &case.language, case.ask_count).await,
+            Err(AiError::NotJson)
+        );
+        assert_eq!(stand_in.sent().len(), case.expected_requests);
     }
 
     #[test]
-    fn a_long_video_goes_in_parts_each_asked_for_its_share() {
-        let long: Vec<Line> = (0..6_000u64)
+    fn shared_fixture_long_video_goes_in_parts() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let case = &fixture.long_video_parts;
+        let long: Vec<Line> = (0..case.line_count as u64)
             .map(|i| Line {
-                start: i * 3_000,
-                end: i * 3_000 + 2_500,
-                text: "A fairly ordinary line of a long talk.".into(),
+                start: i * case.step_ms,
+                end: i * case.step_ms + case.duration_ms,
+                text: case.line_text.clone(),
             })
             .collect();
         let parts = parts(&long);
@@ -259,9 +306,9 @@ mod tests {
         assert_eq!(parts.first().unwrap().0, 0);
         assert_eq!(parts.last().unwrap().1, long.len());
         assert!(parts.windows(2).all(|p| p[0].1 == p[1].0), "every line in one part");
-        let video = Video { title: "Long", lines: &long, language: "English" };
-        let question = question(&video, parts[1].0, parts[1].1, 2);
-        assert!(question.len() < PART + 30_000);
+        let video = Video { title: &case.title, lines: &long, language: &case.language };
+        let question = question(&video, parts[1].0, parts[1].1, case.ask_count);
+        assert!(question.len() < PART + case.max_overhead);
         assert!(question.contains(&format!("using only the numbers {} to {}", parts[1].0 + 1, parts[1].1)));
     }
 }

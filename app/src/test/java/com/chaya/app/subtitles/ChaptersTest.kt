@@ -1,61 +1,38 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.SharedFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** A video's chapters read, found by time and kept as text, as Chaya for Windows reads them (`chapters.rs`'s tests). */
+/** A video's chapters read from the shared `desktop/core/tests/fixtures/chapters.json` fixture, plus Android helpers. */
 class ChaptersTest {
 
-    private fun times(chapters: List<Chapter>) = chapters.map { Triple(it.start, it.end, it.title) }
+    private val fixture = SharedFixtures.load("chapters.json")
 
     @Test
-    fun `chapters are read in milliseconds and in order`() {
-        val chapters = Chapters.read(
-            listOf(
-                ListedChapter(42.0, 300.5, "The \u00A0 walk\n"),
-                ListedChapter(0.0, 42.0, "Intro"),
-                ListedChapter(300.5, 420.0, ""),
-            ),
-            420.0,
-        )
-        assertEquals(
-            listOf(Triple(0L, 42_000L, "Intro"), Triple(42_000L, 300_500L, "The walk"), Triple(300_500L, 420_000L, "Chapter 3")),
-            times(chapters),
-        )
+    fun `shared read fixture cases match`() {
+        for (case in fixture.objList("read")) {
+            val name = case.str("name")
+            val items = case.objList("items").map {
+                ListedChapter(it.optDouble("start"), it.optDouble("end"), it.optStr("title"))
+            }
+            val expected = case.objList("expected").map {
+                Chapter(it.long("start"), it.long("end"), it.str("title"))
+            }
+            assertEquals(name, expected, Chapters.read(items, case.optDouble("duration")))
+        }
     }
 
     @Test
-    fun `a chapter ends where the next begins and none runs past the video`() {
-        val chapters = Chapters.read(
-            listOf(
-                ListedChapter(0.0, 60.0, "One"),
-                ListedChapter(50.0, 120.0, "Two"),
-                ListedChapter(50.0, 70.0, "Two again"),
-                ListedChapter(110.0, 200.0, "Three"),
-                ListedChapter(130.0, 140.0, "After the end"),
-            ),
-            120.0,
-        )
-        assertEquals(
-            listOf(Triple(0L, 50_000L, "One"), Triple(50_000L, 110_000L, "Two"), Triple(110_000L, 120_000L, "Three")),
-            times(chapters),
-        )
-    }
-
-    @Test
-    fun `one chapter or nonsense is no chapters`() {
-        assertTrue(Chapters.read(listOf(ListedChapter(0.0, 420.0, "The video")), 420.0).isEmpty())
-        assertTrue(
-            Chapters.read(
-                listOf(ListedChapter(null, null, "a"), ListedChapter(null, 5.0, null), ListedChapter(-1.0, 3.0, "x")),
-                null,
-            ).isEmpty()
-        )
-        assertTrue(Chapters.read(emptyList(), null).isEmpty())
-        val long = Chapters.read(listOf(ListedChapter(0.0, 1.0, "x".repeat(300)), ListedChapter(1.0, 2.0, null)), null)
-        assertEquals(Chapters.LONGEST_TITLE, long[0].title.length)
+    fun `shared long title fixture case matches`() {
+        val longTitle = fixture.obj("long_title")
+        val text = longTitle.str("repeat_char").repeat(longTitle.int("repeat_count"))
+        val expectedLength = longTitle.int("expected_length")
+        assertEquals(expectedLength, Chapters.LONGEST_TITLE)
+        val chapters = Chapters.read(listOf(ListedChapter(0.0, 1.0, text), ListedChapter(1.0, 2.0, null)), null)
+        assertEquals(expectedLength, chapters[0].title.length)
     }
 
     @Test
