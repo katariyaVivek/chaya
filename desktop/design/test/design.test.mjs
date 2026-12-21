@@ -204,6 +204,41 @@ test('subtitles read at 4.5:1 over the brightest picture, in both themes', () =>
   assert.ok(ratio >= 4.5, `subtitle on white: ${ratio.toFixed(2)}`);
 });
 
+test('muted player overlay text reads at 4.5:1 over --screen-shade on a pure white video frame', () => {
+  assert.ok(!nightPicked.has('--screen-shade'), 'shared: a video is the same picture in either theme');
+  assert.ok(!nightPicked.has('--screen-text-muted'), 'shared across themes');
+  const shadeOverWhite = over(rgbAlpha(day.get('--screen-shade')), [255, 255, 255]);
+  const mutedOverShade = over(rgbAlpha(day.get('--screen-text-muted')), shadeOverWhite);
+  const ratio = contrast(mutedOverShade, shadeOverWhite);
+  assert.ok(ratio >= 4.5, `--screen-text-muted over --screen-shade on white: ${ratio.toFixed(2)}`);
+});
+
+test('paused download dims only the SVG ring so the percentage keeps 4.5:1 contrast in Day and Night', () => {
+  const cleanComponents = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(
+    cleanComponents,
+    /\.dl\[data-state="paused"\]\s+\.dl__ring\s*\{[^}]*opacity\s*:/,
+    'paused state must not dim .dl__ring (which dims .dl__pct too)',
+  );
+  assert.match(
+    cleanComponents,
+    /\.dl\[data-state="paused"\]\s+\.dl__svg\s*\{[^}]*opacity:\s*0\.5\b/,
+    'paused state dims .dl__svg to 0.5',
+  );
+  assert.match(
+    cleanComponents,
+    /\.dl\[data-state="paused"\]\s+\.dl__pct\s*\{[^}]*color:\s*var\(--muted\)/,
+    'paused percentage uses var(--muted)',
+  );
+  for (const [name, theme] of [['Day', day], ['Night', nightPicked]]) {
+    const bg = hex(theme.get('--bg'));
+    const glass = over(rgbAlpha(theme.get('--surface')), bg);
+    const pct = hex(theme.get('--muted'));
+    const ratio = contrast(pct, glass);
+    assert.ok(ratio >= 4.5, `${name}: paused .dl__pct on glass is ${ratio.toFixed(2)}:1`);
+  }
+});
+
 test('the accent is too pale for text on Day, so Day focuses with the text color', () => {
   assert.ok(contrast(hex(day.get('--accent')), hex(day.get('--bg'))) < 3);
   assert.equal(day.get('--focus'), 'var(--text)');

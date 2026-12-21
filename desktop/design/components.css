@@ -216,7 +216,8 @@ body {
 }
 
 /* Paused: the ring stops where it is and dims to half */
-.dl[data-state="paused"] .dl__ring { opacity: 0.5; }
+.dl[data-state="paused"] .dl__svg { opacity: 0.5; }
+.dl[data-state="paused"] .dl__pct { color: var(--muted); }
 .dl[data-state="paused"] .dl__arc {
   animation: var(--anim-glow) 2s var(--ease-out) infinite paused;
   transition: none;

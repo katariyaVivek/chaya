@@ -60,7 +60,7 @@
   --subtitle-cyan: #7FE3FF;
   --subtitle-green: #A6F08A;
   --subtitle-pink: #FFA3D1;
-  --screen-shade: rgb(0 0 0 / 0.6);
+  --screen-shade: rgb(0 0 0 / 0.72);
   /* On the video's screen, whatever the theme: a control under the pointer, the seek bar's track, and how much has loaded */
   --screen-hover: rgb(255 255 255 / 0.16);
   --screen-track: rgb(255 255 255 / 0.25);
