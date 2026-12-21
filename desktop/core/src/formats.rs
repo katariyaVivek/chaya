@@ -156,9 +156,16 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
     let audio_streams = || media.formats.iter().filter(|f| f.is_audio_only() && f.is_savable_stream());
     let best_audio =
         best(audio_only.iter().copied(), by_audio_preference).or_else(|| best(audio_streams(), by_audio_preference));
-    let merge_audio = best(audio_only.iter().copied().filter(|f| sound_fits_mp4(f)), by_audio_preference);
-    // A picture-only stream takes the sound file when there is one, else the best MP4-compatible sound-only stream.
-    let stream_sound = merge_audio.or_else(|| best(audio_streams().filter(|f| sound_fits_mp4(f)), by_audio_preference));
+    // AAC sound first, since every player handles it in an MP4. Windows joins with ffmpeg (`-c copy`), whose MP4
+    // muxer also holds E-AC-3, AC-3 and Opus as they are, so when no AAC is offered it takes the best other M4A or
+    // MP4 sound rather than drop the picture choice. (Android's Mp4Muxer can't, so its FormatSelector stays AAC-only.)
+    let in_mp4 = |f: &&Format| is_ext(f, "m4a") || is_ext(f, "mp4");
+    let merge_audio = best(audio_only.iter().copied().filter(|f| sound_fits_mp4(f)), by_audio_preference)
+        .or_else(|| best(audio_only.iter().copied().filter(in_mp4), by_audio_preference));
+    // A picture-only stream takes the sound file when there is one, else the best sound-only stream, AAC first.
+    let stream_sound = merge_audio
+        .or_else(|| best(audio_streams().filter(|f| sound_fits_mp4(f)), by_audio_preference))
+        .or_else(|| best(audio_streams(), by_audio_preference));
     // A VP8 or VP9 picture is saved as a WebM, with sound a WebM holds: a file when there is one, else a stream.
     let webm_sound = best(audio_only.iter().copied().filter(|f| sound_fits_webm(f)), by_audio_preference)
         .or_else(|| best(audio_streams().filter(|f| sound_fits_webm(f)), by_audio_preference));
@@ -871,10 +878,12 @@ mod tests {
         assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "140");
         assert_eq!(c[1].file.id, "140");
 
-        for incompatible in surround_tracks {
-            let codec = incompatible.audio_codec.clone();
-            let only_incompatible = choices(&media(vec![picture.clone(), incompatible]), ALWAYS);
-            assert_eq!(labels(&only_incompatible), ["Audio only"], "unexpected MP4 merge for {codec:?}");
+        // With no AAC offered, ffmpeg still joins the other MP4 sound as it is: keep the picture choice.
+        for other in surround_tracks {
+            let id = other.id.clone();
+            let only_other = choices(&media(vec![picture.clone(), other]), ALWAYS);
+            assert_eq!(labels(&only_other), ["1080p", "Audio only"], "lost the picture choice for {id}");
+            assert_eq!(only_other[0].audio_to_merge.as_ref().unwrap().id, id);
         }
     }
 
@@ -903,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_sound_filters_out_non_aac_audio_streams_for_mp4_picture_streams() {
+    fn stream_sound_prefers_aac_and_falls_back_to_other_audio_streams() {
         let picture_stream = Format { audio_codec: Some("none".into()), ..stream("hls-1080", 1920, 1080) };
         let ec3_stream = Format {
             ext: Some("m4a".into()),
@@ -930,6 +939,7 @@ mod tests {
         assert_eq!(both[1].file.id, "hls-aac");
 
         let only_ec3 = choices(&media(vec![picture_stream, ec3_stream]), ALWAYS);
-        assert_eq!(labels(&only_ec3), ["Audio only"]);
+        assert_eq!(labels(&only_ec3), ["1080p", "Audio only"]);
+        assert_eq!(only_ec3[0].audio_to_merge.as_ref().unwrap().id, "hls-ec3");
     }
 }
