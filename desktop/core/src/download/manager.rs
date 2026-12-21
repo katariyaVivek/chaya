@@ -3110,6 +3110,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "benchmark: run with cargo test -p chaya-core download::manager::tests -- --ignored --nocapture"]
     async fn contention_benchmark_list_progress_and_archive_writes() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -3178,6 +3179,11 @@ mod tests {
         );
         assert!(list_p95_ms < 5.0, "Manager::list p95 latency regressed: {list_p95_ms:.3}ms");
         assert!(prog_p95_ms < 5.0, "Manager::progress p95 latency regressed: {prog_p95_ms:.3}ms");
+    }
+
+    #[tokio::test]
+    async fn archive_download_writes_store_only_on_state_transitions() {
+        use std::sync::atomic::Ordering;
 
         // 100-file archive run write count: only Queued + Downloading + Completed (0 from set_archive).
         let files: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("/f{i:03}.jpg"), vec![b'x'; 64])).collect();
@@ -3198,9 +3204,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let archive_writes = s.manager.inner.save_count.load(Ordering::Relaxed) - before_writes;
-        eprintln!(
-            "BENCHMARK: 100-file archive total downloads.json writes={archive_writes} (3 expected for Queued+Downloading+Completed)"
-        );
         assert_eq!(archive_writes, 3, "archive listing and file progress must trigger zero downloads.json writes");
     }
 

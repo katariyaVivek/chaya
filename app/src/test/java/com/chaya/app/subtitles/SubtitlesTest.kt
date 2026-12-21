@@ -4,6 +4,7 @@ import com.chaya.app.SharedFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.util.Locale
 
@@ -210,6 +211,8 @@ class SubtitlesTest {
 
     @Test
     fun `timeline scales subquadratically and beats reference scan on long tracks`() {
+        Assume.assumeTrue(java.lang.Boolean.getBoolean("chaya.benchmarks"))
+
         // Warm up JIT before timing
         val warmup = nestedTrack(600)
         repeat(8) {

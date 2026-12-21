@@ -492,8 +492,7 @@ mod tests {
         assert_eq!(index.search("hello", None, MOST).hits[0].title, "Renamed");
     }
 
-    #[test]
-    fn a_large_index_is_searched_quickly() {
+    fn seed_large_index() -> (tempfile::TempDir, Index, Vec<Video>) {
         // 100 videos of 1,000 lines each, in one folder, as a Downloads folder might hold.
         let dir = tempfile::tempdir().unwrap();
         let mut videos = Vec::new();
@@ -507,6 +506,23 @@ mod tests {
         }
         let mut index = Index::default();
         index.refresh(&videos);
+        (dir, index, videos)
+    }
+
+    #[test]
+    fn a_large_index_returns_exact_matches_without_rereading_unchanged_files() {
+        let (_dir, mut index, videos) = seed_large_index();
+
+        let found = index.search("talk 999", None, MOST);
+        assert_eq!(index.refresh(&videos), 0);
+        assert_eq!(found.total, 100);
+        assert_eq!(found.hits.len(), 100);
+    }
+
+    #[test]
+    #[ignore = "benchmark: run with cargo test -p chaya-core search::tests -- --ignored --nocapture"]
+    fn a_large_index_is_searched_quickly() {
+        let (_dir, mut index, videos) = seed_large_index();
 
         let began = Instant::now();
         let found = index.search("talk 999", None, MOST);

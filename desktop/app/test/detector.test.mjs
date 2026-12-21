@@ -250,17 +250,19 @@ test('Desktop detector incrementally scans media and open shadow DOM without que
   // 50 rapid chat mutations
   const chat = new FakeElement('div');
   document.body.appendChild(chat);
-  const t0 = performance.now();
+  const t0 = process.env.CHAYA_BENCHMARKS === '1' ? performance.now() : 0;
   for (let i = 0; i < 50; i++) {
     const msg = new FakeElement('div');
     chat.appendChild(msg);
     env.emitMutation(document.documentElement, { type: 'childList', target: chat, addedNodes: [msg], removedNodes: [] });
     env.advanceTime(200);
   }
-  const msPerTick = (performance.now() - t0) / 50;
 
   assert.equal(env.stats.qsaStarCalls, 0, 'MutationObserver callbacks must not call querySelectorAll("*")');
-  assert.ok(msPerTick < 2, `expected < 2 ms/tick on 5,000-node DOM, got ${msPerTick.toFixed(3)} ms`);
+  if (process.env.CHAYA_BENCHMARKS === '1') {
+    const msPerTick = (performance.now() - t0) / 50;
+    assert.ok(msPerTick < 2, `expected < 2 ms/tick on 5,000-node DOM, got ${msPerTick.toFixed(3)} ms`);
+  }
 
   const report = JSON.parse(ctx.window[KEY]());
   const urls = report.items.map((it) => it.url);
