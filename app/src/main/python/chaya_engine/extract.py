@@ -73,6 +73,14 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     (`_chapters`), which Windows marks on the seek bar and the clip timeline.
     """
     url = canonicalize_url(url)
+    if _is_pin_short_link(url):
+        try:
+            resolved = posts.resolve_pin(url, cache_dir, cookie_file)
+        except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
+            return json.dumps(_error(error))
+        if not resolved:
+            return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
+        url = resolved
     options = {
         'quiet': True,
         'no_warnings': True,
@@ -208,6 +216,10 @@ _PINTEREST_HOST = re.compile(r'(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[
 
 def _is_pinterest(url):
     return bool(_PINTEREST_HOST.fullmatch((urlparse(url).hostname or '').lower()))
+
+
+def _is_pin_short_link(url):
+    return (urlparse(url).hostname or '').lower() == 'pin.it'
 
 
 def _is_post_site(url):

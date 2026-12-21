@@ -4,6 +4,7 @@ yt-dlp only sees videos: it fails on a post of photos ("There is no video in thi
 videos of a carousel. When a post has pictures, gallery-dl lists all of it, in the post's order.
 """
 import os
+import re
 import threading
 from urllib.parse import urlparse
 
@@ -18,6 +19,9 @@ LOCK = threading.Lock()
 
 # gallery-dl's names for the sites whose posts can hold pictures.
 POST_SITES = ('instagram', 'twitter', 'pinterest')
+
+# pinterest.com and its country sites (pinterest.co.uk, de.pinterest.com...), excluding pin.it short links.
+_PINTEREST_DOMAIN = re.compile(r'(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})')
 
 _VIDEO_EXTENSIONS = ('mp4', 'mov', 'm4v', 'webm')
 # A Pinterest story pin can carry background music; the pictures and videos are what is saved.
@@ -36,6 +40,22 @@ def items_of(url, cache_dir, cookie_file=None, find=None):
     with LOCK:
         _configure(cache_dir, cookie_file)
         return _list(url, find or gdl_extractor.find, hops=1)
+
+
+def resolve_pin(url, cache_dir, cookie_file=None, find=None):
+    """Expands a pin.it short link to its verified Pinterest /pin/ URL, or None when it leads elsewhere.
+
+    [find] stands in for gallery-dl's lookup in tests.
+    """
+    with LOCK:
+        _configure(cache_dir, cookie_file)
+        extractor = (find or gdl_extractor.find)(url)
+        if extractor is None or extractor.category != 'pinterest':
+            return None
+        for message in extractor:
+            if message[0] == Message.Queue:
+                return message[1] if _is_pin(message[1]) else None
+        return None
 
 
 def _list(url, find, hops):
@@ -61,7 +81,12 @@ def _list(url, find, hops):
 
 
 def _is_pin(url):
-    return '/pin/' in urlparse(url).path
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    return (parsed.scheme.lower() in ('http', 'https')
+            and bool(_PINTEREST_DOMAIN.fullmatch((parsed.hostname or '').lower()))
+            and '/pin/' in parsed.path)
 
 
 def _prefer_plain_videos(extractor):
