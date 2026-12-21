@@ -84,5 +84,52 @@
     "repeat_char": "x",
     "repeat_count": 900,
     "expected_length": 500
-  }
+  },
+  "words": [
+    { "text": "Hello", "start": 1000, "end": 1600 },
+    { "text": "world", "start": 1700, "end": 2400 },
+    { "text": "later", "start": 20000, "end": 20800 },
+    { "text": "finale", "start": 60000, "end": 60900 }
+  ],
+  "retime_words": [
+    {
+      "name": "shift_later",
+      "ask": { "kind": "shift", "by": 1500 },
+      "expected_words": [
+        { "text": "Hello", "start": 2500, "end": 3100 },
+        { "text": "world", "start": 3200, "end": 3900 },
+        { "text": "later", "start": 21500, "end": 22300 },
+        { "text": "finale", "start": 61500, "end": 62400 }
+      ]
+    },
+    {
+      "name": "shift_earlier_drops_before_zero",
+      "ask": { "kind": "shift", "by": -1600 },
+      "expected_words": [
+        { "text": "world", "start": 100, "end": 800 },
+        { "text": "later", "start": 18400, "end": 19200 },
+        { "text": "finale", "start": 58400, "end": 59300 }
+      ]
+    },
+    {
+      "name": "shift_earlier_clips_start",
+      "ask": { "kind": "shift", "by": -1200 },
+      "expected_words": [
+        { "text": "Hello", "start": 0, "end": 400 },
+        { "text": "world", "start": 500, "end": 1200 },
+        { "text": "later", "start": 18800, "end": 19600 },
+        { "text": "finale", "start": 58800, "end": 59700 }
+      ]
+    },
+    {
+      "name": "through_stretch",
+      "ask": { "kind": "through", "fixed": 20000, "from": 60000, "to": 61500 },
+      "expected_words": [
+        { "text": "Hello", "start": 288, "end": 910 },
+        { "text": "world", "start": 1014, "end": 1740 },
+        { "text": "later", "start": 20000, "end": 20830 },
+        { "text": "finale", "start": 61500, "end": 62434 }
+      ]
+    }
+  ]
 }
