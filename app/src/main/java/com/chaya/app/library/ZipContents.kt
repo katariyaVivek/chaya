@@ -20,8 +20,15 @@ data class ZipItem(
  */
 object ZipContents {
 
-    /** Maximum decompressed size allowed when taking a single file out of a ZIP (512 MiB). */
+    /** Floor for the decompressed size allowed when taking a single file out of a ZIP (512 MiB). */
     const val MAX_ENTRY_BYTES: Long = 512L * 1024 * 1024
+
+    /**
+     * The most one entry of [zip] may inflate to: [MAX_ENTRY_BYTES], or the ZIP's own length when that is larger.
+     * Chaya packs account ZIPs itself with no per-file limit and media barely compresses, so a long video bigger
+     * than 512 MiB must still open, while a small ZIP that inflates far past its own length is still refused.
+     */
+    fun limitFor(zip: File): Long = maxOf(MAX_ENTRY_BYTES, zip.length())
 
     private const val COPY_BUFFER_BYTES: Int = 64 * 1024
 
@@ -41,7 +48,7 @@ object ZipContents {
      * only, so an entry named "../x" can never land outside [dir]. Fails and removes any partial file if the
      * inflated output exceeds [maxBytes] or if reading or renaming fails.
      */
-    fun extract(zip: File, item: ZipItem, dir: File, maxBytes: Long = MAX_ENTRY_BYTES): File {
+    fun extract(zip: File, item: ZipItem, dir: File, maxBytes: Long = limitFor(zip)): File {
         require(maxBytes >= 0) { "maxBytes must be non-negative" }
         val name = safeName(item.path) ?: throw IOException("Unusable name in the ZIP: ${item.path}")
         dir.mkdirs()

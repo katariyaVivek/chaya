@@ -115,6 +115,15 @@ class ZipContentsTest {
     }
 
     @Test
+    fun `the default limit grows with a ZIP larger than 512 MiB so long account videos still open`() {
+        assertEquals(ZipContents.MAX_ENTRY_BYTES, ZipContents.limitFor(zip))
+        val big = File(dir, "big.zip")
+        val bigLength = ZipContents.MAX_ENTRY_BYTES + 64L * 1024 * 1024
+        java.io.RandomAccessFile(big, "rw").use { it.setLength(bigLength) }
+        assertEquals(bigLength, ZipContents.limitFor(big))
+    }
+
+    @Test
     fun `an entry with unknown size is still bounded by inflated bytes and leaves no partial file`() {
         val out = File(dir, "out")
         val item = ZipContents.list(zip).single { it.name == "2026-10-02 second.mp4" }.copy(size = -1L)
