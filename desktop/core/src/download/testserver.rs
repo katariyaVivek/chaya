@@ -36,6 +36,14 @@ pub struct Behaviour {
     pub range_status: HashMap<usize, (u16, Option<usize>)>,
     /// Pause before answering requests for a range starting at this byte offset.
     pub range_delay: HashMap<usize, Duration>,
+    /// Answer non-ranged requests for this path with an unsolicited 206 Partial Content.
+    pub unsolicited_206_path: Option<String>,
+    /// Override (`Some(Some(value))`) or omit (`Some(None)`) the `Content-Range` header on 206 responses.
+    pub content_range_override: Option<Option<String>>,
+    /// Override the number of body bytes sent on 206 responses (for truncated or oversized 206 testing).
+    pub partial_206_len: Option<usize>,
+    /// Send 206 responses with `Transfer-Encoding: chunked` instead of `Content-Length`.
+    pub chunked_206: bool,
 }
 
 /// One file served at any path, or files at their paths (anything else is not found).
@@ -177,6 +185,8 @@ fn serve(
     let range = range.filter(|(_, end)| !behaviour.ignore_range && !(behaviour.refuse_pieces && end.is_some()));
     let total = body.len();
     let end = range.and_then(|(_, end)| end).map_or(total, |end| (end + 1).min(total));
+    let unsolicited_206 =
+        range.is_none() && behaviour.unsolicited_206_path.as_ref().is_some_and(|p| p.to_lowercase() == path);
     let (status, start) = match range.map(|(start, _)| start) {
         Some(start) if start >= total => {
             return write!(
@@ -185,11 +195,35 @@ fn serve(
             );
         }
         Some(start) => ("206 Partial Content", start),
+        None if unsolicited_206 => ("206 Partial Content", 0),
         None => ("200 OK", 0),
     };
-    let mut response = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n", end - start);
-    if status.starts_with("206") {
-        response.push_str(&format!("content-range: bytes {start}-{}/{total}\r\n", end - 1));
+    let is_206 = status.starts_with("206");
+    let payload: std::borrow::Cow<'_, [u8]> = if is_206 {
+        match behaviour.partial_206_len {
+            Some(n) if n <= end - start => std::borrow::Cow::Borrowed(&body[start..start + n]),
+            Some(n) => {
+                let mut extra = body[start..end].to_vec();
+                extra.resize(n, 0);
+                std::borrow::Cow::Owned(extra)
+            }
+            None => std::borrow::Cow::Borrowed(&body[start..end]),
+        }
+    } else {
+        std::borrow::Cow::Borrowed(&body[start..end])
+    };
+    let chunked = is_206 && behaviour.chunked_206;
+    let mut response = if chunked {
+        format!("HTTP/1.1 {status}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n")
+    } else {
+        format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n", payload.len())
+    };
+    if is_206 {
+        match &behaviour.content_range_override {
+            Some(Some(value)) => response.push_str(&format!("content-range: {value}\r\n")),
+            Some(None) => {}
+            None => response.push_str(&format!("content-range: bytes {start}-{}/{total}\r\n", end.saturating_sub(1))),
+        }
     }
     response.push_str("\r\n");
     stream.write_all(response.as_bytes())?;
@@ -197,16 +231,25 @@ fn serve(
     let first = cut.lock().unwrap().insert(path);
     let limit = if first { behaviour.cut_first_after.unwrap_or(usize::MAX) } else { usize::MAX };
     let mut sent = 0;
-    for piece in body[start..end].chunks(16 * 1024) {
+    for piece in payload.chunks(16 * 1024) {
         let piece = &piece[..piece.len().min(limit.saturating_sub(sent))];
         if piece.is_empty() {
             break;
         }
-        stream.write_all(piece)?;
+        if chunked {
+            write!(stream, "{:x}\r\n", piece.len())?;
+            stream.write_all(piece)?;
+            stream.write_all(b"\r\n")?;
+        } else {
+            stream.write_all(piece)?;
+        }
         sent += piece.len();
         if !behaviour.chunk_delay.is_zero() {
             thread::sleep(behaviour.chunk_delay);
         }
+    }
+    if chunked && sent == payload.len() {
+        stream.write_all(b"0\r\n\r\n")?;
     }
     stream.flush()?;
     // Closing here is what "connection: close" promises, and what a dropped connection looks like.

@@ -75,6 +75,16 @@ pub fn log_path(part: &Path) -> PathBuf {
     part.with_file_name(name)
 }
 
+pub fn log_tmp_path(part: &Path) -> PathBuf {
+    log_tmp_for(&log_path(part))
+}
+
+fn log_tmp_for(log: &Path) -> PathBuf {
+    let mut name = log.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    log.with_file_name(name)
+}
+
 /// Fetches the stream `source` into `part`, continuing what `part` already holds.
 pub async fn fetch(
     client: &Client,
@@ -120,7 +130,7 @@ pub async fn fetch(
             next = queue.next() => match next {
                 Some(Ok(bytes)) => {
                     file.write_all(&bytes).await.map_err(io)?;
-                    file.flush().await.map_err(io)?;
+                    file.sync_data().await.map_err(io)?;
                     count += 1;
                     written += bytes.len() as u64;
                     note(&log, count, written, pieces.len()).await?;
@@ -138,6 +148,7 @@ pub async fn fetch(
     file.sync_all().await.map_err(io)?;
     on_progress(Progress { done: written, total: Some(written) });
     let _ = tokio::fs::remove_file(&log).await;
+    let _ = tokio::fs::remove_file(log_tmp_for(&log)).await;
     Ok(Outcome::Done)
 }
 
@@ -311,7 +322,21 @@ async fn resume_point(part: &Path, log: &Path, pieces: usize) -> (usize, u64) {
 
 /// Notes that `count` of `of` pieces, `bytes` in all, are written.
 async fn note(log: &Path, count: usize, bytes: u64, of: usize) -> Result<(), DownloadError> {
-    tokio::fs::write(log, format!("{count} {bytes} {of}\n")).await.map_err(io)
+    let tmp = log_tmp_for(log);
+    let result: std::io::Result<()> = async {
+        let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&tmp).await?;
+        file.write_all(format!("{count} {bytes} {of}\n").as_bytes()).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&tmp, log).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(io(error));
+    }
+    Ok(())
 }
 
 /// The headers a stream's requests carry. Credentials (`Cookie`, `Authorization`, `Proxy-Authorization`, e.g. from
@@ -434,16 +459,31 @@ async fn fetch_bytes_once(
     }
     // A server that ignored the range sends the whole file: only the piece's own bytes are kept, so memory holds
     // no more than the piece however far into the file it is, and reading stops at its end.
-    let wanted = match (status, range) {
+    let (wanted, expected_len) = match (status, range) {
+        (206, None) => return Err(DownloadError::Incomplete),
+        (206, Some((start, length))) => {
+            if length == 0 {
+                return Err(DownloadError::Incomplete);
+            }
+            let end = start + length - 1;
+            match super::http::byte_range(response.headers()) {
+                Some((r_start, r_end, total)) if r_start == start && r_end == end && total.is_none_or(|t| t > end) => {}
+                _ => return Err(DownloadError::Incomplete),
+            }
+            if response.content_length().is_some_and(|len| len != length) {
+                return Err(DownloadError::Incomplete);
+            }
+            (None, Some(length))
+        }
         (200, Some((start, length))) => {
             let end = start.checked_add(length).ok_or(DownloadError::UnreadableStream)?;
-            Some((start, end))
+            (Some((start, end)), None)
         }
         _ => {
             if response.content_length().is_some_and(|len| len > max_bytes as u64) {
                 return Err(DownloadError::UnreadableStream);
             }
-            None
+            (None, None)
         }
     };
     let at = response.url().clone();
@@ -461,6 +501,9 @@ async fn fetch_bytes_once(
             }
             None => &chunk[..],
         };
+        if expected_len.is_some_and(|expected| (body.len().saturating_add(kept.len()) as u64) > expected) {
+            return Err(DownloadError::Incomplete);
+        }
         if body.len().saturating_add(kept.len()) > max_bytes {
             return Err(DownloadError::UnreadableStream);
         }
@@ -475,6 +518,11 @@ async fn fetch_bytes_once(
     }
     if let Some((start, end)) = wanted {
         if (body.len() as u64) < end - start {
+            return Err(DownloadError::Incomplete);
+        }
+    }
+    if let Some(expected) = expected_len {
+        if body.len() as u64 != expected {
             return Err(DownloadError::Incomplete);
         }
     }
@@ -1305,5 +1353,126 @@ mod tests {
         let reqs = http_server.requests();
         assert_eq!(reqs.len(), 1);
         assert_stripped_credentials(&reqs[0]);
+    }
+
+    #[tokio::test]
+    async fn a_partial_segments_tmp_left_by_a_crash_does_not_lose_prior_progress_and_is_cleaned_up() {
+        let parts: Vec<Vec<u8>> = (0..5).map(|i| body(20_000, i)).collect();
+        let server = stream(&parts, Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("crash.part");
+        // Two pieces synced and noted, partial third piece in .part, and a half-written .segments.tmp from a crash.
+        let mut kept = parts[..2].concat();
+        kept.extend_from_slice(&parts[2][..5_000]);
+        std::fs::write(&part, kept).unwrap();
+        std::fs::write(log_path(&part), "2 40000 5\n").unwrap();
+        std::fs::write(log_tmp_path(&part), "3 600").unwrap();
+
+        let (result, seen) = run(&source(&server, "/index.m3u8"), &part).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), parts.concat());
+        let asked: Vec<String> = server.requests().iter().map(|r| r.lines().next().unwrap().to_string()).collect();
+        assert!(!asked.iter().any(|r| r.contains("/seg-0.ts") || r.contains("/seg-1.ts")), "{asked:?}");
+        assert_eq!(seen[0].done, 40_000);
+        assert!(!log_path(&part).exists());
+        assert!(!log_tmp_path(&part).exists());
+    }
+
+    #[tokio::test]
+    async fn note_replaces_the_log_atomically_and_removes_tmp_on_rename_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("atomic.part");
+        let log = log_path(&part);
+        let tmp = log_tmp_path(&part);
+
+        note(&log, 1, 1_000, 4).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "1 1000 4\n");
+        assert!(!tmp.exists());
+
+        note(&log, 2, 2_500, 4).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "2 2500 4\n");
+        assert!(!tmp.exists());
+
+        // A directory at the target path forces rename to fail; the temporary file must be removed.
+        let blocked_part = dir.path().join("blocked.part");
+        let blocked_log = log_path(&blocked_part);
+        let blocked_tmp = log_tmp_path(&blocked_part);
+        std::fs::create_dir(&blocked_log).unwrap();
+
+        assert!(note(&blocked_log, 1, 1_000, 4).await.is_err());
+        assert!(!blocked_tmp.exists(), "temporary segment log must be removed when rename fails");
+    }
+
+    #[tokio::test]
+    async fn an_unsolicited_206_without_a_range_is_rejected_as_incomplete() {
+        let parts: Vec<Vec<u8>> = (0..3).map(|i| body(8_000, i)).collect();
+        let server =
+            stream(&parts, Behaviour { unsolicited_206_path: Some("/seg-1.ts".into()), ..Behaviour::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("unsolicited.part");
+
+        let (result, _) = run(&source(&server, "/index.m3u8"), &part).await;
+
+        assert_eq!(result, Err(DownloadError::Incomplete));
+        assert_eq!(std::fs::read(&part).unwrap(), parts[0]);
+        assert_eq!(std::fs::read_to_string(log_path(&part)).unwrap(), format!("1 {} 3\n", parts[0].len()));
+    }
+
+    #[tokio::test]
+    async fn a_ranged_206_with_mismatched_or_invalid_content_range_is_rejected_as_incomplete() {
+        let file = body(1_000, 5);
+        for content_range_override in [
+            Some(Some("bytes 101-299/1000".to_string())),
+            Some(Some("bytes 100-298/1000".to_string())),
+            Some(Some("bytes 100-299/299".to_string())),
+            Some(Some("bytes 100-299/200".to_string())),
+            Some(None),
+        ] {
+            let server = TestServer::with_files(
+                vec![("/main.mp4".into(), file.clone())],
+                Behaviour { content_range_override: content_range_override.clone(), ..Behaviour::default() },
+            );
+            let url = Url::parse(&server.url("/main.mp4")).unwrap();
+
+            let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((100, 200)), 1024, None).await;
+
+            assert_eq!(result, Err(DownloadError::Incomplete), "override: {content_range_override:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ranged_206_with_unknown_total_is_accepted() {
+        let file = body(1_000, 5);
+        let server = TestServer::with_files(
+            vec![("/main.mp4".into(), file.clone())],
+            Behaviour { content_range_override: Some(Some("bytes 100-299/*".to_string())), ..Behaviour::default() },
+        );
+        let url = Url::parse(&server.url("/main.mp4")).unwrap();
+
+        let (_, bytes) =
+            fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((100, 200)), 1024, None).await.unwrap();
+
+        assert_eq!(bytes, file[100..300]);
+    }
+
+    #[tokio::test]
+    async fn a_truncated_or_oversized_ranged_206_is_rejected_as_incomplete() {
+        let file = body(1_000, 9);
+        for (partial_206_len, chunked_206) in [(150, false), (150, true), (250, false), (250, true)] {
+            let server = TestServer::with_files(
+                vec![("/main.mp4".into(), file.clone())],
+                Behaviour { partial_206_len: Some(partial_206_len), chunked_206, ..Behaviour::default() },
+            );
+            let url = Url::parse(&server.url("/main.mp4")).unwrap();
+
+            let result = fetch_bytes(&Client::new(), &BTreeMap::new(), &url, Some((100, 200)), 1024, None).await;
+
+            assert_eq!(
+                result,
+                Err(DownloadError::Incomplete),
+                "partial_206_len={partial_206_len}, chunked_206={chunked_206}"
+            );
+        }
     }
 }

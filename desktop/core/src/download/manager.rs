@@ -154,7 +154,8 @@ impl Task {
             files.push(with_suffix(&half, ".part"));
             files.push(half);
         }
-        let logs: Vec<PathBuf> = files.iter().flat_map(|f| [pieces::log_path(f), stream::log_path(f)]).collect();
+        let logs: Vec<PathBuf> =
+            files.iter().flat_map(|f| [pieces::log_path(f), stream::log_path(f), stream::log_tmp_path(f)]).collect();
         files.extend(logs);
         files
     }
@@ -169,7 +170,8 @@ async fn discard_track(task: &Task, whole: Option<&Path>) -> Result<(), Download
     };
     http::remove(&part).await?;
     http::remove(&pieces::log_path(&part)).await?;
-    http::remove(&stream::log_path(&part)).await
+    http::remove(&stream::log_path(&part)).await?;
+    http::remove(&stream::log_tmp_path(&part)).await
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
