@@ -320,6 +320,11 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdksDir.get().asFile.absolutePath)
     systemProperty("chaya.benchmarks", providers.gradleProperty("chaya.benchmarks").orElse("false").get())
+    // SharedFixtures reads the Windows core's JSON fixtures at run time: declare them so a fixture-only change
+    // reruns the tests instead of coming back UP-TO-DATE or FROM-CACHE.
+    inputs.dir(rootProject.file("desktop/core/tests/fixtures"))
+        .withPropertyName("sharedFixtures")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
