@@ -1,5 +1,6 @@
 package com.chaya.app.ui.navigation
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,6 +39,24 @@ class ScreenTest {
         assertFalse(Screen.usesDarkBars(Screen.ZipViewer.route))
         assertFalse(Screen.usesDarkBars(Screen.Home.route))
         assertFalse(Screen.usesDarkBars(Screen.Downloads.route))
+        assertFalse(Screen.usesDarkBars(Screen.Settings.route))
         assertFalse(Screen.usesDarkBars(null))
+    }
+
+    @Test
+    fun `ChayaTheme stays pure Compose with no system bar or window mutations`() {
+        val themeSource = File("src/main/java/com/chaya/app/ui/theme/Theme.kt").readText()
+        val forbidden = listOf(
+            "enableEdgeToEdge",
+            "WindowInsetsController",
+            "statusBarColor",
+            "navigationBarColor",
+            "isAppearanceLightStatusBars",
+            "isAppearanceLightNavigationBars",
+            "LocalView",
+        )
+        for (token in forbidden) {
+            assertFalse("Theme.kt must not mutate system bars ($token)", themeSource.contains(token))
+        }
     }
 }

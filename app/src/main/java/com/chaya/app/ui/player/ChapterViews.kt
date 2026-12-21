@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -42,10 +43,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Chapter
+import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
+import com.chaya.app.ui.theme.NightOutline
 import com.chaya.app.ui.theme.NightOutlineVariant
 
 /** The space left between two chapters on the seek bar. */
@@ -128,39 +131,47 @@ fun ChapterButton(chapters: List<Chapter>, current: Int?, onClick: () -> Unit, m
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit, onDismiss: () -> Unit) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val list = rememberLazyListState()
-    LaunchedEffect(Unit) { current?.let { list.scrollToItem(it) } }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = NightGround) {
-        Heading("CHAPTERS", modifier = Modifier.padding(start = 24.dp, bottom = 8.dp))
-        LazyColumn(
-            state = list,
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+    ChayaTheme(darkTheme = true) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val list = rememberLazyListState()
+        LaunchedEffect(Unit) { current?.let { list.scrollToItem(it) } }
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = NightGround,
+            contentColor = NightInk,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = NightOutline) },
         ) {
-            itemsIndexed(chapters, key = { index, _ -> index }) { index, chapter ->
-                val now = index == current
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (now) NightContainer else Color.Transparent)
-                        .clickable(onClickLabel = "Play from here") { onSeek(chapter.start) }
-                        .semantics { selected = now }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = clockOf(chapter.start),
-                        color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
-                        modifier = Modifier.width(64.dp),
-                    )
-                    Text(
-                        text = chapter.title,
-                        color = if (now) NightInk else NightMuted,
-                        style = TextStyle(fontSize = 15.sp, fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal),
-                    )
+            Heading("CHAPTERS", modifier = Modifier.padding(start = 24.dp, bottom = 8.dp))
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            ) {
+                itemsIndexed(chapters, key = { index, _ -> index }) { index, chapter ->
+                    val now = index == current
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (now) NightContainer else Color.Transparent)
+                            .clickable(onClickLabel = "Play from here") { onSeek(chapter.start) }
+                            .semantics { selected = now }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = clockOf(chapter.start),
+                            color = NightMuted,
+                            style = TextStyle(fontSize = 13.sp),
+                            modifier = Modifier.width(64.dp),
+                        )
+                        Text(
+                            text = chapter.title,
+                            color = if (now) NightInk else NightMuted,
+                            style = TextStyle(fontSize = 15.sp, fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal),
+                        )
+                    }
                 }
             }
         }
