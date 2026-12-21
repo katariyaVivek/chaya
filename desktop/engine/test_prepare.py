@@ -1,5 +1,8 @@
 """The script that puts the Windows engine together: what it reads, what it refuses, and the folder it leaves."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import threading
 import zipfile
 
 import pytest
@@ -154,3 +157,260 @@ def test_a_model_pinned_unlike_hugging_faces_list_is_named():
         'ggml-gone.bin: not listed on Hugging Face',
     ]
     assert check_models.problems(pins[:1], found) == []
+
+
+@contextmanager
+def _local_hf_server(responses):
+    """Serve scripted (status, headers, body) responses over 127.0.0.1 and record received headers."""
+    queue = list(responses)
+    received_headers = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received_headers.append(dict(self.headers.items()))
+            status, headers, body = queue.pop(0) if len(queue) > 1 else queue[0]
+            payload = body if isinstance(body, bytes) else json.dumps(body).encode('utf-8')
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        yield f'http://{host}:{port}/api/models/ggerganov/whisper.cpp/tree/main', received_headers
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _valid_pin(model_id='tiny', file_name='ggml-tiny.bin', size=10, sha256='a' * 64, default=True):
+    entry = {
+        'id': model_id,
+        'dtw': model_id,
+        'name': model_id.title(),
+        'file': file_name,
+        'size': size,
+        'sha256': sha256,
+        'note': '',
+    }
+    if default:
+        entry['default'] = True
+    return entry
+
+
+def test_listed_sends_user_agent_and_optional_hf_token(monkeypatch):
+    import check_models
+
+    listing_body = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 10, 'oid': 'a' * 64}}]
+
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    with _local_hf_server([(200, {}, listing_body)]) as (url, headers):
+        found = check_models.listed(url=url)
+    assert found == {'ggml-tiny.bin': (10, 'a' * 64)}
+    assert len(headers) == 1
+    assert 'chaya' in headers[0].get('User-Agent', '').lower()
+    assert 'Authorization' not in headers[0]
+
+    monkeypatch.setenv('HF_TOKEN', 'hf_secret_token_value')
+    with _local_hf_server([(200, {}, listing_body)]) as (url, headers):
+        found = check_models.listed(url=url)
+    assert found == {'ggml-tiny.bin': (10, 'a' * 64)}
+    assert len(headers) == 1
+    assert 'chaya' in headers[0].get('User-Agent', '').lower()
+    assert headers[0].get('Authorization') == 'Bearer hf_secret_token_value'
+
+
+def test_listed_retries_http_429_honoring_retry_after(monkeypatch):
+    import check_models
+
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    listing_body = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 10, 'oid': 'a' * 64}}]
+    responses = [
+        (429, {'Retry-After': '3'}, {'error': 'rate limited'}),
+        (200, {}, listing_body),
+    ]
+    waits = []
+    with _local_hf_server(responses) as (url, headers):
+        found = check_models.listed(url=url, sleep=waits.append)
+
+    assert found == {'ggml-tiny.bin': (10, 'a' * 64)}
+    assert len(headers) == 2
+    assert waits == [3.0]
+
+
+def test_listed_retries_http_503_with_bounded_backoff(monkeypatch):
+    import check_models
+
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    listing_body = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 10, 'oid': 'a' * 64}}]
+    responses = [
+        (503, {}, {'error': 'service unavailable'}),
+        (503, {}, {'error': 'still unavailable'}),
+        (200, {}, listing_body),
+    ]
+    waits = []
+    with _local_hf_server(responses) as (url, headers):
+        found = check_models.listed(url=url, base_delay=1.5, sleep=waits.append)
+
+    assert found == {'ggml-tiny.bin': (10, 'a' * 64)}
+    assert len(headers) == 3
+    assert waits == [1.5, 3.0]
+
+
+def test_listed_caps_large_retry_after_by_per_attempt_and_total_wait(monkeypatch):
+    import check_models
+
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    responses = [
+        (429, {'Retry-After': '9999'}, {'error': 'rate limited'}),
+    ]
+    waits = []
+    with _local_hf_server(responses) as (url, headers):
+        with pytest.raises(check_models.ListingError, match='429'):
+            check_models.listed(
+                url=url,
+                max_attempts=5,
+                max_attempt_wait=10.0,
+                max_total_wait=25.0,
+                sleep=waits.append,
+            )
+
+    assert all(w <= 10.0 for w in waits)
+    assert sum(waits) <= 25.0
+    assert waits == [10.0, 10.0, 5.0]
+    assert len(headers) == 4
+
+
+def test_cli_retry_exhaustion_prints_diagnostic_without_leaking_hf_token(tmp_path, monkeypatch, capsys):
+    import check_models
+
+    pins_file = tmp_path / 'models.json'
+    pins_file.write_text(json.dumps([_valid_pin()]), encoding='utf-8')
+    secret = 'hf_super_secret_do_not_log_12345'
+    monkeypatch.setenv('HF_TOKEN', secret)
+    monkeypatch.setattr(check_models, 'PINS', pins_file)
+    monkeypatch.setattr(check_models.time, 'sleep', lambda _s: None)
+
+    responses = [(429, {'Retry-After': '1'}, {'error': 'too many requests'})]
+    with _local_hf_server(responses) as (url, headers):
+        monkeypatch.setattr(check_models, 'LISTING', url)
+        code = check_models.main([])
+
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert code == 1
+    assert '429' in combined
+    assert str(len(headers)) in combined
+    assert 'HF_TOKEN' in combined
+    assert secret not in combined
+
+
+def test_cli_offline_validates_pins_without_making_network_requests(tmp_path, monkeypatch, capsys):
+    import check_models
+
+    pins_file = tmp_path / 'models.json'
+    pins_file.write_text(json.dumps([_valid_pin()]), encoding='utf-8')
+    monkeypatch.setattr(check_models, 'PINS', pins_file)
+
+    with _local_hf_server([(500, {}, {'error': 'should not be called'})]) as (url, headers):
+        monkeypatch.setattr(check_models, 'LISTING', url)
+        code = check_models.main(['--offline'])
+
+    assert code == 0
+    assert headers == []
+    assert '1' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('payload, expected_fragment', [
+    ('{not valid json', 'invalid JSON'),
+    (json.dumps([]), 'non-empty'),
+    (json.dumps([{'id': 'tiny'}]), 'missing'),
+    (json.dumps([_valid_pin(size=0)]), 'size'),
+    (json.dumps([_valid_pin(size=-5)]), 'size'),
+    (json.dumps([_valid_pin(size=True)]), 'size'),
+    (json.dumps([_valid_pin(sha256='A' * 64)]), 'sha256'),
+    (json.dumps([_valid_pin(sha256='abc123')]), 'sha256'),
+    (json.dumps([_valid_pin(model_id='tiny', file_name='a.bin', default=True),
+                 _valid_pin(model_id='tiny', file_name='b.bin', default=False)]), 'duplicate id'),
+    (json.dumps([_valid_pin(model_id='tiny', file_name='a.bin', default=True),
+                 _valid_pin(model_id='small', file_name='a.bin', default=False)]), 'duplicate file'),
+    (json.dumps([_valid_pin(default=False)]), 'default'),
+    (json.dumps([_valid_pin(model_id='tiny', file_name='a.bin', default=True),
+                 _valid_pin(model_id='small', file_name='b.bin', default=True)]), 'default'),
+])
+def test_cli_offline_and_live_reject_malformed_pins_before_network(
+    tmp_path, monkeypatch, capsys, payload, expected_fragment
+):
+    import check_models
+
+    pins_file = tmp_path / 'models.json'
+    pins_file.write_text(payload, encoding='utf-8')
+    monkeypatch.setattr(check_models, 'PINS', pins_file)
+
+    with _local_hf_server([(200, {}, [])]) as (url, headers):
+        monkeypatch.setattr(check_models, 'LISTING', url)
+        assert check_models.main(['--offline']) == 1
+        captured = capsys.readouterr()
+        out_offline = (captured.out + captured.err).lower()
+        assert expected_fragment.lower() in out_offline
+        assert check_models.main([]) == 1
+        assert headers == []
+
+
+def test_listed_falls_back_to_backoff_on_non_numeric_retry_after_and_does_not_retry_404(monkeypatch):
+    import check_models
+
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    listing_body = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 10, 'oid': 'a' * 64}}]
+    waits = []
+    with _local_hf_server([
+        (429, {'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'}, {'error': 'rate limited'}),
+        (200, {}, listing_body),
+    ]) as (url, headers):
+        found = check_models.listed(url=url, base_delay=2.0, sleep=waits.append)
+    assert found == {'ggml-tiny.bin': (10, 'a' * 64)}
+    assert len(headers) == 2
+    assert waits == [2.0]
+
+    waits.clear()
+    with _local_hf_server([(404, {}, {'error': 'not found'})]) as (url, headers):
+        with pytest.raises(check_models.ListingError, match='HTTP 404 after 1 attempt'):
+            check_models.listed(url=url, sleep=waits.append)
+    assert len(headers) == 1
+    assert waits == []
+
+
+def test_cli_live_mode_succeeds_after_429_and_reports_pin_mismatch(tmp_path, monkeypatch, capsys):
+    import check_models
+
+    pins_file = tmp_path / 'models.json'
+    pins_file.write_text(json.dumps([_valid_pin()]), encoding='utf-8')
+    monkeypatch.delenv('HF_TOKEN', raising=False)
+    monkeypatch.setattr(check_models, 'PINS', pins_file)
+    monkeypatch.setattr(check_models.time, 'sleep', lambda _s: None)
+
+    matching = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 10, 'oid': 'a' * 64}}]
+    with _local_hf_server([(429, {'Retry-After': '1'}, {'error': 'slow down'}), (200, {}, matching)]) as (url, headers):
+        monkeypatch.setattr(check_models, 'LISTING', url)
+        assert check_models.main([]) == 0
+    assert len(headers) == 2
+    assert 'All 1 speech models are pinned as Hugging Face lists them.' in capsys.readouterr().out
+
+    mismatched = [{'path': 'ggml-tiny.bin', 'lfs': {'size': 99, 'oid': 'b' * 64}}]
+    with _local_hf_server([(200, {}, mismatched)]) as (url, _headers):
+        monkeypatch.setattr(check_models, 'LISTING', url)
+        assert check_models.main([]) == 1
+    out = capsys.readouterr().out
+    assert 'ggml-tiny.bin: size 99, pinned 10' in out
+    assert '1' in out
+

@@ -56,6 +56,7 @@ ANDROID_MAIN_CODE = ('app/src/main/', 'app/build.gradle.kts', 'gradle/', 'build.
 ENGINE = ('app/src/main/python/', 'app/src/test/python/', 'app/build.gradle.kts', '.github/workflows/engine.yml')
 DESKTOP = ('desktop/', 'app/src/main/python/', 'app/src/main/assets/adblock/', 'app/build.gradle.kts',
            '.github/workflows/desktop.yml', '.github/workflows/desktop-design.yml')
+DESKTOP_MODEL_PINS = ('desktop/core/src/speech/models.json', 'desktop/engine/check_models.py')
 SITE = ('site/', 'desktop/design/chaya-mark.js', 'desktop/design/fonts/', 'docs/releases/',
         'docs/brand/chaya-icon.svg', 'docs/media/', '.github/workflows/site.yml')
 KIT = ('scripts/', '.github/scripts/', '.github/workflows/')
@@ -86,6 +87,11 @@ def areas_for(paths: list[str]) -> dict[str, str]:
 def lints_android(paths: list[str]) -> bool:
     """Whether CI runs Android Lint for these paths."""
     return any(path.startswith(ANDROID_MAIN_CODE) for path in paths)
+
+
+def checks_model_pins_live(paths: list[str]) -> bool:
+    """Whether desktop-model-pins queries Hugging Face live instead of validating pins offline."""
+    return any(path in DESKTOP_MODEL_PINS for path in paths)
 
 
 def changed_paths(base: str) -> list[str]:
@@ -400,10 +406,13 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
                                     reader=pytest_counts)]
     if area == 'desktop':
         desktop = ROOT / 'desktop'
+        model_pins = [py, 'desktop/engine/check_models.py']
+        if not (everything or checks_model_pins_live(paths)):
+            model_pins.append('--offline')
         checks = [
             lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                                                       'desktop/engine'], reader=pytest_counts),
-            lambda: plain_check('desktop-model-pins', [py, 'desktop/engine/check_models.py']),
+            lambda: plain_check('desktop-model-pins', model_pins),
             lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
                                                  '-D', 'warnings'], desktop),
