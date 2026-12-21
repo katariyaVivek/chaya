@@ -2,6 +2,7 @@ package com.chaya.app.browser
 
 import android.content.Intent
 import androidx.core.net.toUri
+import com.chaya.app.BuildConfig
 import java.util.Locale
 
 /**
@@ -25,6 +26,9 @@ internal object ExternalLinks {
 
     /** What WebView itself loads. Everything else belongs to an app. */
     private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript", "file")
+
+    /** Local URI schemes that an external link must never pass to another app. */
+    private val BLOCKED_INTENT_SCHEMES = setOf("content", "file")
 
     /** How long after a tap a redirect still counts as what the tap asked for (a "Get the app" link via a tracker). */
     const val TAP_LASTS_MILLIS = 5_000L
@@ -51,19 +55,25 @@ internal object ExternalLinks {
 
     /**
      * The intent that opens [url] in an app, made safe as browsers make it: only apps that take links from a browser
-     * (BROWSABLE), and no named component or selector, so a page cannot start any part of any app it likes. Null
-     * when an `intent:` address cannot be read.
+     * (BROWSABLE), no named component or selector, no attacker-supplied flags, clip data, or `EXTRA_STREAM`, and
+     * never local `content://`/`file://` URIs or Chaya's own package ([ownPackage]). Null when an `intent:` address
+     * cannot be read or is rejected.
      */
-    fun intentFor(url: String): Intent? {
+    fun intentFor(url: String, ownPackage: String = BuildConfig.APPLICATION_ID): Intent? {
         val intent = if (schemeOf(url) == "intent") {
             runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
         } else {
             Intent(Intent.ACTION_VIEW, url.toUri())
         }
+        val dataScheme = intent.data?.scheme?.lowercase(Locale.ROOT)
+        if (dataScheme in BLOCKED_INTENT_SCHEMES) return null
+        if (intent.`package` == ownPackage) return null
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
         intent.component = null
         intent.selector = null
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.clipData = null
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
         return intent
     }
 

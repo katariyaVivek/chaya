@@ -3,6 +3,7 @@ package com.chaya.app.browser
 import android.content.Intent
 import com.chaya.app.browser.ExternalLinks.Route
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,5 +71,88 @@ class ExternalLinksTest {
         val sneaky = "intent://x/#Intent;scheme=myapp;S.browser_fallback_url=javascript%3Aalert(1);end"
         assertNull(ExternalLinks.fallbackOf(sneaky))
         assertNull(ExternalLinks.fallbackOf("tel:123"))
+    }
+
+    @Test
+    fun `an intent link cannot carry URI grant flags or other attacker launch flags`() {
+        val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        val combined = grantFlags or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        for (flags in listOf(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+            combined
+        )) {
+            val url = "intent://open/#Intent;scheme=myapp;package=com.example;launchFlags=0x${flags.toString(16)};end"
+            val intent = ExternalLinks.intentFor(url)!!
+            assertEquals("flags=0x${flags.toString(16)}", Intent.FLAG_ACTIVITY_NEW_TASK, intent.flags)
+        }
+    }
+
+    @Test
+    fun `intent links with content or file data URIs are rejected`() {
+        val urls = listOf(
+            "intent://com.chaya.app.fileprovider/downloads/video.mp4#Intent;scheme=content;launchFlags=0x1;end",
+            "intent://com.chaya.app.fileprovider/cache/clip.mp4#Intent;scheme=CONTENT;end",
+            "intent:///data/user/0/com.chaya.app/files/downloads/a.mp4#Intent;scheme=file;end",
+            "intent:///data/user/0/com.chaya.app/files/downloads/a.mp4#Intent;scheme=FILE;end",
+        )
+        for (url in urls) {
+            assertNull(url, ExternalLinks.intentFor(url))
+        }
+    }
+
+    @Test
+    fun `direct content and file URLs are rejected`() {
+        val urls = listOf(
+            "content://com.chaya.app.fileprovider/downloads/video.mp4",
+            "CONTENT://com.chaya.app.fileprovider/downloads/video.mp4",
+            "file:///data/user/0/com.chaya.app/files/downloads/video.mp4",
+            "FILE:///data/user/0/com.chaya.app/files/downloads/video.mp4",
+        )
+        for (url in urls) {
+            assertNull(url, ExternalLinks.intentFor(url))
+        }
+    }
+
+    @Test
+    fun `an intent link cannot pass EXTRA_STREAM or clipData`() {
+        val url = "intent://share/#Intent;scheme=myapp;package=com.example;" +
+            "S.${Intent.EXTRA_STREAM}=content%3A%2F%2Fcom.chaya.app.fileprovider%2Fdownloads%2Fa.mp4;end"
+        val intent = ExternalLinks.intentFor(url)!!
+        assertFalse(intent.hasExtra(Intent.EXTRA_STREAM))
+        assertNull(intent.clipData)
+    }
+
+    @Test
+    fun `an intent link targeting Chaya itself is rejected`() {
+        val selfUrl = "intent://open/#Intent;scheme=myapp;package=com.chaya.app;end"
+        assertNull(ExternalLinks.intentFor(selfUrl))
+        val customUrl = "intent://open/#Intent;scheme=myapp;package=com.custom.app;end"
+        assertNull(ExternalLinks.intentFor(customUrl, ownPackage = "com.custom.app"))
+    }
+
+    @Test
+    fun `rejected content intent link still exposes safe https fallback`() {
+        val url = "intent://com.chaya.app.fileprovider/downloads/a.mp4#Intent;scheme=content;" +
+            "S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fsafe;end"
+        assertNull(ExternalLinks.intentFor(url))
+        assertEquals("https://example.com/safe", ExternalLinks.fallbackOf(url))
+    }
+
+    @Test
+    fun `legitimate external links keep opening with NEW_TASK and BROWSABLE`() {
+        for (url in listOf("tel:+15551234", "mailto:a@b.c", "market://details?id=com.example")) {
+            val intent = ExternalLinks.intentFor(url)!!
+            assertEquals(Intent.ACTION_VIEW, intent.action)
+            assertEquals(url, intent.dataString)
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, intent.flags)
+            assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+            assertNull(intent.clipData)
+        }
     }
 }
