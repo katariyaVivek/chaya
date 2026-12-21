@@ -2,6 +2,7 @@ package com.chaya.app.download
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -63,5 +64,66 @@ class Mp4MergerTest {
         assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video (2160p).mp4")))
         assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video.m4v")))
         assertEquals(JoinContainer.MP4, JoinContainer.forFile(File("video")))
+    }
+
+    @Test
+    fun `AAC audio codecs can be joined into MP4`() {
+        listOf(
+            "aac",
+            "AAC",
+            "aac.lc",
+            "AAC.2",
+            "mp4a.40",
+            "MP4A.40",
+            "mp4a.40.2",
+            "mp4a.40.5",
+            "MP4A.40.29",
+        ).forEach { codec ->
+            assertTrue("expected MP4 audio joinable: $codec", Mp4Merger.canJoinMp4Audio(codec))
+        }
+    }
+
+    @Test
+    fun `surround, Opus, and unknown audio codecs are rejected for MP4 joining`() {
+        listOf(
+            null,
+            "",
+            "   ",
+            "none",
+            "ec-3",
+            "EC-3",
+            "ac-3",
+            "ac3",
+            "eac3",
+            "dtse",
+            "dts",
+            "opus",
+            "vorbis",
+            "flac",
+            "mp4a",
+            "mp4a.a5",
+            "mp4a.a6",
+            "mp4a.402",
+            "aacplus",
+        ).forEach { codec ->
+            assertFalse("expected MP4 audio rejected: $codec", Mp4Merger.canJoinMp4Audio(codec))
+        }
+    }
+
+    @Test
+    fun `pre-mux MP4 audio MIME guard accepts AAC and rejects non-AAC with CombineException`() {
+        assertTrue(Mp4Merger.isMp4AudioMime("audio/mp4a-latm"))
+        assertTrue(Mp4Merger.isMp4AudioMime("AUDIO/MP4A-LATM"))
+        Mp4Merger.requireMp4AudioMime("audio/mp4a-latm")
+
+        listOf("audio/eac3", "audio/ac3", "audio/vnd.dts", "audio/opus", "", null).forEach { mime ->
+            assertFalse("expected MIME rejected: $mime", Mp4Merger.isMp4AudioMime(mime))
+            val error = assertThrows(CombineException::class.java) {
+                Mp4Merger.requireMp4AudioMime(mime)
+            }
+            val expectedLabel = mime ?: "unknown"
+            assertTrue("expected '$expectedLabel' in '${error.message}'", error.message.orEmpty().contains(expectedLabel))
+            assertTrue("expected 'audio/mp4a-latm' in '${error.message}'", error.message.orEmpty().contains("audio/mp4a-latm"))
+        }
     }
 }

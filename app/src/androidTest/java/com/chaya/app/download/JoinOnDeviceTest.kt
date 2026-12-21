@@ -185,6 +185,29 @@ class JoinOnDeviceTest {
         assertFalse(joined.exists())
     }
 
+    @Test
+    fun nonAacAudioIsRejectedBeforeMp4MuxingAndLeavesNothingBehind() {
+        assumeTrue("Device lacks an Opus encoder", TestMedia.hasEncoder(MediaFormat.MIMETYPE_AUDIO_OPUS))
+        val picture = File(dir, "picture.mp4").also { TestMedia.pictureOnly(it) }
+        val opusSound = File(dir, "opus.webm").also {
+            TestMedia.soundOnly(
+                it,
+                sampleRate = 48_000,
+                mimeType = MediaFormat.MIMETYPE_AUDIO_OPUS,
+                container = JoinContainer.WEBM,
+            )
+        }
+        val joined = File(dir, "joined-bad-audio.mp4")
+
+        val error = assertThrows(CombineException::class.java) {
+            Mp4Merger().merge(picture, opusSound, joined, JoinContainer.MP4)
+        }
+
+        assertTrue("expected audio/opus in '${error.message}'", error.message.orEmpty().contains(MediaFormat.MIMETYPE_AUDIO_OPUS))
+        assertTrue("expected audio/mp4a-latm in '${error.message}'", error.message.orEmpty().contains(MediaFormat.MIMETYPE_AUDIO_AAC))
+        assertFalse(joined.exists())
+    }
+
     private fun assertJoinPreservesTracksAndTiming(
         picture: File,
         sound: File,

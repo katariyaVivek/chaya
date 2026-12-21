@@ -1,6 +1,7 @@
 package com.chaya.app.platform
 
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import com.chaya.app.download.Mp4Merger
 import java.util.Locale
 
 /** One thing a person can pick: a quality of the video, or just its audio. */
@@ -55,11 +56,13 @@ object FormatSelector {
 
     /**
      * The original-language track (never a dub), then the plain track over the loudness-compressed one,
-     * then M4A (it joins to MP4 without re-encoding), then the higher bitrate.
+     * then AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without re-encoding), then the
+     * higher bitrate.
      */
     private val byAudioPreference = compareByDescending<PlatformFormat> { it.languagePreference ?: 0 }
         .thenByDescending { !it.isLoudnessCompressed }
-        .thenByDescending { it.ext.equals("m4a", ignoreCase = true) }
+        .thenByDescending { soundFitsMp4(it) }
+        .thenByDescending { soundFitsMp4(it) && it.ext.equals("m4a", ignoreCase = true) }
         .thenByDescending { it.audioBitrateKbps ?: it.bitrateKbps ?: 0.0 }
 
     /**
@@ -79,6 +82,14 @@ object FormatSelector {
         } else {
             format.ext.equals("webm", ignoreCase = true)
         }
+    }
+
+    /** Sound an MP4 container holds as it is: AAC in M4A or MP4 (falling back to container when codec is unknown). */
+    internal fun soundFitsMp4(format: PlatformFormat): Boolean {
+        val containerFits = format.ext.equals("m4a", ignoreCase = true) || format.ext.equals("mp4", ignoreCase = true)
+        if (!containerFits) return false
+        val codec = format.audioCodec?.takeIf { it.isNotBlank() }
+        return if (codec != null) Mp4Merger.canJoinMp4Audio(codec) else true
     }
 
     /** Sound a WebM container holds as it is: Opus or Vorbis. */
@@ -106,7 +117,7 @@ object FormatSelector {
 
         val audioOnly = media.formats.filter { it.isAudioOnly && it.isDirectFile }
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
-        val mergeAudio = audioOnly.filter { it.ext.equals("m4a", ignoreCase = true) || it.ext.equals("mp4", ignoreCase = true) }
+        val mergeAudio = audioOnly.filter { soundFitsMp4(it) }
             .sortedWith(byAudioPreference).firstOrNull()
         val webmSound = audioOnly.filter { soundFitsWebm(it) }
             .sortedWith(byAudioPreference).firstOrNull()

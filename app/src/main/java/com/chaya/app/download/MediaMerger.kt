@@ -97,6 +97,7 @@ class Mp4Merger : MediaMerger {
         soundFormat: MediaFormat,
         output: File,
     ) {
+        requireMp4AudioMime(soundFormat.getString(MediaFormat.KEY_MIME))
         val stream = FileOutputStream(output)
         var muxer: Mp4Muxer? = null
         var closed = false
@@ -231,6 +232,28 @@ class Mp4Merger : MediaMerger {
                 codec.startsWith("hvc1") ||
                 codec.startsWith("hev1") ||
                 codec.startsWith("av01")
+        }
+
+        /** Sound codecs that Media3's [Mp4Muxer] can join into an MP4 on every phone Chaya runs on. */
+        fun canJoinMp4Audio(audioCodec: String?): Boolean {
+            val codec = audioCodec?.trim()?.lowercase(Locale.ROOT) ?: return false
+            return codec == "aac" ||
+                codec.startsWith("aac.") ||
+                codec == "mp4a.40" ||
+                codec.startsWith("mp4a.40.")
+        }
+
+        /** Whether an extracted audio track MIME type is AAC that Media3's [Mp4Muxer] can write into MP4. */
+        internal fun isMp4AudioMime(mime: String?): Boolean =
+            mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)
+
+        /** Verifies that an extracted MP4 audio track uses AAC before calling [Mp4Muxer.addTrack]. */
+        internal fun requireMp4AudioMime(mime: String?) {
+            if (!isMp4AudioMime(mime)) {
+                throw CombineException(
+                    "Unsupported MP4 audio track (${mime ?: "unknown"}); expected ${MediaFormat.MIMETYPE_AUDIO_AAC}",
+                )
+            }
         }
 
         /** Picture codecs that Android's [MediaMuxer] can join into a WebM on every phone Chaya runs on. */

@@ -73,13 +73,14 @@ fn by_merge_compatibility(a: &Format, b: &Format) -> Ordering {
         .then(desc(a.bitrate_kbps.unwrap_or(0.0), b.bitrate_kbps.unwrap_or(0.0)))
 }
 
-/// The original language (never a dub), then the plain track over the loudness-compressed one, then M4A (it
-/// joins to MP4 without re-encoding), then the higher bitrate.
+/// The original language (never a dub), then the plain track over the loudness-compressed one, then
+/// AAC-compatible MP4/M4A sound (preferring M4A, which joins to MP4 without re-encoding), then the higher bitrate.
 fn by_audio_preference(a: &Format, b: &Format) -> Ordering {
     let rate = |f: &Format| f.audio_bitrate_kbps.or(f.bitrate_kbps).unwrap_or(0.0);
     desc(a.language_preference.unwrap_or(0), b.language_preference.unwrap_or(0))
         .then(desc(!a.is_loudness_compressed(), !b.is_loudness_compressed()))
-        .then(desc(is_ext(a, "m4a"), is_ext(b, "m4a")))
+        .then(desc(sound_fits_mp4(a), sound_fits_mp4(b)))
+        .then(desc(sound_fits_mp4(a) && is_ext(a, "m4a"), sound_fits_mp4(b) && is_ext(b, "m4a")))
         .then(desc(rate(a), rate(b)))
 }
 
@@ -100,6 +101,23 @@ fn picture_fits_webm(f: &Format) -> bool {
     match f.video_codec.as_deref().map(str::to_ascii_lowercase) {
         Some(codec) => codec.starts_with("vp8") || codec.starts_with("vp9") || codec.starts_with("vp09"),
         None => is_ext(f, "webm"),
+    }
+}
+
+/// Whether `codec` names AAC (`aac`, `aac.*`, `mp4a.40`, `mp4a.40.*`, ASCII case-insensitive).
+fn is_aac_codec(codec: &str) -> bool {
+    let lower = codec.trim().to_ascii_lowercase();
+    lower == "aac" || lower.starts_with("aac.") || lower == "mp4a.40" || lower.starts_with("mp4a.40.")
+}
+
+/// Sound an MP4 holds as it is: AAC in M4A or MP4 (falling back to container when codec is unknown).
+fn sound_fits_mp4(f: &Format) -> bool {
+    if !(is_ext(f, "m4a") || is_ext(f, "mp4")) {
+        return false;
+    }
+    match f.audio_codec.as_deref().filter(|c| !c.trim().is_empty()) {
+        Some(codec) => is_aac_codec(codec),
+        None => true,
     }
 }
 
@@ -138,10 +156,16 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
     let audio_streams = || media.formats.iter().filter(|f| f.is_audio_only() && f.is_savable_stream());
     let best_audio =
         best(audio_only.iter().copied(), by_audio_preference).or_else(|| best(audio_streams(), by_audio_preference));
-    let merge_audio =
-        best(audio_only.iter().copied().filter(|f| is_ext(f, "m4a") || is_ext(f, "mp4")), by_audio_preference);
-    // A picture-only stream takes the sound file when there is one, else the best sound-only stream.
-    let stream_sound = merge_audio.or_else(|| best(audio_streams(), by_audio_preference));
+    // AAC sound first, since every player handles it in an MP4. Windows joins with ffmpeg (`-c copy`), whose MP4
+    // muxer also holds E-AC-3, AC-3 and Opus as they are, so when no AAC is offered it takes the best other M4A or
+    // MP4 sound rather than drop the picture choice. (Android's Mp4Muxer can't, so its FormatSelector stays AAC-only.)
+    let in_mp4 = |f: &&Format| is_ext(f, "m4a") || is_ext(f, "mp4");
+    let merge_audio = best(audio_only.iter().copied().filter(|f| sound_fits_mp4(f)), by_audio_preference)
+        .or_else(|| best(audio_only.iter().copied().filter(in_mp4), by_audio_preference));
+    // A picture-only stream takes the sound file when there is one, else the best sound-only stream, AAC first.
+    let stream_sound = merge_audio
+        .or_else(|| best(audio_streams().filter(|f| sound_fits_mp4(f)), by_audio_preference))
+        .or_else(|| best(audio_streams(), by_audio_preference));
     // A VP8 or VP9 picture is saved as a WebM, with sound a WebM holds: a file when there is one, else a stream.
     let webm_sound = best(audio_only.iter().copied().filter(|f| sound_fits_webm(f)), by_audio_preference)
         .or_else(|| best(audio_streams().filter(|f| sound_fits_webm(f)), by_audio_preference));
@@ -827,5 +851,95 @@ mod tests {
         };
         assert!(!picture_copies_into_mp4(&webm_unknown_codec));
         assert_eq!(labels(&choices(&media(vec![webm_unknown_codec, m4a_upper]), ALWAYS)), ["Audio only"]);
+    }
+
+    #[test]
+    fn mp4_merge_and_audio_only_prefer_aac_over_higher_bitrate_surround_or_opus_m4a() {
+        let picture = picture_only("137", 1920, 1080, "avc1.640028");
+        let aac =
+            Format { audio_bitrate_kbps: Some(129.0), audio_codec: Some("mp4a.40.2".into()), ..audio("140", "m4a") };
+        let surround_tracks = [
+            ("328", 384.0, "ec-3"),
+            ("327", 384.0, "ac-3"),
+            ("326", 512.0, "dtse"),
+            ("325", 256.0, "opus"),
+            ("324", 384.0, "mp4a.a6"),
+        ]
+        .map(|(id, abr, codec)| Format {
+            audio_bitrate_kbps: Some(abr),
+            audio_codec: Some(codec.into()),
+            ..audio(id, "m4a")
+        });
+
+        let mut all = vec![picture.clone(), aac];
+        all.extend(surround_tracks.iter().cloned());
+        let c = choices(&media(all), ALWAYS);
+        assert_eq!(labels(&c), ["1080p", "Audio only"]);
+        assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "140");
+        assert_eq!(c[1].file.id, "140");
+
+        // With no AAC offered, ffmpeg still joins the other MP4 sound as it is: keep the picture choice.
+        for other in surround_tracks {
+            let id = other.id.clone();
+            let only_other = choices(&media(vec![picture.clone(), other]), ALWAYS);
+            assert_eq!(labels(&only_other), ["1080p", "Audio only"], "lost the picture choice for {id}");
+            assert_eq!(only_other[0].audio_to_merge.as_ref().unwrap().id, id);
+        }
+    }
+
+    #[test]
+    fn missing_or_empty_audio_codec_falls_back_to_container_and_aac_variants_match() {
+        let picture = picture_only("137", 1920, 1080, "avc1.640028");
+        let null_m4a = Format { audio_codec: None, ..audio("m4a-null", "m4a") };
+        let empty_mp4 = Format { audio_codec: Some(String::new()), ..audio("mp4-empty", "mp4") };
+        let null_webm = Format { audio_codec: None, ..audio("webm-null", "webm") };
+
+        assert_eq!(
+            choices(&media(vec![picture.clone(), null_m4a]), ALWAYS)[0].audio_to_merge.as_ref().unwrap().id,
+            "m4a-null"
+        );
+        assert_eq!(
+            choices(&media(vec![picture.clone(), empty_mp4]), ALWAYS)[0].audio_to_merge.as_ref().unwrap().id,
+            "mp4-empty"
+        );
+        assert_eq!(labels(&choices(&media(vec![picture.clone(), null_webm]), ALWAYS)), ["Audio only"]);
+
+        for codec in ["aac", "AAC", "aac.lc", "mp4a.40", "MP4A.40.2", "mp4a.40.5"] {
+            let track = Format { audio_codec: Some(codec.into()), ..audio("aac-track", "m4a") };
+            let c = choices(&media(vec![picture.clone(), track]), ALWAYS);
+            assert_eq!(c[0].audio_to_merge.as_ref().unwrap().id, "aac-track", "expected {codec} to fit MP4");
+        }
+    }
+
+    #[test]
+    fn stream_sound_prefers_aac_and_falls_back_to_other_audio_streams() {
+        let picture_stream = Format { audio_codec: Some("none".into()), ..stream("hls-1080", 1920, 1080) };
+        let ec3_stream = Format {
+            ext: Some("m4a".into()),
+            width: None,
+            height: None,
+            video_codec: Some("none".into()),
+            audio_codec: Some("ec-3".into()),
+            audio_bitrate_kbps: Some(384.0),
+            ..stream("hls-ec3", 0, 0)
+        };
+        let aac_stream = Format {
+            ext: Some("m4a".into()),
+            width: None,
+            height: None,
+            video_codec: Some("none".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            audio_bitrate_kbps: Some(128.0),
+            ..stream("hls-aac", 0, 0)
+        };
+
+        let both = choices(&media(vec![picture_stream.clone(), ec3_stream.clone(), aac_stream]), ALWAYS);
+        assert_eq!(labels(&both), ["1080p", "Audio only"]);
+        assert_eq!(both[0].audio_to_merge.as_ref().unwrap().id, "hls-aac");
+        assert_eq!(both[1].file.id, "hls-aac");
+
+        let only_ec3 = choices(&media(vec![picture_stream, ec3_stream]), ALWAYS);
+        assert_eq!(labels(&only_ec3), ["1080p", "Audio only"]);
+        assert_eq!(only_ec3[0].audio_to_merge.as_ref().unwrap().id, "hls-ec3");
     }
 }
