@@ -590,6 +590,49 @@ class FormatSelectorTest {
         assertEquals("mp4", upper.first().savedAs)
     }
 
+    @Test
+    fun `MP4 merge and audio-only prefer AAC M4A over higher-bitrate surround or Opus M4A tracks`() {
+        val picture = pictureOnly("137", 1920, 1080, vcodec = "avc1.640028")
+        val aac = audio("140", ext = "m4a", abr = 129.0, acodec = "mp4a.40.2")
+        val surroundTracks = listOf(
+            audio("328", ext = "m4a", abr = 384.0, acodec = "ec-3"),
+            audio("327", ext = "m4a", abr = 384.0, acodec = "ac-3"),
+            audio("326", ext = "m4a", abr = 512.0, acodec = "dtse"),
+            audio("325", ext = "m4a", abr = 256.0, acodec = "opus"),
+            audio("324", ext = "m4a", abr = 384.0, acodec = "mp4a.a6"),
+        )
+
+        val choices = FormatSelector.choices(media(*(listOf(picture, aac) + surroundTracks).toTypedArray()), canMerge = true)
+
+        assertEquals(listOf("1080p", "Audio only"), choices.map { it.label })
+        assertEquals("140", choices.first().audioToMerge?.id)
+        assertEquals("140", choices.last().file.id)
+
+        // When only surround or Opus M4A tracks exist, MP4 video is not paired with incompatible audio.
+        surroundTracks.forEach { incompatible ->
+            val onlyIncompatible = FormatSelector.choices(media(picture, incompatible), canMerge = true)
+            assertEquals("expected no MP4 merge for ${incompatible.audioCodec}", listOf("Audio only"), onlyIncompatible.map { it.label })
+        }
+    }
+
+    @Test
+    fun `missing or empty audioCodec on M4A and MP4 falls back to allowed and AAC variants match case-insensitively`() {
+        val picture = pictureOnly("137", 1920, 1080, vcodec = "avc1.640028")
+
+        val nullCodecM4a = PlatformFormatFixtures.format(id = "m4a-null", ext = "m4a", vcodec = "none", acodec = null)
+        val emptyCodecMp4 = PlatformFormatFixtures.format(id = "mp4-empty", ext = "mp4", vcodec = "none", acodec = "")
+        val nullCodecWebm = PlatformFormatFixtures.format(id = "webm-null", ext = "webm", vcodec = "none", acodec = null)
+
+        assertEquals("m4a-null", FormatSelector.choices(media(picture, nullCodecM4a), canMerge = true).first().audioToMerge?.id)
+        assertEquals("mp4-empty", FormatSelector.choices(media(picture, emptyCodecMp4), canMerge = true).first().audioToMerge?.id)
+        assertEquals(listOf("Audio only"), FormatSelector.choices(media(picture, nullCodecWebm), canMerge = true).map { it.label })
+
+        listOf("aac", "AAC", "aac.lc", "mp4a.40", "MP4A.40.2", "mp4a.40.5").forEach { codec ->
+            val track = audio("aac-$codec", ext = "m4a", acodec = codec)
+            assertEquals("expected $codec to fit MP4", "aac-$codec", FormatSelector.choices(media(picture, track), canMerge = true).first().audioToMerge?.id)
+        }
+    }
+
     // region fixtures
 
     private fun media(vararg formats: PlatformFormat, live: Boolean = false) = PlatformMedia(
@@ -640,8 +683,9 @@ class FormatSelectorTest {
         size: Long? = null,
         note: String? = null,
         languagePreference: Int? = null,
+        acodec: String? = "mp4a.40.2",
     ) = PlatformFormatFixtures.format(
-        id = id, ext = ext, abr = abr, size = size, vcodec = "none", acodec = "mp4a.40.2",
+        id = id, ext = ext, abr = abr, size = size, vcodec = "none", acodec = acodec,
         note = note, languagePreference = languagePreference,
     )
 
