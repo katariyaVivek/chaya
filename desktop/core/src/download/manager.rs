@@ -422,6 +422,11 @@ impl Manager {
 
     /// Starts a ZIP of everything `new.account` has posted.
     pub fn add_archive(&self, new: NewArchive) -> Task {
+        let file_name = if new.file_name.trim().is_empty() {
+            names::archive_file_name(&new.account.username, new.account.platform.display_name())
+        } else {
+            names::neutralize_reserved(&new.file_name)
+        };
         let source = Source { url: new.page_url.clone(), ..Source::default() };
         self.add_task(
             NewDownload {
@@ -430,7 +435,7 @@ impl Manager {
                 lookup_from: None,
                 choice: "All posts".into(),
                 kind: Kind::Archive,
-                file_name: new.file_name,
+                file_name,
                 folder: new.folder,
                 source,
                 sound: None,
@@ -2655,6 +2660,37 @@ mod tests {
             file_name: "someone (Instagram).zip".into(),
             folder: s.folder.path().join("Downloads"),
         }
+    }
+
+    #[tokio::test]
+    async fn archive_with_dotted_reserved_handle_gets_a_windows_safe_zip_name() {
+        let s = setup(AT_ONCE);
+        let from_helper = s.manager.add_archive(NewArchive {
+            account: Account { platform: Platform::Instagram, username: "nul.art".into(), sign_in: false },
+            title: "@nul.art · Instagram posts".into(),
+            page_url: "https://www.instagram.com/nul.art/".into(),
+            file_name: names::archive_file_name("nul.art", Platform::Instagram.display_name()),
+            folder: s.folder.path().join("Downloads"),
+        });
+        assert_eq!(from_helper.path, s.folder.path().join("Downloads").join("nul_.art (Instagram).zip"));
+
+        let from_raw = s.manager.add_archive(NewArchive {
+            account: Account { platform: Platform::Instagram, username: "nul.art".into(), sign_in: false },
+            title: "@nul.art · Instagram posts".into(),
+            page_url: "https://www.instagram.com/nul.art/".into(),
+            file_name: "nul.art (Instagram).zip".into(),
+            folder: s.folder.path().join("Downloads"),
+        });
+        assert_eq!(from_raw.path, s.folder.path().join("Downloads").join("nul_.art (Instagram) (2).zip"));
+
+        let from_empty = s.manager.add_archive(NewArchive {
+            account: Account { platform: Platform::Instagram, username: "nul.art".into(), sign_in: false },
+            title: "@nul.art · Instagram posts".into(),
+            page_url: "https://www.instagram.com/nul.art/".into(),
+            file_name: String::new(),
+            folder: s.folder.path().join("Downloads"),
+        });
+        assert_eq!(from_empty.path, s.folder.path().join("Downloads").join("nul_.art (Instagram) (3).zip"));
     }
 
     /// A lister that writes `entries` (name, path on `server`) as the engine would, and counts its calls.

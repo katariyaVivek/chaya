@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 /// The longest title kept in a name, so the whole path stays well inside Windows' limits.
 const MAX_STEM_CHARS: usize = 120;
 
+/// Maximum numbered collision attempts (`(2)`..=`(MAX_COLLISION_ATTEMPTS + 1)`) before falling back.
+pub(crate) const MAX_COLLISION_ATTEMPTS: usize = 1_000;
+
 /// "Title (720p).mp4", or "Title.m4a" without a `label`. Characters Windows forbids become spaces, and a
 /// name Windows reserves for devices ("CON", "NUL"...) is kept from being one.
 pub fn file_name(title: &str, label: Option<&str>, ext: &str) -> String {
@@ -19,14 +22,29 @@ pub fn file_name(title: &str, label: Option<&str>, ext: &str) -> String {
     if let Some(label) = label.map(clean).filter(|l| !l.is_empty()) {
         stem = format!("{stem} ({label})");
     }
-    if is_reserved(&stem) {
-        stem = format!("{stem}_");
-    }
+    let stem = neutralize_reserved(&stem);
     let ext = clean(ext).replace(['.', ' '], "");
     if ext.is_empty() {
         stem
     } else {
         format!("{stem}.{}", ext.to_ascii_lowercase())
+    }
+}
+
+/// The ZIP name for an account archive: "alice (Instagram).zip", or "nul_.art (Instagram).zip" when
+/// the handle starts with a Windows reserved device name.
+pub fn archive_file_name(username: &str, site: &str) -> String {
+    file_name(username, Some(site), "zip")
+}
+
+/// Keeps a Windows reserved device name ("CON", "PRN", "AUX", "NUL", "COM1".."COM9", "LPT1".."LPT9",
+/// and superscript "COM¹".."COM³", "LPT¹".."LPT³") from resolving to a device by inserting `_`
+/// immediately after the reserved base segment before the first period.
+pub fn neutralize_reserved(name: &str) -> String {
+    match name.split_once('.') {
+        Some((base, rest)) if is_reserved_base(base) => format!("{}_.{rest}", base.trim_end()),
+        None if is_reserved_base(name) => format!("{}_", name.trim_end()),
+        _ => name.to_string(),
     }
 }
 
@@ -38,35 +56,42 @@ fn clean(text: &str) -> String {
     collapsed.trim_end_matches(['.', ' ']).to_string()
 }
 
-fn is_reserved(stem: &str) -> bool {
-    let base = stem.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
-    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((base.starts_with("COM") || base.starts_with("LPT"))
-            && base.len() == 4
-            && base.as_bytes()[3].is_ascii_digit()
-            && base.as_bytes()[3] != b'0')
+fn is_reserved_base(base: &str) -> bool {
+    let upper = base.trim().to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")).is_some_and(|suffix| {
+            matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{00B9}" | "\u{00B2}" | "\u{00B3}")
+        })
 }
 
 /// `name` in `folder`, or "name (2).ext", "name (3).ext"... when that is taken by a file, by a download's
 /// `.part`, or by another download still on its way (`taken`, compared without case, as Windows does).
 pub fn unique_path(folder: &Path, name: &str, taken: &HashSet<String>) -> PathBuf {
-    let (stem, ext) = match name.rsplit_once('.') {
+    unique_path_with(folder, name, |candidate| {
+        taken.contains(&candidate.to_lowercase())
+            || folder.join(candidate).exists()
+            || folder.join(format!("{candidate}.part")).exists()
+    })
+}
+
+/// Resolves a unique path in `folder` for `name` using `is_taken` to test collisions, neutralizing
+/// Windows reserved names first and capping the numbered collision loop at `MAX_COLLISION_ATTEMPTS`.
+pub(crate) fn unique_path_with(folder: &Path, name: &str, mut is_taken: impl FnMut(&str) -> bool) -> PathBuf {
+    let safe_name = neutralize_reserved(name);
+    let (stem, ext) = match safe_name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (name, String::new()),
+        _ => (safe_name.as_str(), String::new()),
     };
-    let free = |candidate: &str| {
-        !taken.contains(&candidate.to_lowercase())
-            && !folder.join(candidate).exists()
-            && !folder.join(format!("{candidate}.part")).exists()
-    };
-    if free(name) {
-        return folder.join(name);
+    if !is_taken(&safe_name) {
+        return folder.join(&safe_name);
     }
-    (2..)
-        .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|candidate| free(candidate))
-        .map(|candidate| folder.join(candidate))
-        .expect("an unused name exists")
+    for n in 2..=(MAX_COLLISION_ATTEMPTS + 1) {
+        let candidate = format!("{stem} ({n}){ext}");
+        if !is_taken(&candidate) {
+            return folder.join(candidate);
+        }
+    }
+    folder.join(format!("{stem} (fallback){ext}"))
 }
 
 #[cfg(test)]
@@ -108,5 +133,60 @@ mod tests {
         let taken: HashSet<String> = ["clip (3).mp4".to_string()].into();
         assert_eq!(unique_path(folder.path(), "Clip.mp4", &taken), folder.path().join("Clip (4).mp4"));
         assert_eq!(unique_path(folder.path(), "Readme", &none), folder.path().join("Readme"));
+    }
+
+    #[test]
+    fn dotted_spaced_and_superscript_device_names_are_neutralized_before_the_dot() {
+        assert_eq!(file_name("NUL.video", None, "mp4"), "NUL_.video.mp4");
+        assert_eq!(file_name("NUL .video", Some("720p"), "mp4"), "NUL_.video (720p).mp4");
+        assert_eq!(file_name("COM\u{00B9}.clip", None, "mp4"), "COM\u{00B9}_.clip.mp4");
+        assert_eq!(file_name("com\u{00B2}.clip", None, "mp4"), "com\u{00B2}_.clip.mp4");
+        assert_eq!(file_name("COM\u{00B3}.clip", None, "mp4"), "COM\u{00B3}_.clip.mp4");
+        assert_eq!(file_name("lpt\u{00B9}.doc", None, "mp4"), "lpt\u{00B9}_.doc.mp4");
+        assert_eq!(file_name("LPT\u{00B2}.doc", None, "mp4"), "LPT\u{00B2}_.doc.mp4");
+        assert_eq!(file_name("Lpt\u{00B3}.doc", None, "mp4"), "Lpt\u{00B3}_.doc.mp4");
+    }
+
+    #[test]
+    fn unique_path_neutralizes_raw_reserved_filenames() {
+        let folder = tempfile::tempdir().unwrap();
+        let none = HashSet::new();
+        assert_eq!(unique_path(folder.path(), "NUL.video.mp4", &none), folder.path().join("NUL_.video.mp4"));
+        assert_eq!(
+            unique_path(folder.path(), "COM\u{00B9}.clip.mp4", &none),
+            folder.path().join("COM\u{00B9}_.clip.mp4")
+        );
+    }
+
+    #[test]
+    fn archive_file_name_neutralizes_dotted_reserved_handles() {
+        assert_eq!(archive_file_name("nul.art", "Instagram"), "nul_.art (Instagram).zip");
+        assert_eq!(archive_file_name("alice", "Instagram"), "alice (Instagram).zip");
+        assert_eq!(archive_file_name("COM\u{00B9}.art", "Instagram"), "COM\u{00B9}_.art (Instagram).zip");
+    }
+
+    #[test]
+    fn neutralize_reserved_is_idempotent_on_stems_and_filenames() {
+        assert_eq!(neutralize_reserved("NUL.video"), "NUL_.video");
+        assert_eq!(neutralize_reserved("NUL_.video"), "NUL_.video");
+        assert_eq!(neutralize_reserved("NUL.video.mp4"), "NUL_.video.mp4");
+        assert_eq!(neutralize_reserved("NUL_.video.mp4"), "NUL_.video.mp4");
+        assert_eq!(neutralize_reserved("nul.art (Instagram).zip"), "nul_.art (Instagram).zip");
+        assert_eq!(neutralize_reserved("con"), "con_");
+        assert_eq!(neutralize_reserved("COM1"), "COM1_");
+        assert_eq!(neutralize_reserved("COM0"), "COM0");
+    }
+
+    #[test]
+    fn unique_path_terminates_within_cap_when_every_candidate_collides() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut checks = 0usize;
+        let path = unique_path_with(folder.path(), "NUL.video.mp4", |_| {
+            checks += 1;
+            true
+        });
+        assert_eq!(checks, MAX_COLLISION_ATTEMPTS + 1);
+        assert_eq!(path, folder.path().join("NUL_.video (fallback).mp4"));
+        assert!(!path.exists(), "unique_path must not create placeholder files on disk");
     }
 }

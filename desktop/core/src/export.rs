@@ -22,6 +22,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use crate::download::names;
 use crate::program::program;
 use crate::speech::whisper::Word;
 use crate::subtitles::{self, Line, Span};
@@ -576,6 +577,18 @@ pub fn srt(lines: &[Line], start: u64, end: u64) -> String {
 /// The file a clip is saved as, next to the video: "Video title - Clip name.mp4", without what Windows forbids in a
 /// name, and "(2)" after it when that is taken.
 pub fn file_for(folder: &Path, video: &str, clip: &str, extension: &str) -> PathBuf {
+    file_for_with(folder, video, clip, extension, |candidate| {
+        folder.join(candidate).exists() || folder.join(format!("{candidate}.part")).exists()
+    })
+}
+
+fn file_for_with(
+    folder: &Path,
+    video: &str,
+    clip: &str,
+    extension: &str,
+    is_taken: impl FnMut(&str) -> bool,
+) -> PathBuf {
     let clean = |s: &str| {
         let s: String = s.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { ' ' } else { c }).collect();
         s.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(['.', ' ']).chars().take(80).collect::<String>()
@@ -587,13 +600,8 @@ pub fn file_for(folder: &Path, video: &str, clip: &str, extension: &str) -> Path
         (false, true) => format!("{video} - clip"),
         (true, true) => "Clip".into(),
     };
-    let mut path = folder.join(format!("{stem}.{extension}"));
-    let mut n = 2;
-    while path.exists() {
-        path = folder.join(format!("{stem} ({n}).{extension}"));
-        n += 1;
-    }
-    path
+    let name = if extension.is_empty() { stem } else { format!("{stem}.{extension}") };
+    names::unique_path_with(folder, &name, is_taken)
 }
 
 // ── ffmpeg ──
@@ -1152,6 +1160,39 @@ mod tests {
             "A walk in the park - The best bit (2).mp4"
         );
         assert_eq!(file_for(dir.path(), "", "", "srt").file_name().unwrap(), "Clip.srt");
+    }
+
+    #[test]
+    fn clip_export_neutralizes_reserved_device_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = file_for(dir.path(), "NUL.2024", "Intro", "mp4");
+        assert_eq!(first.file_name().unwrap(), "NUL_.2024 - Intro.mp4");
+        std::fs::write(&first, b"").unwrap();
+        assert_eq!(file_for(dir.path(), "NUL.2024", "Intro", "mp4").file_name().unwrap(), "NUL_.2024 - Intro (2).mp4");
+        assert_eq!(
+            file_for(dir.path(), "COM\u{00B9}.2024", "Intro", "mp4").file_name().unwrap(),
+            "COM\u{00B9}_.2024 - Intro.mp4"
+        );
+        assert_eq!(file_for(dir.path(), "NUL .2024", "Outro", "mp4").file_name().unwrap(), "NUL_.2024 - Outro.mp4");
+        let long_video = "v".repeat(100);
+        let long_clip = "c".repeat(100);
+        assert_eq!(
+            file_for(dir.path(), &long_video, &long_clip, "mp4").file_name().unwrap().to_str().unwrap(),
+            format!("{} - {}.mp4", "v".repeat(80), "c".repeat(80))
+        );
+    }
+
+    #[test]
+    fn clip_export_collision_loop_terminates_within_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut checks = 0usize;
+        let path = file_for_with(dir.path(), "NUL.2024", "Intro", "mp4", |_| {
+            checks += 1;
+            true
+        });
+        assert_eq!(checks, names::MAX_COLLISION_ATTEMPTS + 1);
+        assert_eq!(path, dir.path().join("NUL_.2024 - Intro (fallback).mp4"));
+        assert!(!path.exists(), "export::file_for must not create placeholder files on disk");
     }
 
     #[test]
