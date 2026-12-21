@@ -42,6 +42,30 @@ class SubtitleFixesTest {
     }
 
     @Test
+    fun `shared retime_words fixture cases match`() {
+        val words = fixture.objList("words").map {
+            SubtitleWord(it.str("text"), it.long("start"), it.long("end"))
+        }
+        for (case in fixture.objList("retime_words")) {
+            val name = case.str("name")
+            val askObj = case.obj("ask")
+            val ask = when (val kind = askObj.str("kind")) {
+                "shift" -> Retiming.Shift(askObj.long("by"))
+                "through" -> Retiming.Through(
+                    fixed = askObj.long("fixed"),
+                    from = askObj.long("from"),
+                    to = askObj.long("to"),
+                )
+                else -> error("Unknown ask kind '$kind' in $name")
+            }
+            val expected = case.objList("expected_words").map {
+                SubtitleWord(it.str("text"), it.long("start"), it.long("end"))
+            }
+            assertEquals(name, expected, Retime.of(ask).applyWords(words))
+        }
+    }
+
+    @Test
     fun `shared with_text and long_text fixture cases match`() {
         for (case in fixture.objList("with_text")) {
             val name = case.str("name")
