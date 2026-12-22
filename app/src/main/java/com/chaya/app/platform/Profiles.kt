@@ -10,6 +10,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.net.SocketException
 import java.util.Locale
 
 /** An account on Instagram or X, whose posts can be saved together as one ZIP. */
@@ -156,7 +158,7 @@ class ProfileLister(
         onFound(lineCount(list))
     }
 
-    private fun explain(kind: String, site: String, signedIn: Boolean): ArchiveListingException = when (kind) {
+    private fun explain(kind: String, site: String, signedIn: Boolean): Exception = when (kind) {
         "needs_login", "bot_check" -> ArchiveListingException(
             if (signedIn) "$site wants you to sign in again in Chaya's browser"
             else "$site shows this account only to signed-in people. Sign in to $site in Chaya's browser and save it with your sign-in",
@@ -164,7 +166,8 @@ class ProfileLister(
         )
         "private" -> ArchiveListingException("This account is private, and you don't follow it", retryable = false)
         "unavailable" -> ArchiveListingException("This account doesn't exist or was removed", retryable = false)
-        "network" -> ArchiveListingException("Connection lost — check your network")
+        "rate_limited" -> IOException("HTTP 429: rate limited")
+        "network" -> SocketException("Connection lost")
         else -> ArchiveListingException("Couldn't list this account")
     }
 

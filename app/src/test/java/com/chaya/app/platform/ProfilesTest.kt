@@ -2,6 +2,7 @@ package com.chaya.app.platform
 
 import com.chaya.app.SharedFixtures
 import com.chaya.app.download.ArchiveListingException
+import com.chaya.app.download.DownloadError
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.net.SocketException
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
@@ -167,5 +170,51 @@ class ProfilesTest {
         }
         assertEquals("This account is private, and you don't follow it", error.message)
         assertFalse(error.retryable)
+    }
+
+    @Test
+    fun `a rate-limited listing classifies as HTTP 429 for signed-in and visitor runs`() {
+        val partial = File(list.path + ".partial")
+        for (useSignIn in listOf(false, true)) {
+            val account = Account(signedIn = useSignIn, folder)
+            val engine = Engine { _, _ ->
+                partial.writeText("{}\n")
+                """{"error": {"kind": "rate_limited", "detail": "HTTP 429"}}"""
+            }
+            val error = assertThrows(IOException::class.java) {
+                runBlocking {
+                    ProfileLister(engine, account)
+                        .list(profile.archiveRequest(useSignIn = useSignIn).source, list, stop) { }
+                }
+            }
+            val classified = DownloadError.from(error)
+            assertEquals("useSignIn=$useSignIn", DownloadError.HttpStatus(429), classified)
+            assertTrue("useSignIn=$useSignIn", classified.retryable)
+            assertFalse("partial file deleted (useSignIn=$useSignIn)", partial.exists())
+            assertTrue("cookie files deleted (useSignIn=$useSignIn)", account.made.none { it.exists() })
+        }
+    }
+
+    @Test
+    fun `a network error during listing classifies as network for signed-in and visitor runs`() {
+        val partial = File(list.path + ".partial")
+        for (useSignIn in listOf(false, true)) {
+            val account = Account(signedIn = useSignIn, folder)
+            val engine = Engine { _, _ ->
+                partial.writeText("{}\n")
+                """{"error": {"kind": "network", "detail": "timed out"}}"""
+            }
+            val error = assertThrows(SocketException::class.java) {
+                runBlocking {
+                    ProfileLister(engine, account)
+                        .list(profile.archiveRequest(useSignIn = useSignIn).source, list, stop) { }
+                }
+            }
+            val classified = DownloadError.from(error)
+            assertTrue("useSignIn=$useSignIn, got $classified", classified is DownloadError.Network)
+            assertTrue("useSignIn=$useSignIn", classified.retryable)
+            assertFalse("partial file deleted (useSignIn=$useSignIn)", partial.exists())
+            assertTrue("cookie files deleted (useSignIn=$useSignIn)", account.made.none { it.exists() })
+        }
     }
 }
