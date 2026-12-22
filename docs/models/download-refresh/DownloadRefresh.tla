@@ -45,11 +45,12 @@ VARIABLES state,        \* "downloading" | "paused" | "failed" | "done" | "remov
           exported,     \* whether exportedUri is set on the task (and stored in Room)
           meta,         \* same-run metadata (e.g. subtitlePipeline): 0 | 1
           dbMeta,       \* metadata stored in Room: 0 | 1
-          metaSet       \* ghost: same-run metadata was updated since start/restore and task has not been removed
+          metaSet,      \* ghost: same-run metadata was updated since start/restore and task has not been removed
+          retries       \* scheduled run-bound multi-step continuations (e.g. archive retry timers / listing callbacks)
 
 vars == <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
           output, refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing,
-          exporting, gallery, exported, meta, dbMeta, metaSet>>
+          exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 Resumable == {"paused", "failed"}
 None == [tr \in Tracks |-> "none"]
@@ -67,7 +68,7 @@ Init == /\ state = "downloading" /\ failKind = "none" /\ run = 0
         /\ handover = FALSE /\ refreshedRun = NoRun /\ writes = {}
         /\ starting = "insert" /\ removed = FALSE /\ crashes = 0
         /\ completing = FALSE /\ exporting = "none" /\ gallery = FALSE /\ exported = FALSE
-        /\ meta = 0 /\ dbMeta = 0 /\ metaSet = FALSE
+        /\ meta = 0 /\ dbMeta = 0 /\ metaSet = FALSE /\ retries = {}
 
 StillRunning(r) == run = r /\ state = "downloading"
 Appended(d, a) == IF d = "none" \/ d = a THEN a ELSE "mixed"
@@ -89,35 +90,36 @@ GoWith(r, given, w, js) == /\ xfers' = Next(r, given, w).go
 Go(r, given, w) == GoWith(r, given, w, joining)
 NoGo == UNCHANGED <<xfers, joining>>
 
-(* ---- startDownload(request): dao.insert, then append (shown) and transfer(task) as one step under lockOf(id) ---- *)
+(* ---- store-first starters (startDownload, startHttp, startStream, startArchive, addOwnVideo):
+        dao.insert finishes before synchronized(lockOf(id)) appends (shown) and starts transfer ---- *)
 Shown == starting = "over"   \* the person can only pause, resume or remove what is listed
 
 Insert == /\ starting = "insert"
           /\ db' = "old" /\ dbState' = "downloading" /\ dbFailKind' = "none" /\ dbMeta' = 0 /\ starting' = "show"
           /\ UNCHANGED <<state, failKind, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output,
                          refreshes, resumers, handover, refreshedRun, writes, removed, crashes, completing, exporting,
-                         gallery, exported, meta, metaSet>>
+                         gallery, exported, meta, metaSet, retries>>
 
 StartFirst == \* synchronized(lockOf(id)) { append(task); transfer(task) }
   /\ starting = "show" /\ starting' = "over"
   /\ Go(run, "old", whole)
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, output,
                  refreshes, resumers, handover, refreshedRun, writes, removed, crashes, completing, exporting, gallery,
-                 exported, meta, dbMeta, metaSet>>
+                 exported, meta, dbMeta, metaSet, retries>>
 
 (* ---- the site ---- *)
 Write(t) == /\ t \in xfers /\ ~full[t.tr]
             /\ disk' = [disk EXCEPT ![t.tr] = Appended(@, t.addr)]
             /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, full, whole, xfers, cbs, done, joining,
                            gen, output, refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes,
-                           completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                           completing, exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 Refused(t) == /\ t \in xfers
               /\ xfers' = xfers \ {t}
               /\ cbs' = cbs \cup {[run |-> t.run, denied |-> TRUE]}
               /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, done, joining, gen,
                              output, refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes,
-                             completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                             completing, exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 OtherFail(t) == \* non-denied transfer failure (Network, StorageFull, HTTP 500)
   /\ t \in xfers
@@ -125,7 +127,7 @@ OtherFail(t) == \* non-denied transfer failure (Network, StorageFull, HTTP 500)
   /\ cbs' = cbs \cup {[run |-> t.run, denied |-> FALSE]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, done, joining, gen, output,
                  refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
-                 gallery, exported, meta, dbMeta, metaSet>>
+                 gallery, exported, meta, dbMeta, metaSet, retries>>
 
 Finish(t) == \* every byte is there; HttpDownloader calls onComplete(success) after its last cancel check
   /\ t \in xfers /\ disk[t.tr] = t.addr
@@ -133,7 +135,7 @@ Finish(t) == \* every byte is there; HttpDownloader calls onComplete(success) af
   /\ done' = done \cup {[run |-> t.run, tr |-> t.tr]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, whole, cbs, joining, gen, output, refreshes,
                  resumers, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery,
-                 exported, meta, dbMeta, metaSet>>
+                 exported, meta, dbMeta, metaSet, retries>>
 
 (* ---- onSuccess: withRun(id, run) under lockOf(id), for both single-file completion and two-track fetchTrack ---- *)
 TrackDone(c) ==
@@ -150,7 +152,7 @@ TrackDone(c) ==
           /\ Go(c.run, mem, whole')
           /\ UNCHANGED <<state, failKind, writes, refreshedRun, completing>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, cbs, gen, output, refreshes, resumers, handover,
-                 starting, removed, crashes, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                 starting, removed, crashes, exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 Join == \* joinNow, then under lockOf(id): keep the result only for the run that last asked for the join and only if the
         \* tracks it read are still there (same gen); commit COMPLETED in memory first, keeping tracks until persist lands
@@ -163,7 +165,7 @@ Join == \* joinNow, then under lockOf(id): keep the result only for the run that
             /\ UNCHANGED <<state, failKind, writes, refreshedRun, output, completing>>
        ELSE /\ joining' = {} /\ UNCHANGED <<xfers, state, failKind, writes, refreshedRun, output, completing>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, refreshes, resumers, handover,
-                 starting, removed, crashes, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                 starting, removed, crashes, exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 JoinFail == \* joinNow fails with CouldNotCombine: both tracks stay whole on disk, so Try again only repeats the join
   /\ \E j \in joining :
@@ -172,7 +174,7 @@ JoinFail == \* joinNow fails with CouldNotCombine: both tracks stay whole on dis
        /\ joining' = {}
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, gen, output, refreshes,
                  resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery, exported,
-                 meta, dbMeta, metaSet>>
+                 meta, dbMeta, metaSet, retries>>
 
 CompletePersist == \* awaited persist(id) after commitCompletedLocked, then intermediate cleanup and launchGalleryExport
   /\ completing /\ ~Writing
@@ -185,7 +187,7 @@ CompletePersist == \* awaited persist(id) after commitCompletedLocked, then inte
           /\ exporting' = IF ~exported /\ exporting = "none" THEN "active" ELSE exporting
      ELSE UNCHANGED <<db, dbState, dbFailKind, dbMeta, disk, full, whole, exporting>>
   /\ UNCHANGED <<state, failKind, run, mem, xfers, cbs, done, joining, gen, output, refreshes, resumers, handover,
-                 refreshedRun, writes, starting, removed, crashes, gallery, exported, meta, metaSet>>
+                 refreshedRun, writes, starting, removed, crashes, gallery, exported, meta, metaSet, retries>>
 
 ExportFinish == \* post-commit gallery export returns a MediaStore Uri and checks lockOf(id)
   /\ exporting \in {"active", "cancelled"}
@@ -195,25 +197,37 @@ ExportFinish == \* post-commit gallery export returns a MediaStore Uri and check
      ELSE /\ gallery' = gallery /\ exported' = exported \* deleted or cancelled: returned Uri is deleted immediately
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing,
-                 meta, dbMeta, metaSet>>
+                 meta, dbMeta, metaSet, retries>>
 
-(* ---- transferFailed(id, run, error): atomic run check, state check, and run-scoped refresh claim under lockOf(id) ---- *)
+(* ---- transferFailed / afterArchiveFileFailed: atomic run check, state check, and refresh/retry claim under lockOf(id) ---- *)
 Callback(c) ==
   /\ c \in cbs
   /\ cbs' = cbs \ {c}
   /\ IF ~StillRunning(c.run)
-     THEN UNCHANGED <<state, failKind, refreshes, refreshedRun, writes>>
+     THEN UNCHANGED <<state, failKind, refreshes, refreshedRun, writes, retries>>
      ELSE IF ~c.denied
-     THEN /\ state' = "failed" /\ failKind' = "other" /\ writes' = writes \cup {Now}
-          /\ UNCHANGED <<refreshes, refreshedRun>>
+     THEN \/ /\ state' = "failed" /\ failKind' = "other" /\ writes' = writes \cup {Now}
+             /\ UNCHANGED <<refreshes, refreshedRun, retries>>
+          \/ \* multi-step archive continuation: schedule a run-bound delayed retry while staying DOWNLOADING
+             /\ ~TwoTracks /\ retries = {}
+             /\ retries' = retries \cup {c.run}
+             /\ UNCHANGED <<state, failKind, refreshes, refreshedRun, writes>>
      ELSE IF refreshedRun = c.run
      THEN /\ state' = "failed" /\ failKind' = "denied" /\ writes' = writes \cup {Now}  \* failRun: RefusedAgain
-          /\ UNCHANGED <<refreshes, refreshedRun>>
+          /\ UNCHANGED <<refreshes, refreshedRun, retries>>
      ELSE /\ refreshedRun' = c.run
           /\ refreshes' = refreshes \cup {[run |-> c.run, phase |-> "lookup", retry |-> FALSE, keep |-> No]}
-          /\ UNCHANGED <<state, failKind, writes>>
+          /\ UNCHANGED <<state, failKind, writes, retries>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, done, joining, gen, output, resumers,
                  handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+
+RetryContinue(r) == \* archive retry timer / listing continuation: withRun(id, r) { runArchive(id, r) }
+  /\ r \in retries
+  /\ retries' = retries \ {r}
+  /\ IF StillRunning(r) THEN Go(r, mem, whole) ELSE NoGo
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, output,
+                 refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
+                 gallery, exported, meta, dbMeta, metaSet>>
 
 (* ---- refreshAddresses(t, run) ---- *)
 LookupAnswers(f, found) ==   \* the lookup returns; then the stillRunning check and, per track, the byte check
@@ -232,7 +246,8 @@ LookupAnswers(f, found) ==   \* the lookup returns; then the stillRunning check 
                 {[f EXCEPT !.phase = "checked", !.keep = [tr \in Tracks |-> disk[tr] \in {"none", "fresh"}]]}
           /\ UNCHANGED <<state, failKind, xfers, joining, writes>>
   /\ UNCHANGED <<gen, output, run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, resumers, handover,
-                 refreshedRun, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                 refreshedRun, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet,
+                 retries>>
 
 Publish(f) ==   \* withRun: discard rejected tracks, read live find(t.id) (preserving meta), apply fresh task, mark run
   /\ f \in refreshes /\ f.phase = "checked"
@@ -247,7 +262,7 @@ Publish(f) ==   \* withRun: discard rejected tracks, read live find(t.id) (prese
      ELSE /\ refreshes' = refreshes \ {f}
           /\ UNCHANGED <<disk, full, whole, mem, handover, refreshedRun, gen>>
   /\ UNCHANGED <<state, failKind, run, db, dbState, dbFailKind, xfers, cbs, done, joining, output, resumers, writes,
-                 starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                 starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
 Store(f) ==     \* persist(id), waited for, then the marker is completed
   /\ f \in refreshes /\ f.phase = "published" /\ ~Writing
@@ -257,7 +272,8 @@ Store(f) ==     \* persist(id), waited for, then the marker is completed
   /\ handover' = FALSE
   /\ refreshes' = (refreshes \ {f}) \cup {[f EXCEPT !.phase = "stored"]}
   /\ UNCHANGED <<state, failKind, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, resumers,
-                 refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery, exported, meta, metaSet>>
+                 refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery, exported, meta,
+                 metaSet, retries>>
 
 StartFresh(f) == \* withRun { transfer(find(id)) }
   /\ f \in refreshes /\ f.phase = "stored"
@@ -265,7 +281,7 @@ StartFresh(f) == \* withRun { transfer(find(id)) }
   /\ IF StillRunning(f.run) THEN Go(f.run, mem, whole) ELSE NoGo
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, output,
                  resumers, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery,
-                 exported, meta, dbMeta, metaSet>>
+                 exported, meta, dbMeta, metaSet, retries>>
 
 (* ---- same-run metadata update (e.g. updateSubtitlePipeline) during an in-flight refresh ---- *)
 UpdateMeta ==
@@ -273,14 +289,14 @@ UpdateMeta ==
   /\ meta' = 1 /\ metaSet' = TRUE /\ writes' = writes \cup {Now}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting,
-                 gallery, exported, dbMeta>>
+                 gallery, exported, dbMeta, retries>>
 
 (* ---- the person ---- *)
 Pause == /\ Shown /\ state = "downloading"
          /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
          /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output, refreshes,
                         resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
-                        exported, meta, dbMeta, metaSet>>
+                        exported, meta, dbMeta, metaSet, retries>>
 
 Remove == \* deleteTask: a new run, clear refreshedRun, cancel transfer & gallery export, delete files & row
   /\ Shown /\ state # "removed"
@@ -292,22 +308,42 @@ Remove == \* deleteTask: a new run, clear refreshedRun, cancel transfer & galler
   /\ exported' = FALSE
   /\ meta' = 0 /\ metaSet' = FALSE
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, cbs, done, joining, refreshes, resumers, handover, starting, crashes,
-                 completing, dbMeta>>
+                 completing, dbMeta, retries>>
 
-TapResume(k) ==  \* resumeDownload: canResume checked, a coroutine launched; retry decision deferred to ResumeTake
+TapResume(k) ==  \* engine resumeDownload: canResume checked, a coroutine launched; retry decision deferred to ResumeTake
   /\ Shown /\ state \in Resumable
   /\ ~\E x \in resumers : x.id = k
   /\ resumers' = resumers \cup {[id |-> k, phase |-> "await", retry |-> FALSE, myRun |-> 0]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
-                 gallery, exported, meta, dbMeta, metaSet>>
+                 gallery, exported, meta, dbMeta, metaSet, retries>>
+
+TapDirectResume(k) == \* non-engine resumeDownload (plain HTTP, stream, archive): canResume checked, no handover wait
+  /\ Shown /\ state \in Resumable /\ ~TwoTracks /\ ~handover /\ refreshes = {}
+  /\ ~\E x \in resumers : x.id = k
+  /\ resumers' = resumers \cup {[id |-> k, phase |-> "direct", retry |-> FALSE, myRun |-> 0]}
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
+                 output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
+                 gallery, exported, meta, dbMeta, metaSet, retries>>
+
+DirectResume(x) == \* non-engine resume under lockOf(id): recheck Resumable, newRun, apply DOWNLOADING, start transfer
+  /\ x \in resumers /\ x.phase = "direct" /\ ~handover
+  /\ resumers' = resumers \ {x}
+  /\ IF state \notin Resumable
+     THEN /\ NoGo /\ UNCHANGED <<state, failKind, run, refreshedRun, writes>>
+     ELSE /\ state' = "downloading" /\ failKind' = "none" /\ run' = run + 1 /\ refreshedRun' = NoRun
+          /\ writes' = writes \cup {Now}
+          /\ Go(run + 1, mem, whole)
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, output, refreshes,
+                 handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet,
+                 retries>>
 
 ResumeAwait(x) == \* takeForResume: handovers[id]?.await(), outside the lock
   /\ x \in resumers /\ x.phase = "await" /\ ~handover
   /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "take"]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
-                 gallery, exported, meta, dbMeta, metaSet>>
+                 gallery, exported, meta, dbMeta, metaSet, retries>>
 
 ResumeTake(x) == \* under lockOf(id): compute lookUpFirst from pre-resume state/failKind and tracks on disk
   /\ x \in resumers /\ x.phase = "take"
@@ -322,7 +358,8 @@ ResumeTake(x) == \* under lockOf(id): compute lookUpFirst from pre-resume state/
           /\ writes' = writes \cup {Now}
           /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "ran", !.retry = willRetry, !.myRun = run + 1]}
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes,
-                 handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
+                 handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet,
+                 retries>>
 
 ResumeGo(x) ==   \* Gated Try again looks up first; otherwise transfers (or joins) within its run using live mem
   /\ x \in resumers /\ x.phase = "ran"
@@ -334,7 +371,7 @@ ResumeGo(x) ==   \* Gated Try again looks up first; otherwise transfers (or join
           /\ UNCHANGED refreshes
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, gen, output,
                  handover, refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery, exported,
-                 meta, dbMeta, metaSet>>
+                 meta, dbMeta, metaSet, retries>>
 
 (* ---- Room, and Android ending the app ---- *)
 Snap(w) == \* persist(id): under its lock, one write at a time, the task is read (find(id)); a removed task is skipped
@@ -342,7 +379,7 @@ Snap(w) == \* persist(id): under its lock, one write at a time, the task is read
   /\ writes' = IF state = "removed" THEN writes \ {w} ELSE (writes \ {w}) \cup {Copy}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting,
-                 gallery, exported, meta, dbMeta, metaSet>>
+                 gallery, exported, meta, dbMeta, metaSet, retries>>
 
 DbWrite(w) == \* dao.update or dao.delete lands; an update of a row that is not there changes nothing
   /\ w \in writes /\ w.kind # "now" /\ writes' = writes \ {w}
@@ -352,7 +389,7 @@ DbWrite(w) == \* dao.update or dao.delete lands; an update of a row that is not 
   /\ dbMeta' = IF db = "none" \/ w.kind = "delete" THEN 0 ELSE w.mt
   /\ UNCHANGED <<state, failKind, run, mem, disk, full, whole, xfers, cbs, done, joining, gen, output, refreshes,
                  resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery, exported,
-                 meta, metaSet>>
+                 meta, metaSet, retries>>
 
 Crash == \* Android kills the app; restore() reads Room (db, dbState, dbFailKind, dbMeta), moves active rows to PAUSED,
          \* cleans leftover work files for completed rows, and launches pending gallery export when finished file exists.
@@ -370,7 +407,7 @@ Crash == \* Android kills the app; restore() reads Room (db, dbState, dbFailKind
   /\ exporting' = IF db # "none" /\ dbState = "done" /\ ~exported /\ FinishedFileExists THEN "active" ELSE "none"
   /\ meta' = IF db = "none" THEN 0 ELSE dbMeta
   /\ metaSet' = (db # "none" /\ dbMeta = 1)
-  /\ run' = 0 /\ xfers' = {} /\ cbs' = {} /\ done' = {} /\ joining' = {}
+  /\ run' = 0 /\ xfers' = {} /\ cbs' = {} /\ done' = {} /\ joining' = {} /\ retries' = {}
   /\ refreshes' = {} /\ resumers' = {}
   /\ handover' = FALSE /\ refreshedRun' = NoRun /\ writes' = {} /\ starting' = "over" /\ removed' = FALSE
   /\ completing' = FALSE
@@ -383,11 +420,12 @@ Step == \/ Insert \/ StartFirst
         \/ CompletePersist
         \/ ExportFinish
         \/ \E c \in cbs : Callback(c)
+        \/ \E r \in retries : RetryContinue(r)
         \/ \E f \in refreshes : (\E b \in BOOLEAN : LookupAnswers(f, b)) \/ Publish(f) \/ Store(f) \/ StartFresh(f)
         \/ UpdateMeta
         \/ Pause \/ Remove
-        \/ \E k \in 1..2 : TapResume(k)
-        \/ \E x \in resumers : ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x)
+        \/ \E k \in 1..2 : TapResume(k) \/ TapDirectResume(k)
+        \/ \E x \in resumers : ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x) \/ DirectResume(x)
         \/ \E w \in writes : Snap(w) \/ DbWrite(w)
         \/ Crash
 
@@ -403,7 +441,8 @@ JoinedIsCurrent  == (TwoTracks /\ state = "done" /\ FinishedFileExists) => \A tr
 
 \* A downloading download always has something under way that will move it on: never stuck on "Joining" or "Fetching".
 NeverStuck       == (state = "downloading" /\ starting = "over") =>
-                      (xfers # {} \/ done # {} \/ joining # {} \/ cbs # {} \/ refreshes # {} \/ \E x \in resumers : x.phase = "ran")
+                      (xfers # {} \/ done # {} \/ joining # {} \/ cbs # {} \/ refreshes # {} \/ run \in retries \/
+                       \E x \in resumers : x.phase = "ran")
 
 \* Intermediate tracks are never deleted before COMPLETED is persisted in Room.
 ArtifactsKeptUntilPersisted ==

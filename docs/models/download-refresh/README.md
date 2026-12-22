@@ -34,17 +34,22 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -c
 java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
 ```
 
-Each ends with "No error has been found" (about 1,593,000 and 3,452,000 distinct states, ~29s and ~64s). A rule that
+Each ends with "No error has been found" (about 2,707,000 and 3,452,000 distinct states, ~49s and ~65s). A rule that
 breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
 
 Modelled retry, refresh, completion and recovery actions:
-- `Refused`, `OtherFail`, `JoinFail` + `Callback`: transfers can fail with either a denied error (401/403) or a
-  non-denied error (network/500), and joins can fail with `CouldNotCombine` while keeping both whole tracks on disk.
-  `Callback` atomically checks `StillRunning(c.run)` and claims the run's refresh budget (`refreshedRun' = c.run`)
-  under `lockOf(id)`, so a stale refusal never consumes a newer run's automatic refresh.
-- `ResumeTake` + `ResumeGo`: the eager relookup decision is computed under `lockOf(id)` from pre-resume state, failure
-  kind, and whether any track is still missing on disk (`failKind = "denied" /\ HasMissingTrack(whole)`), so non-denied
-  failures and join-only retries skip `refreshAddresses`.
+- `Insert` + `StartFirst`: store-first starter ordering (`startDownload`, `startHttp`, `startStream`, `startArchive`,
+  and `addOwnVideo`): `dao.insert` finishes before `synchronized(lockOf(id))` appends the task and starts its transfer.
+- `Refused`, `OtherFail`, `JoinFail` + `Callback` + `RetryContinue`: transfers can fail with either a denied error
+  (401/403) or a non-denied error (network/500), and joins can fail with `CouldNotCombine` while keeping both whole
+  tracks on disk. `Callback` atomically checks `StillRunning(c.run)` and claims the run's refresh budget
+  (`refreshedRun' = c.run`) or schedules a run-bound multi-step continuation (`retries`, modelling archive retry timers
+  and listing continuations) under `lockOf(id)`, so a stale callback or timer never restarts a stopped or deleted task.
+- `ResumeTake` + `ResumeGo` and `TapDirectResume` + `DirectResume`: engine resumes compute the eager relookup decision
+  under `lockOf(id)` from pre-resume state, failure kind, and whether any track is still missing on disk
+  (`failKind = "denied" /\ HasMissingTrack(whole)`), so non-denied failures and join-only retries skip
+  `refreshAddresses`. Non-engine resumes (plain HTTP, stream, archive) skip `handovers` and atomically recheck
+  `canResume`, bump `run`, apply `DOWNLOADING`, and start the transfer under `lockOf(id)`.
 - `UpdateMeta` + `Publish`: same-run metadata updates (such as `updateSubtitlePipeline`) during an in-flight refresh
   survive `Publish` because `refreshAddresses` reads the live task under `lockOf(id)` rather than copying a stale
   snapshot.
@@ -57,21 +62,15 @@ Modelled retry, refresh, completion and recovery actions:
 - `Crash`: restores both `mem` and `state` from Room (`db`, `dbState`), moves active rows to `paused`, cleans leftover
   work files for completed rows, and restarts pending gallery export when the finished file exists on disk.
 
-Left out: a failure to delete rejected bytes, to join or to write to Room, cancel (removal stands in for it), streams
-and archives.
+Left out: a failure to delete rejected bytes, to join or to write to Room, cancel (removal stands in for it), and
+stream-specific Media3 internals.
 Bounds: three runs, one ended app, two taps of Resume or Try again in flight.
 
-What the model takes as one step that the code does not yet do in one (found in review of #172 and #173; each is its
-own piece of work, and the model should lose the simplification when the code is fixed):
+What the model takes as one step that the code does not yet do in one:
 
 - The 416 that finishes a whole `.part` asked for again is assumed to behave.
-- Removal cancels the transfer, then takes the download off the list; a resume already on its way can take it in
-  between and start a transfer nothing stops.
 
-Not modelled, and older than #173 (each its own piece of work): a file from a page, and an archive, are resumed
-without a lock or a run, so a tap that finds no space can fail one another tap has just resumed; a Room write that
-throws ends the app; archives, streams and the person's own videos are listed before they are stored, so a removal in
-that moment can come back after a restart.
+Not modelled: a Room write that throws ends the app.
 
 Found with it: two taps of Try again could both take the download, and the later one could write its older copy,
 with the expired address, over the fresh address the first had just stored; a restart then resumed fresh bytes from
