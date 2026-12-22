@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -275,6 +276,7 @@ private fun MediaRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = MinTouchTarget)
             .clickable { onDownload(item) }
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -359,6 +361,7 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = MinTouchTarget)
             .clickable(onClick = onToggle)
             .padding(horizontal = 24.dp, vertical = 12.dp)
             .semantics { contentDescription = if (expanded) "Hide likely ads" else "Show likely ads" },

@@ -2,6 +2,7 @@ package com.chaya.app.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryAdd
@@ -26,21 +27,41 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
+import com.chaya.app.ai.AiModelActions
+import com.chaya.app.ai.AiModelContent
+import com.chaya.app.ai.AiSettings
+import com.chaya.app.ai.Checking
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.NewTabPage
 import com.chaya.app.browser.TabSummary
+import com.chaya.app.diagnostics.EngineSection
+import com.chaya.app.diagnostics.InsightsSection
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.ActionsRow
+import com.chaya.app.downloads.SaidSheet
+import com.chaya.app.history.ClearDialog
+import com.chaya.app.history.ClearRange
 import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.Place
+import com.chaya.app.library.LibraryGrid
+import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PlatformFormatFixtures
 import com.chaya.app.platform.PlatformMatcher
 import com.chaya.app.platform.PlatformMedia
+import com.chaya.app.streaming.StreamTrack
+import com.chaya.app.subtitles.Chapter
+import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.ui.player.ChapterSheet
+import com.chaya.app.ui.player.PlayerSettingsSheet
+import com.chaya.app.ui.player.SleepTimer
+import com.chaya.app.ui.player.Transcript
 import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -49,8 +70,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h640dp")
 class TouchTargetLayoutTest {
 
@@ -359,5 +382,229 @@ class TouchTargetLayoutTest {
             .performClick()
 
         assertEquals(1, openedSettings)
+    }
+
+    @Test
+    fun `Diagnostics InsightsSection toggle row measures at least 48dp`() {
+        var toggled = 0
+        composeRule.setContent {
+            ChayaTheme {
+                InsightsSection(expanded = false, insights = null, onToggle = { toggled++ })
+            }
+        }
+        composeRule.onNodeWithText("Insights (show)")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        assertEquals(1, toggled)
+    }
+
+    @Test
+    fun `EngineSection update switch row measures at least 48dp when subtitle fits on one line`() {
+        val status = EngineSets.EngineStatus(
+            versions = mapOf("yt-dlp" to "2026.1"),
+            fromApp = true,
+            started = true,
+            waiting = null,
+            checkedAt = null,
+            updatesOn = true,
+            note = null,
+        )
+        composeRule.setContent {
+            ChayaTheme {
+                Box(modifier = Modifier.width(500.dp)) {
+                    EngineSection(status = status, onUpdatesChange = {})
+                }
+            }
+        }
+        composeRule.onNodeWithText("Keep it up to date")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `History ClearDialog radio rows measure at least 48dp`() {
+        composeRule.setContent {
+            ChayaTheme {
+                ClearDialog(onClear = {}, onDismiss = {})
+            }
+        }
+        ClearRange.entries.forEach { option ->
+            composeRule.onNodeWithText(option.label)
+                .assertIsDisplayed()
+                .assertHeightIsAtLeast(48.dp)
+        }
+    }
+
+    @Test
+    fun `AiModelScreen service radio row with empty note measures at least 48dp`() {
+        composeRule.setContent {
+            ChayaTheme {
+                AiModelContent(
+                    settings = AiSettings(),
+                    keySaved = false,
+                    models = emptyList(),
+                    checking = Checking.Idle,
+                    onNavigateBack = {},
+                    actions = AiModelActions(),
+                    savedKeys = emptySet(),
+                )
+            }
+        }
+        composeRule.onNodeWithText("Anthropic")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `LibraryGrid UnfinishedPill measures at least 48dp and invokes onShowList`() {
+        var shown = 0
+        composeRule.setContent {
+            ChayaTheme {
+                LibraryGrid(
+                    state = rememberLazyGridState(),
+                    items = emptyList(),
+                    selected = emptySet(),
+                    unfinished = 2,
+                    files = null,
+                    onShowList = { shown++ },
+                    onOpen = {},
+                    onToggle = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("2 still downloading · Show list")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        assertEquals(1, shown)
+    }
+
+    @Test
+    fun `Transcript rows measure at least 48dp when onFix is null`() {
+        composeRule.setContent {
+            ChayaTheme {
+                Transcript(
+                    lines = listOf(SubtitleLine(0L, 2_000L, "Short line")),
+                    language = "en",
+                    current = 0,
+                    onSeek = {},
+                    onFix = null,
+                )
+            }
+        }
+        composeRule.onNodeWithText("Short line")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `Transcript rows measure at least 48dp during clip selection`() {
+        composeRule.setContent {
+            ChayaTheme {
+                Transcript(
+                    lines = listOf(SubtitleLine(0L, 2_000L, "Selected line")),
+                    language = "en",
+                    current = 0,
+                    onSeek = {},
+                    onFix = {},
+                    chosen = 0..0,
+                    onChoose = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Selected line")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `SaidSheet single-line hit row measures at least 48dp`() {
+        val hit = LineSearch.Hit(
+            id = 1L,
+            title = "Sample video",
+            language = "en",
+            start = 12_000L,
+            end = 15_000L,
+            text = "Hello world",
+            marks = listOf(0..5),
+        )
+        composeRule.setContent {
+            ChayaTheme {
+                SaidSheet(
+                    results = LineSearch.Results(hits = listOf(hit), total = 1),
+                    onPlay = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Hello world")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test
+    fun `QualitySelectorSheet TrackRow with blank facts measures at least 48dp in radio and checkbox modes`() {
+        val state = QualityPickerState.Ready(
+            tracks = listOf(
+                StreamTrack(rendererType = 2, label = "1080p", streamKeys = emptyList(), detail = ""),
+                StreamTrack(rendererType = 1, label = "English", streamKeys = emptyList(), detail = ""),
+            ),
+            url = "https://example.com/master.m3u8",
+            mimeType = "application/x-mpegURL",
+            durationSeconds = null,
+        )
+        composeRule.setContent {
+            ChayaTheme {
+                QualitySelectorSheet(state = state, onDismiss = {}, onDownload = {})
+            }
+        }
+        composeRule.onNodeWithText("1080p")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("English")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun `ChapterSheet single-line chapter row measures at least 48dp`() {
+        val chapters = listOf(
+            Chapter(0L, 60_000L, "Intro"),
+            Chapter(60_000L, 120_000L, "Demo"),
+        )
+        composeRule.setContent {
+            ChayaTheme {
+                ChapterSheet(chapters = chapters, current = 0, onSeek = {}, onDismiss = {})
+            }
+        }
+        composeRule.onNodeWithText("Intro")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Config(sdk = [35], qualifiers = "w480dp-h640dp")
+    @Test
+    fun `PlayerSettingsViews Lock screen SettingRow measures at least 48dp`() {
+        composeRule.setContent {
+            ChayaTheme {
+                PlayerSettingsSheet(
+                    speed = 1f,
+                    onSpeed = {},
+                    loop = false,
+                    onLoop = {},
+                    sleep = SleepTimer.Off,
+                    nowMs = 0L,
+                    onSleep = {},
+                    onLock = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Lock screen")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
     }
 }

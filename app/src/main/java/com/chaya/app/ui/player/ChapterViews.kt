@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Chapter
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -153,6 +155,7 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (now) NightContainer else Color.Transparent)
                             .clickable(onClickLabel = "Play from here") { onSeek(chapter.start) }

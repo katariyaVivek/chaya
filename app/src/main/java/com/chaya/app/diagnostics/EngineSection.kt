@@ -3,6 +3,7 @@ package com.chaya.app.diagnostics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +16,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chaya.app.platform.ENGINE_PACKAGES
 import com.chaya.app.platform.EngineSets
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
 import java.text.DateFormat
 import java.util.Date
@@ -72,6 +74,7 @@ fun EngineSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = MinTouchTarget)
                 .toggleable(value = status.updatesOn, role = Role.Switch, onValueChange = onUpdatesChange),
             verticalAlignment = Alignment.CenterVertically,
         ) {

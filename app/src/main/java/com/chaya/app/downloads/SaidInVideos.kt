@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.clockOf
 
@@ -127,6 +129,7 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClickLabel = "Play from here") { onPlay(hit) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),

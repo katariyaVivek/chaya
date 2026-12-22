@@ -263,6 +263,7 @@ fun AiModelContent(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget)
                             .selectable(
                                 selected = option.id == settings.service,
                                 onClick = { actions.choose(AiSettings(service = option.id)) },
