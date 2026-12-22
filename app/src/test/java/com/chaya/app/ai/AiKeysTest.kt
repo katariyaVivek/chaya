@@ -91,12 +91,17 @@ class AiKeysTest {
 
     @Test
     fun `the AI model's preferences are left out of backups and moving to a new phone`() {
+        val excludeAllSharedPrefs = """<exclude domain="sharedpref" path="." />"""
         listOf("src/main/res/xml/backup_rules.xml", "src/main/res/xml/data_extraction_rules.xml").forEach { path ->
             val rules = File(path).readText()
-            assertTrue(path, rules.contains("""<exclude domain="sharedpref" path="${AiKeys.FILE}.xml" />"""))
+            assertTrue(path, rules.contains(excludeAllSharedPrefs))
         }
         val dataExtraction = File("src/main/res/xml/data_extraction_rules.xml").readText()
-        assertEquals("cloud backup and device transfer alike", 2, Regex("chaya_ai.xml").findAll(dataExtraction).count())
+        assertEquals(
+            "cloud backup and device transfer alike",
+            2,
+            Regex(Regex.escape(excludeAllSharedPrefs)).findAll(dataExtraction).count(),
+        )
     }
 
     @Test
