@@ -3,7 +3,7 @@
 //! into a folder beside the ZIP, then packed. Where it has got is read from that folder ("name.zip.files"): its
 //! list, each file whole or left out, so a pause, a closed app and Retry all carry on from the right place.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -145,9 +145,26 @@ pub fn is_done(folder: &Path, entry: &Entry) -> bool {
     folder.join(&entry.name).exists() || folder.join(format!("{}{LEFT_OUT}", entry.name)).exists()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packed {
+    /// Every fetched file (and any note of those left out) is in the ZIP.
+    Done,
+    /// Stopped before the ZIP was finished.
+    Stopped,
+}
+
 /// Packs every fetched file into `out`, as they are (pictures and videos are compressed already, so storing them is
-/// faster and no bigger), with a note naming the files that could not be saved.
-pub fn pack(folder: &Path, entries: &[Entry], out: &Path) -> Result<(), DownloadError> {
+/// faster and no bigger), with a note naming the files that could not be saved. Checks `stopped` before each entry
+/// and between buffered copy chunks so packing can stop promptly on pause or cancel.
+pub fn pack(
+    folder: &Path,
+    entries: &[Entry],
+    out: &Path,
+    mut stopped: impl FnMut() -> bool,
+) -> Result<Packed, DownloadError> {
+    if stopped() {
+        return Ok(Packed::Stopped);
+    }
     let io_error = |e: &io::Error| DownloadError::from_io(e);
     let zip_error = |e: zip::result::ZipError| match e {
         zip::result::ZipError::Io(e) => DownloadError::from_io(&e),
@@ -156,7 +173,11 @@ pub fn pack(folder: &Path, entries: &[Entry], out: &Path) -> Result<(), Download
     let file = std::fs::File::create(out).map_err(|e| io_error(&e))?;
     let mut zip = zip::ZipWriter::new(io::BufWriter::new(file));
     let mut missing = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
     for entry in entries {
+        if stopped() {
+            return Ok(Packed::Stopped);
+        }
         let path = folder.join(&entry.name);
         let Ok(meta) = std::fs::metadata(&path) else {
             missing.push(entry.name.as_str());
@@ -168,7 +189,21 @@ pub fn pack(folder: &Path, entries: &[Entry], out: &Path) -> Result<(), Download
             .last_modified_time(zip_time(meta.modified().ok()));
         zip.start_file(entry.name.as_str(), options).map_err(zip_error)?;
         let mut source = std::fs::File::open(&path).map_err(|e| io_error(&e))?;
-        io::copy(&mut source, &mut zip).map_err(|e| io_error(&e))?;
+        loop {
+            if stopped() {
+                return Ok(Packed::Stopped);
+            }
+            let read = match source.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(io_error(&e)),
+            };
+            zip.write_all(&buf[..read]).map_err(|e| io_error(&e))?;
+        }
+    }
+    if stopped() {
+        return Ok(Packed::Stopped);
     }
     if !missing.is_empty() {
         let options = zip::write::SimpleFileOptions::default()
@@ -183,7 +218,7 @@ pub fn pack(folder: &Path, entries: &[Entry], out: &Path) -> Result<(), Download
     }
     let mut writer = zip.finish().map_err(zip_error)?;
     writer.flush().map_err(|e| io_error(&e))?;
-    Ok(())
+    Ok(Packed::Done)
 }
 
 /// A file's time as a ZIP keeps it (to two seconds, from 1980): its civil date and time in UTC.
@@ -207,7 +242,6 @@ fn zip_time(time: Option<SystemTime>) -> zip::DateTime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     fn list(lines: &[&str]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -255,7 +289,7 @@ mod tests {
         assert!(entries.iter().all(|e| is_done(&folder, e)));
 
         let out = dir.path().join("someone.zip");
-        pack(&folder, &entries, &out).unwrap();
+        assert_eq!(pack(&folder, &entries, &out, || false).unwrap(), Packed::Done);
 
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
         let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().to_string()).collect();
@@ -285,5 +319,44 @@ mod tests {
             partial_of(&folder_of(zip).join(LIST)),
             Path::new("/d/someone (Instagram).zip.files/list.jsonl.partial")
         );
+    }
+
+    #[test]
+    fn packing_stops_mid_file_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("someone.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        let big = vec![0xAB; 512 * 1024];
+        std::fs::write(folder.join("big.mp4"), &big).unwrap();
+        std::fs::write(folder.join("second.jpg"), b"second").unwrap();
+        let entry = |name: &str| Entry { name: name.into(), url: "https://cdn.example/x".into(), headers: vec![] };
+        let entries = [entry("big.mp4"), entry("second.jpg")];
+
+        let out = dir.path().join("someone.zip.part");
+        // Check 1: before creating file. Check 2: before entry 1. Check 3: before chunk 1 (64 KiB).
+        // Check 4: before chunk 2 -> flip to true so packing stops mid-file.
+        let mut checks = 0usize;
+        let result = pack(&folder, &entries, &out, || {
+            checks += 1;
+            checks >= 4
+        })
+        .unwrap();
+        assert_eq!(result, Packed::Stopped);
+        assert_eq!(checks, 4, "must stop as soon as callback returns true");
+        let written = std::fs::metadata(&out).unwrap().len();
+        assert!(written < big.len() as u64, "must stop before copying the full file (wrote {written} bytes)");
+    }
+
+    #[test]
+    fn packing_stops_before_creating_output_when_already_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("someone.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"picture").unwrap();
+        let entries = [Entry { name: "a.jpg".into(), url: "https://cdn.example/a.jpg".into(), headers: vec![] }];
+
+        let out = dir.path().join("someone.zip.part");
+        assert_eq!(pack(&folder, &entries, &out, || true).unwrap(), Packed::Stopped);
+        assert!(!out.exists(), "stopped before start must not create output file");
     }
 }
