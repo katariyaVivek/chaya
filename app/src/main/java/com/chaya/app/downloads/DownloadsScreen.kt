@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import com.chaya.app.ui.components.trackScrollBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
@@ -177,6 +178,7 @@ fun DownloadsScreen(
     val grid by viewModel.grid.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val accessibilityManager = LocalAccessibilityManager.current
 
     val shown = remember(tasks, hidden) { tasks.filter { it.id !in hidden } }
 
@@ -192,7 +194,14 @@ fun DownloadsScreen(
     fun requestDelete(chosen: List<DownloadTask>) {
         if (chosen.isEmpty()) return
         val ids = chosen.map { it.id }
-        viewModel.scheduleDelete(ids)
+        // The same sum the snackbar does for SnackbarDuration.Short with an action
+        val undoShownForMs = accessibilityManager?.calculateRecommendedTimeoutMillis(
+            originalTimeoutMillis = SHORT_SNACKBAR_MS,
+            containsIcons = true,
+            containsText = true,
+            containsControls = true
+        ) ?: SHORT_SNACKBAR_MS
+        viewModel.scheduleDelete(ids, undoShownForMs)
         snackbarHostState.currentSnackbarData?.dismiss()
         scope.launch {
             val result = snackbarHostState.showSnackbar(
@@ -269,6 +278,9 @@ internal class DownloadActions(
 
 /** How long typing must pause before what is said in the saved videos is searched. */
 private const val SEARCH_PAUSE_MS = 150L
+
+/** How long SnackbarDuration.Short lasts, before the phone's accessibility settings make it longer. */
+private const val SHORT_SNACKBAR_MS = 4_000L
 
 /**
  * What the header's own actions lead to beyond the Library itself: a video of the person's own, and Settings (how

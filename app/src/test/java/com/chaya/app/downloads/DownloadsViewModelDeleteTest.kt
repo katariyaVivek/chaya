@@ -1,8 +1,12 @@
 package com.chaya.app.downloads
 
+import android.os.Looper
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.AccessibilityManager
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -29,7 +33,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 /**
  * Verifies the undo-delete lifecycle owned by [DownloadsViewModel] and wired by [DownloadsScreen]:
@@ -114,6 +120,73 @@ class DownloadsViewModelDeleteTest {
         } finally {
             store.clear()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `the fallback waits for an Undo that stays on screen longer`() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val deleted = mutableListOf<Long>()
+        val (vm, store) = createViewModel(undoTimeoutMs = 5_000L, deleted = deleted)
+        try {
+            vm.scheduleDelete(listOf(111L), undoShownForMs = 30_000L)
+            // TalkBack on older phones leaves Undo up until it is dismissed
+            vm.scheduleDelete(listOf(112L), undoShownForMs = Long.MAX_VALUE)
+            dispatcher.scheduler.advanceTimeBy(30_000L)
+            dispatcher.scheduler.runCurrent()
+            assertTrue("deleted while Undo was still offered", deleted.isEmpty())
+
+            dispatcher.scheduler.advanceTimeBy(1_000L)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(listOf(111L), deleted)
+            assertEquals(setOf(112L), vm.pendingDeletes.value)
+        } finally {
+            store.clear()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `Undo still works after the usual time when the phone gives more time to take action`() {
+        val taskId = runBlocking {
+            app.downloadManager.addOwnVideo("content://test/slow-undo", "Slow Clip.mp4", "video/mp4", 1024L)
+        }
+        val deleted = mutableListOf<Long>()
+        val (vm, store) = createViewModel(undoTimeoutMs = 5_000L, deleted = deleted)
+        vm.setGrid(false)
+        val moreTime = object : AccessibilityManager {
+            override fun calculateRecommendedTimeoutMillis(
+                originalTimeoutMillis: Long,
+                containsIcons: Boolean,
+                containsText: Boolean,
+                containsControls: Boolean
+            ): Long = 120_000L
+        }
+        try {
+            composeRule.setContent {
+                CompositionLocalProvider(LocalAccessibilityManager provides moreTime) {
+                    DownloadsScreen(onPlay = {}, viewModel = vm)
+                }
+            }
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithText("Slow Clip").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onAllNodesWithContentDescription("More actions")[0].performClick()
+            composeRule.onNodeWithText("Delete").performClick()
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(10))
+            assertTrue("deleted while Undo was still offered", deleted.isEmpty())
+
+            composeRule.onNodeWithText("Undo").performClick()
+            composeRule.waitForIdle()
+            assertFalse(taskId in vm.pendingDeletes.value)
+            assertTrue(deleted.isEmpty())
+        } finally {
+            store.clear()
         }
     }
 

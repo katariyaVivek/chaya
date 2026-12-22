@@ -87,15 +87,21 @@ class DownloadsViewModel @JvmOverloads constructor(
         manager.deleteTask(id)
     }
 
-    /** Hides downloads right away and schedules a fallback commit after the Undo window. */
-    fun scheduleDelete(ids: Collection<Long>) {
+    /**
+     * Hides downloads right away and schedules a fallback commit after the Undo window. [undoShownForMs] is how long
+     * Undo stays on screen: the phone's "Time to take action" setting and TalkBack make that longer, and the fallback
+     * always waits until it is gone.
+     */
+    fun scheduleDelete(ids: Collection<Long>, undoShownForMs: Long = 0L) {
         if (ids.isEmpty()) return
         val uniqueIds = ids.distinct()
+        val shownFor = undoShownForMs.coerceIn(0L, Long.MAX_VALUE - UNDO_MARGIN_MS)
+        val timeoutMs = maxOf(undoTimeoutMs, shownFor + UNDO_MARGIN_MS)
         _pendingDeletes.update { it + uniqueIds }
         uniqueIds.forEach { id ->
             lateinit var timerJob: Job
             timerJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                delay(undoTimeoutMs)
+                delay(timeoutMs)
                 pendingDeleteTimers.remove(id, timerJob)
                 commitDelete(id)
             }
@@ -187,6 +193,7 @@ class DownloadsViewModel @JvmOverloads constructor(
         // Slightly longer than SnackbarDuration.Short (4s) so snackbar dismissal commits first
         // while still guaranteeing a fallback commit if the UI scope is cancelled.
         const val UNDO_TIMEOUT_MS = 5_000L
+        const val UNDO_MARGIN_MS = 1_000L
     }
 
     /**
