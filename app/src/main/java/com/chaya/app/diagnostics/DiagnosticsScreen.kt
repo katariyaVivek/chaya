@@ -3,12 +3,14 @@ package com.chaya.app.diagnostics
 import com.chaya.app.ui.components.headingSemantics
 
 import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -202,14 +204,17 @@ private fun CrashRow(
 
 /** Collapsed-by-default aggregates; expanding computes from the live snapshot. */
 @Composable
-private fun InsightsSection(
+internal fun InsightsSection(
     expanded: Boolean,
     insights: Insights?,
     onToggle: () -> Unit,
 ) {
     Column {
         Row(
-            modifier = Modifier.fillMaxWidth().clickable { onToggle() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = MinTouchTarget)
+                .clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

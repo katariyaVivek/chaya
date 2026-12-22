@@ -2,6 +2,7 @@ package com.chaya.app.ui.components
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
@@ -34,6 +35,7 @@ fun AppearanceDialog(
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget)
                             .selectable(
                                 selected = mode == current,
                                 onClick = { onSelect(mode) },

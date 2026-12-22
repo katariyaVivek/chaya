@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
 import com.chaya.app.speech.SpeechModel
 import com.chaya.app.ui.components.AppearanceDialog
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.player.SpeechModelsDialog
 import com.chaya.app.ui.theme.ThemeMode
@@ -127,6 +129,7 @@ private fun SettingRow(icon: ImageVector, title: String, detail: String, onClick
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = MinTouchTarget)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

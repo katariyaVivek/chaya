@@ -13,10 +13,13 @@ class TouchTargetSourceTest {
     private val minTargetDp = 48.0
     private val controlCall = Regex("""\b(FilledTonalIconButton|IconButton|Slider)\s*\(""")
     private val textCall = Regex("""\bText\s*\(""")
+    private val rowCall = Regex("""\bRow\s*\(""")
     private val clickableModifier = Regex("""\.clickable\b""")
+    private val interactiveModifier = Regex("""\.(?:clickable|combinedClickable|selectable|toggleable)\b""")
     private val sizeOrHeight = Regex("""\.(?:size|height)\(\s*(\d+(?:\.\d+)?)\.dp\s*\)""")
     private val minTargetSized = Regex("""\bMinTouchTarget\b|\bdefaultMinSize\s*\(""")
     private val modifierRef = Regex("""\bmodifier\s*=\s*([a-zA-Z_][a-zA-Z0-9_]*)\b""")
+    private val thenModifierRef = Regex("""\.then\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)""")
 
     private fun sources(): List<File> =
         File("src/main/java").walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
@@ -123,6 +126,79 @@ class TouchTargetSourceTest {
         }
         assertTrue(
             "Clickable Text composables must use TouchTargetBox, TextButton, or explicit 48dp minimum sizing: $violations",
+            violations.isEmpty(),
+        )
+    }
+
+    /** Extracts a local `val <name> = ...` initializer before [beforeOffset], spanning balanced braces/parens. */
+    private fun findLocalModifierInitializer(text: String, varName: String, beforeOffset: Int): String? {
+        val decl = Regex("""\bval\s+$varName\s*(?::[^=]+)?=\s*""")
+            .findAll(text.substring(0, beforeOffset))
+            .lastOrNull() ?: return null
+        val start = decl.range.last + 1
+        var i = start
+        var braceDepth = 0
+        var parenDepth = 0
+        var seenBlock = false
+        while (i < beforeOffset) {
+            when (text[i]) {
+                '{' -> {
+                    braceDepth++
+                    seenBlock = true
+                }
+                '}' -> if (braceDepth > 0) braceDepth--
+                '(' -> parenDepth++
+                ')' -> if (parenDepth > 0) parenDepth--
+                '\n' -> if (braceDepth == 0 && parenDepth == 0) {
+                    val rest = text.substring(i + 1, beforeOffset).trimStart()
+                    val continues = rest.startsWith(".") || rest.startsWith("else") || rest.startsWith("?:")
+                    if (!continues && (seenBlock || i > start)) {
+                        return text.substring(start, i)
+                    }
+                }
+            }
+            i++
+        }
+        return text.substring(start, beforeOffset)
+    }
+
+    @Test
+    fun `interactive Row composables declare a minimum 48dp touch target`() {
+        val violations = mutableListOf<String>()
+        for (file in sources()) {
+            val cleaned = stripComments(file.readText())
+            for (match in rowCall.findAll(cleaned)) {
+                val openParen = match.range.last
+                val args = extractCallArgs(cleaned, openParen)
+                val line = lineOf(cleaned, match.range.first)
+
+                val referencedVars = buildSet {
+                    for (ref in modifierRef.findAll(args)) add(ref.groupValues[1])
+                    for (ref in thenModifierRef.findAll(args)) add(ref.groupValues[1])
+                }.filterNot { it == "Modifier" || it == "modifier" }
+
+                val resolvedInits = referencedVars.mapNotNull { varName ->
+                    findLocalModifierInitializer(cleaned, varName, match.range.first)?.let { varName to it }
+                }
+
+                val hasDirectInteraction = interactiveModifier.containsMatchIn(args)
+                val interactiveVar = resolvedInits.firstOrNull { (_, rhs) ->
+                    interactiveModifier.containsMatchIn(rhs)
+                }
+
+                if (!hasDirectInteraction && interactiveVar == null) continue
+
+                val hasMinSizing = hasMinimumTargetSizing(args) ||
+                    resolvedInits.any { (_, rhs) -> hasMinimumTargetSizing(rhs) }
+
+                if (!hasMinSizing) {
+                    val via = interactiveVar?.first?.let { " via $it" } ?: ""
+                    violations += "${file.path}:$line (interactive Row$via lacks 48dp minimum target sizing)"
+                }
+            }
+        }
+        assertTrue(
+            "Interactive Row composables must declare defaultMinSize(minHeight = MinTouchTarget) or >= 48.dp height: $violations",
             violations.isEmpty(),
         )
     }

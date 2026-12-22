@@ -4,6 +4,7 @@ import com.chaya.app.ui.components.headingSemantics
 
 import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.MinTouchTarget
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -255,6 +257,7 @@ private fun HistoryScaffold(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .defaultMinSize(minHeight = MinTouchTarget)
                         .toggleable(value = recording, role = Role.Switch, onValueChange = onRecordingChange)
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -308,7 +311,7 @@ private fun HistoryScaffold(
 }
 
 @Composable
-private fun ClearDialog(onClear: (ClearRange) -> Unit, onDismiss: () -> Unit) {
+internal fun ClearDialog(onClear: (ClearRange) -> Unit, onDismiss: () -> Unit) {
     var range by remember { mutableStateOf(ClearRange.LAST_HOUR) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -319,6 +322,7 @@ private fun ClearDialog(onClear: (ClearRange) -> Unit, onDismiss: () -> Unit) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget)
                             .clip(RoundedCornerShape(14.dp))
                             .selectable(selected = option == range, role = Role.RadioButton, onClick = { range = option })
                             .padding(vertical = 4.dp),
@@ -363,6 +367,7 @@ internal fun PageRow(url: String, title: String, detail: String, onOpen: () -> U
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = MinTouchTarget)
             .clickable(onClick = onOpen)
             .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
