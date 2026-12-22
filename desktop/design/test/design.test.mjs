@@ -20,6 +20,7 @@ import {
 const read = (name) => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
 const tokensCss = read('tokens.css');
 const componentsCss = read('components.css');
+const appCss = read('../app/ui/app.css');
 const siteCss = read('../../site/site.css');
 
 /** The declarations inside the first block whose selector is exactly `selector`. */
@@ -275,6 +276,55 @@ test('--focus-on-dark is shared and reads at 3:1+ over --editor and --screen in 
       assert.ok(ratio >= 3, `${name}: --focus-on-dark on ${surface} is ${ratio.toFixed(2)}:1`);
     }
   }
+});
+
+test('--signal meets 3:1+ non-text contrast across all four theme entry paths and light-surface indicators', () => {
+  const resolve = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const signal = hex(resolve(theme, '--signal'));
+    const bg = hex(resolve(theme, '--bg'));
+    const glass = over(rgbAlpha(resolve(theme, '--surface')), bg);
+    const washStrong = rgbAlpha(resolve(theme, '--wash-strong'));
+    const surfaces = [
+      ['--bg', bg],
+      ['--surface', glass],
+      ['--wash-strong over --bg', over(washStrong, bg)],
+      ['--wash-strong over --surface', over(washStrong, glass)],
+    ];
+    for (const [surfaceName, rgb] of surfaces) {
+      const ratio = contrast(signal, rgb);
+      assert.ok(ratio >= 3, `${name}: --signal on ${surfaceName} is ${ratio.toFixed(2)}:1`);
+    }
+  }
+
+  assert.equal(day.get('--signal'), '#8F5B1E');
+  assert.equal(nightPicked.get('--signal'), 'var(--accent)');
+  assert.equal(nightSystem.get('--signal'), 'var(--accent)');
+
+  const cleanComponents = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cleanApp = appCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(cleanComponents, /\.dl__arc\s*\{[^}]*stroke:\s*var\(--signal\)/, '.dl__arc uses var(--signal)');
+  assert.match(cleanComponents, /\.row__bar\s*>\s*span\s*\{[^}]*background:\s*var\(--signal\)/, '.row__bar > span uses var(--signal)');
+  assert.match(cleanApp, /#settings-button\.has-update::after\s*\{[^}]*background:\s*var\(--signal\)/, '#settings-button.has-update::after uses var(--signal)');
+  assert.match(cleanApp, /\.making__bar\s*>\s*span\s*\{[^}]*background:\s*var\(--signal\)/, '.making__bar > span uses var(--signal)');
+  assert.match(cleanApp, /\.player:not\(\.player--full\)\s+\.controls__mark\s*\{[^}]*background:\s*var\(--signal\)/, '.player:not(.player--full) .controls__mark uses var(--signal)');
+  assert.match(cleanApp, /\.page-load\s*\{[^}]*var\(--signal\)/, '.page-load uses var(--signal)');
 });
 
 test('components use tokens, not literal colors', () => {

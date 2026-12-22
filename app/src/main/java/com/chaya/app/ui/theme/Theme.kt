@@ -14,7 +14,8 @@ import androidx.compose.material3.Shapes
 
 /**
  * Colors outside the M3 scheme: success states, the player's backdrop, Stage's amber as a signal (progress, a page
- * loading) — the same in both themes and never text — and [signalOnPrimary] for amber signals drawn directly on
+ * loading) — deepened to [DayAmberDeep] in Light mode for 3:1+ contrast on light surfaces and tracks, [StageAmber] in
+ * Dark mode, and never text — and [signalOnPrimary] for amber signals drawn directly on
  * [MaterialTheme.colorScheme.primary] (deepened to [DayAmberDeep] in Dark mode on warm-white [NightInk]).
  */
 data class ChayaExtendedColors(
@@ -31,7 +32,7 @@ internal val LightExtendedColors = ChayaExtendedColors(
     successContainer = SuccessContainerLight,
     onSuccessContainer = OnSuccessContainerLight,
     playerBackdrop = PlayerBackdrop,
-    signal = StageAmber,
+    signal = DayAmberDeep,
     signalOnPrimary = StageAmber,
 )
 

@@ -54,18 +54,22 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 | `--shadow` | `0 1px 2px` 4% + `0 8px 24px` 6% | `0 8px 32px` 50% | Glass elevation |
 | `--focus` | `--text` | `--accent` | Focus rings and a focused field's edge |
 | `--focus-on-dark` | `--accent` | `--accent` | Focus rings on always-dark surfaces (`--screen`, `--editor`) |
-| `--accent` | `#F2B25A` | `#F2B25A` | Light: glow, edges, thin progress |
+| `--accent` | `#F2B25A` | `#F2B25A` | Light: glow, edges, and signals on always-dark surfaces |
+| `--signal` | `#8F5B1E` | `--accent` | Graphical state indicators on themed surfaces: progress rings, bars, highlight marks, update dots |
 | `--accent-glow` | `0 0 24px` accent 35% | same | The glow itself |
 | `--accent-edge` | accent 45% | same | Border of the one primary control, and of the ring |
 
 Contrast, checked by the tests: text is 16:1 (Day) and 17:1 (Night). Muted is at least 4.9:1 on
-both the ground and the glass in both themes.
+both the ground and the glass in both themes. `--signal` is at least 3:1 (4.52:1–5.60:1 in Day) on
+the ground, glass, and `--wash-strong` tracks in both themes.
 
-**The accent is light, never paint.** Use it as a glow, a 1px edge, a 2px progress line or a ring
-stroke. Never fill a button, a badge or a background with it. On Day it is only 1.7:1 against the
-ground, so it is never text and never the only sign of focus there. Progress it draws is always
-also written as a number. The one exception is Chaya's mark (below): a logo, not a control, so its sun is filled,
-in its own amber (`--mark-light`), not the accent.
+**The accent is light, never paint.** Use `--accent` as a glow, a 1px edge, or a signal on always-dark
+surfaces (`--screen`, `--editor`); use `--signal` for 2px progress lines, ring strokes, highlight
+markers, and update dots on themed surfaces so Day keeps 3:1+ contrast. Never fill a button, a badge
+or a background with either. On Day `--accent` is only 1.7:1 against the ground, so it is never text
+and never the only sign of focus there. Progress it draws is always also written as a number. The one
+exception is Chaya's mark (below): a logo, not a control, so its sun is filled, in its own amber
+(`--mark-light`), not the accent.
 
 **Glass needs something behind it.** A blur over a flat color looks like a flat color. The app
 window's background carries one or two very soft accent lights (see `showcase.html`'s `body`), so

@@ -168,7 +168,7 @@ body {
 
 .dl__arc {
   fill: none;
-  stroke: var(--accent);
+  stroke: var(--signal);
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-dasharray: 100;
@@ -372,7 +372,7 @@ body {
   width: calc(var(--p, 0) * 1%);
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--signal);
   box-shadow: 0 0 8px rgb(var(--accent-rgb) / 0.6);
   transition: width var(--dur-enter) var(--ease-out);
 }
