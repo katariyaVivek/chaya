@@ -81,8 +81,13 @@ class EventLogTest {
         FakeDownloader.lastOnComplete?.invoke(Result.failure(IOException("HTTP 403: Forbidden")))
         awaitLog { events -> events.any { it is ChayaEvent.DownloadFailed } }
 
+        // record() hands each event to its own coroutine, so the failure can reach the log before its state change.
         val events = awaitLogAndSnapshot(
-            predicate = { snap -> snap.filterIsInstance<ChayaEvent.DownloadFailed>().size == 1 },
+            predicate = { snap ->
+                snap.filterIsInstance<ChayaEvent.DownloadFailed>().size == 1 &&
+                    snap.any { it is ChayaEvent.DownloadStateChanged && it.from == "NONE" && it.to == "DOWNLOADING" } &&
+                    snap.any { it is ChayaEvent.DownloadStateChanged && it.to == "FAILED" }
+            },
         )
         assertTrue(events.any {
             it is ChayaEvent.MediaDetected && it.url == "https://cdn.example.com/a.mp4"

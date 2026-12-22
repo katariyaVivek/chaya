@@ -1,10 +1,20 @@
 package com.chaya.app.download
 
+import okhttp3.Interceptor
+import okhttp3.MediaType
+import okhttp3.OkHttpClient
+import okhttp3.ResponseBody
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +26,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Proves [HttpDownloader] against a real embedded HTTP server instead of a
@@ -771,5 +783,295 @@ class HttpDownloaderIntegrationTest {
             payload.toList(),
             file.readBytes().toList(),
         )
+    }
+
+    /** Wraps every response body source so tests can cancel deterministically right after [source.read] returns. */
+    private fun downloaderWithReadHook(
+        chunkBytesFor: (String) -> Long? = { null },
+        piecesAtOnce: Int = 1,
+        onRead: (bytesRead: Long) -> Unit,
+    ): HttpDownloader {
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(SafeRedirectInterceptor())
+            .addInterceptor(
+                Interceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    val body = response.body ?: return@Interceptor response
+                    val wrapped = object : ResponseBody() {
+                        override fun contentType(): MediaType? = body.contentType()
+                        override fun contentLength(): Long = body.contentLength()
+                        override fun source(): BufferedSource = object : ForwardingSource(body.source()) {
+                            override fun read(sink: Buffer, byteCount: Long): Long {
+                                val read = super.read(sink, byteCount)
+                                onRead(read)
+                                return read
+                            }
+                        }.buffer()
+                    }
+                    response.newBuilder().body(wrapped).build()
+                }
+            )
+            .build()
+        return HttpDownloader(client = client, chunkBytesFor = chunkBytesFor, piecesAtOnce = piecesAtOnce)
+    }
+
+    private fun serveRanges(payload: ByteArray) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range") ?: return MockResponse().setBody(Buffer().write(payload))
+                val match = Regex("""bytes=(\d+)-(\d*)""").find(range)!!
+                val from = match.groupValues[1].toInt()
+                val to = match.groupValues[2].toIntOrNull()?.coerceAtMost(payload.size - 1) ?: (payload.size - 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $from-$to/${payload.size}")
+                    .setBody(Buffer().write(payload, from, to - from + 1))
+            }
+        }
+    }
+
+    @Test
+    fun `cancel right after source read returns bytes writes nothing and skips callbacks for first start`() {
+        val payload = fixtureBytes(8192)
+        server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+        val cancelled = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressCalls = AtomicInteger(0)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook { read ->
+            if (read > 0 && cancelled.count > 0) {
+                hooked.cancel(100L)
+                cancelled.countDown()
+            }
+        }
+
+        val file = saveFile("post-read-first.bin")
+        hooked.start(
+            taskId = 100L,
+            url = server.url("/media").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = 0L,
+            onProgress = { _, _ -> progressCalls.incrementAndGet() },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("source.read never returned bytes", cancelled.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel", completed.await(500, TimeUnit.MILLISECONDS))
+        assertEquals("post-cancel buffered bytes must not be written", 0L, file.length())
+        assertEquals("onProgress must not fire after cancel", 0, progressCalls.get())
+    }
+
+    @Test
+    fun `cancel right after source read returns bytes writes nothing and skips callbacks for resumed transfer`() {
+        val payload = fixtureBytes(8192)
+        val partial = 3000L
+        val file = saveFile("post-read-resume.bin").apply { writeBytes(payload.copyOf(partial.toInt())) }
+        serveRanges(payload)
+
+        val cancelled = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressCalls = AtomicInteger(0)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook { read ->
+            if (read > 0 && cancelled.count > 0) {
+                hooked.cancel(101L)
+                cancelled.countDown()
+            }
+        }
+
+        hooked.start(
+            taskId = 101L,
+            url = server.url("/media").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = partial,
+            onProgress = { _, _ -> progressCalls.incrementAndGet() },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("source.read never returned bytes", cancelled.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel", completed.await(500, TimeUnit.MILLISECONDS))
+        assertEquals("resumed file must not grow after cancel", partial, file.length())
+        assertArrayEquals(payload.copyOf(partial.toInt()), file.readBytes())
+        assertEquals("onProgress must not fire after cancel", 0, progressCalls.get())
+    }
+
+    @Test
+    fun `cancel right after source read returns bytes writes nothing and skips callbacks for sequential chunks`() {
+        val payload = fixtureBytes(10_000)
+        serveRanges(payload)
+
+        val cancelled = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressCalls = AtomicInteger(0)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook(chunkBytesFor = { 4096L }, piecesAtOnce = 1) { read ->
+            if (read > 0 && cancelled.count > 0) {
+                hooked.cancel(102L)
+                cancelled.countDown()
+            }
+        }
+
+        val file = saveFile("post-read-chunks.bin")
+        hooked.start(
+            taskId = 102L,
+            url = server.url("/video").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = 0L,
+            onProgress = { _, _ -> progressCalls.incrementAndGet() },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("source.read never returned bytes", cancelled.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel", completed.await(500, TimeUnit.MILLISECONDS))
+        assertEquals("post-cancel buffered bytes must not be written", 0L, file.length())
+        assertEquals("onProgress must not fire after cancel", 0, progressCalls.get())
+    }
+
+    @Test
+    fun `cancel right after source read returns bytes writes nothing and skips callbacks for parallel pieces`() {
+        val payload = ByteArray(12_000) { ((it % 250) + 1).toByte() }
+        serveRanges(payload)
+
+        val cancelled = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressCalls = AtomicInteger(0)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook(chunkBytesFor = { 4096L }, piecesAtOnce = 3) { read ->
+            if (read > 0 && cancelled.count > 0) {
+                hooked.cancel(103L)
+                cancelled.countDown()
+            }
+        }
+
+        val file = saveFile("post-read-pieces.bin")
+        hooked.start(
+            taskId = 103L,
+            url = server.url("/video").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = 0L,
+            onProgress = { _, _ -> progressCalls.incrementAndGet() },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("source.read never returned bytes", cancelled.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel", completed.await(500, TimeUnit.MILLISECONDS))
+        // PieceLog.begin sets the file length; no non-zero payload bytes should be written after cancel.
+        assertTrue("no piece bytes should be written after cancel", file.readBytes().all { it == 0.toByte() })
+        assertEquals("onProgress must not fire after cancel", 0, progressCalls.get())
+    }
+
+    @Test
+    fun `cancel at sequential EOF skips final progress and completion for first start`() {
+        val payload = fixtureBytes(4096)
+        server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+
+        val cancelled = AtomicBoolean(false)
+        val eofHit = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressAfterCancel = AtomicBoolean(false)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook { read ->
+            if (read == -1L && cancelled.compareAndSet(false, true)) {
+                hooked.cancel(104L)
+                eofHit.countDown()
+            }
+        }
+
+        val file = saveFile("eof-first.bin")
+        hooked.start(
+            taskId = 104L,
+            url = server.url("/media").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = 0L,
+            onProgress = { _, _ -> if (cancelled.get()) progressAfterCancel.set(true) },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("EOF was never reached", eofHit.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel at EOF", completed.await(500, TimeUnit.MILLISECONDS))
+        assertFalse("final onProgress must not fire after cancel at EOF", progressAfterCancel.get())
+    }
+
+    @Test
+    fun `cancel at sequential EOF skips final progress and completion for resumed transfer`() {
+        val payload = fixtureBytes(8192)
+        val partial = 4096L
+        val file = saveFile("eof-resume.bin").apply { writeBytes(payload.copyOf(partial.toInt())) }
+        serveRanges(payload)
+
+        val cancelled = AtomicBoolean(false)
+        val eofHit = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressAfterCancel = AtomicBoolean(false)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook { read ->
+            if (read == -1L && cancelled.compareAndSet(false, true)) {
+                hooked.cancel(105L)
+                eofHit.countDown()
+            }
+        }
+
+        hooked.start(
+            taskId = 105L,
+            url = server.url("/media").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = partial,
+            onProgress = { _, _ -> if (cancelled.get()) progressAfterCancel.set(true) },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("EOF was never reached", eofHit.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel at EOF", completed.await(500, TimeUnit.MILLISECONDS))
+        assertFalse("final onProgress must not fire after cancel at EOF", progressAfterCancel.get())
+    }
+
+    @Test
+    fun `cancel at sequential EOF skips final progress and completion for sequential chunks`() {
+        val payload = fixtureBytes(8192)
+        serveRanges(payload)
+
+        val eofCount = AtomicInteger(0)
+        val cancelled = AtomicBoolean(false)
+        val lastEofHit = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val progressAfterCancel = AtomicBoolean(false)
+        lateinit var hooked: HttpDownloader
+        hooked = downloaderWithReadHook(chunkBytesFor = { 4096L }, piecesAtOnce = 1) { read ->
+            if (read == -1L && eofCount.incrementAndGet() == 2 && cancelled.compareAndSet(false, true)) {
+                hooked.cancel(106L)
+                lastEofHit.countDown()
+            }
+        }
+
+        val file = saveFile("eof-chunks.bin")
+        hooked.start(
+            taskId = 106L,
+            url = server.url("/video").toString(),
+            saveFile = file,
+            userAgent = "chaya-test/1.0",
+            cookies = null,
+            fromBytes = 0L,
+            onProgress = { _, _ -> if (cancelled.get()) progressAfterCancel.set(true) },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("final chunk EOF was never reached", lastEofHit.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel at final chunk EOF", completed.await(500, TimeUnit.MILLISECONDS))
+        assertFalse("final onProgress must not fire after cancel at final chunk EOF", progressAfterCancel.get())
     }
 }

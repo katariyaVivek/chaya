@@ -17,6 +17,9 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What a download does with the bytes it already has when the server answers a resume: "416, the file is whole" counts
@@ -266,6 +269,253 @@ class HttpDownloaderResumeTest {
         assertTrue(result.exceptionOrNull()?.toString(), result.isSuccess)
         assertArrayEquals(body, file.readBytes())
         assertEquals(listOf("bytes=400-", ""), requests)
+    }
+
+    @Test
+    fun `cancel during the restarted request of a mismatched 206 stops it silently`() {
+        val body = bytes(1000)
+        val retryArrived = CountDownLatch(1)
+        val releaseRetry = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                if (range == null) {
+                    retryArrived.countDown()
+                    releaseRetry.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setBody(Buffer().write(body))
+                }
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-999/1000")
+                    .setBody(Buffer().write(body))
+            }
+        }
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(400)) }
+        val downloader = HttpDownloader(chunkBytesFor = { null })
+        val completed = CountDownLatch(1)
+        val result = AtomicReference<Result<File>?>(null)
+
+        downloader.start(
+            taskId = 1L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 400,
+            onProgress = { _, _ -> },
+            onComplete = {
+                result.set(it)
+                completed.countDown()
+            },
+        )
+
+        assertTrue("restarted request never reached server", retryArrived.await(5, TimeUnit.SECONDS))
+        downloader.cancel(1L)
+        releaseRetry.countDown()
+
+        assertFalse("onComplete must not fire after cancelling restarted 206", completed.await(1, TimeUnit.SECONDS))
+        assertEquals(null, result.get())
+        assertEquals(listOf("bytes=400-", ""), requests)
+    }
+
+    @Test
+    fun `cancel racing a mismatched 206 restart does not resurrect the transfer`() {
+        val body = bytes(1000)
+        val retryRequests = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                if (range == null) {
+                    retryRequests.incrementAndGet()
+                    return MockResponse().setBody(Buffer().write(body))
+                }
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-999/1000")
+                    .setBody(Buffer().write(body))
+            }
+        }
+
+        val deleteEntered = CountDownLatch(1)
+        val file = object : File(tempDir, "p.bin") {
+            override fun delete(): Boolean {
+                deleteEntered.countDown()
+                // Hold the delete window open so the concurrent cancel lands before restart runs.
+                Thread.sleep(100)
+                return super.delete()
+            }
+        }
+        file.writeBytes(body.copyOf(400))
+
+        val downloader = HttpDownloader(chunkBytesFor = { null })
+        val completed = CountDownLatch(1)
+        val progressAfterCancel = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
+
+        downloader.start(
+            taskId = 2L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 400,
+            onProgress = { _, _ -> if (cancelled.get()) progressAfterCancel.set(true) },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("mismatched 206 never reached delete", deleteEntered.await(5, TimeUnit.SECONDS))
+        cancelled.set(true)
+        downloader.cancel(2L)
+
+        assertFalse("cancelled 206 restart must not resurrect and complete", completed.await(1, TimeUnit.SECONDS))
+        assertFalse("onProgress must not fire after cancel", progressAfterCancel.get())
+        assertEquals("no retry request should complete after cancel", 0, retryRequests.get())
+    }
+
+    @Test
+    fun `pause and rapid resume racing a mismatched 206 restart preserves the resumed transfer and file`() {
+        val body = bytes(1000)
+        val requestCount = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                requests += range.orEmpty()
+                return when (requestCount.incrementAndGet()) {
+                    1 -> MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes 0-999/1000")
+                        .setBody(Buffer().write(body))
+                    else -> {
+                        if (range == "bytes=400-") {
+                            MockResponse().setResponseCode(206)
+                                .setHeader("Content-Range", "bytes 400-999/1000")
+                                .setBody(Buffer().write(body, 400, 600))
+                        } else {
+                            MockResponse().setBody(Buffer().write(body))
+                        }
+                    }
+                }
+            }
+        }
+
+        val deleteEntered = CountDownLatch(1)
+        val firstFile = object : File(tempDir, "p.bin") {
+            override fun delete(): Boolean {
+                deleteEntered.countDown()
+                // Hold the delete window open so pause + rapid resume races the mismatched 206 restart.
+                Thread.sleep(100)
+                return super.delete()
+            }
+        }
+        firstFile.writeBytes(body.copyOf(400))
+
+        val downloader = HttpDownloader(chunkBytesFor = { null })
+        val oldCompleted = CountDownLatch(1)
+        val resumedCompleted = CountDownLatch(1)
+        val resumedResult = AtomicReference<Result<File>?>(null)
+
+        downloader.start(
+            taskId = 3L,
+            url = server.url("/file").toString(),
+            saveFile = firstFile,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 400,
+            onProgress = { _, _ -> },
+            onComplete = { oldCompleted.countDown() },
+        )
+
+        assertTrue("first transfer never reached mismatched 206 delete", deleteEntered.await(5, TimeUnit.SECONDS))
+        // Pause cancels transfer 1 (must wait for any in-progress delete), then rapid resume starts transfer 2.
+        downloader.cancel(3L)
+        val resumedFile = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(400)) }
+        downloader.start(
+            taskId = 3L,
+            url = server.url("/file").toString(),
+            saveFile = resumedFile,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 400,
+            onProgress = { _, _ -> },
+            onComplete = {
+                resumedResult.set(it)
+                resumedCompleted.countDown()
+            },
+        )
+
+        assertTrue("resumed transfer must complete", resumedCompleted.await(5, TimeUnit.SECONDS))
+        assertTrue(resumedResult.get()?.exceptionOrNull()?.toString(), resumedResult.get()?.isSuccess == true)
+        assertArrayEquals(body, resumedFile.readBytes())
+        assertFalse("old transfer callback must never fire", oldCompleted.await(500, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun `a second mismatched 206 after restarting from zero fails once`() {
+        val body = bytes(1000)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request.getHeader("Range").orEmpty()
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 100-999/1000")
+                    .setBody(Buffer().write(body, 100, 900))
+            }
+        }
+        val file = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(400)) }
+        val completions = AtomicInteger(0)
+        val done = CountDownLatch(1)
+        val result = AtomicReference<Result<File>?>(null)
+
+        HttpDownloader(chunkBytesFor = { null }).start(
+            taskId = 4L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 400,
+            onProgress = { _, _ -> },
+            onComplete = {
+                completions.incrementAndGet()
+                result.set(it)
+                done.countDown()
+            },
+        )
+
+        assertTrue("download never ended", done.await(5, TimeUnit.SECONDS))
+        assertTrue("second mismatched 206 must fail", result.get()?.isFailure == true)
+        assertEquals(1, completions.get())
+        assertEquals(listOf("bytes=400-", ""), requests)
+    }
+
+    @Test
+    fun `cancel during 416 whole-file completion suppresses onComplete`() {
+        val body = bytes(1000)
+        serve(body)
+        val file = File(tempDir, "whole.bin").also { it.writeBytes(body) }
+        val downloader = HttpDownloader(chunkBytesFor = { null })
+        val progressCalled = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+
+        downloader.start(
+            taskId = 5L,
+            url = server.url("/file").toString(),
+            saveFile = file,
+            userAgent = null,
+            cookies = null,
+            referer = null,
+            fromBytes = 1000,
+            onProgress = { _, _ ->
+                downloader.cancel(5L)
+                progressCalled.countDown()
+            },
+            onComplete = { completed.countDown() },
+        )
+
+        assertTrue("onProgress never ran", progressCalled.await(5, TimeUnit.SECONDS))
+        assertFalse("onComplete must not fire after cancel in 416 path", completed.await(500, TimeUnit.MILLISECONDS))
     }
 
     // ---- what the spot check accepts ---- //

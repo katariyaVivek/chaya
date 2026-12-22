@@ -64,8 +64,6 @@ Bounds: three runs, one ended app, two taps of Resume or Try again in flight.
 What the model takes as one step that the code does not yet do in one (found in review of #172 and #173; each is its
 own piece of work, and the model should lose the simplification when the code is fixed):
 
-- A pause stops a transfer at once; `HttpDownloader` can still write the buffer it had read, and a 206 for the wrong
-  range starts the transfer again from inside the old one.
 - The 416 that finishes a whole `.part` asked for again is assumed to behave.
 - Removal cancels the transfer, then takes the download off the list; a resume already on its way can take it in
   between and start a transfer nothing stops.
