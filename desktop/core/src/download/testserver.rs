@@ -109,6 +109,10 @@ impl TestServer {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// Each request's head, lowercased.
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()

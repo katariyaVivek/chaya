@@ -71,11 +71,12 @@ pub struct Source {
     pub url: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    /// The size the site gave, which decides whether a file is fetched in pieces.
+    /// The size the site gave (exact or estimated), used for progress totals.
     #[serde(default)]
     pub expected_size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_id: Option<String>,
+    /// The exact file size from the site, which decides whether a file is fetched in pieces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_size: Option<u64>,
     /// The encode's last-modified time (YouTube's lmt).
@@ -196,7 +197,7 @@ pub async fn fetch(
         return stream::fetch(client, source, part, stop, on_progress).await;
     }
     // YouTube's servers send one request at about the speed of playback; several pieces at once go faster.
-    if let Some(total) = source.expected_size.filter(|total| *total > 0 && pieces::wanted(source)) {
+    if let Some(total) = source.exact_size.filter(|total| *total > 0 && pieces::wanted(source)) {
         match pieces::fetch(client, source, part, pieces::Layout::for_file(total), stop, on_progress).await? {
             PieceOutcome::Finished(outcome) => return Ok(outcome),
             // The server would not serve pieces: the rest comes the ordinary way.
@@ -646,5 +647,155 @@ mod tests {
             ("User-Agent", "Chaya-test"),
         ]);
         assert_eq!(without_credentials(&mixed), map(&[("User-Agent", "Chaya-test")]));
+    }
+
+    fn googlevideo_client(server: &TestServer) -> Client {
+        Client::builder()
+            .no_proxy()
+            .resolve("rr1.googlevideo.com", std::net::SocketAddr::from(([127, 0, 0, 1], server.port())))
+            .build()
+            .unwrap()
+    }
+
+    fn googlevideo_url(server: &TestServer, path: &str) -> String {
+        format!("http://rr1.googlevideo.com:{}{path}", server.port())
+    }
+
+    fn has_bounded_range(request: &str) -> bool {
+        request.lines().any(|line| {
+            line.strip_prefix("range: bytes=")
+                .and_then(|r| r.split_once('-'))
+                .is_some_and(|(_, end)| !end.trim().is_empty())
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn estimated_size_only_skips_piece_mode_on_first_start_resume_and_try_again() {
+        let content = body(pieces::PIECE as usize + 256 * 1024);
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        // Cover both a 10 MiB-multiple estimated size and a non-multiple estimated size.
+        for (label, estimated) in [("multiple", pieces::PIECE), ("non_multiple", pieces::PIECE + 512 * 1024)] {
+            // 1. First start: downloads via ordinary HTTP without entering piece mode.
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let client = googlevideo_client(&server);
+            let source = Source {
+                url: googlevideo_url(&server, "/videoplayback"),
+                expected_size: Some(estimated),
+                exact_size: None,
+                ..Source::default()
+            };
+            assert!(pieces::wanted(&source), "test host exercises pieces::wanted");
+
+            let part = dir.path().join(format!("{label}-first.mp4.part"));
+            let result = fetch(&client, &source, &part, &stop, &mut |_| {}).await;
+            assert_eq!(result, Ok(Outcome::Done), "{label} first start");
+            assert_eq!(std::fs::read(&part).unwrap(), content);
+            assert!(!pieces::log_path(&part).exists());
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1, "{label} first start uses one ordinary request");
+            assert!(!has_bounded_range(&requests[0]), "{label} first start sends no bounded range");
+
+            // 2. Pause and resume after fallback: preserves every byte already on disk past 10 MiB.
+            let resume_server = TestServer::start(content.clone(), Behaviour::default());
+            let resume_client = googlevideo_client(&resume_server);
+            let resume_source = Source {
+                url: googlevideo_url(&resume_server, "/videoplayback"),
+                expected_size: Some(estimated),
+                exact_size: None,
+                ..Source::default()
+            };
+            let part = dir.path().join(format!("{label}-resume.mp4.part"));
+            let have = pieces::PIECE as usize + 64 * 1024;
+            std::fs::write(&part, &content[..have]).unwrap();
+
+            let result = fetch(&resume_client, &resume_source, &part, &stop, &mut |_| {}).await;
+            assert_eq!(result, Ok(Outcome::Done), "{label} resume");
+            assert_eq!(std::fs::read(&part).unwrap(), content);
+            assert!(!pieces::log_path(&part).exists());
+            let requests = resume_server.requests();
+            assert_eq!(requests.len(), 1, "{label} resume sends one open-ended range request");
+            assert!(
+                requests[0].contains(&format!("range: bytes={have}-")),
+                "{label} resume continues from exact byte offset: {}",
+                requests[0]
+            );
+            assert!(!has_bounded_range(&requests[0]));
+
+            // 3. Try again after a dropped connection: continues from every byte received without piece mode.
+            let cut_at = pieces::PIECE as usize + 32 * 1024;
+            let retry_server =
+                TestServer::start(content.clone(), Behaviour { cut_first_after: Some(cut_at), ..Behaviour::default() });
+            let retry_client = googlevideo_client(&retry_server);
+            let retry_source = Source {
+                url: googlevideo_url(&retry_server, "/videoplayback"),
+                expected_size: Some(estimated),
+                exact_size: None,
+                ..Source::default()
+            };
+            let part = dir.path().join(format!("{label}-retry.mp4.part"));
+
+            let result = fetch(&retry_client, &retry_source, &part, &stop, &mut |_| {}).await;
+            assert_eq!(result, Ok(Outcome::Done), "{label} try again");
+            assert_eq!(std::fs::read(&part).unwrap(), content);
+            assert!(!pieces::log_path(&part).exists());
+            let requests = retry_server.requests();
+            assert_eq!(requests.len(), 2, "{label} try again recovers in two ordinary requests");
+            assert!(requests.iter().all(|r| !has_bounded_range(r)), "{label} try again sends no bounded ranges");
+            assert!(requests[1].contains("range: bytes="), "{label} second request continues from partial file");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exact_size_uses_piece_mode_on_googlevideo_and_falls_back_cleanly_on_mismatch() {
+        let content = body(pieces::PIECE as usize + 256 * 1024);
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        // Verified exact_size still uses parallel bounded-range piece downloads on googlevideo.com.
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let client = googlevideo_client(&server);
+        let source = Source {
+            url: googlevideo_url(&server, "/videoplayback"),
+            expected_size: Some(content.len() as u64),
+            exact_size: Some(content.len() as u64),
+            ..Source::default()
+        };
+        let part = dir.path().join("exact.mp4.part");
+        let result = fetch(&client, &source, &part, &stop, &mut |_| {}).await;
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        assert!(!pieces::log_path(&part).exists());
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| has_bounded_range(r)), "exact_size uses piece mode");
+
+        // Even if exact_size disagrees with the server (10 MiB-multiple or non-multiple), pause/resume after
+        // fallback preserves every byte on disk and finishes cleanly via ordinary HTTP.
+        for (label, stale_exact) in [("multiple", pieces::PIECE), ("non_multiple", pieces::PIECE + 512 * 1024)] {
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let client = googlevideo_client(&server);
+            let source = Source {
+                url: googlevideo_url(&server, "/videoplayback"),
+                expected_size: Some(stale_exact),
+                exact_size: Some(stale_exact),
+                ..Source::default()
+            };
+            let part = dir.path().join(format!("mismatch-{label}.mp4.part"));
+            let have = pieces::PIECE as usize + 64 * 1024;
+            std::fs::write(&part, &content[..have]).unwrap();
+
+            let result = fetch(&client, &source, &part, &stop, &mut |_| {}).await;
+            assert_eq!(result, Ok(Outcome::Done), "{label} mismatch resume");
+            assert_eq!(std::fs::read(&part).unwrap(), content);
+            assert!(!pieces::log_path(&part).exists());
+            let requests = server.requests();
+            assert!(
+                requests.last().unwrap().contains(&format!("range: bytes={have}-")),
+                "{label} fallback continues from exact byte offset without truncating: {:?}",
+                requests
+            );
+        }
     }
 }
