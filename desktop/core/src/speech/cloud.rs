@@ -491,7 +491,12 @@ fn failed_in(json: &str) -> Option<AiError> {
 }
 
 fn ms(seconds: f64) -> u64 {
-    (seconds * 1000.0).round().max(0.0) as u64
+    let millis = seconds * 1000.0;
+    if !seconds.is_finite() || !millis.is_finite() || millis <= 0.0 {
+        0
+    } else {
+        millis.round() as u64
+    }
 }
 
 /// The service's `verbose_json`: its segments, each with the words it gave in its time (by their middle); a segment
@@ -578,7 +583,14 @@ pub fn from_gemini(json: &str, length: u64) -> Option<Transcript> {
             None => counted.push((language, 1)),
         }
     }
-    let language = counted.into_iter().max_by_key(|(_, n)| *n).map(|(l, _)| l).unwrap_or_default();
+    let language = counted
+        .into_iter()
+        .fold(None, |best: Option<(String, usize)>, (lang, n)| match best {
+            Some((_, max)) if n <= max => best,
+            _ => Some((lang, n)),
+        })
+        .map(|(l, _)| l)
+        .unwrap_or_default();
     Some(Transcript { language, segments })
 }
 
@@ -655,7 +667,11 @@ fn offset(value: &Value) -> Option<u64> {
         Value::String(s) => s.trim().strip_suffix('s').unwrap_or(s.trim()).parse().ok()?,
         _ => return None,
     };
-    (seconds >= 0.0).then(|| ms(seconds))
+    let millis = seconds * 1000.0;
+    if !seconds.is_finite() || !millis.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    Some(millis.round() as u64)
 }
 
 /// `text`'s words spread evenly from `start` to `end`.
@@ -1168,5 +1184,136 @@ mod tests {
         let heard = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask_ok, &stop, &mut |_| {}).await.unwrap();
         assert_eq!(stand_in.sent().len() - before, 2, "corrupt progress.json restarts cleanly from chunk 1");
         assert_eq!(heard.segments.len(), 2);
+    }
+
+    fn assert_transcript_matches(name: &str, actual: Option<Transcript>, expected: &Value) {
+        if expected.is_null() {
+            assert_eq!(actual, None, "{name}: expected None");
+            return;
+        }
+        let transcript = actual.unwrap_or_else(|| panic!("{name}: expected Some(Transcript), got None"));
+        assert_eq!(transcript.language, expected["language"].as_str().unwrap(), "{name}: language");
+        let expected_segments = expected["segments"].as_array().unwrap();
+        assert_eq!(transcript.segments.len(), expected_segments.len(), "{name}: segment count");
+        for (seg, exp_seg) in transcript.segments.iter().zip(expected_segments) {
+            assert_eq!(seg.start, exp_seg["start"].as_u64().unwrap(), "{name}: seg.start");
+            assert_eq!(seg.end, exp_seg["end"].as_u64().unwrap(), "{name}: seg.end");
+            assert_eq!(seg.text, exp_seg["text"].as_str().unwrap(), "{name}: seg.text");
+            let exp_words = exp_seg["words"].as_array().unwrap();
+            assert_eq!(seg.words.len(), exp_words.len(), "{name}: word count");
+            for (w, exp_w) in seg.words.iter().zip(exp_words) {
+                assert_eq!(w.text, exp_w["text"].as_str().unwrap(), "{name}: word.text");
+                assert_eq!(w.start, exp_w["start"].as_u64().unwrap(), "{name}: word.start");
+                assert_eq!(w.end, exp_w["end"].as_u64().unwrap(), "{name}: word.end");
+            }
+        }
+        let expected_lines: Vec<&str> =
+            expected["lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let actual_lines: Vec<String> = transcript.lines().into_iter().map(|l| l.text).collect();
+        assert_eq!(actual_lines, expected_lines, "{name}: lines");
+    }
+
+    #[test]
+    fn shared_cloud_speech_parity_fixture_matches_direct_parsers() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/cloud-speech-parity.json")).unwrap();
+        for case in fixture["verbose_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            assert_transcript_matches(name, from_verbose(&raw), &case["expected"]);
+        }
+        for case in fixture["gemini_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let length_ms = case["length_ms"].as_u64().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            assert_transcript_matches(name, from_gemini(&raw, length_ms), &case["expected"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shared_cloud_speech_parity_fixture_matches_transcribe_and_listen_paths() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/cloud-speech-parity.json")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        for case in fixture["verbose_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            let stand_in = StandIn::start(vec![("/openai/v1/audio/transcriptions", Answer::ok(raw))]);
+            let endpoint = at(&stand_in, "groq", "/openai/v1", Some("gsk_test"));
+            let request = ask(Cloud::Groq, &endpoint, None);
+            let listened = listen(&endpoint.client(), &request, &pcm(1.0)).await;
+            let ffmpeg_bin = ffmpeg(dir.path(), 32_000);
+            let work = dir.path().join(format!("verbose-{name}"));
+            let transcribed =
+                transcribe(&ffmpeg_bin, Path::new("video.mp4"), &work, &request, &stop, &mut |_| {}).await;
+            if case["expected"].is_null() {
+                assert_eq!(listened, Err(AiError::NotJson), "{name}: listen expected NotJson");
+                assert_eq!(
+                    transcribed,
+                    Err(SpeechError::Service(AiError::NotJson.message(&named(&request)))),
+                    "{name}: transcribe expected NotJson"
+                );
+            } else {
+                assert_transcript_matches(name, Some(listened.unwrap()), &case["expected"]);
+                assert_transcript_matches(name, Some(transcribed.unwrap()), &case["expected"]);
+            }
+        }
+
+        for case in fixture["gemini_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let length_ms = case["length_ms"].as_u64().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            let stand_in = StandIn::start(vec![("/v1beta/interactions", Answer::ok(raw))]);
+            let endpoint = at(&stand_in, "gemini", "/v1beta/openai", Some("AIza_test"));
+            let request = ask(Cloud::Gemini, &endpoint, None);
+            let bytes = length_ms * RATE * 2 / 1000;
+            let listened = listen(&endpoint.client(), &request, &vec![1u8; bytes as usize]).await;
+            let ffmpeg_bin = ffmpeg(dir.path(), bytes);
+            let work = dir.path().join(format!("gemini-{name}"));
+            let transcribed =
+                transcribe(&ffmpeg_bin, Path::new("video.mp4"), &work, &request, &stop, &mut |_| {}).await;
+            assert_transcript_matches(name, Some(listened.unwrap()), &case["expected"]);
+            assert_transcript_matches(name, Some(transcribed.unwrap()), &case["expected"]);
+        }
+
+        for case in fixture["error_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let wire = case["wire"].as_str().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            let expected_ai_error = match case["expected_error"].as_str().unwrap() {
+                "not_json" => AiError::NotJson,
+                "said" => AiError::Said(case["expected_message"].as_str().unwrap().to_string()),
+                other => panic!("{name}: unexpected expected_error: {other}"),
+            };
+            let (stand_in, endpoint, cloud) = match wire {
+                "gemini" => {
+                    let s = StandIn::start(vec![("/v1beta/interactions", Answer::ok(raw))]);
+                    let e = at(&s, "gemini", "/v1beta/openai", Some("AIza_test"));
+                    (s, e, Cloud::Gemini)
+                }
+                "whisper" => {
+                    let s = StandIn::start(vec![("/openai/v1/audio/transcriptions", Answer::ok(raw))]);
+                    let e = at(&s, "groq", "/openai/v1", Some("gsk_test"));
+                    (s, e, Cloud::Groq)
+                }
+                other => panic!("{name}: unexpected wire: {other}"),
+            };
+            let request = ask(cloud, &endpoint, None);
+            let listened = listen(&endpoint.client(), &request, &pcm(1.0)).await;
+            assert_eq!(listened, Err(expected_ai_error.clone()), "{name}: listen error");
+            let ffmpeg_bin = ffmpeg(dir.path(), 32_000);
+            let work = dir.path().join(format!("error-{name}"));
+            let transcribed =
+                transcribe(&ffmpeg_bin, Path::new("video.mp4"), &work, &request, &stop, &mut |_| {}).await;
+            assert_eq!(
+                transcribed,
+                Err(SpeechError::Service(expected_ai_error.message(&named(&request)))),
+                "{name}: transcribe error"
+            );
+            drop(stand_in);
+        }
     }
 }

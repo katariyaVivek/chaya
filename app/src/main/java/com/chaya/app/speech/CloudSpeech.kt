@@ -307,6 +307,9 @@ class CloudListener internal constructor(
             return LANGUAGES[name].orEmpty()
         }
 
+        private fun JSONObject.stringOrNull(key: String): String? =
+            if (isNull(key)) null else opt(key) as? String
+
         /**
          * The service's `verbose_json`: its segments, each with the words it gave in its time (by their middle); a
          * segment given without words has them spread evenly over it, so lines can still be cut. Null when it is not that,
@@ -325,7 +328,7 @@ class CloudListener internal constructor(
             val words = root.optJSONArray("words")?.let { list ->
                 (0 until list.length()).mapNotNull { i ->
                     val w = list.optJSONObject(i) ?: return@mapNotNull null
-                    val text = w.optString("word").trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val text = w.stringOrNull("word")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                     Word(text, ms(w.optDouble("start", 0.0)), ms(w.optDouble("end", 0.0)), 1f)
                 }
             }.orEmpty()
@@ -342,13 +345,14 @@ class CloudListener internal constructor(
                     if (!rawStart.isFinite() || !rawEnd.isFinite()) return@mapNotNull null
                     val start = ms(rawStart)
                     val end = ms(rawEnd)
-                    val text = s.optString("text").trim()
+                    val text = s.stringOrNull("text").orEmpty().trim()
                     val inside = words.filter { (it.start + it.end) / 2 in start until maxOf(end, start + 1) }
                     Segment(start, end, text, inside.ifEmpty { spread(text, start, end) })
                 }
             }
-            if (segments.isEmpty() && (!root.has("text") || root.optString("text").isNotBlank())) return null
-            return Transcript(languageCode(root.optString("language")), segments)
+            val said = root.stringOrNull("text")
+            if (segments.isEmpty() && (said == null || said.isNotBlank())) return null
+            return Transcript(languageCode(root.stringOrNull("language").orEmpty()), segments)
         }
 
         /** The revision of Google's Interactions API whose answers [fromGemini] reads. */
@@ -362,7 +366,7 @@ class CloudListener internal constructor(
             val root = runCatching { JSONObject(json) }.getOrNull() ?: return null
             val error = root.optJSONArray("errors")?.optJSONObject(0)
                 ?: root.optJSONArray("steps")?.let { steps -> (0 until steps.length()).firstNotNullOfOrNull { steps.optJSONObject(it)?.optJSONObject("error") } }
-            return error?.optString("message")?.takeIf { it.isNotBlank() }?.let { AiError.Said(it.take(200).trim()) }
+            return error?.stringOrNull("message")?.trim()?.takeIf { it.isNotEmpty() }?.let { AiError.Said(it.take(200).trim()) }
         }
 
         /**
@@ -396,21 +400,22 @@ class CloudListener internal constructor(
         private class Heard(val shown: String, val start: Long, val end: Long)
 
         private fun geminiSegments(block: JSONObject, length: Long, languages: MutableList<String>): List<Segment> {
-            val text = block.optString("text")
+            val text = block.stringOrNull("text").orEmpty()
             val bytes = text.toByteArray(Charsets.UTF_8)
             val infos = block.optJSONArray("annotations")?.let { list ->
                 (0 until list.length()).mapNotNull { list.optJSONObject(it)?.takeIf { a -> a.optString("type") == "word_info" } }
             }.orEmpty()
-            infos.mapNotNull { it.optString("language_code").takeIf(String::isNotBlank) }
+            infos.mapNotNull { it.stringOrNull("language_code")?.takeIf(String::isNotBlank) }
                 .forEach { languages += it.substringBefore('-').lowercase(Locale.ROOT) }
-            // Where each word starts in the text, while they run in order; else each word's own text is shown
+            // Where each word starts in the text, while they run in order on character boundaries; else each word's own text
             val at = infos.map { it.optInt("start_index", -1) }
-            val placed = at.all { it in 0..bytes.size } && at.zipWithNext().all { (a, b) -> a <= b }
+            val placed = at.all { it in 0..bytes.size && (it == bytes.size || (bytes[it].toInt() and 0xC0) != 0x80) } &&
+                at.zipWithNext().all { (a, b) -> a <= b }
             val heard = infos.mapIndexedNotNull { i, info ->
                 val start = offset(info.opt("start_offset")) ?: return@mapIndexedNotNull null
                 val end = offset(info.opt("end_offset")) ?: start
                 val shown = if (placed) String(bytes, at[i], (at.getOrNull(i + 1) ?: bytes.size) - at[i], Charsets.UTF_8)
-                else info.optString("text") + " "
+                else info.stringOrNull("text").orEmpty() + " "
                 Heard(shown, start, maxOf(start, end)).takeIf { shown.isNotBlank() }
             }
             if (heard.isEmpty()) {
