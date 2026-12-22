@@ -467,7 +467,9 @@ class DownloadManagerTracksTest {
     @Test
     fun `Try again refresh uses fresh in-memory credentials without persisting them to Room`() = runBlocking {
         val refreshedUrl = "https://cdn.example/video-fresh"
+        var attempts = 0
         val relookup = Relookup { _, _ ->
+            if (++attempts == 1) return@Relookup null // initial 403 automatic lookup fails so task enters FAILED (403)
             FreshTracks(
                 picture = FreshTrack(
                     url = refreshedUrl,
@@ -487,8 +489,8 @@ class DownloadManagerTracksTest {
         refreshing.startDownload(request(withSound = false))
         awaitCalls(1)
 
-        // Fail with a non-denied network error so the task enters FAILED and awaits Try again.
-        downloader.calls[0].onComplete(Result.failure(java.io.IOException("connection reset")))
+        // Fail with a denied 403 error so Try again triggers an eager relookup.
+        downloader.calls[0].onComplete(Result.failure(java.io.IOException("HTTP 403: Forbidden")))
         awaitTask(refreshing) { it.state == DownloadState.FAILED }
 
         refreshing.resumeDownload(1)

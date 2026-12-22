@@ -602,8 +602,7 @@ class DownloadManager(
                     id, t.url, t.mimeType, headers.userAgent, headers.referer
                 )
             } else if (t.hasOwnRequest) {
-                // Tried again after a failure: the address may have expired, so look the link up first.
-                resumeEngineTask(t, lookUpFirst = t0.state == DownloadState.FAILED)
+                resumeEngineTask(t)
             } else {
                 val (file, from, run) = synchronized(lockOf(id)) {
                     val current = find(id)?.takeIf { it.state.canResume } ?: return@launch
@@ -712,13 +711,13 @@ class DownloadManager(
             scope.launch { dao.delete(id) }
             return
         }
-        refreshed.remove(id)
         // One step, so a join, MP4 finalization, or gallery export ending in between cannot commit or see its files
         // gone while its run still goes on.
         val current = synchronized(lockOf(id)) {
             savingAsFile.remove(id)?.cancel()
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
+            refreshedRuns.remove(id)
             galleryExports.remove(id)?.cancel()
             val latest = find(id)
             speedSamples.remove(id)
@@ -956,10 +955,15 @@ class DownloadManager(
     }
 
     /** Picks an interrupted engine task up where it stopped. */
-    private suspend fun resumeEngineTask(asked: DownloadTask, lookUpFirst: Boolean = false) {
+    private suspend fun resumeEngineTask(asked: DownloadTask) {
         val (t, resumed, run) = takeForResume(asked.id) ?: return
+        // Eagerly look the link up only after a denial (401/403/RefusedAgain) when at least one track still needs to
+        // be fetched: non-expiry failures and join-only retries keep their saved bytes and tracks on disk.
+        val lookUpFirst = t.state == DownloadState.FAILED &&
+            t.error?.isDenied == true &&
+            !hasAllTracksOnDisk(resumed)
         if (lookUpFirst) {
-            when (val result = refreshAddresses(resumed, run, afterLookUp = { refreshed.add(t.id) })) {
+            when (val result = refreshAddresses(resumed, run, afterLookUp = { refreshedRuns[t.id] = run })) {
                 is Refresh.Done -> return
                 is Refresh.Failed -> {
                     failRun(t.id, run, result.error)
@@ -970,7 +974,14 @@ class DownloadManager(
             }
         }
         // Paused, cancelled or removed while the link was looked up: the person's choice stands.
-        withRun(t.id, run) { transfer(resumed) }
+        withRun(t.id, run) { transfer(find(t.id) ?: resumed) }
+    }
+
+    /** True when a two-track download already has both whole track files on disk and only needs to join them. */
+    private fun hasAllTracksOnDisk(t: DownloadTask): Boolean {
+        if (t.audioUrl == null) return false
+        val path = t.filePath ?: return false
+        return File("$path$PICTURE_SUFFIX").exists() && File("$path$SOUND_SUFFIX").exists()
     }
 
     /**
@@ -995,8 +1006,9 @@ class DownloadManager(
                     .let { it.copy(downloadedBytes = partialBytes(it)) }
                 apply(resumed)
                 // Asked again by the person: a denial after this one gets its own automatic refresh again.
-                refreshed.remove(t.id)
-                Triple(t, resumed, newRun(t.id))
+                val nextRun = newRun(t.id)
+                refreshedRuns.remove(t.id)
+                Triple(t, resumed, nextRun)
             }
             if (taken != null) {
                 // Stored, so a restart lists it as resumable (paused) rather than as whatever it was before, a failure
@@ -1007,8 +1019,11 @@ class DownloadManager(
         }
     }
 
-    /** Downloads that have been given fresh addresses since the person last started them, so a denial now is final. */
-    private val refreshed: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    /**
+     * The run of each download that has already used its one automatic refresh, so a second denial in the same run is
+     * final. Read and mutated only under [lockOf] for that download.
+     */
+    private val refreshedRuns = ConcurrentHashMap<Long, Long>()
 
     /** Downloads given fresh addresses that are not stored yet; done once they are. A resume waits for it. */
     private val handovers = ConcurrentHashMap<Long, CompletableDeferred<Unit>>()
@@ -1160,22 +1175,39 @@ class DownloadManager(
      * on; a second one, with the fresh address, fails the download. Anything else fails it as it is.
      */
     private fun transferFailed(id: Long, run: Long, error: Throwable) {
-        // A transfer of a run the person has since paused, cancelled or restarted: what happened since owns the task.
-        if (runOf(id) != run) return
         val classified = DownloadError.from(error)
         if (classified is DownloadError.Network && networkMonitor != null) {
+            if (!stillRunning(id, run)) return
             dropped(id, run) { failRun(id, run, error) }
             return
         }
-        val task = find(id)
-        val denied = classified.isDenied
-        when {
-            // Failed only if the person has not paused or cancelled it since: their choice stands.
-            task?.lookup == null || relookup == null || !denied -> failRun(id, run, error)
-            !refreshed.add(id) -> failRun(id, run, RefusedAgainException())
-            else -> scope.launch {
-                val current = find(id)
-                if (current == null || !stillRunning(id, run)) return@launch
+        val startRefresh = synchronized(lockOf(id)) {
+            val task = find(id)
+            // A transfer of a run the person has since paused, cancelled or restarted: what happened since owns the task.
+            if (runOf(id) != run || task?.state != DownloadState.DOWNLOADING) {
+                return@synchronized false
+            }
+            when {
+                // Failed only if the person has not paused or cancelled it since: their choice stands.
+                task.lookup == null || relookup == null || !classified.isDenied -> {
+                    failRun(id, run, error)
+                    false
+                }
+                refreshedRuns[id] == run -> {
+                    failRun(id, run, RefusedAgainException())
+                    false
+                }
+                else -> {
+                    refreshedRuns[id] = run
+                    true
+                }
+            }
+        }
+        if (startRefresh) {
+            scope.launch {
+                val current = synchronized(lockOf(id)) {
+                    if (runOf(id) == run) find(id)?.takeIf { it.state == DownloadState.DOWNLOADING } else null
+                } ?: return@launch
                 when (val result = refreshAddresses(current, run)) {
                     Refresh.Done, Refresh.Stale -> Unit
                     is Refresh.Failed -> failRun(id, run, result.error)
@@ -1232,12 +1264,13 @@ class DownloadManager(
                     return@withRun
                 }
             }
-            updated = t.copy(
+            val current = find(t.id) ?: return@withRun
+            updated = current.copy(
                 url = fresh.picture.url,
                 requestHeaders = fresh.picture.headers,
                 audioUrl = fresh.sound?.url,
                 audioRequestHeaders = fresh.sound?.headers.orEmpty(),
-                lookup = source.copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
+                lookup = (current.lookup ?: source).copy(picture = fresh.picture.identity, sound = fresh.sound?.identity),
             ).let { it.copy(downloadedBytes = partialBytes(it)) }
                 .also {
                     afterLookUp()
@@ -1914,7 +1947,7 @@ class DownloadManager(
             downloadedBytes = prepared.downloadedBytes.takeIf { it > 0 } ?: total,
             updatedAt = System.currentTimeMillis(),
         )
-        refreshed.remove(id)
+        refreshedRuns.remove(id)
         apply(finished)
         return true
     }

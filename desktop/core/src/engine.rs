@@ -185,6 +185,7 @@ fn listing_summary(line: &str, platform: Platform, signed_in: bool) -> Result<Li
             "needs_login" | "bot_check" => DownloadError::SignInNeeded(platform),
             "private" => DownloadError::PrivateAccount,
             "unavailable" => DownloadError::NoSuchAccount,
+            "rate_limited" => DownloadError::Http(429),
             "network" => DownloadError::Network,
             _ => DownloadError::CouldNotList,
         });
@@ -359,9 +360,36 @@ print(json.dumps({"count": 1}))
         assert_eq!(listing_summary(&error("needs_login"), ig, true), Err(DownloadError::SignInAgain(ig)));
         assert_eq!(listing_summary(&error("private"), ig, true), Err(DownloadError::PrivateAccount));
         assert_eq!(listing_summary(&error("unavailable"), ig, true), Err(DownloadError::NoSuchAccount));
+        assert_eq!(listing_summary(&error("rate_limited"), ig, false), Err(DownloadError::Http(429)));
+        assert_eq!(listing_summary(&error("rate_limited"), ig, true), Err(DownloadError::Http(429)));
         assert_eq!(listing_summary(&error("network"), ig, false), Err(DownloadError::Network));
         assert_eq!(listing_summary(&error("something"), ig, false), Err(DownloadError::CouldNotList));
         assert_eq!(listing_summary("not json", ig, false), Err(DownloadError::CouldNotList));
+    }
+
+    #[test]
+    fn a_rate_limited_profile_listing_is_reported_as_http_429() {
+        use crate::download::archive::Account;
+        let Some((engine, dir)) = fake_engine(
+            r#"print('{"error": {"kind": "rate_limited", "detail": "HTTP 429: Too Many Requests"}}')"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let visitor = ListRequest {
+            account: Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false },
+            list: dir.path().join("visitor.jsonl"),
+            stop: dir.path().join("visitor.stop"),
+        };
+        assert_eq!(engine.list_profile(&visitor, None), Err(DownloadError::Http(429)));
+
+        let signed_in = ListRequest {
+            account: Account { platform: Platform::X, username: "someone".into(), sign_in: true },
+            list: dir.path().join("signed_in.jsonl"),
+            stop: dir.path().join("signed_in.stop"),
+        };
+        let cookies = dir.path().join("cookies.txt");
+        assert_eq!(engine.list_profile(&signed_in, Some(&cookies)), Err(DownloadError::Http(429)));
     }
 
     #[test]

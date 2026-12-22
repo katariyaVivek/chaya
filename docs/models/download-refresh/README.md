@@ -1,11 +1,13 @@
 # Model: a looked-up download's refresh, pause and resume (Android)
 
-`DownloadRefresh.tla` is a TLA+ model of a looked-up download in `DownloadManager`: its first store, its runs, the
-fresh addresses it is handed after a 403, the step from a finished picture to its sound and on to the join, two-phase
-completion (committing `COMPLETED` in memory, persisting to Room before deleting intermediate tracks, and exporting to
-the gallery asynchronously), while the person pauses, resumes, taps Try again (twice) or removes it, late successes and
-refusals arrive, Room's writes (both address and state) land in any order, and Android ends the app at any point. TLC
-checks every interleaving against ten rules, for one file (`DownloadRefresh.cfg`) and for a picture and a sound
+`DownloadRefresh.tla` is a TLA+ model of a looked-up download in `DownloadManager`: its first store, its runs, denied
+(401/403) versus non-denied (network/500/`CouldNotCombine`) failures, gated retry relookups and join-only retries,
+atomic run-bound refresh claiming, same-run metadata updates (such as `subtitlePipeline`) during in-flight refreshes,
+the step from a finished picture to its sound and on to the join, two-phase completion (committing `COMPLETED` in
+memory, persisting to Room before deleting intermediate tracks, and exporting to the gallery asynchronously), while the
+person pauses, resumes, taps Try again (twice) or removes it, late successes and failures arrive, Room's writes
+(address, state, error kind, metadata) land in any order, and Android ends the app at any point. TLC checks every
+interleaving against twelve rules, for one file (`DownloadRefresh.cfg`) and for a picture and a sound
 (`DownloadRefreshTracks.cfg`):
 
 | Rule | What it means for the person |
@@ -20,6 +22,8 @@ checks every interleaving against ten rules, for one file (`DownloadRefresh.cfg`
 | `NeverStuck` | a download that says it is downloading always has a transfer, a callback, a lookup or a join under way |
 | `ArtifactsKeptUntilPersisted` | intermediate tracks are never deleted before `COMPLETED` is persisted in Room |
 | `NoLeakedGallery` | removing a download never leaves a leaked MediaStore gallery entry once any in-flight export settles |
+| `RefreshedRunValid` | the run-scoped refresh claim is always unset or bound to a run no newer than the current run |
+| `MetaPreserved` | same-run metadata updates (such as `subtitlePipeline`) survive in-flight link refreshes |
 
 Run it after changing the run, refresh, pause, resume or completion code, and change the model with the code:
 
@@ -30,10 +34,20 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -c
 java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
 ```
 
-Each ends with "No error has been found" (about 696,000 and 1,480,000 distinct states, ~11s and ~24s). A rule that
+Each ends with "No error has been found" (about 1,593,000 and 3,452,000 distinct states, ~29s and ~64s). A rule that
 breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
 
-Modelled completion and recovery actions:
+Modelled retry, refresh, completion and recovery actions:
+- `Refused`, `OtherFail`, `JoinFail` + `Callback`: transfers can fail with either a denied error (401/403) or a
+  non-denied error (network/500), and joins can fail with `CouldNotCombine` while keeping both whole tracks on disk.
+  `Callback` atomically checks `StillRunning(c.run)` and claims the run's refresh budget (`refreshedRun' = c.run`)
+  under `lockOf(id)`, so a stale refusal never consumes a newer run's automatic refresh.
+- `ResumeTake` + `ResumeGo`: the eager relookup decision is computed under `lockOf(id)` from pre-resume state, failure
+  kind, and whether any track is still missing on disk (`failKind = "denied" /\ HasMissingTrack(whole)`), so non-denied
+  failures and join-only retries skip `refreshAddresses`.
+- `UpdateMeta` + `Publish`: same-run metadata updates (such as `updateSubtitlePipeline`) during an in-flight refresh
+  survive `Publish` because `refreshAddresses` reads the live task under `lockOf(id)` rather than copying a stale
+  snapshot.
 - `Finish` + `TrackDone`: both single-file and two-track successes enqueue a callback guarded by `StillRunning(c.run)`.
 - `Join` + `CompletePersist`: `Join` (and single-file `TrackDone`) commits `COMPLETED` in memory first while keeping
   intermediate tracks on disk; `CompletePersist` awaits Room persistence (`dbState' = "done"`), deletes intermediate
@@ -53,8 +67,6 @@ own piece of work, and the model should lose the simplification when the code is
 - The 416 that finishes a whole `.part` asked for again is assumed to behave.
 - Removal cancels the transfer, then takes the download off the list; a resume already on its way can take it in
   between and start a transfer nothing stops.
-- A refused transfer's callback checks its run, then marks the run's one automatic refresh as used, in two steps; a
-  pause and resume in between let an old refusal use up the new run's refresh, so its first 403 fails it.
 
 Not modelled, and older than #173 (each its own piece of work): a file from a page, and an archive, are resumed
 without a lock or a run, so a tap that finds no space can fail one another tap has just resumed; a Room write that
