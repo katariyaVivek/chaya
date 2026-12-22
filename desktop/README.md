@@ -121,7 +121,8 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
   interrupted download continues with a `Range` request; a server that ignores it starts the file
   again; a dropped connection is tried twice more before the download fails.
 - Up to three run at once. The list is `downloads.json` in the app's data folder, written on every
-  change of state; downloads running when the app closed come back paused.
+  change of state; downloads running when the app closed come back paused. A list that is damaged or can't be
+  read is kept beside it as `downloads.json.corrupt.<time>`, never saved over.
 - **Retry** looks the link up again first, because the sites' addresses expire, and carries on from
   what arrived. Cancel deletes what arrived; removing a finished download from the list keeps the file.
 - **The list is in sections**, as the phone's: *In progress* (newest started first), *Needs attention* (what
