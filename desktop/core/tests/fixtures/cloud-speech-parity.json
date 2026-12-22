@@ -1,0 +1,403 @@
+{
+  "verbose_cases": [
+    {
+      "name": "overflowing_1e308_timestamps_clamp_to_zero",
+      "json": {
+        "language": "English",
+        "text": "hello",
+        "words": [
+          { "word": "hello", "start": 1e308, "end": 1e308 }
+        ],
+        "segments": [
+          { "start": 1e308, "end": 1e308, "text": "hello" }
+        ]
+      },
+      "expected": {
+        "language": "en",
+        "segments": [
+          {
+            "start": 0,
+            "end": 0,
+            "text": "hello",
+            "words": [
+              { "text": "hello", "start": 0, "end": 0 }
+            ]
+          }
+        ],
+        "lines": ["hello"]
+      }
+    },
+    {
+      "name": "json_null_word_segment_and_language_are_skipped",
+      "json": {
+        "language": null,
+        "text": "hello",
+        "words": [
+          { "word": null, "start": 0.0, "end": 0.4 },
+          { "word": "hello", "start": 0.5, "end": 1.0 }
+        ],
+        "segments": [
+          { "start": 0.0, "end": 2.0, "text": null },
+          { "start": 2.0, "end": 3.0, "text": null }
+        ]
+      },
+      "expected": {
+        "language": "",
+        "segments": [
+          {
+            "start": 0,
+            "end": 2000,
+            "text": "",
+            "words": [
+              { "text": "hello", "start": 500, "end": 1000 }
+            ]
+          },
+          {
+            "start": 2000,
+            "end": 3000,
+            "text": "",
+            "words": []
+          }
+        ],
+        "lines": []
+      }
+    },
+    {
+      "name": "empty_text_with_empty_segments_returns_empty_transcript",
+      "json": {
+        "language": "en",
+        "text": "",
+        "segments": []
+      },
+      "expected": {
+        "language": "en",
+        "segments": [],
+        "lines": []
+      }
+    },
+    {
+      "name": "null_text_with_empty_segments_returns_null",
+      "json": {
+        "language": "en",
+        "text": null,
+        "segments": []
+      },
+      "expected": null
+    },
+    {
+      "name": "missing_text_with_empty_segments_returns_null",
+      "json": {
+        "language": "en",
+        "segments": []
+      },
+      "expected": null
+    }
+  ],
+  "gemini_cases": [
+    {
+      "name": "non_finite_infinitys_and_1e308_offsets_fall_back_to_spread",
+      "length_ms": 4000,
+      "json": {
+        "status": "completed",
+        "steps": [
+          {
+            "type": "model_output",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello world.",
+                "annotations": [
+                  {
+                    "type": "word_info",
+                    "text": "Hello",
+                    "start_index": 0,
+                    "start_offset": "Infinitys",
+                    "end_offset": "NaNs",
+                    "language_code": "en-US"
+                  },
+                  {
+                    "type": "word_info",
+                    "text": "world",
+                    "start_index": 6,
+                    "start_offset": 1e308,
+                    "end_offset": "1e308s",
+                    "language_code": "en-US"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "language": "en",
+        "segments": [
+          {
+            "start": 0,
+            "end": 4000,
+            "text": "Hello world.",
+            "words": [
+              { "text": "Hello", "start": 0, "end": 2000 },
+              { "text": "world.", "start": 2000, "end": 4000 }
+            ]
+          }
+        ],
+        "lines": ["Hello world."]
+      }
+    },
+    {
+      "name": "tied_language_counts_pick_first_maximum",
+      "length_ms": 4000,
+      "json": {
+        "status": "completed",
+        "steps": [
+          {
+            "type": "model_output",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello namaste.",
+                "annotations": [
+                  {
+                    "type": "word_info",
+                    "text": "Hello",
+                    "start_index": 0,
+                    "start_offset": "0.000s",
+                    "end_offset": "0.400s",
+                    "language_code": "en-US"
+                  },
+                  {
+                    "type": "word_info",
+                    "text": "namaste",
+                    "start_index": 6,
+                    "start_offset": "0.500s",
+                    "end_offset": "0.900s",
+                    "language_code": "hi-IN"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "language": "en",
+        "segments": [
+          {
+            "start": 0,
+            "end": 900,
+            "text": "Hello namaste.",
+            "words": [
+              { "text": "Hello", "start": 0, "end": 400 },
+              { "text": "namaste.", "start": 500, "end": 900 }
+            ]
+          }
+        ],
+        "lines": ["Hello namaste."]
+      }
+    },
+    {
+      "name": "mid_codepoint_utf8_start_index_falls_back_to_word_info_text",
+      "length_ms": 4000,
+      "json": {
+        "status": "completed",
+        "steps": [
+          {
+            "type": "model_output",
+            "content": [
+              {
+                "type": "text",
+                "text": "café world",
+                "annotations": [
+                  {
+                    "type": "word_info",
+                    "text": "café",
+                    "start_index": 0,
+                    "start_offset": "0.000s",
+                    "end_offset": "0.400s",
+                    "language_code": "fr-FR"
+                  },
+                  {
+                    "type": "word_info",
+                    "text": "world",
+                    "start_index": 4,
+                    "start_offset": "0.500s",
+                    "end_offset": "0.900s",
+                    "language_code": "fr-FR"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "language": "fr",
+        "segments": [
+          {
+            "start": 0,
+            "end": 900,
+            "text": "café world",
+            "words": [
+              { "text": "café", "start": 0, "end": 400 },
+              { "text": "world", "start": 500, "end": 900 }
+            ]
+          }
+        ],
+        "lines": ["café world"]
+      }
+    },
+    {
+      "name": "start_index_at_bytes_end_is_valid_boundary",
+      "length_ms": 4000,
+      "json": {
+        "status": "completed",
+        "steps": [
+          {
+            "type": "model_output",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hi!",
+                "annotations": [
+                  {
+                    "type": "word_info",
+                    "text": "Hi",
+                    "start_index": 0,
+                    "start_offset": "0.000s",
+                    "end_offset": "0.400s",
+                    "language_code": "en-US"
+                  },
+                  {
+                    "type": "word_info",
+                    "text": "trailing",
+                    "start_index": 3,
+                    "start_offset": "0.500s",
+                    "end_offset": "0.800s",
+                    "language_code": "en-US"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "language": "en",
+        "segments": [
+          {
+            "start": 0,
+            "end": 400,
+            "text": "Hi!",
+            "words": [
+              { "text": "Hi!", "start": 0, "end": 400 }
+            ]
+          }
+        ],
+        "lines": ["Hi!"]
+      }
+    },
+    {
+      "name": "json_null_text_language_and_word_text_are_skipped",
+      "length_ms": 4000,
+      "json": {
+        "status": "completed",
+        "steps": [
+          {
+            "type": "model_output",
+            "content": [
+              {
+                "type": "text",
+                "text": null,
+                "annotations": [
+                  {
+                    "type": "word_info",
+                    "text": null,
+                    "start_index": 99,
+                    "start_offset": "0.000s",
+                    "end_offset": "0.400s",
+                    "language_code": null
+                  },
+                  {
+                    "type": "word_info",
+                    "text": "ok",
+                    "start_index": 100,
+                    "start_offset": "0.500s",
+                    "end_offset": "0.900s",
+                    "language_code": null
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": null
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "language": "",
+        "segments": [
+          {
+            "start": 500,
+            "end": 900,
+            "text": "ok",
+            "words": [
+              { "text": "ok", "start": 500, "end": 900 }
+            ]
+          }
+        ],
+        "lines": ["ok"]
+      }
+    }
+  ],
+  "error_cases": [
+    {
+      "name": "gemini_null_error_message_falls_back_to_not_json",
+      "wire": "gemini",
+      "json": {
+        "status": "failed",
+        "errors": [
+          { "code": 3, "message": null }
+        ]
+      },
+      "expected_error": "not_json"
+    },
+    {
+      "name": "gemini_blank_step_error_message_falls_back_to_not_json",
+      "wire": "gemini",
+      "json": {
+        "status": "failed",
+        "steps": [
+          { "type": "model_output", "error": { "message": "   " } }
+        ]
+      },
+      "expected_error": "not_json"
+    },
+    {
+      "name": "whisper_null_text_with_empty_segments_and_null_error_falls_back_to_not_json",
+      "wire": "whisper",
+      "json": {
+        "text": null,
+        "segments": [],
+        "errors": [
+          { "message": null }
+        ]
+      },
+      "expected_error": "not_json"
+    },
+    {
+      "name": "gemini_said_error_message_is_preserved",
+      "wire": "gemini",
+      "json": {
+        "status": "failed",
+        "errors": [
+          { "code": 3, "message": "  Audio unreadable.  " }
+        ]
+      },
+      "expected_error": "said",
+      "expected_message": "Audio unreadable."
+    }
+  ]
+}

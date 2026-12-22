@@ -1,5 +1,7 @@
 package com.chaya.app.speech
 
+import com.chaya.app.JsonObj
+import com.chaya.app.SharedFixtures
 import com.chaya.app.ai.AiError
 import com.chaya.app.ai.AiResult
 import com.chaya.app.ai.AiSettings
@@ -452,5 +454,80 @@ class CloudSpeechTest {
         assertEquals(listOf("a", "b", "c", "d", "e"), words.map { it.text })
         assertTrue("non-negative durations even when end < start", words.all { it.end > it.start })
         assertEquals(5_000L to 5_001L, words[0].start to words[0].end)
+    }
+
+    private fun assertTranscriptMatches(name: String, actual: Transcript?, expected: JsonObj?) {
+        if (expected == null) {
+            assertNull("$name: expected null", actual)
+            return
+        }
+        val transcript = actual ?: error("$name: expected Transcript, got null")
+        assertEquals("$name: language", expected.str("language"), transcript.language)
+        val expectedSegments = expected.objList("segments")
+        assertEquals("$name: segment count", expectedSegments.size, transcript.segments.size)
+        for ((seg, expSeg) in transcript.segments.zip(expectedSegments)) {
+            assertEquals("$name: seg.start", expSeg.long("start"), seg.start)
+            assertEquals("$name: seg.end", expSeg.long("end"), seg.end)
+            assertEquals("$name: seg.text", expSeg.str("text"), seg.text)
+            val expWords = expSeg.objList("words")
+            assertEquals("$name: word count", expWords.size, seg.words.size)
+            for ((w, expW) in seg.words.zip(expWords)) {
+                assertEquals("$name: word.text", expW.str("text"), w.text)
+                assertEquals("$name: word.start", expW.long("start"), w.start)
+                assertEquals("$name: word.end", expW.long("end"), w.end)
+            }
+        }
+        assertEquals("$name: lines", expected.strList("lines"), transcript.lines().map { it.text })
+    }
+
+    @Test
+    fun `shared cloud speech parity fixture matches direct parsers and transcribe paths`() {
+        val parity = SharedFixtures.load("cloud-speech-parity.json")
+
+        for (case in parity.objList("verbose_cases")) {
+            val name = case.str("name")
+            val raw = case.obj("json").toJsonString()
+            val expected = case.optObj("expected")
+            assertTranscriptMatches(name, CloudListener.fromVerbose(raw), expected)
+
+            server.enqueue(MockResponse().setBody(raw))
+            val result = CloudListener().transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(Sound16k.RATE), null)
+            if (expected == null) {
+                assertEquals("$name: transcribe expected NotJson", AiResult.Failed(AiError.NotJson), result)
+            } else {
+                assertTranscriptMatches(name, (result as AiResult.Done).value, expected)
+            }
+        }
+
+        for (case in parity.objList("gemini_cases")) {
+            val name = case.str("name")
+            val lengthMs = case.long("length_ms")
+            val raw = case.obj("json").toJsonString()
+            val expected = case.optObj("expected")
+            assertTranscriptMatches(name, CloudListener.fromGemini(raw, lengthMs), expected)
+
+            server.enqueue(MockResponse().setBody(raw))
+            val samples = FloatArray((lengthMs * Sound16k.RATE / 1000L).toInt())
+            val result = CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, samples, null)
+            assertTranscriptMatches(name, (result as AiResult.Done).value, expected)
+        }
+
+        for (case in parity.objList("error_cases")) {
+            val name = case.str("name")
+            val wire = case.str("wire")
+            val raw = case.obj("json").toJsonString()
+            val expectedError: AiError = when (val kind = case.str("expected_error")) {
+                "not_json" -> AiError.NotJson
+                "said" -> AiError.Said(case.str("expected_message"))
+                else -> error("$name: unexpected expected_error '$kind'")
+            }
+            server.enqueue(MockResponse().setBody(raw))
+            val result = when (wire) {
+                "gemini" -> CloudListener().transcribe(gemini(), CloudSpeech.GEMINI, FloatArray(Sound16k.RATE), null)
+                "whisper" -> CloudListener().transcribe(endpoint(), CloudSpeech.GROQ, FloatArray(Sound16k.RATE), null)
+                else -> error("$name: unexpected wire '$wire'")
+            }
+            assertEquals("$name: transcribe error", AiResult.Failed(expectedError), result)
+        }
     }
 }
