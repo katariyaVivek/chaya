@@ -1,5 +1,6 @@
 package com.chaya.app.speech
 
+import com.chaya.app.SharedFixtures
 import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * `speech::whisper::parse` and `speech::lines`, ported with Windows' tests and its recorded whisper.cpp output (read
@@ -353,6 +355,123 @@ class SpeechTest {
             transcript.segments[0].words.map { it.text },
         )
         assertEquals(listOf("我用 ChatGPT 写了代码，对\uFFFD吧？"), texts(transcript.lines()))
+    }
+
+    @Test
+    fun `shared speech parity fixture matches Transcript and SpeechLines`() {
+        val parity = SharedFixtures.load("speech-parity.json")
+
+        for (case in parity.objList("parse_cases")) {
+            val name = case.str("name")
+            val raw = case.obj("json").toJsonString()
+            val parsed = Transcript.parse(raw) ?: error("$name: Transcript.parse returned null")
+            assertEquals("$name: language", case.str("expected_language"), parsed.language)
+            val expectedSegments = case.objList("expected_segments")
+            assertEquals("$name: segment count", expectedSegments.size, parsed.segments.size)
+            for ((seg, expSeg) in parsed.segments.zip(expectedSegments)) {
+                assertEquals("$name: seg.start", expSeg.long("start"), seg.start)
+                assertEquals("$name: seg.end", expSeg.long("end"), seg.end)
+                assertEquals("$name: seg.text", expSeg.str("text"), seg.text)
+                val expWords = expSeg.objList("words")
+                assertEquals("$name: word count", expWords.size, seg.words.size)
+                for ((w, expW) in seg.words.zip(expWords)) {
+                    assertEquals("$name: word.text", expW.str("text"), w.text)
+                    assertEquals("$name: word.start", expW.long("start"), w.start)
+                    assertEquals("$name: word.end", expW.long("end"), w.end)
+                    assertEquals("$name: word.p", expW.double("p").toFloat(), w.p, 0.001f)
+                }
+            }
+            assertEquals("$name: lines", case.strList("expected_lines"), texts(parsed.lines()))
+        }
+
+        for (case in parity.objList("lines_cases")) {
+            val name = case.str("name")
+            val language = case.str("language")
+            val segments = case.objList("segments").map { s ->
+                Segment(
+                    start = s.long("start"),
+                    end = s.long("end"),
+                    text = s.str("text"),
+                    words = s.objList("words").map { w ->
+                        Word(w.str("text"), w.long("start"), w.long("end"), w.double("p").toFloat())
+                    },
+                )
+            }
+            val result = SpeechLines.lines(Transcript(language, segments))
+            assertEquals("$name: lines", case.strList("expected_lines"), texts(result))
+        }
+
+        for (case in parity.objList("score_cases")) {
+            val name = case.str("name")
+            val words = SpeechLines.Words.of(case.str("language"))
+            val at = case.int("at")
+            fun makeLine(key: String) = case.strList(key).mapIndexed { i, text ->
+                Word(text, i * 350L, i * 350L + 300L, 0.9f)
+            }
+            val sa = SpeechLines.score(makeLine("line_a"), at, words)
+            val sb = SpeechLines.score(makeLine("line_b"), at, words)
+            assertEquals("$name: score", sb, sa, 1e-5f)
+        }
+
+        for (case in parity.objList("bare_cases")) {
+            val input = case.str("input")
+            assertEquals("bare($input)", case.str("expected"), SpeechLines.bare(input))
+        }
+
+        for (case in parity.objList("ends_sentence_cases")) {
+            val words = SpeechLines.Words.of(case.str("language"))
+            val word = case.str("word")
+            assertEquals("endsSentence($word)", case.bool("expected"), words.endsSentence(word))
+        }
+    }
+
+    @Test
+    fun `Turkish locale does not change case folding across speech entry points`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val en = SpeechLines.Words.of("en")
+
+            assertEquals("i", SpeechLines.bare("I"))
+            assertEquals("inc", SpeechLines.bare("INC."))
+            assertFalse("Inc. must remain an abbreviation under tr-TR", en.endsSentence("Inc."))
+            assertFalse("INC. must remain an abbreviation under tr-TR", en.endsSentence("INC."))
+
+            // Leading word "I" should still be recognized as leading in score() and lines().
+            val lineUpper = said("We thought I would arrive soon", 0, 250, 20)
+            val lineLower = said("We thought i would arrive soon", 0, 250, 20)
+            assertEquals(
+                SpeechLines.score(lineLower, 3, en),
+                SpeechLines.score(lineUpper, 3, en),
+                1e-5f,
+            )
+
+            // Abbreviation "Inc." should not split a line under tr-TR.
+            val abbr = transcript("en", listOf(said("Acme Inc. shipped today.", 0, 250, 20)))
+            assertEquals(listOf("Acme Inc. shipped today."), texts(SpeechLines.lines(abbr)))
+
+            // Consecutive repeat detection in Transcript.parse must fold "I" to "i" under tr-TR.
+            val json = """
+                {
+                  "result": {"language": "en"},
+                  "transcription": [
+                    {"offsets": {"from": 0, "to": 1000}, "text": "In India.", "tokens": [
+                      {"text": " In", "offsets": {"from": 0, "to": 400}, "p": 0.9, "t_dtw": -1},
+                      {"text": " India.", "offsets": {"from": 500, "to": 900}, "p": 0.9, "t_dtw": -1}
+                    ]},
+                    {"offsets": {"from": 1000, "to": 2000}, "text": "in india", "tokens": [
+                      {"text": " in", "offsets": {"from": 1000, "to": 1400}, "p": 0.9, "t_dtw": -1},
+                      {"text": " india", "offsets": {"from": 1500, "to": 1900}, "p": 0.9, "t_dtw": -1}
+                    ]}
+                  ]
+                }
+            """.trimIndent()
+            val parsed = Transcript.parse(json)!!
+            assertEquals(listOf("In India."), parsed.segments.map { it.text })
+            assertEquals(listOf("In India."), texts(parsed.lines()))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     // ── Sound, models, a job ──
