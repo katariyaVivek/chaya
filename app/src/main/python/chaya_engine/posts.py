@@ -6,9 +6,10 @@ videos of a carousel. When a post has pictures, gallery-dl lists all of it, in t
 import os
 import re
 import threading
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from gallery_dl import config as gdl_config
+from gallery_dl import exception as gdl_exception
 from gallery_dl import extractor as gdl_extractor
 from gallery_dl.extractor.message import Message
 
@@ -22,6 +23,14 @@ POST_SITES = ('instagram', 'twitter', 'pinterest')
 
 # pinterest.com and its country sites (pinterest.co.uk, de.pinterest.com...), excluding pin.it short links.
 _PINTEREST_DOMAIN = re.compile(r'(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})')
+
+_INSTAGRAM_HOSTS = ('instagram.com', 'www.instagram.com', 'm.instagram.com')
+_INSTAGRAM_MEDIA_KINDS = ('p', 'reel', 'reels', 'tv')
+_INSTAGRAM_SHARE_HEADERS = {
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'same-origin',
+}
 
 _VIDEO_EXTENSIONS = ('mp4', 'mov', 'm4v', 'webm')
 # A Pinterest story pin can carry background music; the pictures and videos are what is saved.
@@ -58,6 +67,41 @@ def resolve_pin(url, cache_dir, cookie_file=None, find=None):
         return None
 
 
+def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None):
+    """Expands an Instagram /share/ link to its verified canonical media URL, or None when it leads elsewhere.
+
+    Raises gallery_dl.exception.AuthRequired when Instagram redirects to a login or challenge page.
+    [find] stands in for gallery-dl's lookup in tests.
+    """
+    from .extract import canonicalize_url
+
+    url = canonicalize_url(url)
+    if not _is_instagram_share(url):
+        return None
+    with LOCK:
+        _configure(cache_dir, cookie_file)
+        extractor = (find or gdl_extractor.find)(url)
+        if extractor is None or extractor.category != 'instagram' or not callable(getattr(extractor, 'request_location', None)):
+            return None
+        initialize = getattr(extractor, 'initialize', None)
+        if callable(initialize):
+            initialize()
+        current = url
+        for _ in range(3):
+            location = extractor.request_location(current, headers=_INSTAGRAM_SHARE_HEADERS)
+            if not location:
+                return None
+            target = urljoin(current, location)
+            if _is_instagram_login(target):
+                raise gdl_exception.AuthRequired('cookies', 'Instagram requires login to open this share link')
+            if _is_instagram_media(target):
+                return canonicalize_url(target)
+            if not _is_instagram_share(target):
+                return None
+            current = canonicalize_url(target)
+        return None
+
+
 def _list(url, find, hops):
     extractor = find(url)
     if extractor is None or extractor.category not in POST_SITES:
@@ -87,6 +131,49 @@ def _is_pin(url):
     return (parsed.scheme.lower() in ('http', 'https')
             and bool(_PINTEREST_DOMAIN.fullmatch((parsed.hostname or '').lower()))
             and '/pin/' in parsed.path)
+
+
+def _instagram_parts(url):
+    if not isinstance(url, str):
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ('http', 'https'):
+        return None
+    if (parsed.hostname or '').lower() not in _INSTAGRAM_HOSTS:
+        return None
+    return [part for part in parsed.path.split('/') if part]
+
+
+def _is_instagram_share(url):
+    parts = _instagram_parts(url)
+    if not parts or parts[0] != 'share':
+        return False
+    if len(parts) == 2:
+        return parts[1] not in _INSTAGRAM_MEDIA_KINDS
+    return len(parts) >= 3 and parts[1] in _INSTAGRAM_MEDIA_KINDS
+
+
+def _is_instagram_media(url):
+    parts = _instagram_parts(url)
+    if not parts:
+        return False
+    if len(parts) >= 2 and parts[0] in _INSTAGRAM_MEDIA_KINDS:
+        return not (parts[0] in ('reel', 'reels') and parts[1] == 'audio')
+    if len(parts) >= 3 and parts[0] != 'share' and parts[1] in _INSTAGRAM_MEDIA_KINDS:
+        return not (parts[1] in ('reel', 'reels') and parts[2] == 'audio')
+    if len(parts) >= 3 and parts[0] == 'stories':
+        return parts[2].isdigit()
+    return False
+
+
+def _is_instagram_login(url):
+    parts = _instagram_parts(url)
+    if not parts:
+        return False
+    head = parts[0].lower()
+    if head == 'challenge':
+        return True
+    return len(parts) >= 2 and head == 'accounts' and parts[1].lower() == 'login'
 
 
 def _prefer_plain_videos(extractor):

@@ -685,4 +685,153 @@ def test_extract_passes_canonical_url_to_gallery_dl_fallback_for_mobile_instagra
     assert asked == ['https://www.instagram.com/p/Cabc123/']
     assert [item['kind'] for item in media['items']] == ['image', 'video', 'image']
 
+
+# region Instagram share link resolution
+
+
+class FakeInstagramShareExtractor:
+    """Stands in for gallery-dl's InstagramPostExtractor for offline redirect tests."""
+    category = 'instagram'
+
+    def __init__(self, redirects):
+        self._redirects = redirects
+        self.initialized = False
+        self.calls = []
+
+    def initialize(self):
+        self.initialized = True
+
+    def request_location(self, url, headers=None):
+        self.calls.append((url, headers))
+        result = self._redirects.get(url, '')
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.mark.parametrize('share_url, location, expected', [
+    ('https://www.instagram.com/share/BA123abc/',
+     'https://www.instagram.com/reel/Creel123/',
+     'https://www.instagram.com/reel/Creel123/'),
+    ('https://www.instagram.com/share/p/BA123abc/',
+     '/p/Cabc123/?igsh=xyz',
+     'https://www.instagram.com/p/Cabc123/?igsh=xyz'),
+    ('https://m.instagram.com/share/reel/BA123abc/',
+     'https://m.instagram.com/some.one_1/reel/Creel123/',
+     'https://www.instagram.com/some.one_1/reel/Creel123/'),
+    ('https://instagram.com/share/tv/BA123abc/',
+     'https://instagram.com/tv/Ctv123/',
+     'https://instagram.com/tv/Ctv123/'),
+    ('https://www.instagram.com/share/BA123abc/',
+     'https://www.instagram.com/stories/some.one_1/1234567890/',
+     'https://www.instagram.com/stories/some.one_1/1234567890/'),
+])
+def test_resolve_instagram_share_returns_verified_canonical_media_url(tmp_path, share_url, location, expected):
+    canonical_input = engine.canonicalize_url(share_url)
+    fake = FakeInstagramShareExtractor({canonical_input: location})
+
+    resolved = posts.resolve_instagram_share(share_url, str(tmp_path), find=lambda url: fake)
+
+    assert resolved == expected
+    assert fake.initialized is True
+    assert fake.calls == [(canonical_input, posts._INSTAGRAM_SHARE_HEADERS)]
+
+
+def test_resolve_instagram_share_follows_up_to_three_share_redirects(tmp_path):
+    hop1 = 'https://www.instagram.com/share/BA123abc/'
+    hop2 = 'https://www.instagram.com/share/reel/BA123abc/'
+    hop3 = 'https://www.instagram.com/share/reels/BA123abc/'
+    target = 'https://www.instagram.com/reel/Creel123/'
+    fake = FakeInstagramShareExtractor({hop1: hop2, hop2: hop3, hop3: target})
+
+    assert posts.resolve_instagram_share(hop1, str(tmp_path), find=lambda url: fake) == target
+    assert [url for url, _ in fake.calls] == [hop1, hop2, hop3]
+
+
+def test_resolve_instagram_share_stops_after_three_hops(tmp_path):
+    hop1 = 'https://www.instagram.com/share/hop1/'
+    hop2 = 'https://www.instagram.com/share/hop2/'
+    hop3 = 'https://www.instagram.com/share/hop3/'
+    hop4 = 'https://www.instagram.com/share/hop4/'
+    fake = FakeInstagramShareExtractor({
+        hop1: hop2,
+        hop2: hop3,
+        hop3: hop4,
+        hop4: 'https://www.instagram.com/reel/Creel123/',
+    })
+
+    assert posts.resolve_instagram_share(hop1, str(tmp_path), find=lambda url: fake) is None
+    assert [url for url, _ in fake.calls] == [hop1, hop2, hop3]
+
+
+@pytest.mark.parametrize('login_location', [
+    'https://www.instagram.com/accounts/login/?next=%2Freel%2FCreel123%2F',
+    '/accounts/login/',
+    'https://www.instagram.com/challenge/',
+    '/challenge/action/123/',
+])
+def test_resolve_instagram_share_raises_auth_required_on_login_or_challenge_redirect(tmp_path, login_location):
+    from gallery_dl import exception as gdl_exception
+
+    share_url = 'https://www.instagram.com/share/BA123abc/'
+    fake = FakeInstagramShareExtractor({share_url: login_location})
+
+    with pytest.raises(gdl_exception.AuthRequired):
+        posts.resolve_instagram_share(share_url, str(tmp_path), find=lambda url: fake)
+
+
+@pytest.mark.parametrize('bad_location', [
+    '',
+    'https://www.instagram.com/someone/',
+    'https://www.instagram.com/explore/',
+    'https://www.instagram.com/reels/audio/123456/',
+    'https://evil.example/reel/Creel123/',
+    'https://instagram.com.evil.example/reel/Creel123/',
+    '//evil.example/p/Cabc123/',
+    'ftp://www.instagram.com/p/Cabc123/',
+])
+def test_resolve_instagram_share_rejects_non_media_and_external_targets(tmp_path, bad_location):
+    share_url = 'https://www.instagram.com/share/BA123abc/'
+    fake = FakeInstagramShareExtractor({share_url: bad_location})
+
+    assert posts.resolve_instagram_share(share_url, str(tmp_path), find=lambda url: fake) is None
+
+
+@pytest.mark.parametrize('bad_share_url', [
+    'https://www.instagram.com/share/',
+    'https://www.instagram.com/share/reel/',
+    'https://www.instagram.com/share/p/',
+    'https://www.instagram.com/share/unknown/BA123abc/',
+    'https://instagram.com.evil.example/share/BA123abc/',
+])
+def test_resolve_instagram_share_rejects_invalid_share_urls_without_lookup(tmp_path, bad_share_url):
+    asked = []
+    assert posts.resolve_instagram_share(bad_share_url, str(tmp_path), find=lambda url: asked.append(url)) is None
+    assert asked == []
+
+
+def test_resolve_instagram_share_works_with_pinned_gallery_dl_extractor(tmp_path):
+    from gallery_dl import extractor as gdl_extractor
+
+    share_url = 'https://www.instagram.com/share/BA123abc/'
+    seen_headers = []
+
+    def find(url):
+        found = gdl_extractor.find(url)
+        assert found is not None and found.category == 'instagram'
+
+        def fake_request_location(target, headers=None, **kwargs):
+            seen_headers.append((target, headers))
+            return 'https://www.instagram.com/reel/Creel123/'
+
+        found.request_location = fake_request_location
+        return found
+
+    resolved = posts.resolve_instagram_share(share_url, str(tmp_path), find=find)
+
+    assert resolved == 'https://www.instagram.com/reel/Creel123/'
+    assert seen_headers == [(share_url, posts._INSTAGRAM_SHARE_HEADERS)]
+
+# endregion
+
 # endregion

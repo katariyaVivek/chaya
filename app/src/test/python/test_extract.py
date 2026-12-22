@@ -708,4 +708,115 @@ def test_unsupported_path_on_canonicalized_host_still_fails_fast_without_network
 
     assert answer['error']['kind'] == 'unsupported'
 
+
+# region Instagram share links in extract()
+
+
+def test_instagram_share_video_reel_resolves_and_keeps_yt_dlp_formats(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    seen = []
+
+    def fake_resolve(url, cache_dir, cookie_file=None):
+        assert url == 'https://www.instagram.com/share/BA123abc/'
+        return 'https://m.instagram.com/reel/Creel123/'
+
+    def fake_extract_info(self, url, download=True, **kwargs):
+        seen.append(url)
+        return {'id': 'Creel123', 'title': 'Shared reel',
+                'formats': [{'format_id': 'hd', 'url': 'https://cdn.example/reel.mp4'}]}
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', fake_resolve)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_extract_info)
+
+    answer = json.loads(engine.extract('https://m.instagram.com/share/BA123abc/', '/cache'))
+
+    assert seen == ['https://www.instagram.com/reel/Creel123/']
+    assert 'items' not in answer['media']
+    assert answer['media']['formats'][0]['format_id'] == 'hd'
+
+
+def test_instagram_share_photo_carousel_uses_keeping_extractor_offline(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    seen = []
+
+    def fake_resolve(url, cache_dir, cookie_file=None):
+        return 'https://www.instagram.com/p/DPhoto1/'
+
+    def fake_extract_info(self, url, download=True, **kwargs):
+        seen.append(url)
+        self.get_info_extractor('Instagram')._extract_product(PHOTO_POST, video_id='DPhoto1', get_comments=False)
+        raise Exception('ERROR: [Instagram] DPhoto1: There is no video in this post')
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', fake_resolve)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_extract_info)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl should not run here'))
+
+    media = json.loads(engine.extract('https://www.instagram.com/share/p/BA123abc/', '/cache'))['media']
+
+    assert seen == ['https://www.instagram.com/p/DPhoto1/']
+    assert [i['url'] for i in media['items']] == ['https://scontent.cdninstagram.com/1.jpg',
+                                                 'https://scontent.cdninstagram.com/2.jpg']
+    assert media['title'] == 'Two pictures'
+    assert media['formats'] == []
+
+
+def test_instagram_share_login_redirect_surfaces_needs_login_without_running_yt_dlp(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    def fake_resolve(url, cache_dir, cookie_file=None):
+        raise gdl_exception.AuthRequired('cookies', 'Instagram requires login to open this share link')
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', fake_resolve)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda *a, **k: pytest.fail('yt-dlp should not run'))
+
+    answer = json.loads(engine.extract('https://www.instagram.com/share/BA123abc/', '/cache'))
+
+    assert answer['error']['kind'] == 'needs_login'
+
+
+def test_instagram_share_network_error_is_classified_not_masked_as_unsupported(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    def fake_resolve(url, cache_dir, cookie_file=None):
+        raise RuntimeError('The read operation timed out')
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', fake_resolve)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda *a, **k: pytest.fail('yt-dlp should not run'))
+
+    answer = json.loads(engine.extract('https://www.instagram.com/share/reel/BA123abc/', '/cache'))
+
+    assert answer['error']['kind'] == 'network'
+
+
+def test_instagram_share_external_or_non_media_target_fails_fast_as_unsupported(monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', lambda *a, **k: None)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda *a, **k: pytest.fail('yt-dlp should not run'))
+
+    answer = json.loads(engine.extract('https://www.instagram.com/share/BA123abc/', '/cache'))
+
+    assert answer['error']['kind'] == 'unsupported'
+
+
+@pytest.mark.parametrize('url', [
+    'https://www.instagram.com/share/',
+    'https://www.instagram.com/share/reel/',
+    'https://www.instagram.com/share/p/',
+    'https://www.instagram.com/share/unknown/BA123abc/',
+])
+def test_incomplete_instagram_share_paths_fail_fast_without_network(monkeypatch, url):
+    from yt_dlp import YoutubeDL
+
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda *a, **k: pytest.fail('gallery-dl should not run'))
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda *a, **k: pytest.fail('yt-dlp should not run'))
+
+    answer = json.loads(engine.extract(url, '/cache'))
+
+    assert answer['error']['kind'] == 'unsupported'
+
+# endregion
+
 # endregion

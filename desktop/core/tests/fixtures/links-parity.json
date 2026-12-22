@@ -6,6 +6,9 @@
     { "url": "\u2003https://youtu.be/emspace1\u3000", "platform": "youtube", "id": "emspace1", "expected_url": "https://youtu.be/emspace1" },
     { "url": "https://www.pinterest.com/foo/../pin/789/", "platform": "pinterest", "id": "789", "looking_for": "pin" },
     { "url": "https://www.instagram.com/ignored/../p/Cdot123/", "platform": "instagram", "id": "p/Cdot123", "looking_for": "post" },
+    { "url": "https://www.instagram.com/share/BA123abc/?igsh=xyz", "platform": "instagram", "id": "share/BA123abc", "looking_for": "video" },
+    { "url": "https://www.instagram.com/ignored/../share/p/BA123abc/", "platform": "instagram", "id": "p/BA123abc", "looking_for": "post" },
+    { "url": "https://m.instagram.com/share/reel/BA123abc/", "platform": "instagram", "id": "reel/BA123abc", "looking_for": "video" },
     { "url": "https://www.youtube.com/./shorts/dotShort1", "platform": "youtube", "id": "dotShort1" },
     { "url": "https:///www.youtube.com/watch?v=triple1", "platform": "youtube", "id": "triple1" },
     { "url": "https://youtu.be///triple2", "platform": "youtube", "id": "triple2" },
@@ -20,7 +23,10 @@
     "https://pinterest.pinterest.example/pin/123/",
     "https://bad_label.pinterest.com/pin/123/",
     "https://pinterest.pinterest.com/someone/boards/",
-    "https://www.pinterest.com/pin/../explore/"
+    "https://www.pinterest.com/pin/../explore/",
+    "https://www.instagram.com/share/",
+    "https://www.instagram.com/share/reel/",
+    "https://www.instagram.com/share/unknown/BA123abc/"
   ],
   "match_any_other": [
     { "url": "https://sub_domain.example.com/video/1", "host": "sub_domain.example.com" },
@@ -34,6 +40,9 @@
     "https://pinterest.pinterest.com/someone/boards/",
     "\u00a0https://www.youtube.com/@creator\u00a0",
     "https://www.pinterest.com/pin/../explore/",
+    "https://www.instagram.com/share/",
+    "https://www.instagram.com/share/reel/",
+    "https://www.instagram.com/share/unknown/BA123abc/",
     "\u00a0ftp://vimeo.com/123\u00a0"
   ],
   "accounts": [
@@ -50,11 +59,18 @@
     "https://www.instagram.com/someone/../p/Cabc123/",
     "https://x.com/someone/../home",
     "\u00a0https://x.com/someone/status/123\u00a0",
-    "https://pinterest.pinterest.com/someone/"
+    "https://pinterest.pinterest.com/someone/",
+    "https://www.instagram.com/share/",
+    "https://www.instagram.com/share/posts",
+    "https://www.instagram.com/share/reels/",
+    "https://www.instagram.com/SHARE/",
+    "https://www.instagram.com/share/BA123abc/"
   ],
   "recognise_web": [
     { "url": "\u00a0https://pinterest.pinterest.com/someone/\u00a0", "expected_url": "https://pinterest.pinterest.com/someone/" },
-    { "url": "https://sub_domain.example.com/page?q=a|b", "expected_url": "https://sub_domain.example.com/page?q=a|b" }
+    { "url": "https://sub_domain.example.com/page?q=a|b", "expected_url": "https://sub_domain.example.com/page?q=a|b" },
+    { "url": "https://www.instagram.com/share/", "expected_url": "https://www.instagram.com/share/" },
+    { "url": "https://www.instagram.com/share/reel/", "expected_url": "https://www.instagram.com/share/reel/" }
   ],
   "recognise_text": [
     { "input": "\u00a0not a link\u00a0", "expected_text": "not a link" },

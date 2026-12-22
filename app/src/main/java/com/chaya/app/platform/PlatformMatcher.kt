@@ -140,10 +140,20 @@ object PlatformMatcher {
 
     private fun matchInstagram(parsed: ParsedHttpUrl, url: String): PlatformMatch? {
         val parts = parsed.segments
+        val shareKinds = setOf("p", "reel", "reels", "tv")
+        if (parts.firstOrNull() == "share") {
+            return when {
+                parts.size == 2 && parts[1] !in shareKinds ->
+                    PlatformMatch(Platform.INSTAGRAM, "share/${parts[1]}", url)
+                parts.size >= 3 && parts[1] in shareKinds ->
+                    PlatformMatch(Platform.INSTAGRAM, "${parts[1]}/${parts[2]}", url)
+                else -> null
+            }
+        }
         if (parts.size >= 2 && parts[0] in setOf("p", "reel", "reels", "tv", "stories")) {
             return PlatformMatch(Platform.INSTAGRAM, parts.take(3).joinToString("/"), url)
         }
-        if (parts.size >= 3 && parts[1] in setOf("p", "reel", "reels", "tv")) {
+        if (parts.size >= 3 && parts[1] in shareKinds) {
             return PlatformMatch(Platform.INSTAGRAM, "${parts[1]}/${parts[2]}", url)
         }
         return null
