@@ -13,6 +13,7 @@ import com.chaya.app.detection.sniffContentType
 import com.chaya.app.diagnostics.ChayaEvent
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.download.LookupSource
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.LinkState
@@ -25,6 +26,7 @@ import com.chaya.app.platform.ProfileMatch
 import com.chaya.app.platform.ProfileMatcher
 import com.chaya.app.platform.SignIn
 import com.chaya.app.platform.WebViewSignIn
+import com.chaya.app.platform.identity
 import com.chaya.app.platform.subtitlesToSave
 import com.chaya.app.platform.toDownloadRequest
 import com.chaya.app.subtitles.SubtitlePipeline
@@ -783,7 +785,21 @@ class BrowserViewModel @JvmOverloads constructor(
             )
         } else {
             val subtitles = if (choice.isAudioOnly) null else found.media.subtitlesToSave(choice.file.url, choice.file.headers)
-            downloadManager.startDownload(streamMediaFor(found, choice), subtitles, found.media.chapters, effectivePipeline)
+            val lookup = LookupSource(
+                url = found.match.url,
+                usedSignIn = found.usedSignIn,
+                choice = choice.label,
+                picture = choice.file.identity(),
+                sound = choice.audioToMerge?.identity(),
+            )
+            downloadManager.startDownload(
+                media = streamMediaFor(found, choice),
+                subtitles = subtitles,
+                chapters = found.media.chapters,
+                subtitlePipeline = effectivePipeline,
+                lookup = lookup,
+                requestHeaders = choice.file.headers,
+            )
         }
         onStarted(choice.label)
     }

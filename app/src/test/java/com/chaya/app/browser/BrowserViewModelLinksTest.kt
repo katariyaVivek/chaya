@@ -1,5 +1,6 @@
 package com.chaya.app.browser
 
+import com.chaya.app.ChayaApplication
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.platform.LinkFinder
@@ -16,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -62,6 +64,12 @@ class BrowserViewModelLinksTest {
     @After
     fun tearDown() {
         scope.cancel()
+        (RuntimeEnvironment.getApplication() as? ChayaApplication)?.let { app ->
+            runBlocking {
+                app.downloadManager.restored.first { it }
+                app.downloadManager.drainBackgroundWork()
+            }
+        }
     }
 
     private fun media() = PlatformMedia(
@@ -310,6 +318,44 @@ class BrowserViewModelLinksTest {
         )
 
         assertEquals("application/dash+xml", streamMediaFor(found, dash).mimeType)
+    }
+
+    @Test
+    fun `downloading a streaming quality propagates lookup metadata and engine headers`() {
+        viewModel.openLink(video)
+        val headers = mapOf("User-Agent" to "EngineUA/1.0", "Referer" to "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        val manifest = PlatformChoice(
+            label = "720p",
+            detail = "",
+            quality = 720,
+            file = PlatformFormatFixtures.format(
+                id = "hls-720",
+                ext = "mp4",
+                protocol = "m3u8_native",
+                url = "https://cdn.example/master.m3u8?token=1",
+                width = 1280,
+                height = 720,
+                vcodec = "avc1",
+                acodec = "mp4a",
+                headers = headers,
+                formatId = "hls-720",
+            ),
+            audioToMerge = null,
+            isAudioOnly = false,
+        )
+
+        viewModel.downloadLink(manifest)
+
+        val task = waitForDownload { it.url == "https://cdn.example/master.m3u8?token=1" }
+        try {
+            assertEquals(video, task.lookup?.url)
+            assertEquals(false, task.lookup?.usedSignIn)
+            assertEquals("720p", task.lookup?.choice)
+            assertEquals("hls-720", task.lookup?.picture?.formatId)
+            assertEquals(headers, task.requestHeaders)
+        } finally {
+            (RuntimeEnvironment.getApplication() as? ChayaApplication)?.downloadManager?.deleteTask(task.id)
+        }
     }
 
     @Test

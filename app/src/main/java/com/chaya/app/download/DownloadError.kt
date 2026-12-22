@@ -1,5 +1,8 @@
 package com.chaya.app.download
 
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
+
 /**
  * Categorized download failure: a human message for the downloads screen
  * plus whether retrying could plausibly help.
@@ -87,6 +90,8 @@ sealed class DownloadError(
             if (throwable is ArchiveListingException) {
                 return Listing(throwable.message ?: "Couldn't list what to save", throwable.retryable)
             }
+            // A stream's refusal comes from Media3 as "Response code: 403", somewhere in the cause chain.
+            responseCodeIn(throwable)?.let { return HttpStatus(it) }
             httpStatusPattern.find(throwable.message ?: "")?.let { match ->
                 return HttpStatus(match.groupValues[1].toInt())
             }
@@ -104,6 +109,17 @@ sealed class DownloadError(
                 }
                 else -> Unknown(throwable)
             }
+        }
+
+        /** The HTTP status of a Media3 [HttpDataSource.InvalidResponseCodeException] in the cause chain, if any. */
+        @androidx.annotation.OptIn(UnstableApi::class)
+        private fun responseCodeIn(throwable: Throwable): Int? {
+            var current: Throwable? = throwable
+            while (current != null) {
+                if (current is HttpDataSource.InvalidResponseCodeException) return current.responseCode
+                current = current.cause
+            }
+            return null
         }
 
         /** Walks the cause chain for ENOSPC / "no space left" signals. */
