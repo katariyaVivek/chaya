@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.DownloadDao
+import com.chaya.app.database.DownloadEntity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -57,8 +58,11 @@ class DownloadManagerTracksTest {
         File(context.filesDir, "downloads").deleteRecursively()
     }
 
-    private fun newManager(freeBytes: (File) -> Long = { Long.MAX_VALUE }) =
-        DownloadManager(context, dao, downloader, freeBytes = freeBytes, merger = merger).also { managers += it }
+    private fun newManager(
+        freeBytes: (File) -> Long = { Long.MAX_VALUE },
+        relookup: Relookup? = null,
+    ) = DownloadManager(context, dao, downloader, freeBytes = freeBytes, merger = merger, relookup = relookup)
+        .also { managers += it }
 
     // ---- the whole journey ---- //
 
@@ -387,7 +391,7 @@ class DownloadManagerTracksTest {
     }
 
     @Test
-    fun `the engine's request survives in the database`() = runBlocking {
+    fun `the engine's non-credential request headers survive in the database while credentials are stripped`() = runBlocking {
         manager.restore()
         manager.startDownload(request())
         awaitCalls(1)
@@ -395,11 +399,176 @@ class DownloadManagerTracksTest {
         val saved = dao.getById(1)!!
 
         assertEquals(AUDIO_URL, saved.audioUrl)
-        assertEquals(request().headers, HeaderCodec.decode(saved.requestHeaders))
+        assertFalse(saved.requestHeaders.orEmpty().contains("Cookie", ignoreCase = true))
+        assertFalse(saved.requestHeaders.orEmpty().contains("a=b"))
+        val expectedPersisted = request().headers - "Cookie"
+        assertEquals(expectedPersisted, HeaderCodec.decode(saved.requestHeaders))
         val task = saved.toTask()
-        assertEquals(request().headers, task.requestHeaders)
+        assertEquals(expectedPersisted, task.requestHeaders)
         assertEquals(request().audioHeaders, task.audioRequestHeaders)
         assertTrue(task.hasOwnRequest)
+    }
+
+    @Test
+    fun `first start sends in-memory cookies without persisting credentials to Room`() = runBlocking {
+        manager.restore()
+        manager.startDownload(
+            request(
+                withSound = false,
+                headers = mapOf(
+                    "User-Agent" to "UA/video",
+                    "Cookie" to "sid=first-start",
+                    "Cookie2" to "old=secret",
+                    "Authorization" to "Bearer video-secret",
+                    "Proxy-Authorization" to "Basic proxy-secret",
+                    "Referer" to PAGE,
+                    "Accept" to "*/*",
+                ),
+            ),
+        )
+        awaitCalls(1)
+
+        val call = downloader.calls.single()
+        assertEquals("sid=first-start", call.cookies)
+
+        val saved = dao.getById(1)!!
+        assertFalse(saved.requestHeaders.orEmpty().contains("first-start"))
+        assertFalse(saved.requestHeaders.orEmpty().contains("secret"))
+        assertEquals(
+            mapOf("User-Agent" to "UA/video", "Referer" to PAGE, "Accept" to "*/*"),
+            saved.toTask().requestHeaders,
+        )
+    }
+
+    @Test
+    fun `pause and resume in the same process keeps in-memory cookies without persisting them to Room`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request(withSound = false))
+        awaitCalls(1)
+
+        val first = downloader.calls[0]
+        assertEquals("a=b", first.cookies)
+        first.saveFile.parentFile?.mkdirs()
+        first.saveFile.writeBytes(VIDEO.copyOf(100))
+        first.onProgress(100L, VIDEO.size.toLong())
+
+        manager.pauseDownload(1)
+        awaitTask { it.state == DownloadState.PAUSED }
+        assertFalse(dao.getById(1)!!.requestHeaders.orEmpty().contains("a=b"))
+
+        manager.resumeDownload(1)
+        awaitCalls(2)
+
+        val resumed = downloader.calls[1]
+        assertEquals("a=b", resumed.cookies)
+        assertFalse(dao.getById(1)!!.requestHeaders.orEmpty().contains("a=b"))
+    }
+
+    @Test
+    fun `Try again refresh uses fresh in-memory credentials without persisting them to Room`() = runBlocking {
+        val refreshedUrl = "https://cdn.example/video-fresh"
+        val relookup = Relookup { _, _ ->
+            FreshTracks(
+                picture = FreshTrack(
+                    url = refreshedUrl,
+                    headers = mapOf(
+                        "User-Agent" to "UA/fresh",
+                        "Cookie" to "sid=fresh-secret",
+                        "Authorization" to "Bearer fresh-token",
+                        "Referer" to PAGE,
+                    ),
+                    identity = TrackIdentity(),
+                ),
+                sound = null,
+            )
+        }
+        val refreshing = newManager(relookup = relookup)
+        refreshing.restore()
+        refreshing.startDownload(request(withSound = false))
+        awaitCalls(1)
+
+        // Fail with a non-denied network error so the task enters FAILED and awaits Try again.
+        downloader.calls[0].onComplete(Result.failure(java.io.IOException("connection reset")))
+        awaitTask(refreshing) { it.state == DownloadState.FAILED }
+
+        refreshing.resumeDownload(1)
+        awaitCalls(2)
+
+        val retried = downloader.calls[1]
+        assertEquals(refreshedUrl, retried.url)
+        assertEquals("UA/fresh", retried.userAgent)
+        assertEquals("sid=fresh-secret", retried.cookies)
+
+        val saved = dao.getById(1)!!
+        assertEquals(refreshedUrl, saved.url)
+        assertFalse(saved.requestHeaders.orEmpty().contains("fresh-secret"))
+        assertFalse(saved.requestHeaders.orEmpty().contains("fresh-token"))
+        assertEquals(
+            mapOf("User-Agent" to "UA/fresh", "Referer" to PAGE),
+            saved.toTask().requestHeaders,
+        )
+    }
+
+    @Test
+    fun `restore after restart strips legacy stored credentials and never sends them on resume`() = runBlocking {
+        // Simulate a legacy row written before credential stripping existed.
+        dao.insert(
+            DownloadEntity(
+                id = 1L,
+                url = VIDEO_URL,
+                pageUrl = PAGE,
+                fileName = "legacy.mp4",
+                mimeType = "video/mp4",
+                filePath = null,
+                totalBytes = 500L,
+                state = DownloadState.PAUSED,
+                requestHeaders = listOf(
+                    "User-Agent: UA/legacy",
+                    "Cookie: sid=legacy-secret",
+                    "Authorization: Bearer legacy-token",
+                    "Proxy-Authorization: Basic legacy-proxy",
+                    "Referer: $PAGE",
+                ).joinToString("\n"),
+                lookupUrl = PAGE,
+            ),
+        )
+        // Row whose legacy headers were exclusively credentials: falls back to sessionHeaders.
+        dao.insert(
+            DownloadEntity(
+                id = 2L,
+                url = "https://cdn.example/only-creds.mp4",
+                pageUrl = PAGE,
+                fileName = "only-creds.mp4",
+                mimeType = "video/mp4",
+                filePath = null,
+                totalBytes = 500L,
+                state = DownloadState.PAUSED,
+                requestHeaders = "Cookie: sid=only-secret\nAuthorization: Bearer only-token",
+                lookupUrl = PAGE,
+            ),
+        )
+
+        val restarted = newManager()
+        restarted.restore()
+
+        val firstTask = restarted.downloads.value.first { it.id == 1L }
+        assertEquals(mapOf("User-Agent" to "UA/legacy", "Referer" to PAGE), firstTask.requestHeaders)
+        val secondTask = restarted.downloads.value.first { it.id == 2L }
+        assertEquals(emptyMap<String, String>(), secondTask.requestHeaders)
+
+        restarted.resumeDownload(1L)
+        awaitCalls(1)
+        val resumedFirst = downloader.calls[0]
+        assertEquals("UA/legacy", resumedFirst.userAgent)
+        assertNull(resumedFirst.cookies)
+        assertEquals(PAGE, resumedFirst.referer)
+
+        restarted.resumeDownload(2L)
+        awaitCalls(2)
+        val resumedSecond = downloader.calls[1]
+        assertNotNull(resumedSecond.userAgent)
+        assertNull(resumedSecond.cookies)
+        assertEquals(PAGE, resumedSecond.referer)
     }
 
     // ---- room on the phone ---- //
