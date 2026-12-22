@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 from gallery_dl import exception as gdl_exception
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.instagram import InstagramIE
+from yt_dlp.utils import GeoRestrictedError
 
 from . import jsc_provider  # noqa: F401  (importing registers the embedded JavaScript challenge solver)
 from . import posts
@@ -370,9 +371,27 @@ def _best_thumbnail(info):
 
 _URL_RE = re.compile(r'https?://\S+')
 _HTTP_429_RE = re.compile(r'\b429\b')
+_HTTP_503_RE = re.compile(
+    r'\b(?:http(?:\s+error|\s+status(?:\s+code)?)?\s+503|503\s+(?:service\s+unavailable|server\s+error))\b'
+)
+
+
+def _unwrapped_errors(error):
+    yield error
+    exc_info = getattr(error, 'exc_info', None)
+    if isinstance(exc_info, tuple) and len(exc_info) >= 2 and isinstance(exc_info[1], BaseException):
+        yield exc_info[1]
+    cause = getattr(error, '__cause__', None)
+    if isinstance(cause, BaseException):
+        yield cause
 
 
 def _kind_of(error):
+    for candidate in _unwrapped_errors(error):
+        if isinstance(candidate, GeoRestrictedError):
+            return 'geo'
+        if isinstance(candidate, gdl_exception.NotFoundError):
+            return 'unavailable'
     text = _URL_RE.sub('', str(error).lower())
     if 'unsupported url' in text:
         return 'unsupported'
@@ -388,14 +407,18 @@ def _kind_of(error):
             'live event will begin', 'premieres in', 'is a live stream', 'live broadcast', 'currently live')):
         return 'live'
     if any(phrase in text for phrase in (
-            'not available in your country', 'geo-restricted', 'geo-blocked', 'not available in your region',
+            'not available in your country', 'not made this video available in your country', 'due to geo restriction',
+            'geo-restricted', 'geo-blocked', 'not available in your region',
             'blocked in your country', 'blocked in your region')):
         return 'geo'
     if _HTTP_429_RE.search(text) or any(phrase in text for phrase in (
             'too many requests', 'rate limit', 'rate-limit', 'rate limited', 'ip address is blocked')):
         return 'rate_limited'
+    if 'service unavailable' in text or _HTTP_503_RE.search(text):
+        return 'network'
     if any(word in text for word in (
-            'not available', 'unavailable', 'removed', 'not found', 'does not exist', '404', 'no video')):
+            'not available', 'unavailable', 'removed', 'not found', 'could not be found', 'does not exist', '404',
+            'no video')):
         return 'unavailable'
     if any(word in text for word in (
             'timed out', 'timeout', 'unable to download', 'name or service', 'connection')):

@@ -107,6 +107,18 @@ def test_a_private_or_missing_account_is_explained(tmp_path):
     assert missing['error']['kind'] == 'unavailable'
 
 
+@pytest.mark.parametrize('cookie_file', ['cookies.txt', None])
+def test_a_service_unavailable_503_error_is_classified_as_network(tmp_path, cookie_file):
+    result, out = _list(
+        tmp_path,
+        FakeExtractor([], fail=gdl_exception.HttpError('503 Service Unavailable')),
+        cookie_file=cookie_file,
+    )
+
+    assert result['error']['kind'] == 'network'
+    assert not out.exists()
+
+
 def test_names_are_safe_for_any_file_system():
     assert profiles.entry_name({'tweet_id': 42, 'num': 3}, 'jpg') == '42 3.jpg'
     assert profiles.entry_name({'post_shortcode': 'a/b:c', 'num': 1}, 'jpg') == 'a_b_c 1.jpg'
