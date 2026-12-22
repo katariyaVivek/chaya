@@ -345,6 +345,9 @@ struct Inner {
     joiner: Mutex<Option<Joiner>>,
     /// The browser's sign-in, for sources saved from a page; without it, they are fetched without one.
     session: Mutex<Option<Session>>,
+    /// `downloads.json` was there at the start but could not be read or moved aside, so what it holds is not in
+    /// `tasks`: the next save moves it aside before it writes. Read and changed only under `save_lock`.
+    unread_store: std::sync::atomic::AtomicBool,
     /// What lists an account for its ZIP; without it, such downloads fail.
     lister: Mutex<Option<Lister>>,
     #[cfg(test)]
@@ -364,7 +367,7 @@ impl Manager {
     }
 
     pub fn with_limit(store: PathBuf, client: Client, runtime: Handle, listener: Listener, at_once: usize) -> Manager {
-        let (mut tasks, should_save) = load_store(&store);
+        let Loaded { mut tasks, store: found } = load_store(&store);
         for task in &mut tasks {
             if matches!(task.state, State::Downloading | State::Queued) {
                 task.state = State::Paused;
@@ -387,6 +390,7 @@ impl Manager {
                 running: Mutex::new(HashMap::new()),
                 joiner: Mutex::new(None),
                 session: Mutex::new(None),
+                unread_store: std::sync::atomic::AtomicBool::new(found == Found::Unread),
                 lister: Mutex::new(None),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
@@ -394,7 +398,7 @@ impl Manager {
                 fail_finish_once: std::sync::atomic::AtomicBool::new(false),
             }),
         };
-        if should_save {
+        if found == Found::Known {
             manager.save();
         }
         manager
@@ -1285,6 +1289,14 @@ impl Manager {
         if let Some(folder) = self.inner.store.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        if self.inner.unread_store.load(Ordering::Relaxed) {
+            match backup_corrupt_store(&self.inner.store) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            self.inner.unread_store.store(false, Ordering::Relaxed);
+        }
         let result = (|| -> std::io::Result<()> {
             let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&temporary)?;
             file.write_all(&json)?;
@@ -1308,6 +1320,22 @@ fn load_tasks_from(path: &Path) -> Option<Vec<Task>> {
     std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
+/// What became of the `downloads.json` on disk at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// All it held is in the list (or there was none), so the list can be saved straight away.
+    Known,
+    /// It was damaged and is now kept under another name; there is nothing to save yet.
+    MovedAside,
+    /// It is still in place with downloads the list may lack; it is moved aside before anything is saved over it.
+    Unread,
+}
+
+struct Loaded {
+    tasks: Vec<Task>,
+    store: Found,
+}
+
 /// Moves a corrupt `downloads.json` aside under a unique name so its contents are preserved for inspection.
 fn backup_corrupt_store(store: &Path) -> std::io::Result<PathBuf> {
     let name = store.file_name().and_then(|n| n.to_str()).unwrap_or("downloads.json");
@@ -1323,28 +1351,30 @@ fn backup_corrupt_store(store: &Path) -> std::io::Result<PathBuf> {
     Ok(candidate)
 }
 
-/// Loads tasks from `store` on startup and returns `(tasks, should_save)`.
+/// Loads the list from `store` on startup.
 ///
 /// Corrupt stores are backed up rather than overwritten with `[]`, recovering from a valid `downloads.json.saving`
-/// when available. Non-`NotFound` read errors skip saving so a locked or unreadable store is never clobbered.
-fn load_store(store: &Path) -> (Vec<Task>, bool) {
+/// when available. A store that can't be read (locked, no access) is left as it is, and never written over later.
+fn load_store(store: &Path) -> Loaded {
     match std::fs::read(store) {
         Ok(bytes) => match serde_json::from_slice::<Vec<Task>>(&bytes) {
-            Ok(tasks) => (tasks, true),
+            Ok(tasks) => Loaded { tasks, store: Found::Known },
             Err(_) => {
                 let recovered = load_tasks_from(&saving_path_for(store));
-                let backed_up = backup_corrupt_store(store).is_ok();
-                match recovered {
-                    Some(tasks) => (tasks, backed_up),
-                    None => (Vec::new(), false),
-                }
+                let moved = backup_corrupt_store(store).is_ok();
+                let store = match (moved, &recovered) {
+                    (true, Some(_)) => Found::Known,
+                    (true, None) => Found::MovedAside,
+                    (false, _) => Found::Unread,
+                };
+                Loaded { tasks: recovered.unwrap_or_default(), store }
             }
         },
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let tasks = load_tasks_from(&saving_path_for(store)).unwrap_or_default();
-            (tasks, true)
+            Loaded { tasks, store: Found::Known }
         }
-        Err(_) => (Vec::new(), false),
+        Err(_) => Loaded { tasks: Vec::new(), store: Found::Unread },
     }
 }
 
@@ -4875,6 +4905,32 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_that_could_not_be_read_is_moved_aside_before_the_first_save_replaces_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let data_dir = folder.path().join("data");
+        let store = data_dir.join("downloads.json");
+        // Unreadable at the start, as a file another program holds is: a folder can't be read on any system.
+        std::fs::create_dir_all(&store).unwrap();
+        let manager = Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        // It can be read again by the time something is saved.
+        let earlier = serde_json::to_vec_pretty(&vec![sample_task(5, folder.path(), State::Completed)]).unwrap();
+        std::fs::remove_dir(&store).unwrap();
+        std::fs::write(&store, &earlier).unwrap();
+        manager.save_tasks(&[sample_task(9, folder.path(), State::Completed)]).unwrap();
+
+        let backups = corrupt_backups_in(&data_dir);
+        assert_eq!(backups.len(), 1, "the earlier list must be kept, not saved over");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), earlier);
+
+        // Only the first save moves anything: the list is Chaya's own from then on.
+        manager.save_tasks(&[sample_task(10, folder.path(), State::Completed)]).unwrap();
+        assert_eq!(corrupt_backups_in(&data_dir).len(), 1);
+        let saved: Vec<Task> = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(saved.iter().map(|t| t.id).collect::<Vec<_>>(), [10]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn startup_next_id_skips_existing_video_sidecar_ids_when_store_is_corrupt() {
         let folder = tempfile::tempdir().unwrap();
         let data_dir = folder.path().join("data");
@@ -4939,9 +4995,10 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         // A directory at downloads.json forces rename to fail after write+sync+drop; .saving must be cleaned up.
         let blocked_store = folder.path().join("blocked").join("downloads.json");
         let blocked_saving = blocked_store.with_extension("json.saving");
-        std::fs::create_dir_all(&blocked_store).unwrap();
         let blocked_manager =
             Manager::with_limit(blocked_store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+        std::fs::remove_file(&blocked_store).unwrap();
+        std::fs::create_dir_all(&blocked_store).unwrap();
         assert!(blocked_manager.save_tasks(&second).is_err());
         assert!(!blocked_saving.exists(), "temporary saving file must be removed when rename fails");
     }
