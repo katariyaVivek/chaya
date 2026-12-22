@@ -96,8 +96,6 @@ class HttpDownloader(
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
         onComplete: (Result<File>) -> Unit
     ) {
-        saveFile.parentFile?.mkdirs()
-
         val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept-Encoding", "identity")
@@ -107,36 +105,42 @@ class HttpDownloader(
         if (!referer.isNullOrBlank()) {
             requestBuilder.header("Referer", referer)
         }
-        val chunkBytes = chunkBytesFor(url)
-        // A record of pieces that cannot be used (unreadable, another piece size, or not fetched in pieces any more)
-        // leaves a file whose length proves nothing, since pieces are written at their place beyond a gap: start over.
-        val from = if (PieceLog.fileFor(saveFile).exists() && !recordUsable(saveFile, chunkBytes)) {
-            saveFile.delete()
-            PieceLog.fileFor(saveFile).delete()
-            0L
-        } else {
-            fromBytes
-        }
-        // Several pieces at once need a record of which are whole; one after another, the file's length says it.
-        val pieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, from) }
         // The headers every piece is asked with; each gets its own Range.
         val base = requestBuilder.build()
-        // The first piece missing: where a download several at a time starts.
-        val firstPiece = pieces?.firstMissing()
-        when {
-            pieces != null && firstPiece != null ->
-                requestBuilder.header("Range", rangeFrom(firstPiece * pieces.pieceBytes, pieces.pieceBytes, pieces.total))
-            chunkBytes != null -> requestBuilder.header("Range", rangeFrom(from, chunkBytes, total = null))
-            from > 0 -> requestBuilder.header("Range", "bytes=$from-")
-        }
-
-        val call = client.newCall(requestBuilder.build())
-        // The call fetching right now: a download fetched in pieces moves on to a new call for each one.
-        var current = call
 
         val transfer = Transfer()
         synchronized(transfers) { transfers.put(taskId, transfer) }?.cancel()
-        transfer.add(call)
+
+        val chunkBytes: Long?
+        val from: Long
+        val pieces: PieceLog?
+        val firstPiece: Int?
+        val call: okhttp3.Call
+        try {
+            saveFile.parentFile?.mkdirs()
+            chunkBytes = chunkBytesFor(url)
+            // A record of pieces that cannot be used (unreadable, another piece size, or not fetched in pieces any more)
+            // leaves a file whose length proves nothing, since pieces are written at their place beyond a gap: start over.
+            from = if (PieceLog.fileFor(saveFile).exists() && !recordUsable(saveFile, chunkBytes)) {
+                saveFile.delete()
+                PieceLog.fileFor(saveFile).delete()
+                0L
+            } else {
+                fromBytes
+            }
+            // Several pieces at once need a record of which are whole; one after another, the file's length says it.
+            pieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, from) }
+            // The first piece missing: where a download several at a time starts.
+            firstPiece = pieces?.firstMissing()
+            call = client.newCall(buildRequest(base, chunkBytes, pieces, firstPiece, from))
+            if (!transfer.add(call)) {
+                release(taskId, transfer)
+                return
+            }
+        } catch (t: Throwable) {
+            release(taskId, transfer)
+            throw t
+        }
 
         call.enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: IOException) {
@@ -150,30 +154,43 @@ class HttpDownloader(
             // the headers arrived, so a pause, cancel or delete during the transfer found nothing to
             // cancel and the body kept streaming into the file, then reported success.
             override fun onResponse(call: okhttp3.Call, response: Response) = try {
-                transfer(call, response)
+                transfer(call, response, from, pieces, firstPiece)
             } finally {
                 release(taskId, transfer)
             }
 
-            private fun transfer(call: okhttp3.Call, response: Response) {
+            private fun transfer(
+                call: okhttp3.Call,
+                response: Response,
+                from: Long,
+                pieces: PieceLog?,
+                firstPiece: Int?,
+            ) {
+                // The call fetching right now: a download fetched in pieces moves on to a new call for each one.
+                var current = call
+                var restart = false
                 response.use { resp ->
-                    if (call.isCanceled() || transfer.cancelled) return
+                    if (current.isCanceled() || transfer.cancelled) return
 
                     if (resp.code == 416 && from > 0 && isWhole(resp, saveFile, from)) {
                         // Asked for bytes past the end of a file that is all here: nothing is left to fetch.
                         onProgress(from, from)
+                        if (current.isCanceled() || transfer.cancelled) return
                         onComplete(Result.success(saveFile))
                         return
                     }
 
                     if (!resp.isSuccessful) {
-                        onComplete(Result.failure(IOException("HTTP ${resp.code}: ${resp.message}")))
+                        if (!current.isCanceled() && !transfer.cancelled) {
+                            onComplete(Result.failure(IOException("HTTP ${resp.code}: ${resp.message}")))
+                        }
                         return
                     }
 
                     if (pieces != null && firstPiece != null) {
                         if (resp.code == 206) {
                             onMeta?.invoke(parseContentDisposition(resp.header("Content-Disposition")))
+                            if (current.isCanceled() || transfer.cancelled) return
                             fetchInPieces(transfer, base, resp, firstPiece, pieces, saveFile, onProgress, onComplete)
                             return
                         }
@@ -184,13 +201,13 @@ class HttpDownloader(
                     if (resp.code == 206 && contentRangeStart(resp.header("Content-Range")) != from) {
                         // Not the bytes asked for: they cannot be appended to what is here.
                         if (from == 0L) {
-                            onComplete(Result.failure(IOException("The server answered a different range than asked for")))
-                        } else {
-                            saveFile.delete()
-                            PieceLog.fileFor(saveFile).delete()
-                            start(taskId, url, saveFile, userAgent, cookies, referer, 0L, onMeta, onProgress, onComplete)
+                            if (!current.isCanceled() && !transfer.cancelled) {
+                                onComplete(Result.failure(IOException("The server answered a different range than asked for")))
+                            }
+                            return
                         }
-                        return
+                        restart = true
+                        return@use
                     }
 
                     // Server ignored our Range header and returned the whole body —
@@ -200,7 +217,9 @@ class HttpDownloader(
                     val pieceBytes = chunkBytes.takeIf { resp.code == 206 }
 
                     val body = resp.body ?: run {
-                        onComplete(Result.failure(IOException("Empty response body")))
+                        if (!current.isCanceled() && !transfer.cancelled) {
+                            onComplete(Result.failure(IOException("Empty response body")))
+                        }
                         return
                     }
 
@@ -216,6 +235,7 @@ class HttpDownloader(
 
                     // Report server-suggested name before first write so callers can rename.
                     onMeta?.invoke(parseContentDisposition(resp.header("Content-Disposition")))
+                    if (current.isCanceled() || transfer.cancelled) return
 
                     val append = resumed
                     var downloaded = if (resumed) from else 0L
@@ -231,13 +251,14 @@ class HttpDownloader(
                             while (true) {
                                 if (current.isCanceled() || transfer.cancelled) return  // silent cancel
                                 val read = source.read(buffer)
+                                if (current.isCanceled() || transfer.cancelled) return  // silent cancel
                                 if (read == -1) {
                                     val total = totalBytes
                                     if (pieceBytes == null || total == null || downloaded >= total) break
                                     // This piece is done; ask for the next one on a call cancel can reach.
                                     if (piece !== resp) piece.close()
                                     val next = client.newCall(
-                                        requestBuilder.header("Range", rangeFrom(downloaded, pieceBytes, total)).build()
+                                        base.newBuilder().header("Range", rangeFrom(downloaded, pieceBytes, total)).build()
                                     )
                                     transfer.remove(current)
                                     if (!transfer.add(next)) return  // cancelled between pieces
@@ -257,13 +278,16 @@ class HttpDownloader(
                                 if (downloaded - lastReportBytes >= 64 * 1024 ||
                                     now - lastReportTime >= 300
                                 ) {
+                                    if (current.isCanceled() || transfer.cancelled) return
                                     lastReportBytes = downloaded
                                     lastReportTime = now
                                     onProgress(downloaded, totalBytes)
                                 }
                             }
                         }
+                        if (current.isCanceled() || transfer.cancelled) return
                         onProgress(downloaded, totalBytes)
+                        if (current.isCanceled() || transfer.cancelled) return
                         onComplete(Result.success(saveFile))
                     } catch (e: Exception) {
                         if (!current.isCanceled() && !transfer.cancelled) {
@@ -273,8 +297,49 @@ class HttpDownloader(
                         if (piece !== resp) piece.close()
                     }
                 }
+                if (restart) {
+                    val nextPieces: PieceLog?
+                    val nextFirstPiece: Int?
+                    val nextCall = synchronized(transfer) {
+                        if (current.isCanceled() || transfer.cancelled) return
+                        saveFile.delete()
+                        PieceLog.fileFor(saveFile).delete()
+                        nextPieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, 0L) }
+                        nextFirstPiece = nextPieces?.firstMissing()
+                        val next = client.newCall(buildRequest(base, chunkBytes, nextPieces, nextFirstPiece, 0L))
+                        transfer.remove(current)
+                        if (!transfer.add(next)) return
+                        next
+                    }
+                    val nextResponse = try {
+                        nextCall.execute()
+                    } catch (e: IOException) {
+                        if (!nextCall.isCanceled() && !transfer.cancelled) {
+                            onComplete(Result.failure(e))
+                        }
+                        return
+                    }
+                    transfer(nextCall, nextResponse, from = 0L, pieces = nextPieces, firstPiece = nextFirstPiece)
+                }
             }
         })
+    }
+
+    private fun buildRequest(
+        base: Request,
+        chunkBytes: Long?,
+        pieces: PieceLog?,
+        firstPiece: Int?,
+        from: Long,
+    ): Request {
+        val builder = base.newBuilder()
+        when {
+            pieces != null && firstPiece != null ->
+                builder.header("Range", rangeFrom(firstPiece * pieces.pieceBytes, pieces.pieceBytes, pieces.total))
+            chunkBytes != null -> builder.header("Range", rangeFrom(from, chunkBytes, total = null))
+            from > 0 -> builder.header("Range", "bytes=$from-")
+        }
+        return builder.build()
     }
 
     /**
@@ -393,14 +458,16 @@ class HttpDownloader(
         onComplete: (Result<File>) -> Unit,
     ) {
         val total = contentRangeTotal(first.header("Content-Range")) ?: run {
-            onComplete(Result.failure(IOException("The server did not say how big the file is")))
+            if (!transfer.cancelled) {
+                onComplete(Result.failure(IOException("The server did not say how big the file is")))
+            }
             return
         }
         log.begin(total)
         val missing = ArrayDeque((0 until log.count(total)).filter { it != firstIndex && it !in log.done })
         val downloaded = AtomicLong(log.doneBytes())
         val failure = AtomicReference<Throwable?>(null)
-        val progress = ProgressThrottle(downloaded, total, onProgress)
+        val progress = ProgressThrottle(downloaded, total, { transfer.cancelled }, onProgress)
 
         // Read and written only while holding [missing], or after every helper has finished.
         var oneAtATime = false
@@ -485,11 +552,14 @@ class HttpDownloader(
             // A longer file left from before (a different size) is cut to this one.
             RandomAccessFile(saveFile, "rw").use { it.setLength(total) }
         } catch (e: IOException) {
-            onComplete(Result.failure(e))
+            if (!transfer.cancelled) onComplete(Result.failure(e))
             return
         }
+        if (transfer.cancelled) return
         log.delete()
+        if (transfer.cancelled) return
         onProgress(total, total)
+        if (transfer.cancelled) return
         onComplete(Result.success(saveFile))
     }
 
@@ -497,6 +567,7 @@ class HttpDownloader(
     private class ProgressThrottle(
         private val downloaded: AtomicLong,
         private val total: Long,
+        private val stopped: () -> Boolean,
         private val onProgress: (Long, Long?) -> Unit,
     ) {
         private var lastBytes = downloaded.get()
@@ -511,7 +582,7 @@ class HttpDownloader(
                 lastTime = time
                 true
             }
-            if (report) onProgress(now, total)
+            if (report && !stopped()) onProgress(now, total)
         }
     }
 
@@ -532,9 +603,11 @@ class HttpDownloader(
             while (written < expected) {
                 if (stop()) return
                 val read = source.read(buffer, 0, minOf(buffer.size.toLong(), expected - written).toInt())
+                if (stop()) return
                 if (read == -1) throw IOException("The piece at ${range.first} ended after $written of $expected bytes")
                 out.write(buffer, 0, read)
                 written += read
+                if (stop()) return
                 progress.add(read)
             }
         }
