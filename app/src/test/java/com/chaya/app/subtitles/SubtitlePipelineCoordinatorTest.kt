@@ -1,33 +1,43 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.download.ARCHIVE_SCHEME
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpeechModel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import com.chaya.app.speech.SpeechModels
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.RandomAccessFile
 import java.util.Locale
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SubtitlePipelineCoordinatorTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
 
     private fun task(
         id: Long = 1L,
         state: DownloadState = DownloadState.COMPLETED,
         mimeType: String? = "video/mp4",
         pipeline: SubtitlePipeline? = null,
+        url: String = "https://example.com/video.mp4",
     ) = DownloadTask(
         id = id,
-        url = "https://example.com/video.mp4",
+        url = url,
         pageUrl = "https://example.com/watch?v=1",
         fileName = "video.mp4",
         mimeType = mimeType,
@@ -35,6 +45,18 @@ class SubtitlePipelineCoordinatorTest {
         state = state,
         subtitlePipeline = pipeline,
     )
+
+    private fun writeSparseModel(dir: File, model: SpeechModel) {
+        for (modelFile in model.files) {
+            val target = if (model.folder.isEmpty()) {
+                File(dir, modelFile.name)
+            } else {
+                File(dir, "${model.folder}/${modelFile.name}")
+            }
+            target.parentFile?.mkdirs()
+            RandomAccessFile(target, "rw").use { it.setLength(modelFile.size) }
+        }
+    }
 
     // ---- Pure state machine tests ---- //
 
@@ -112,9 +134,9 @@ class SubtitlePipelineCoordinatorTest {
     // ---- Coordinator end-to-end tests ---- //
 
     @Test
-    fun `coordinator chains download to speech to translation and marks done`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
+    fun `coordinator chains download to speech to translation and marks done`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
             val downloads = MutableStateFlow(
                 listOf(task(1L, DownloadState.DOWNLOADING, pipeline = SubtitlePipeline.requested(true, "es"))),
             )
@@ -125,7 +147,7 @@ class SubtitlePipelineCoordinatorTest {
             val translationStarted = mutableListOf<Pair<Long, String>>()
 
             val coordinator = SubtitlePipelineCoordinator(
-                scope = scope,
+                scope = backgroundScope,
                 downloads = downloads,
                 speechStates = { speechStates },
                 translationStates = { translationStates },
@@ -147,39 +169,38 @@ class SubtitlePipelineCoordinatorTest {
                 },
                 defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
                 durationMs = { 60_000L },
+                ioDispatcher = dispatcher,
             )
             coordinator.start()
 
             // Nothing starts while still downloading.
-            delay(50)
+            runCurrent()
             assertTrue(speechStarted.isEmpty())
 
             // Download completes -> transcription starts.
             downloads.value = downloads.value.map { it.copy(state = DownloadState.COMPLETED) }
-            delay(100)
+            runCurrent()
             assertEquals(listOf(1L), speechStarted)
             assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.single().subtitlePipeline?.stage)
 
             // Transcription finishes and writes English subtitles -> translation starts.
             savedSubs = SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello")))
             speechStates.value = speechStates.value + (1L to Making.Idle)
-            delay(100)
+            runCurrent()
             assertEquals(listOf(1L to "es"), translationStarted)
             assertEquals(SubtitlePipelineStage.TRANSLATING, downloads.value.single().subtitlePipeline?.stage)
 
             // Translation finishes -> pipeline is DONE.
             translationStates.value = translationStates.value + (1L to Translating.Idle)
-            delay(50)
+            runCurrent()
             assertEquals(SubtitlePipelineStage.DONE, downloads.value.single().subtitlePipeline?.stage)
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test
-    fun `coordinator stops active stage and retries on demand`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
+    fun `coordinator stops active stage and retries on demand`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
             val downloads = MutableStateFlow(
                 listOf(task(2L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, null))),
             )
@@ -189,7 +210,7 @@ class SubtitlePipelineCoordinatorTest {
             var speechStops = 0
 
             val coordinator = SubtitlePipelineCoordinator(
-                scope = scope,
+                scope = backgroundScope,
                 downloads = downloads,
                 speechStates = { speechStates },
                 translationStates = { translationStates },
@@ -211,29 +232,28 @@ class SubtitlePipelineCoordinatorTest {
                 },
                 defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
                 durationMs = { 30_000L },
+                ioDispatcher = dispatcher,
             )
             coordinator.start()
-            delay(100)
+            runCurrent()
             assertEquals(1, speechStarts)
 
             coordinator.stop(2L)
-            delay(50)
+            runCurrent()
             assertEquals(1, speechStops)
             assertEquals(SubtitlePipelineStage.STOPPED, downloads.value.single().subtitlePipeline?.stage)
 
             coordinator.retry(2L)
-            delay(100)
+            runCurrent()
             assertEquals(2, speechStarts)
             assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.single().subtitlePipeline?.stage)
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test
-    fun `a start with no subtitle work asks nothing of speech or translation`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
+    fun `a start with no subtitle work asks nothing of speech or translation`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
             val downloads = MutableStateFlow(
                 listOf(
                     task(4L, DownloadState.COMPLETED, pipeline = null),
@@ -242,7 +262,7 @@ class SubtitlePipelineCoordinatorTest {
             )
             var asked = 0
             val coordinator = SubtitlePipelineCoordinator(
-                scope = scope,
+                scope = backgroundScope,
                 downloads = downloads,
                 speechStates = { asked++; MutableStateFlow(emptyMap()) },
                 translationStates = { asked++; MutableStateFlow(emptyMap()) },
@@ -254,25 +274,24 @@ class SubtitlePipelineCoordinatorTest {
                 updatePipeline = { _, _ -> },
                 defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
                 durationMs = { 0L },
+                ioDispatcher = dispatcher,
             )
             coordinator.start()
-            delay(100)
+            runCurrent()
             assertEquals(0, asked)
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test
-    fun `coordinator ignores audio-only downloads`() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
+    fun `coordinator ignores audio-only downloads`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
             val downloads = MutableStateFlow(
                 listOf(task(3L, DownloadState.COMPLETED, mimeType = "audio/mp4", pipeline = SubtitlePipeline.requested(true, "es"))),
             )
             var speechStarts = 0
             val coordinator = SubtitlePipelineCoordinator(
-                scope = scope,
+                scope = backgroundScope,
                 downloads = downloads,
                 speechStates = { MutableStateFlow(emptyMap()) },
                 translationStates = { MutableStateFlow(emptyMap()) },
@@ -284,12 +303,387 @@ class SubtitlePipelineCoordinatorTest {
                 updatePipeline = { _, _ -> },
                 defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
                 durationMs = { 0L },
+                ioDispatcher = dispatcher,
             )
             coordinator.start()
-            delay(100)
+            runCurrent()
             assertEquals(0, speechStarts)
-        } finally {
-            scope.cancel()
         }
+    }
+
+    @Test
+    fun `coordinator marks pipeline failed when speech emits Making Failed`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(task(10L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, "es"))),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { null },
+                startSpeech = { id, _, _ ->
+                    speechStates.value = speechStates.value + (id to Making.Listening(15))
+                },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> },
+                stopTranslation = {},
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+            assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.single().subtitlePipeline?.stage)
+
+            speechStates.value = speechStates.value + (10L to Making.Failed("Could not decode audio."))
+            runCurrent()
+
+            val pipeline = downloads.value.single().subtitlePipeline
+            assertEquals(SubtitlePipelineStage.FAILED, pipeline?.stage)
+            assertEquals("Could not decode audio.", pipeline?.error)
+        }
+    }
+
+    @Test
+    fun `coordinator marks pipeline failed when translation emits Translating Failed`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(task(11L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(false, "es"))),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello"))) },
+                startSpeech = { _, _, _ -> },
+                stopSpeech = {},
+                startTranslation = { id, _, to ->
+                    translationStates.value = translationStates.value + (id to Translating.Running(to, "Test", 0, 1))
+                },
+                stopTranslation = {},
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+            assertEquals(SubtitlePipelineStage.TRANSLATING, downloads.value.single().subtitlePipeline?.stage)
+
+            translationStates.value = translationStates.value + (11L to Translating.Failed("AI service rejected the key."))
+            runCurrent()
+
+            val pipeline = downloads.value.single().subtitlePipeline
+            assertEquals(SubtitlePipelineStage.FAILED, pipeline?.stage)
+            assertEquals("AI service rejected the key.", pipeline?.error)
+        }
+    }
+
+    @Test
+    fun `Making Failed and Translating Failed emitted after stop do not overwrite STOPPED`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(
+                    task(12L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, null)),
+                    task(13L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(false, "es")),
+                ),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { id ->
+                    if (id == 13L) SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello"))) else null
+                },
+                startSpeech = { id, _, _ ->
+                    speechStates.value = speechStates.value + (id to Making.Listening(20))
+                },
+                stopSpeech = { id ->
+                    speechStates.value = speechStates.value + (id to Making.Failed("Cancelled while stopping"))
+                },
+                startTranslation = { id, _, to ->
+                    translationStates.value = translationStates.value + (id to Translating.Running(to, "Test", 0, 1))
+                },
+                stopTranslation = { id ->
+                    translationStates.value = translationStates.value + (id to Translating.Failed("Cancelled while stopping"))
+                },
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+            assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.first { it.id == 12L }.subtitlePipeline?.stage)
+            assertEquals(SubtitlePipelineStage.TRANSLATING, downloads.value.first { it.id == 13L }.subtitlePipeline?.stage)
+
+            coordinator.stop(12L)
+            coordinator.stop(13L)
+            runCurrent()
+
+            // Emit late failures after stop() has already updated stages to STOPPED as well.
+            speechStates.value = speechStates.value + (12L to Making.Failed("Late speech failure"))
+            translationStates.value = translationStates.value + (13L to Translating.Failed("Late translation failure"))
+            runCurrent()
+
+            val speechPipeline = downloads.value.first { it.id == 12L }.subtitlePipeline
+            val transPipeline = downloads.value.first { it.id == 13L }.subtitlePipeline
+            assertEquals(SubtitlePipelineStage.STOPPED, speechPipeline?.stage)
+            assertNull(speechPipeline?.error)
+            assertEquals(SubtitlePipelineStage.STOPPED, transPipeline?.stage)
+            assertNull(transPipeline?.error)
+        }
+    }
+
+    @Test
+    fun `stop during suspended awaitSubtitles prevents starting transcription or translation`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(task(14L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, "es"))),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+            val awaitEntered = CompletableDeferred<Unit>()
+            val awaitGate = CompletableDeferred<Unit>()
+            var speechStarts = 0
+            var translationStarts = 0
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { null },
+                awaitSubtitles = {
+                    awaitEntered.complete(Unit)
+                    awaitGate.await()
+                },
+                startSpeech = { _, _, _ -> speechStarts++ },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> translationStarts++ },
+                stopTranslation = {},
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+            assertTrue(awaitEntered.isCompleted)
+            assertEquals(0, speechStarts)
+            assertEquals(0, translationStarts)
+
+            coordinator.stop(14L)
+            runCurrent()
+            assertEquals(SubtitlePipelineStage.STOPPED, downloads.value.single().subtitlePipeline?.stage)
+
+            awaitGate.complete(Unit)
+            runCurrent()
+
+            assertEquals(0, speechStarts)
+            assertEquals(0, translationStarts)
+            assertEquals(SubtitlePipelineStage.STOPPED, downloads.value.single().subtitlePipeline?.stage)
+        }
+    }
+
+    @Test
+    fun `coordinator deduplicates active speech job without calling startSpeech`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(task(15L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(true, null))),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(mapOf(15L to Making.Listening(40)))
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(emptyMap())
+            var savedSubs: SavedSubtitles? = null
+            var speechStarts = 0
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { savedSubs },
+                startSpeech = { _, _, _ -> speechStarts++ },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> },
+                stopTranslation = {},
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+
+            assertEquals(0, speechStarts)
+            assertEquals(SubtitlePipelineStage.TRANSCRIBING, downloads.value.single().subtitlePipeline?.stage)
+
+            // When the externally-started speech job finishes, the coordinator advances the pipeline.
+            savedSubs = SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello")))
+            speechStates.value = mapOf(15L to Making.Idle)
+            runCurrent()
+
+            assertEquals(0, speechStarts)
+            assertEquals(SubtitlePipelineStage.DONE, downloads.value.single().subtitlePipeline?.stage)
+        }
+    }
+
+    @Test
+    fun `coordinator deduplicates active translation job without calling startTranslation`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(task(16L, DownloadState.COMPLETED, pipeline = SubtitlePipeline.requested(false, "es"))),
+            )
+            val speechStates = MutableStateFlow<Map<Long, Making>>(emptyMap())
+            val translationStates = MutableStateFlow<Map<Long, Translating>>(
+                mapOf(16L to Translating.Running("es", "Test", 1, 3)),
+            )
+            var translationStarts = 0
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { speechStates },
+                translationStates = { translationStates },
+                loadSubtitles = { SavedSubtitles("en", listOf(SubtitleLine(0, 1000, "Hello"))) },
+                startSpeech = { _, _, _ -> },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> translationStarts++ },
+                stopTranslation = {},
+                updatePipeline = { id, transform ->
+                    downloads.value = downloads.value.map { t ->
+                        if (t.id == id && t.subtitlePipeline != null) t.copy(subtitlePipeline = transform(t.subtitlePipeline)) else t
+                    }
+                },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 10_000L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+
+            assertEquals(0, translationStarts)
+            assertEquals(SubtitlePipelineStage.TRANSLATING, downloads.value.single().subtitlePipeline?.stage)
+
+            // When the externally-started translation job finishes, the coordinator marks DONE.
+            translationStates.value = mapOf(16L to Translating.Idle)
+            runCurrent()
+
+            assertEquals(0, translationStarts)
+            assertEquals(SubtitlePipelineStage.DONE, downloads.value.single().subtitlePipeline?.stage)
+        }
+    }
+
+    @Test
+    fun `coordinator skips archive downloads`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val downloads = MutableStateFlow(
+                listOf(
+                    task(
+                        id = 17L,
+                        state = DownloadState.COMPLETED,
+                        url = "${ARCHIVE_SCHEME}instagram:someone",
+                        pipeline = SubtitlePipeline.requested(true, "es"),
+                    ),
+                ),
+            )
+            var asked = 0
+            var speechStarts = 0
+            var translationStarts = 0
+
+            val coordinator = SubtitlePipelineCoordinator(
+                scope = backgroundScope,
+                downloads = downloads,
+                speechStates = { asked++; MutableStateFlow(emptyMap()) },
+                translationStates = { asked++; MutableStateFlow(emptyMap()) },
+                loadSubtitles = { null },
+                startSpeech = { _, _, _ -> speechStarts++ },
+                stopSpeech = {},
+                startTranslation = { _, _, _ -> translationStarts++ },
+                stopTranslation = {},
+                updatePipeline = { _, _ -> },
+                defaultEngine = { Engine.OnPhone(SpeechModel.TINY) },
+                durationMs = { 0L },
+                ioDispatcher = dispatcher,
+            )
+            coordinator.start()
+            runCurrent()
+
+            assertEquals(0, asked)
+            assertEquals(0, speechStarts)
+            assertEquals(0, translationStarts)
+            assertEquals(SubtitlePipelineStage.PENDING, downloads.value.single().subtitlePipeline?.stage)
+        }
+    }
+
+    // ---- preferredOnPhoneEngine tests ---- //
+
+    @Test
+    fun `preferredOnPhoneEngine selects PARAKEET over BASE over TINY and falls back to TINY`() {
+        val dir = folder.newFolder("speech-models")
+        val models = SpeechModels(dir)
+
+        // Nothing fetched -> fallback to TINY.
+        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
+        // Only TINY fetched -> TINY.
+        writeSparseModel(dir, SpeechModel.TINY)
+        assertEquals(Engine.OnPhone(SpeechModel.TINY), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
+        // BASE fetched -> BASE beats TINY.
+        writeSparseModel(dir, SpeechModel.BASE)
+        assertEquals(Engine.OnPhone(SpeechModel.BASE), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
+        // Partial PARAKEET (missing a file) -> still picks BASE.
+        val firstParakeetFile = SpeechModel.PARAKEET.files.first()
+        val partialTarget = File(dir, "${SpeechModel.PARAKEET.folder}/${firstParakeetFile.name}")
+        partialTarget.parentFile?.mkdirs()
+        RandomAccessFile(partialTarget, "rw").use { it.setLength(firstParakeetFile.size) }
+        assertEquals(Engine.OnPhone(SpeechModel.BASE), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
+
+        // Full PARAKEET fetched -> PARAKEET beats BASE and TINY.
+        writeSparseModel(dir, SpeechModel.PARAKEET)
+        assertEquals(Engine.OnPhone(SpeechModel.PARAKEET), SubtitlePipelineCoordinator.preferredOnPhoneEngine(models))
     }
 }
