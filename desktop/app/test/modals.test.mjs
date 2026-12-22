@@ -385,3 +385,233 @@ test('Tab trap suspends while #settings-panel is open and resumes when closed', 
   assert.equal(wrapInPlayer.defaultPrevented, true);
   assert.equal(doc.activeElement, playerClose);
 });
+
+test('Tab and Shift+Tab cycle across #viewer, active #toasts, and non-inert <header class="top"> without entering #side or <main>', () => {
+  const { doc, makeEl } = fakeDoc();
+  const side = makeEl('side', { tag: 'nav', matchesFocusable: false });
+  side.append(makeEl('place-home'));
+  const main = makeEl('main', { tag: 'main', matchesFocusable: false });
+  main.append(makeEl('address', { tag: 'input' }));
+
+  const header = makeEl('header', { tag: 'header', matchesFocusable: false });
+  const settingsBtn = makeEl('settings-button');
+  const captionClose = makeEl('caption-close');
+  header.append(settingsBtn, captionClose);
+
+  const toasts = makeEl('toasts', { tag: 'section', matchesFocusable: false });
+  const toastRetry = makeEl('toast-retry');
+  const toastDismiss = makeEl('toast-dismiss');
+  toasts.append(toastRetry, toastDismiss);
+
+  const viewer = makeEl('viewer', { tag: 'div', matchesFocusable: false });
+  const viewerFolder = makeEl('viewer-folder');
+  const viewerClose = makeEl('viewer-close');
+  viewer.append(viewerFolder, viewerClose);
+
+  const modals = modalStack({
+    background: [side, main],
+    header,
+    auxRegions: [toasts, header],
+    doc,
+  });
+  modals.push({ id: 'viewer', container: viewer, initialFocus: () => viewerClose });
+
+  assert.equal(side.inert, true);
+  assert.equal(main.inert, true);
+  assert.equal(header.inert, false);
+  assert.equal(toasts.inert, false);
+
+  // Forward Tab: viewerClose (end of viewer) -> toastRetry -> (native inside toasts) -> toastDismiss -> settingsBtn -> (native inside header) -> captionClose -> wraps to viewerFolder.
+  const toToast = tabEvent();
+  assert.equal(modals.handleKeydown(toToast), true);
+  assert.equal(toToast.defaultPrevented, true);
+  assert.equal(doc.activeElement, toastRetry);
+
+  const insideToasts = tabEvent();
+  assert.equal(modals.handleKeydown(insideToasts), false);
+  assert.equal(insideToasts.defaultPrevented, false);
+
+  toastDismiss.focus();
+  const toHeader = tabEvent();
+  assert.equal(modals.handleKeydown(toHeader), true);
+  assert.equal(toHeader.defaultPrevented, true);
+  assert.equal(doc.activeElement, settingsBtn);
+
+  const insideHeader = tabEvent();
+  assert.equal(modals.handleKeydown(insideHeader), false);
+  assert.equal(insideHeader.defaultPrevented, false);
+
+  captionClose.focus();
+  const wrapToViewer = tabEvent();
+  assert.equal(modals.handleKeydown(wrapToViewer), true);
+  assert.equal(wrapToViewer.defaultPrevented, true);
+  assert.equal(doc.activeElement, viewerFolder);
+
+  // Reverse Shift+Tab: viewerFolder -> wraps to captionClose -> (native inside header) -> settingsBtn -> toastDismiss -> (native inside toasts) -> toastRetry -> viewerClose.
+  const backToHeader = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(backToHeader), true);
+  assert.equal(backToHeader.defaultPrevented, true);
+  assert.equal(doc.activeElement, captionClose);
+
+  settingsBtn.focus();
+  const backToToasts = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(backToToasts), true);
+  assert.equal(backToToasts.defaultPrevented, true);
+  assert.equal(doc.activeElement, toastDismiss);
+
+  toastRetry.focus();
+  const backToViewer = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(backToViewer), true);
+  assert.equal(backToViewer.defaultPrevented, true);
+  assert.equal(doc.activeElement, viewerClose);
+});
+
+test('empty #toasts and inert <header class="top"> in .player--full contribute zero Tab stops automatically', () => {
+  const { doc, makeEl } = fakeDoc();
+  const header = makeEl('header', { tag: 'header', matchesFocusable: false });
+  const settingsBtn = makeEl('settings-button');
+  header.append(settingsBtn);
+
+  const toasts = makeEl('toasts', { tag: 'section', matchesFocusable: false });
+
+  const player = makeEl('player', { tag: 'div', matchesFocusable: false });
+  const playerVideo = makeEl('player-video', { tag: 'video', attrs: { tabindex: '0' } });
+  const playerClose = makeEl('player-close');
+  player.append(playerVideo, playerClose);
+
+  let isFull = false;
+  const modals = modalStack({
+    header,
+    auxRegions: [toasts, header],
+    doc,
+  });
+  modals.push({
+    id: 'player',
+    container: player,
+    initialFocus: () => playerVideo,
+    coversHeader: () => isFull,
+  });
+
+  // With #toasts empty and normal #player, Tab skips #toasts and moves playerClose -> settingsBtn -> playerVideo.
+  playerClose.focus();
+  const toHeader = tabEvent();
+  assert.equal(modals.handleKeydown(toHeader), true);
+  assert.equal(doc.activeElement, settingsBtn);
+
+  const wrapToPlayer = tabEvent();
+  assert.equal(modals.handleKeydown(wrapToPlayer), true);
+  assert.equal(doc.activeElement, playerVideo);
+
+  const shiftToHeader = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(shiftToHeader), true);
+  assert.equal(doc.activeElement, settingsBtn);
+
+  const shiftToPlayer = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(shiftToPlayer), true);
+  assert.equal(doc.activeElement, playerClose);
+
+  // Enter .player--full: header becomes inert and leaves the cycle.
+  isFull = true;
+  modals.sync();
+  assert.equal(header.inert, true);
+
+  // With #toasts empty and header inert, Tab wraps strictly inside #player.
+  playerClose.focus();
+  const fullWrap = tabEvent();
+  assert.equal(modals.handleKeydown(fullWrap), true);
+  assert.equal(doc.activeElement, playerVideo);
+
+  const fullShiftWrap = tabEvent({ shiftKey: true });
+  assert.equal(modals.handleKeydown(fullShiftWrap), true);
+  assert.equal(doc.activeElement, playerClose);
+
+  // When a toast appears during .player--full, #toasts enters the cycle while inert header stays excluded.
+  const toastDismiss = makeEl('toast-dismiss');
+  toasts.append(toastDismiss);
+  playerClose.focus();
+  const fullToToast = tabEvent();
+  assert.equal(modals.handleKeydown(fullToToast), true);
+  assert.equal(doc.activeElement, toastDismiss);
+
+  const fullToastWrap = tabEvent();
+  assert.equal(modals.handleKeydown(fullToastWrap), true);
+  assert.equal(doc.activeElement, playerVideo);
+});
+
+test('nested #export over #player cycles .export__sheet, #toasts, and <header class="top"> while keeping #player inert and respecting #settings-panel suspension', () => {
+  const { doc, makeEl } = fakeDoc();
+  const side = makeEl('side', { tag: 'nav', matchesFocusable: false });
+  const main = makeEl('main', { tag: 'main', matchesFocusable: false });
+  const header = makeEl('header', { tag: 'header', matchesFocusable: false });
+  const settingsBtn = makeEl('settings-button');
+  header.append(settingsBtn);
+
+  const toasts = makeEl('toasts', { tag: 'section', matchesFocusable: false });
+  const toastRetry = makeEl('toast-retry');
+  toasts.append(toastRetry);
+
+  const player = makeEl('player', { tag: 'div', matchesFocusable: false });
+  const playerVideo = makeEl('player-video', { tag: 'video', attrs: { tabindex: '0' } });
+  player.append(playerVideo);
+
+  const exportBox = makeEl('export', { tag: 'div', matchesFocusable: false });
+  const exportSheet = makeEl('export-sheet', { tag: 'section', matchesFocusable: false });
+  const exportClose = makeEl('export-close');
+  const exportGo = makeEl('export-go');
+  exportSheet.append(exportClose, exportGo);
+  exportBox.append(exportSheet);
+
+  let settingsOpen = false;
+  const modals = modalStack({
+    background: [side, main],
+    header,
+    auxRegions: [toasts, header],
+    suspended: () => settingsOpen,
+    doc,
+  });
+  modals.push({ id: 'player', container: player, initialFocus: () => playerVideo });
+  modals.push({ id: 'export', root: exportBox, container: exportSheet, initialFocus: () => exportGo });
+
+  assert.equal(player.inert, true);
+  assert.equal(doc.activeElement, exportGo);
+
+  // Forward Tab: exportGo -> toastRetry -> settingsBtn -> exportClose.
+  assert.equal(modals.handleKeydown(tabEvent()), true);
+  assert.equal(doc.activeElement, toastRetry);
+  assert.equal(modals.handleKeydown(tabEvent()), true);
+  assert.equal(doc.activeElement, settingsBtn);
+  assert.equal(modals.handleKeydown(tabEvent()), true);
+  assert.equal(doc.activeElement, exportClose);
+
+  // Reverse Shift+Tab from exportClose -> settingsBtn -> toastRetry -> exportGo.
+  assert.equal(modals.handleKeydown(tabEvent({ shiftKey: true })), true);
+  assert.equal(doc.activeElement, settingsBtn);
+  assert.equal(modals.handleKeydown(tabEvent({ shiftKey: true })), true);
+  assert.equal(doc.activeElement, toastRetry);
+  assert.equal(modals.handleKeydown(tabEvent({ shiftKey: true })), true);
+  assert.equal(doc.activeElement, exportGo);
+
+  // Dismissing a toast while #export is topmost uses modals.focusTop() -> exportGo (not inert #player).
+  toastRetry.focus();
+  assert.equal(modals.focusTop(), true);
+  assert.equal(doc.activeElement, exportGo);
+
+  // Opening #settings-panel suspends Tab trapping across all regions until closed.
+  settingsOpen = true;
+  const settingsControl = makeEl('ai-service', { tag: 'select' });
+  settingsControl.focus();
+  const tabInSettings = tabEvent();
+  assert.equal(modals.handleKeydown(tabInSettings), false);
+  assert.equal(tabInSettings.defaultPrevented, false);
+
+  settingsOpen = false;
+  // Focus outside all active regions pulls into first stop on Tab and last stop on Shift+Tab.
+  const stray = makeEl('stray');
+  stray.focus();
+  assert.equal(modals.handleKeydown(tabEvent()), true);
+  assert.equal(doc.activeElement, exportClose);
+
+  stray.focus();
+  assert.equal(modals.handleKeydown(tabEvent({ shiftKey: true })), true);
+  assert.equal(doc.activeElement, settingsBtn);
+});

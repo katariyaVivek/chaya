@@ -195,9 +195,12 @@ const panels = onePanel((name, open) => {
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
 const mainLandmark = document.querySelector('main.main');
+const topHeader = document.querySelector('header.top');
+const toasts = document.getElementById('toasts');
 const modals = modalStack({
   background: [document.getElementById('side'), mainLandmark],
-  header: document.querySelector('header.top'),
+  header: topHeader,
+  auxRegions: [toasts, topHeader],
   fallback: () => {
     for (const el of [address, document.getElementById('downloads-find'), document.getElementById('downloads-add')]) {
       if (el && el.isConnected && el.offsetParent !== null && !el.disabled) return el;
@@ -255,7 +258,12 @@ document.addEventListener('click', (e) => {
 // ── The address bar ─────────────────────────────────────────────────────────────────────────
 
 const address = document.getElementById('address');
+const addressField = document.querySelector('.urlbar__field');
 const result = document.getElementById('result');
+
+function setAddressEditing(editing) {
+  addressField.toggleAttribute('data-editing', editing);
+}
 const template = document.getElementById('result-template');
 const lookupTemplate = document.getElementById('lookup-template');
 
@@ -3558,6 +3566,7 @@ function setLoading(loading) {
 }
 
 function showNotice(text, action, onAction) {
+  setAddressEditing(false);
   notice.querySelector('.notice__text').textContent = text;
   // In the address field it can be cut short: the whole of it under the pointer
   notice.title = text;
@@ -3574,8 +3583,11 @@ function showNotice(text, action, onAction) {
 function hideNotice() {
   notice.hidden = true;
 }
-// It is inside the address field's label: a click on its words is not a click into the field.
-notice.addEventListener('click', (e) => e.preventDefault());
+
+addressField.addEventListener('click', (e) => {
+  if (e.target === address || notice.contains(e.target)) return;
+  address.focus();
+});
 
 /** The page's address, in the address bar unless the person is typing there. */
 function pageAt(url) {
@@ -3961,13 +3973,16 @@ async function recognise({ fallbackToPage = true } = {}) {
 
 document.getElementById('address-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  setAddressEditing(false);
   recognise();
 });
 // A pasted link is recognised straight away, without waiting for Enter
 address.addEventListener('paste', () => setTimeout(recognise));
 address.addEventListener('input', () => {
+  setAddressEditing(true);
   if (!address.value.trim()) forget();
 });
+address.addEventListener('blur', () => setAddressEditing(false));
 
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === 'l') {
@@ -4000,9 +4015,11 @@ document.addEventListener('keydown', (e) => {
     else if (document.body.classList.contains('showing-downloads')) showDownloads(false);
     else if (document.activeElement === address && browsing) {
       // Back to the page's own address.
+      setAddressEditing(false);
       address.value = pageUrl;
       address.blur();
     } else if (document.activeElement === address) {
+      setAddressEditing(false);
       address.value = '';
       forget();
     }
@@ -5303,7 +5320,6 @@ const exportGo = document.getElementById('export-go');
 const exportError = document.getElementById('export-error');
 const playerExport = document.getElementById('player-export');
 const playerExports = document.getElementById('player-exports');
-const toasts = document.getElementById('toasts');
 /** Every export this run, by job number, as the app last told of it. */
 const exportJobs = new Map();
 /** While the dialog is open: what is chosen in it, and what had the focus before it opened. */
@@ -5825,9 +5841,10 @@ function dismiss(toast) {
     const next = [...toasts.querySelectorAll('.toast:not(.is-leaving)')].find((t) => t !== toast);
     const button = next?.querySelector('button');
     if (button) button.focus();
-    else if (!player.hidden) playerVideo.focus();
+    else if (modals.size > 0) modals.focusTop();
     else document.activeElement.blur();
   }
+  toast.inert = true;
   leave(toast);
 }
 

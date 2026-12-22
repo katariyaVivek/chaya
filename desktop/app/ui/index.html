@@ -216,14 +216,14 @@
       <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg><use href="#i-forward"/></svg></button>
       <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg><use href="#i-retry"/></svg></button>
     </div>
-    <label class="urlbar__field glass" for="address">
+    <div class="urlbar__field glass">
       <svg class="urlbar__icon"><use href="#i-link"/></svg>
       <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <span class="kbd" id="address-hint">Ctrl L</span>
       <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
            between it and the page -->
       <span class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></span>
-    </label>
+    </div>
     <div class="page-nav" data-browsing hidden>
       <div class="media">
         <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg><use href="#i-video"/></svg><span class="page-media__label"></span></button>

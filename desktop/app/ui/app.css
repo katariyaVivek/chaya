@@ -1393,7 +1393,7 @@ body.browsing .urlbar__field .kbd { display: none; }
   cursor: default;
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-.urlbar__input:focus ~ .notice { display: none; }
+.urlbar__field[data-editing] .notice { display: none; }
 .notice__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice__action {
   flex: none;
