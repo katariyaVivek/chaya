@@ -342,6 +342,81 @@ def test_desktop_format_checks_all_workspace_crates(monkeypatch):
     assert 'cargo fmt --all --check' in desktop_workflow
 
 
+def test_desktop_packaging_runs_engine_and_tour_tests(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: False)
+    for check in verify.checks_for('desktop', [], False):
+        check()
+
+    expected_args = ['-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'desktop/engine', 'desktop/app/tour']
+    assert recorded['desktop-packaging'] == (
+        [str(verify.venv_python()), *expected_args],
+        verify.ROOT,
+        verify.pytest_counts,
+    )
+    desktop_workflow = (ROOT / '.github' / 'workflows' / 'desktop.yml').read_text()
+    assert 'python ' + ' '.join(expected_args) in desktop_workflow
+
+
+def test_desktop_setup_provisions_python_and_deduplicates_across_areas(tmp_path, monkeypatch, capsys):
+    assert verify.SETUP['desktop'] == (verify.setup_python, verify.setup_desktop)
+    calls = []
+
+    def fake_python():
+        calls.append('python')
+        return 'Python packages ready'
+
+    def fake_desktop():
+        calls.append('desktop')
+        return 'Rust crates fetched'
+
+    replacements = {
+        verify.setup_python: fake_python,
+        verify.setup_desktop: fake_desktop,
+    }
+    monkeypatch.setattr(verify, 'OUT', tmp_path)
+    monkeypatch.setattr(verify, 'changed_paths', lambda base: [])
+    monkeypatch.setattr(
+        verify,
+        'SETUP',
+        {area: tuple(replacements.get(step, step) for step in steps) for area, steps in verify.SETUP.items()},
+    )
+
+    assert verify.main(['--only', 'desktop', '--setup']) == 0
+    assert calls == ['python', 'desktop']
+
+    calls.clear()
+    assert verify.main(['--only', 'engine,desktop', '--setup']) == 0
+    assert calls == ['python', 'desktop']
+
+    calls.clear()
+    capsys.readouterr()
+
+    def failing_python():
+        calls.append('python')
+        raise RuntimeError('offline')
+
+    monkeypatch.setattr(
+        verify,
+        'SETUP',
+        {
+            **verify.SETUP,
+            'desktop': (failing_python, fake_desktop),
+        },
+    )
+    assert verify.main(['--only', 'desktop', '--setup']) == 0
+    assert calls == ['python', 'desktop']
+    output = capsys.readouterr().out
+    assert 'failing_python failed: offline' in output
+    assert 'Rust crates fetched' in output
+
+
 @pytest.mark.parametrize('paths, everything, expect_offline', [
     ([], False, True),
     (['desktop/core/src/download/manager.rs'], False, True),

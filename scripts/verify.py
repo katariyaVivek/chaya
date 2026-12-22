@@ -313,8 +313,13 @@ def setup_site() -> str:
     return 'Node ready' if shutil.which('node') else 'no node here: the site checks will not run'
 
 
-SETUP = {'android': setup_android, 'engine': setup_python, 'desktop': setup_desktop,
-         'site': setup_site, 'kit': setup_python}
+SETUP = {
+    'android': (setup_android,),
+    'engine': (setup_python,),
+    'desktop': (setup_python, setup_desktop),
+    'site': (setup_site,),
+    'kit': (setup_python,),
+}
 
 
 # ---------------------------------------------------------------------------------------------------------------- #
@@ -411,7 +416,7 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             model_pins.append('--offline')
         checks = [
             lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
-                                                      'desktop/engine'], reader=pytest_counts),
+                                                      'desktop/engine', 'desktop/app/tour'], reader=pytest_counts),
             lambda: plain_check('desktop-model-pins', model_pins),
             lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
@@ -487,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     if not args.no_setup:
         say('Setting up')
-        for step in dict.fromkeys(SETUP[a] for a in areas):
+        for step in dict.fromkeys(step for a in areas for step in SETUP[a]):
             try:
                 say('  ' + step())
             except Exception as error:  # noqa: BLE001 - a setup that fails is reported, and its checks still try
