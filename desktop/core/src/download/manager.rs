@@ -12,7 +12,9 @@
 //! list keeps them as they are.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::OpenOptions;
 use std::future::Future;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -362,14 +364,14 @@ impl Manager {
     }
 
     pub fn with_limit(store: PathBuf, client: Client, runtime: Handle, listener: Listener, at_once: usize) -> Manager {
-        let mut tasks: Vec<Task> =
-            std::fs::read(&store).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let (mut tasks, should_save) = load_store(&store);
         for task in &mut tasks {
             if matches!(task.state, State::Downloading | State::Queued) {
                 task.state = State::Paused;
             }
         }
-        let next_id = tasks.iter().map(|t| t.id).max().unwrap_or(0).saturating_add(1);
+        let max_task_id = tasks.iter().map(|t| t.id).max().unwrap_or(0);
+        let next_id = max_task_id.max(max_video_id(&store)).saturating_add(1);
         let manager = Manager {
             inner: Arc::new(Inner {
                 client,
@@ -392,7 +394,9 @@ impl Manager {
                 fail_finish_once: std::sync::atomic::AtomicBool::new(false),
             }),
         };
-        manager.save();
+        if should_save {
+            manager.save();
+        }
         manager
     }
 
@@ -1272,18 +1276,95 @@ impl Manager {
             .unwrap_or_else(|e| Err(std::io::Error::other(e)))
     }
 
-    /// Written whole to a temporary file and moved into place, so a crash never leaves half a list.
+    /// Written whole to a temporary file, flushed to disk, and moved into place, so a crash never leaves half a list.
     fn save_tasks(&self, tasks: &[Task]) -> std::io::Result<()> {
         #[cfg(test)]
         self.inner.save_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let json = serde_json::to_vec_pretty(tasks)?;
-        let temporary = self.inner.store.with_extension("json.saving");
+        let temporary = saving_path_for(&self.inner.store);
         if let Some(folder) = self.inner.store.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(&temporary, json)?;
-        std::fs::rename(temporary, &self.inner.store)
+        let result = (|| -> std::io::Result<()> {
+            let mut file = OpenOptions::new().create(true).write(true).truncate(true).open(&temporary)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, &self.inner.store)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
+}
+
+fn saving_path_for(store: &Path) -> PathBuf {
+    store.with_extension("json.saving")
+}
+
+fn load_tasks_from(path: &Path) -> Option<Vec<Task>> {
+    std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+/// Moves a corrupt `downloads.json` aside under a unique name so its contents are preserved for inspection.
+fn backup_corrupt_store(store: &Path) -> std::io::Result<PathBuf> {
+    let name = store.file_name().and_then(|n| n.to_str()).unwrap_or("downloads.json");
+    let timestamp = now();
+    let folder = store.parent().unwrap_or(Path::new("."));
+    let mut candidate = folder.join(format!("{name}.corrupt.{timestamp}"));
+    let mut suffix = 1u64;
+    while candidate.exists() {
+        candidate = folder.join(format!("{name}.corrupt.{timestamp}.{suffix}"));
+        suffix += 1;
+    }
+    std::fs::rename(store, &candidate)?;
+    Ok(candidate)
+}
+
+/// Loads tasks from `store` on startup and returns `(tasks, should_save)`.
+///
+/// Corrupt stores are backed up rather than overwritten with `[]`, recovering from a valid `downloads.json.saving`
+/// when available. Non-`NotFound` read errors skip saving so a locked or unreadable store is never clobbered.
+fn load_store(store: &Path) -> (Vec<Task>, bool) {
+    match std::fs::read(store) {
+        Ok(bytes) => match serde_json::from_slice::<Vec<Task>>(&bytes) {
+            Ok(tasks) => (tasks, true),
+            Err(_) => {
+                let recovered = load_tasks_from(&saving_path_for(store));
+                let backed_up = backup_corrupt_store(store).is_ok();
+                match recovered {
+                    Some(tasks) => (tasks, backed_up),
+                    None => (Vec::new(), false),
+                }
+            }
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let tasks = load_tasks_from(&saving_path_for(store)).unwrap_or_default();
+            (tasks, true)
+        }
+        Err(_) => (Vec::new(), false),
+    }
+}
+
+/// Highest numeric download ID seen among `videos/<id>.*` sidecar files beside `store`.
+fn max_video_id(store: &Path) -> u64 {
+    let Some(folder) = store.parent() else { return 0 };
+    let Ok(entries) = std::fs::read_dir(folder.join(crate::video::FOLDER)) else { return 0 };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let (prefix, rest) = name.split_once('.')?;
+            if rest.is_empty() {
+                return None;
+            }
+            prefix.parse::<u64>().ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Deletes what a cancelled download left on the way to its file: its `.part` and halves, or an archive's folder.
@@ -4664,5 +4745,204 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert_eq!(std::fs::read(&second_done.path).unwrap(), body(20_000));
         assert!(!first.path.exists(), "cancelled download must not leave a renamed file");
         assert!(first.leftovers().iter().all(|f| !f.exists()), "cancelled download must not leave leftovers");
+    }
+
+    fn sample_task(id: u64, folder: &Path, state: State) -> Task {
+        Task {
+            id,
+            title: format!("Clip {id}"),
+            page_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path: folder.join(format!("Clip-{id}.mp4")),
+            source: Source { url: "https://cdn.example/video.mp4".into(), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state,
+            done: 1024,
+            total: Some(4096),
+            added: 1_700_000_000 + id,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        }
+    }
+
+    fn corrupt_backups_in(dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("downloads.json.corrupt."))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn corrupt_downloads_json_is_backed_up_and_not_overwritten_with_empty_list() {
+        for (label, payload) in [("truncated", b"[{\"id\":1,\"title\":\"half" as &[u8]), ("empty", b"" as &[u8])] {
+            let folder = tempfile::tempdir().unwrap();
+            let data_dir = folder.path().join("data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            let store = data_dir.join("downloads.json");
+            std::fs::write(&store, payload).unwrap();
+
+            let manager =
+                Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+            assert!(manager.list().is_empty(), "{label}: corrupt store should start with empty task list");
+            assert_eq!(
+                manager.inner.save_count.load(Ordering::Relaxed),
+                0,
+                "{label}: startup must not save [] over a corrupt store"
+            );
+            assert!(!store.exists(), "{label}: corrupt downloads.json should be moved to a backup, not replaced");
+
+            let backups = corrupt_backups_in(&data_dir);
+            assert_eq!(backups.len(), 1, "{label}: expected one corrupt backup, found {backups:?}");
+            assert_eq!(std::fs::read(&backups[0]).unwrap(), payload, "{label}: backup must preserve corrupt bytes");
+
+            // A second corrupt startup in the same second must not overwrite the earlier backup.
+            let second_payload = b"{not-json-second";
+            std::fs::write(&store, second_payload).unwrap();
+            let manager2 =
+                Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+            assert_eq!(manager2.inner.save_count.load(Ordering::Relaxed), 0);
+            let backups2 = corrupt_backups_in(&data_dir);
+            assert_eq!(backups2.len(), 2, "{label}: second corrupt startup must keep a distinct backup");
+            let saved_contents: Vec<Vec<u8>> = backups2.iter().map(|p| std::fs::read(p).unwrap()).collect();
+            assert!(saved_contents.contains(&payload.to_vec()));
+            assert!(saved_contents.contains(&second_payload.to_vec()));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn corrupt_downloads_json_recovers_from_valid_saving_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let data_dir = folder.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let store = data_dir.join("downloads.json");
+        let saving = store.with_extension("json.saving");
+
+        let corrupt_bytes = b"[{\"id\":1,\"broken\":";
+        std::fs::write(&store, corrupt_bytes).unwrap();
+
+        let kept =
+            vec![sample_task(3, folder.path(), State::Completed), sample_task(7, folder.path(), State::Downloading)];
+        std::fs::write(&saving, serde_json::to_vec_pretty(&kept).unwrap()).unwrap();
+
+        let manager = Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        assert_eq!(manager.list().len(), 2);
+        assert_eq!(manager.get(3).unwrap().state, State::Completed);
+        assert_eq!(manager.get(7).unwrap().state, State::Paused, "recovered active task must come back paused");
+        assert_eq!(manager.inner.save_count.load(Ordering::Relaxed), 1);
+
+        let backups = corrupt_backups_in(&data_dir);
+        assert_eq!(backups.len(), 1, "corrupt downloads.json must still be preserved as a backup");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), corrupt_bytes);
+
+        let persisted: Vec<Task> = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert!(!saving.exists(), "saving file should be cleanly renamed into place");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unreadable_downloads_json_is_not_overwritten_on_startup() {
+        let folder = tempfile::tempdir().unwrap();
+        let data_dir = folder.path().join("data");
+        let store = data_dir.join("downloads.json");
+        // A directory at downloads.json triggers a non-NotFound read error on every OS/user.
+        std::fs::create_dir_all(&store).unwrap();
+
+        let manager = Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        assert!(manager.list().is_empty());
+        assert_eq!(
+            manager.inner.save_count.load(Ordering::Relaxed),
+            0,
+            "non-NotFound read errors must not trigger manager.save()"
+        );
+        assert!(store.is_dir(), "unreadable store path must not be moved or overwritten");
+        assert!(corrupt_backups_in(&data_dir).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn startup_next_id_skips_existing_video_sidecar_ids_when_store_is_corrupt() {
+        let folder = tempfile::tempdir().unwrap();
+        let data_dir = folder.path().join("data");
+        let videos_dir = data_dir.join(crate::video::FOLDER);
+        std::fs::create_dir_all(&videos_dir).unwrap();
+
+        std::fs::write(videos_dir.join("7.json"), b"{}").unwrap();
+        std::fs::write(videos_dir.join("12.transcript.json"), b"{}").unwrap();
+        std::fs::write(videos_dir.join("42.jpg"), b"poster").unwrap();
+        std::fs::write(videos_dir.join("playback.json"), b"{}").unwrap();
+
+        let store = data_dir.join("downloads.json");
+        std::fs::write(&store, b"{corrupt").unwrap();
+
+        let manager = Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        let server = TestServer::start(body(1_024), Behaviour::default());
+        let added = manager.add(NewDownload {
+            title: "Fresh".into(),
+            page_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+            lookup_from: None,
+            choice: "Audio only".into(),
+            kind: Kind::Audio,
+            file_name: "Fresh.m4a".into(),
+            folder: folder.path().join("Downloads"),
+            source: Source { url: server.url("/file"), ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        });
+
+        assert_eq!(added.id, 43, "next_id must skip past existing videos/<id>.* sidecar IDs");
+        wait_for(&manager, added.id, |st| *st == State::Completed).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn save_tasks_writes_syncs_renames_and_removes_saving_on_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let data_dir = folder.path().join("data");
+        let store = data_dir.join("downloads.json");
+        let saving = store.with_extension("json.saving");
+
+        let manager = Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        let first = vec![sample_task(1, folder.path(), State::Completed)];
+        manager.save_tasks(&first).unwrap();
+        assert!(!saving.exists(), "temporary saving file must be renamed into place");
+        let saved: Vec<Task> = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, 1);
+
+        // If downloads.json.saving is a directory, opening it fails and existing downloads.json stays intact.
+        std::fs::create_dir_all(&saving).unwrap();
+        let second = vec![sample_task(2, folder.path(), State::Completed)];
+        assert!(manager.save_tasks(&second).is_err());
+        let still_first: Vec<Task> = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(still_first.len(), 1);
+        assert_eq!(still_first[0].id, 1);
+        std::fs::remove_dir(&saving).unwrap();
+
+        // A directory at downloads.json forces rename to fail after write+sync+drop; .saving must be cleaned up.
+        let blocked_store = folder.path().join("blocked").join("downloads.json");
+        let blocked_saving = blocked_store.with_extension("json.saving");
+        std::fs::create_dir_all(&blocked_store).unwrap();
+        let blocked_manager =
+            Manager::with_limit(blocked_store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+        assert!(blocked_manager.save_tasks(&second).is_err());
+        assert!(!blocked_saving.exists(), "temporary saving file must be removed when rename fails");
     }
 }
