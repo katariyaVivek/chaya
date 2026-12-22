@@ -102,19 +102,22 @@ def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None):
         return None
 
 
+_X_HOSTS = ('x.com', 'twitter.com')
+
+
 def _list(url, find, hops):
     extractor = find(url)
-    if extractor is None or extractor.category not in POST_SITES:
+    if extractor is None or (extractor.category not in POST_SITES and not (hops and extractor.category == 'tco')):
         return None
     if extractor.category == 'pinterest':
         _prefer_plain_videos(extractor)
 
     meta, items = None, []
     for message in extractor:
-        if message[0] == Message.Queue and hops and not items and _is_pin(message[1]):
-            # A pin.it short link stands for the pin it leads to. One that leads to a whole board is not a post.
+        if message[0] == Message.Queue and hops and not items and _can_follow(extractor.category, message[1]):
+            # A pin.it or t.co short link stands for the post it leads to; other targets are ignored.
             return _list(message[1], find, hops - 1)
-        if message[0] != Message.Url:
+        if message[0] != Message.Url or extractor.category == 'tco':
             continue
         file_url = plain_address(message[1], message[2])
         item = _item(file_url, message[2]) if file_url else None
@@ -124,6 +127,14 @@ def _list(url, find, hops):
     return (meta or {}), items
 
 
+def _can_follow(category, url):
+    if category == 'pinterest':
+        return _is_pin(url)
+    if category == 'tco':
+        return _is_x_status(url)
+    return False
+
+
 def _is_pin(url):
     if not isinstance(url, str):
         return False
@@ -131,6 +142,16 @@ def _is_pin(url):
     return (parsed.scheme.lower() in ('http', 'https')
             and bool(_PINTEREST_DOMAIN.fullmatch((parsed.hostname or '').lower()))
             and '/pin/' in parsed.path)
+
+
+def _is_x_status(url):
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    return (parsed.scheme.lower() in ('http', 'https')
+            and any(host == site or host.endswith('.' + site) for site in _X_HOSTS)
+            and '/status/' in parsed.path)
 
 
 def _instagram_parts(url):
