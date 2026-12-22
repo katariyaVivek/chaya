@@ -2,7 +2,10 @@
 //! existing subtitles, queues `Speaking` and `Translating` in order, resumes unfinished pipelines on startup, and
 //! keeps the window updated via `pipeline` events.
 
+use std::sync::Mutex;
+
 use chaya_core::download::manager::{Kind, State as TaskState, Task};
+use chaya_core::jobs::{PipelineRuns, PipelineStageKind, PipelineStart, RunToken};
 use chaya_core::pipeline::{next_action, PipelineAction, PipelineStage, SubtitlePipeline};
 use chaya_core::subtitles;
 use chaya_core::video::Videos;
@@ -11,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::speech::Speaking;
 use crate::translate::Translating;
-use crate::Downloads;
+use crate::{lock, Downloads};
 
 /// Paste-time subtitle choices sent from the window when saving a video.
 #[derive(Clone, Debug, Deserialize)]
@@ -54,7 +57,9 @@ impl PipelineView {
 
 /// Coordinates persisted per-item subtitle pipelines across download completion, transcription, and translation.
 #[derive(Default)]
-pub struct Pipeline;
+pub struct Pipeline {
+    runs: Mutex<PipelineRuns>,
+}
 
 impl Pipeline {
     /// Emits the current persisted pipeline state for download `id` to the window.
@@ -102,6 +107,12 @@ impl Pipeline {
         }
     }
 
+    /// Clears any active stage token for `id` and marks its pipeline `Done`.
+    fn stop(&self, app: &AppHandle, id: u64) {
+        lock(&self.runs).clear(id);
+        self.set_stage(app, id, PipelineStage::Done, None);
+    }
+
     /// Evaluates `plan` against the subtitle files next to `task` and queues the next stage.
     fn advance(&self, app: &AppHandle, task: &Task, plan: &SubtitlePipeline) {
         let existing: Vec<Option<String>> =
@@ -109,27 +120,50 @@ impl Pipeline {
         match next_action(plan, &existing) {
             PipelineAction::None => {}
             PipelineAction::Transcribe => {
+                let PipelineStart::Started(token) = lock(&self.runs).begin(task.id, PipelineStageKind::Transcribing)
+                else {
+                    return;
+                };
                 self.set_stage(app, task.id, PipelineStage::Transcribing, None);
-                app.state::<Speaking>().ask_for(app, task.id);
+                app.state::<Speaking>().ask_for(app, task.id, Some(token));
             }
             PipelineAction::Translate { from, to } => {
+                let PipelineStart::Started(token) = lock(&self.runs).begin(task.id, PipelineStageKind::Translating)
+                else {
+                    return;
+                };
                 self.set_stage(app, task.id, PipelineStage::Translating, None);
                 let into = language_name(&to);
-                if let Err(message) = app.state::<Translating>().ask(app, task.id, from, to, into) {
+                if let Err(message) =
+                    app.state::<Translating>().ask_for_pipeline(app, task.id, from, to, into, Some(token))
+                {
+                    lock(&self.runs).finish(task.id, PipelineStageKind::Translating, Some(token));
                     self.set_stage(app, task.id, PipelineStage::Failed, Some(message));
                 }
             }
             PipelineAction::Complete => {
+                lock(&self.runs).clear(task.id);
                 self.set_stage(app, task.id, PipelineStage::Done, None);
             }
             PipelineAction::Fail(message) => {
+                lock(&self.runs).clear(task.id);
                 self.set_stage(app, task.id, PipelineStage::Failed, Some(message));
             }
         }
     }
 
     /// Called by `Speaking` when a transcription job finishes, fails, or is stopped.
-    pub fn on_speech_finished(&self, app: &AppHandle, id: u64, state: &str, message: Option<String>) {
+    pub fn on_speech_finished(
+        &self,
+        app: &AppHandle,
+        id: u64,
+        token: Option<RunToken>,
+        state: &str,
+        message: Option<String>,
+    ) {
+        if !lock(&self.runs).finish(id, PipelineStageKind::Transcribing, token) {
+            return;
+        }
         let videos = app.state::<Videos>();
         let Some(plan) = videos.load_metadata(id).pipeline else { return };
         if !plan.stage.is_active() {
@@ -153,7 +187,17 @@ impl Pipeline {
     }
 
     /// Called by `Translating` when a translation job finishes, fails, or is stopped.
-    pub fn on_translate_finished(&self, app: &AppHandle, id: u64, state: &str, message: Option<String>) {
+    pub fn on_translate_finished(
+        &self,
+        app: &AppHandle,
+        id: u64,
+        token: Option<RunToken>,
+        state: &str,
+        message: Option<String>,
+    ) {
+        if !lock(&self.runs).finish(id, PipelineStageKind::Translating, token) {
+            return;
+        }
         let videos = app.state::<Videos>();
         let Some(plan) = videos.load_metadata(id).pipeline else { return };
         if !plan.stage.is_active() {
@@ -199,7 +243,7 @@ pub fn stop_pipeline(
     speaking: State<'_, Speaking>,
     translating: State<'_, Translating>,
 ) {
-    pipeline.set_stage(&app, id, PipelineStage::Done, None);
+    pipeline.stop(&app, id);
     speaking.stop_for(&app, id);
     translating.stop_for(&app, id);
 }
@@ -218,6 +262,7 @@ pub fn retry_pipeline(
     if !plan.has_work() {
         return;
     }
+    lock(&pipeline.runs).clear(id);
     plan.stage = PipelineStage::Pending;
     plan.error = None;
     let _ = videos.set_pipeline(id, Some(plan.clone()));
