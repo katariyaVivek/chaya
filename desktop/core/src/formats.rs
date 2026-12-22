@@ -185,10 +185,21 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
         .collect();
 
     if choices.is_empty() {
-        // A bare link to a video file has no picture size to name a quality by. Offer the best complete file.
+        // A bare link to a video file or unsized stream has no picture size to name a quality by. Prefer a complete
+        // direct file, then a savable stream with audio, and keep an unsavable stream with audio as a last resort
+        // so lookup can report `more_later`.
         let unsized_files =
             media.formats.iter().filter(|f| f.is_complete_file() && f.quality().is_none() && !f.is_audio_only());
-        if let Some(file) = best(unsized_files, by_preference) {
+        let unsized_streams = || {
+            media
+                .formats
+                .iter()
+                .filter(|f| !f.is_direct_file() && f.has_audio() && f.quality().is_none() && !f.is_audio_only())
+        };
+        let fallback = best(unsized_files, by_preference)
+            .or_else(|| best(unsized_streams().filter(|f| f.is_savable_stream()), by_preference))
+            .or_else(|| best(unsized_streams().filter(|f| !f.is_savable_stream()), by_preference));
+        if let Some(file) = fallback {
             choices.push(choice("Video".into(), None, file.clone(), None, false));
         }
     }
@@ -941,5 +952,71 @@ mod tests {
         let only_ec3 = choices(&media(vec![picture_stream, ec3_stream]), ALWAYS);
         assert_eq!(labels(&only_ec3), ["1080p", "Audio only"]);
         assert_eq!(only_ec3[0].audio_to_merge.as_ref().unwrap().id, "hls-ec3");
+    }
+
+    #[test]
+    fn unsized_streams_with_audio_fall_back_to_video_with_direct_and_savable_precedence() {
+        let unsized_hls = Format {
+            width: None,
+            height: None,
+            ext: Some("ts".into()),
+            bitrate_kbps: Some(1500.0),
+            ..stream("hls-unsized", 0, 0)
+        };
+        let listed_dash = Format {
+            width: None,
+            height: None,
+            ext: Some("mp4".into()),
+            bitrate_kbps: Some(2500.0),
+            fragments: vec!["https://cdn.example/init.mp4".into(), "https://cdn.example/1.m4s".into()],
+            ..dash("dash-listed", 0, 0)
+        };
+        let unsavable_dash = Format {
+            width: None,
+            height: None,
+            ext: Some("mp4".into()),
+            bitrate_kbps: Some(9000.0),
+            ..dash("dash-unsavable", 0, 0)
+        };
+        let silent_hls =
+            Format { width: None, height: None, audio_codec: Some("none".into()), ..stream("hls-silent", 0, 0) };
+
+        // Unsized HLS with audio produces "Video" with normalized MP4 container.
+        let hls_only = choices(&media(vec![unsized_hls.clone()]), NEVER);
+        assert_eq!(labels(&hls_only), ["Video"]);
+        assert_eq!(hls_only[0].file.id, "hls-unsized");
+        assert_eq!(hls_only[0].saved_as(), Some("mp4"));
+        assert_eq!(hls_only[0].detail, "MP4");
+        assert!(crate::lookup::can_save(&hls_only[0], true));
+        assert!(!crate::lookup::can_save(&hls_only[0], false));
+
+        // Listed-fragment DASH with audio also produces a savable "Video" choice and beats unsavable DASH.
+        let dash_mix = choices(&media(vec![unsavable_dash.clone(), listed_dash.clone()]), NEVER);
+        assert_eq!(labels(&dash_mix), ["Video"]);
+        assert_eq!(dash_mix[0].file.id, "dash-listed");
+        assert!(crate::lookup::can_save(&dash_mix[0], true));
+
+        // Complete direct file beats unsized streams.
+        let direct = complete("direct-unsized", None, None);
+        let direct_wins = choices(&media(vec![listed_dash.clone(), unsized_hls.clone(), direct]), NEVER);
+        assert_eq!(ids(&direct_wins), ["direct-unsized"]);
+
+        // Sized video suppresses unsized stream fallback.
+        let sized_wins = choices(&media(vec![complete("sized-720", Some(1280), Some(720)), unsized_hls]), NEVER);
+        assert_eq!(labels(&sized_wins), ["720p"]);
+
+        // Silent unsized streams are rejected.
+        assert!(choices(&media(vec![silent_hls]), ALWAYS).is_empty());
+
+        // Unsavable unsized DASH is kept as last resort so lookup reports `more_later`.
+        let with_audio = media(vec![unsavable_dash, audio("140", "m4a")]);
+        let last_resort = choices(&with_audio, NEVER);
+        assert_eq!(labels(&last_resort), ["Video", "Audio only"]);
+        assert!(!crate::lookup::can_save(&last_resort[0], true));
+        let crate::lookup::Lookup::Found(found) = crate::lookup::Lookup::from_media(&with_audio, NEVER, true) else {
+            panic!("expected Found with audio choice")
+        };
+        assert_eq!(found.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Audio only"]);
+        assert!(found.more_later);
     }
 }

@@ -36,11 +36,20 @@ class LinkRelookup(
 
     /** The same format by its id; the same choice by its label only when the first lookup had no ids to go by. */
     internal fun pick(media: PlatformMedia, source: LookupSource, wantSound: Boolean): FreshTracks? {
+        val audioOnly = !wantSound && source.choice == AUDIO_ONLY_CHOICE
         val pictureId = source.picture.formatId
         val soundId = source.sound?.formatId
         if (pictureId != null && (!wantSound || soundId != null)) {
-            val picture = media.formats.firstOrNull { it.formatId == pictureId } ?: return null
-            val sound = if (wantSound) media.formats.firstOrNull { it.formatId == soundId } ?: return null else null
+            val picture = media.formats.firstOrNull {
+                it.formatId == pictureId && it.isDirectFile && it.isAudioOnly == audioOnly
+            } ?: return null
+            val sound = if (wantSound) {
+                media.formats.firstOrNull {
+                    it.formatId == soundId && it.isDirectFile && it.isAudioOnly
+                } ?: return null
+            } else {
+                null
+            }
             return FreshTracks(picture.toFresh(), sound?.toFresh())
         }
         val label = source.choice ?: return null
@@ -55,8 +64,11 @@ class LinkRelookup(
         val choice = choices.firstOrNull { it.label == label }
             ?: choices.firstOrNull { !it.isAudioOnly && it.quality?.let { q -> "${q}p" } == label }
             ?: return null
-        if ((choice.audioToMerge != null) != wantSound) return null
-        return FreshTracks(choice.file.toFresh(), choice.audioToMerge?.toFresh())
+        val sound = choice.audioToMerge
+        if ((sound != null) != wantSound) return null
+        if (!choice.file.isDirectFile || choice.file.isAudioOnly != audioOnly) return null
+        if (sound != null && (!sound.isDirectFile || !sound.isAudioOnly)) return null
+        return FreshTracks(choice.file.toFresh(), sound?.toFresh())
     }
 
     private fun PlatformFormat.toFresh() = FreshTrack(url, headers, identity())
@@ -65,5 +77,6 @@ class LinkRelookup(
         /** The [LookupSource.choice] of the item at [index] (from 0) of a post. */
         fun itemChoice(index: Int) = "$ITEM_PREFIX$index"
         private const val ITEM_PREFIX = "item:"
+        private const val AUDIO_ONLY_CHOICE = "Audio only"
     }
 }

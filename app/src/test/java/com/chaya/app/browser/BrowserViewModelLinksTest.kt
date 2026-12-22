@@ -643,4 +643,50 @@ class BrowserViewModelLinksTest {
         assertNull("nothing may start from stale addresses", reported)
         assertEquals("the new answer is shown", BrowserSheet.Link, viewModel.uiState.value.sheet)
     }
+
+    @Test
+    fun `unsized video streams and audio-only HLS streams route through streamMediaFor with Media3 MIME types`() {
+        val unsizedHls = PlatformFormatFixtures.format(
+            id = "hls-unsized", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val unsizedDash = PlatformFormatFixtures.format(
+            id = "dash-unsized", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/manifest.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val audioHls = PlatformFormatFixtures.format(
+            id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2",
+        )
+
+        // Unsized HLS video + audio-only HLS stream.
+        answer = { media().copy(formats = listOf(unsizedHls, audioHls)) }
+        viewModel.openLink(video)
+        val foundHls = viewModel.linkState.value as LinkState.Found
+        assertEquals(listOf("Video", "Audio only"), foundHls.choices.map { it.label })
+
+        val videoStreamMedia = streamMediaFor(foundHls, foundHls.choices[0])
+        assertEquals("https://cdn.example/master.m3u8", videoStreamMedia.url)
+        assertEquals("application/x-mpegURL", videoStreamMedia.mimeType)
+        assertEquals("application/x-mpegURL", com.chaya.app.streaming.StreamMime.forMedia3(videoStreamMedia.mimeType))
+        assertNull(videoStreamMedia.qualityHeight)
+
+        val audioStreamMedia = streamMediaFor(foundHls, foundHls.choices[1])
+        assertEquals("https://cdn.example/audio.m3u8", audioStreamMedia.url)
+        assertEquals("application/x-mpegURL", audioStreamMedia.mimeType)
+        assertEquals("application/x-mpegURL", com.chaya.app.streaming.StreamMime.forMedia3(audioStreamMedia.mimeType))
+        assertNull(audioStreamMedia.qualityHeight)
+
+        // Unsized DASH video stream.
+        answer = { media().copy(formats = listOf(unsizedDash)) }
+        viewModel.openLink(other)
+        val foundDash = viewModel.linkState.value as LinkState.Found
+        assertEquals(listOf("Video"), foundDash.choices.map { it.label })
+
+        val dashStreamMedia = streamMediaFor(foundDash, foundDash.choices.single())
+        assertEquals("https://cdn.example/manifest.mpd", dashStreamMedia.url)
+        assertEquals("application/dash+xml", dashStreamMedia.mimeType)
+        assertEquals("application/dash+xml", com.chaya.app.streaming.StreamMime.forMedia3(dashStreamMedia.mimeType))
+        assertNull(dashStreamMedia.qualityHeight)
+    }
 }

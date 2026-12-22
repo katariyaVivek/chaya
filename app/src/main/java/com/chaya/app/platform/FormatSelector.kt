@@ -116,7 +116,9 @@ object FormatSelector {
         if (media.isLive) return emptyList()
 
         val audioOnly = media.formats.filter { it.isAudioOnly && it.isDirectFile }
+        val audioStreams = media.formats.filter { it.isAudioOnly && !it.isDirectFile }
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
+            ?: audioStreams.sortedWith(byAudioPreference).firstOrNull()
         val mergeAudio = audioOnly.filter { soundFitsMp4(it) }
             .sortedWith(byAudioPreference).firstOrNull()
         val webmSound = audioOnly.filter { soundFitsWebm(it) }
@@ -131,13 +133,21 @@ object FormatSelector {
             .toMutableList()
 
         if (choices.isEmpty()) {
-            // A bare link to a video file, which is what yt-dlp's generic extractor finds, has no picture size
-            // to name a quality by. Offer the best complete file as it is rather than nothing.
-            media.formats
+            // A bare link to a video file or unsized stream has no picture size to name a quality by.
+            // Offer the best complete direct file first, falling back to an unsized stream with sound.
+            val unsizedFile = media.formats
                 .filter { it.isCompleteFile && it.quality == null && !it.isAudioOnly }
                 .sortedWith(byPreference)
                 .firstOrNull()
-                ?.let { choices += unsizedVideoChoice(it) }
+            val unsizedStream = if (unsizedFile == null) {
+                media.formats
+                    .filter { !it.isDirectFile && it.hasAudio && it.quality == null && !it.isAudioOnly }
+                    .sortedWith(byPreference)
+                    .firstOrNull()
+            } else {
+                null
+            }
+            (unsizedFile ?: unsizedStream)?.let { choices += unsizedVideoChoice(it) }
         }
 
         bestAudio?.let { choices += audioChoice(it) }
