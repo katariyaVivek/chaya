@@ -24,16 +24,18 @@ data class CrashReport(
     val recentEvents: List<String>,
 ) {
     /** Human-readable rendering shared by the viewer and the share sheet. */
-    fun toText(): String = buildString {
-        appendLine("$HEADER_PREFIX$HEADER_SEPARATOR$fileName")
-        appendLine("App:$FIELD_SEPARATOR$appVersion$FIELD_SEPARATOR$apiLevel$FIELD_SEPARATOR$deviceModel")
-        appendLine("Thread:$FIELD_SEPARATOR$threadName$FIELD_SEPARATOR$exceptionName")
-        appendLine()
-        appendLine(TRACE_MARKER)
-        appendLine(stackTrace)
-        appendLine(EVENTS_MARKER)
-        if (recentEvents.isEmpty()) appendLine(EMPTY_EVENTS_LINE) else recentEvents.forEach { appendLine(it) }
-    }
+    fun toText(): String = ChayaEvent.scrubbedText(
+        buildString {
+            appendLine("$HEADER_PREFIX$HEADER_SEPARATOR$fileName")
+            appendLine("App:$FIELD_SEPARATOR$appVersion$FIELD_SEPARATOR$apiLevel$FIELD_SEPARATOR$deviceModel")
+            appendLine("Thread:$FIELD_SEPARATOR$threadName$FIELD_SEPARATOR$exceptionName")
+            appendLine()
+            appendLine(TRACE_MARKER)
+            appendLine(stackTrace)
+            appendLine(EVENTS_MARKER)
+            if (recentEvents.isEmpty()) appendLine(EMPTY_EVENTS_LINE) else recentEvents.forEach { appendLine(it) }
+        },
+    )
 
     companion object {
         const val DIR_NAME = "crash_reports"

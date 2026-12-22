@@ -79,9 +79,9 @@ Store account, no third-party SDKs.
   deletes them all.
 - Newer copies of yt-dlp, yt-dlp-ejs and gallery-dl fetched from PyPI, and when they were checked:
   **on your phone only**, in app-private files.
-- Diagnostics (crash reports, an event log with addresses stripped of their query and fragment):
-  **on your phone only**, in app-private files. Nothing is uploaded automatically; a report leaves
-  the phone only when you tap Share.
+- Diagnostics (crash reports and an event log, with addresses stripped of any embedded credentials,
+  query strings and fragments): **on your phone only**, in app-private files. Nothing is uploaded
+  automatically; a report leaves the phone only when you tap Share.
 
 ## Network traffic
 

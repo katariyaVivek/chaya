@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -232,6 +233,30 @@ class StreamDownloaderDownloadTest {
         assertEquals(taskId, failedId)
         assertNotNull("the cause was dropped", cause)
         assertTrue("cause: $cause", cause.toString().contains("403"))
+    }
+
+    @Test
+    fun aFailedStreamDownloadScrubsTokensAndExceptionsFromLogcat() {
+        serve { MockResponse().setResponseCode(403) }
+        val sd = newDownloader()
+        sd.downloadManager.minRetryCount = 0
+        ShadowLog.clear()
+
+        val signedUrl = server.url("/master.m3u8?token=signed-secret#frag").toString()
+        sd.startStreamDownload(
+            taskId, signedUrl, "application/x-mpegURL", userAgent = null,
+        )
+
+        assertTrue("never reported a failure", awaitUntil { listener.failed.isNotEmpty() })
+        val logs = ShadowLog.getLogsForTag("StreamDownloader")
+        assertTrue("expected StreamDownloader log entry", logs.isNotEmpty())
+        val failureLog = logs.last()
+        assertTrue("expected scrubbed path in log: ${failureLog.msg}", failureLog.msg.contains("/master.m3u8"))
+        assertTrue("expected failure reason in log: ${failureLog.msg}", failureLog.msg.contains("reason"))
+        assertTrue("raw throwable must not be passed to Log.w", failureLog.throwable == null)
+        for (secret in listOf("token=signed-secret", "#frag")) {
+            assertTrue("logcat leaked [$secret]: ${failureLog.msg}", !failureLog.msg.contains(secret))
+        }
     }
 
     @Test

@@ -65,15 +65,16 @@ object CrashReporter {
             val file = File(dir, fileName ?: "crash-$stamp.log")
             val traceWriter = StringWriter()
             throwable.printStackTrace(PrintWriter(traceWriter))
+            val scrubbedTrace = ChayaEvent.scrubbedText(traceWriter.toString())
             val recentEvents = runCatching {
                 runBlocking { eventLog.snapshot() }
-            }.getOrElse { emptyList() }.takeLast(50).map { formatEvent(it) }
+            }.getOrElse { emptyList() }.takeLast(50).map { ChayaEvent.scrubbedText(formatEvent(it)) }
             val report = CrashReport(
                 fileName = file.name,
                 timestamp = System.currentTimeMillis(),
-                threadName = thread.name,
+                threadName = ChayaEvent.scrubbedText(thread.name),
                 exceptionName = throwable::class.java.name,
-                stackTrace = traceWriter.toString().take(CrashReport.MAX_BODY_CHARS / 2),
+                stackTrace = scrubbedTrace.take(CrashReport.MAX_BODY_CHARS / 2),
                 appVersion = appVersion(context),
                 apiLevel = Build.VERSION.SDK_INT,
                 deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),

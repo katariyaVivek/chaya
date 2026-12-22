@@ -69,4 +69,35 @@ class ChayaEventTest {
             ChayaEvent.scrubbedText("fetch of https://cdn.example/s/seg.ts?token=secret failed; see https://x.example/a#f"),
         )
     }
+
+    @Test
+    fun `scrubbed strips userinfo credentials while preserving port, ipv6, and path at-signs`() {
+        assertEquals(
+            "https://cdn.example.com/media/abc123",
+            ChayaEvent.scrubbed("https://alice:s3cr3t@cdn.example.com/media/abc123?sig=tok#frag"),
+        )
+        assertEquals(
+            "https://cdn.example.com:8443/media/abc123",
+            ChayaEvent.scrubbed("https://alice:s3cr3t@cdn.example.com:8443/media/abc123?sig=tok"),
+        )
+        assertEquals(
+            "http://[::1]:8080/master.m3u8",
+            ChayaEvent.scrubbed("http://user:pass@[::1]:8080/master.m3u8?token=xyz"),
+        )
+        assertEquals(
+            "https://x.com/@handle/status/123",
+            ChayaEvent.scrubbed("https://user:pass@x.com/@handle/status/123?s=20#top"),
+        )
+    }
+
+    @Test
+    fun `scrubbedText strips userinfo, query, and fragment from URLs in free text`() {
+        assertEquals(
+            "open https://cdn.example.com:8443/hls/master.m3u8 failed after https://x.com/@alice/clip",
+            ChayaEvent.scrubbedText(
+                "open https://bob:hunter2@cdn.example.com:8443/hls/master.m3u8?token=secret#frag " +
+                    "failed after https://tok@x.com/@alice/clip?ref=1",
+            ),
+        )
+    }
 }

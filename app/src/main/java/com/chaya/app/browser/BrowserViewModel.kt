@@ -369,7 +369,9 @@ class BrowserViewModel @JvmOverloads constructor(
         }
         // The name the page gave its media, in Diagnostics: a wrong one on some site is seen there, not guessed at.
         if (meta.heading != null && meta.heading != previous && navigationGeneration == _uiState.value.navigationGeneration) {
-            getApplication<ChayaApplication>().eventLog.record(ChayaEvent.CaughtException("page-name", meta.heading))
+            getApplication<ChayaApplication>().eventLog.record(
+                ChayaEvent.CaughtException("page-name", ChayaEvent.scrubbedText(meta.heading)),
+            )
         }
     }
 

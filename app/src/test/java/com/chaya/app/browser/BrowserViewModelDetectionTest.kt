@@ -1,8 +1,12 @@
 package com.chaya.app.browser
 
+import com.chaya.app.ChayaApplication
 import com.chaya.app.detection.PageMeta
+import com.chaya.app.diagnostics.ChayaEvent
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.DetectedMedia
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -149,5 +153,34 @@ class BrowserViewModelDetectionTest {
         viewModel.onPageStarted("https://media.example/next")
         assertEquals(null, viewModel.uiState.value.pageMeta)
         assertEquals(0, viewModel.uiState.value.hiddenSegmentCount)
+    }
+
+    @Test
+    fun `onPageMeta scrubs URLs and credentials from heading before recording to EventLog`() = runBlocking {
+        val generation = viewModel.onPageStarted("https://media.example/watch")
+        val meta = PageMeta(
+            title = "Watch", ogTitle = null, siteName = null, ogImage = null, videoUrls = emptyList(),
+            ldName = null, ldThumbnail = null, ldDurationSeconds = null, players = emptyList(),
+            heading = "Clip from https://alice:secret@cdn.example.com/hls/master.m3u8?token=signed#frag",
+        )
+
+        viewModel.onPageMeta(meta, generation)
+
+        val eventLog = (RuntimeEnvironment.getApplication() as ChayaApplication).eventLog
+        val deadline = System.currentTimeMillis() + 5_000
+        var pageNameEvents: List<ChayaEvent.CaughtException> = emptyList()
+        while (System.currentTimeMillis() < deadline) {
+            pageNameEvents = eventLog.snapshot()
+                .filterIsInstance<ChayaEvent.CaughtException>()
+                .filter { it.tag == "page-name" }
+            if (pageNameEvents.isNotEmpty()) break
+            delay(20)
+        }
+        assertTrue("expected page-name event in EventLog", pageNameEvents.isNotEmpty())
+        val recorded = pageNameEvents.last().message.orEmpty()
+        assertEquals("Clip from https://cdn.example.com/hls/master.m3u8", recorded)
+        assertTrue(!recorded.contains("alice:secret"))
+        assertTrue(!recorded.contains("token=signed"))
+        assertTrue(!recorded.contains("#frag"))
     }
 }

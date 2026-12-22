@@ -1,8 +1,9 @@
 package com.chaya.app.streaming
 
 import android.content.Context
-import android.util.Log
 import androidx.core.net.toUri
+import com.chaya.app.diagnostics.ChayaEvent
+import com.chaya.app.diagnostics.DiagnosticLog
 import androidx.media3.common.StreamKey
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -159,7 +160,8 @@ class StreamDownloader(
                         if (taskId != null) listener.onStreamCompleted(taskId)
                     }
                     Download.STATE_FAILED -> {
-                        Log.w(TAG, "Stream download failed (reason ${download.failureReason}): ${download.request.uri}", finalException)
+                        val scrubbedUri = ChayaEvent.scrubbed(download.request.uri.toString()) ?: download.request.uri.toString()
+                        DiagnosticLog.w(TAG, "Stream download failed (reason ${download.failureReason}): $scrubbedUri", finalException)
                         taskId?.let { listener.onStreamFailed(it, download.failureReason, finalException) }
                     }
                     Download.STATE_STOPPED -> {
