@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selection, snap, moveEdge, stepEdge, rows, clipOf, nameFrom, view, exact, SHORTEST } from '../ui/clips.js';
+import { selection, snap, moveEdge, stepEdge, edgeKey, EDGE_PAGE_STEP, EDGE_PAGE_FINE_STEP, rows, clipOf, nameFrom, view, exact, SHORTEST } from '../ui/clips.js';
 
 // Seven lines, as the tour's clip has them: 1–4 s, 5–8 s, … each 3 s with a second between (the last 4 s).
 const lines = [1, 5, 9, 13, 17, 21, 25].map((s, i) => ({ start: s * 1000, end: (s + (i === 6 ? 4 : 3)) * 1000, text: `Line ${i + 1}.` }));
@@ -42,6 +42,39 @@ test('the arrow keys move an edge a line at a time, or a tenth with Alt', () => 
   assert.equal(stepEdge(clip, 'end', -1, lines, 30000).end, 12000);
   assert.equal(stepEdge(clip, 'start', 1, lines, 30000, true).start, 9100);
   assert.equal(stepEdge({ id: 1, start: 1000, end: 4000 }, 'start', -1, lines, 30000).start, 900, 'no line before: a tenth');
+});
+
+test('edgeKey handles all eight ARIA slider keys with Alt fine stepping and SHORTEST bounds', () => {
+  const clip = { id: 1, start: 9000, end: 16000 };
+
+  // Arrow keys step by line edge, or by 100 ms with Alt (free = true).
+  assert.equal(edgeKey(clip, 'start', 'ArrowLeft', lines, 30000).start, 5000);
+  assert.equal(edgeKey(clip, 'start', 'ArrowDown', lines, 30000).start, 5000);
+  assert.equal(edgeKey(clip, 'start', 'ArrowRight', lines, 30000).start, 13000);
+  assert.equal(edgeKey(clip, 'start', 'ArrowUp', lines, 30000).start, 13000);
+  assert.equal(edgeKey(clip, 'start', 'ArrowUp', lines, 30000, true).start, 9100);
+  assert.equal(edgeKey(clip, 'end', 'ArrowDown', lines, 30000, true).end, 15900);
+
+  // PageDown / PageUp step by 5 s (1 s with Alt), clamped to [0, duration] and SHORTEST.
+  assert.equal(edgeKey(clip, 'start', 'PageDown', lines, 30000).start, 9000 - EDGE_PAGE_STEP);
+  assert.equal(edgeKey(clip, 'start', 'PageUp', lines, 30000).start, 9000 + EDGE_PAGE_STEP);
+  assert.equal(edgeKey(clip, 'start', 'PageDown', lines, 30000, true).start, 9000 - EDGE_PAGE_FINE_STEP);
+  assert.equal(edgeKey(clip, 'end', 'PageUp', lines, 30000).end, 16000 + EDGE_PAGE_STEP);
+  assert.equal(edgeKey(clip, 'end', 'PageUp', lines, 30000, true).end, 16000 + EDGE_PAGE_FINE_STEP);
+  assert.equal(edgeKey({ id: 1, start: 12000, end: 16000 }, 'start', 'PageUp', lines, 30000).start, 16000 - SHORTEST);
+  assert.equal(edgeKey({ id: 1, start: 12000, end: 16000 }, 'end', 'PageDown', lines, 30000).end, 12000 + SHORTEST);
+
+  // Home / End jump to valid bounds without snapping away from 0 or duration.
+  assert.equal(edgeKey(clip, 'start', 'Home', lines, 30000).start, 0);
+  assert.equal(edgeKey(clip, 'start', 'End', lines, 30000).start, 16000 - SHORTEST);
+  assert.equal(edgeKey(clip, 'end', 'Home', lines, 30000).end, 9000 + SHORTEST);
+  assert.equal(edgeKey(clip, 'end', 'End', lines, 30000).end, 30000);
+  assert.equal(edgeKey(clip, 'end', 'End', lines, Number.NaN).end, 16000, 'unknown duration stays at clip.end');
+
+  // Unrecognized keys or missing clip return null.
+  assert.equal(edgeKey(clip, 'start', 'Enter', lines, 30000), null);
+  assert.equal(edgeKey(clip, 'start', ' ', lines, 30000), null);
+  assert.equal(edgeKey(null, 'start', 'Home', lines, 30000), null);
 });
 
 test('clips that overlap go on rows of their own; those that only touch share one', () => {
