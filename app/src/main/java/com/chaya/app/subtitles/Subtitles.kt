@@ -145,6 +145,25 @@ object Subtitles {
             c in '\u2000'..'\u200A' || c == '\u2028' || c == '\u2029' || c == '\u202F' || c == '\u205F' ||
             c == '\u3000'
 
+    /** [s] with Unicode white space taken off both ends, matching Rust's `str::trim`. */
+    internal fun trimSpaces(s: String): String = s.trim(::isSpace)
+
+    /** The number of Unicode code points in [s], matching Rust's `str::chars().count()`. */
+    internal fun codePointLength(s: String): Int = s.codePointCount(0, s.length)
+
+    /** At most [limit] Unicode code points from the start of [s], matching Rust's `str::chars().take(limit)`. */
+    internal fun takeCodePoints(s: String, limit: Int): String {
+        if (limit <= 0 || s.isEmpty()) return ""
+        if (limit >= s.length) return s
+        var offset = 0
+        var count = 0
+        while (offset < s.length && count < limit) {
+            offset += Character.charCount(s.codePointAt(offset))
+            count++
+        }
+        return if (offset == s.length) s else s.substring(0, offset)
+    }
+
     /** The words of [s]: what lies between its runs of white space. */
     internal fun words(s: String): List<String> {
         val words = mutableListOf<String>()

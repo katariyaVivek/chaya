@@ -72,12 +72,13 @@ class HighlightFinder(private val client: AiClient) {
             var from = 0
             var chars = 0
             lines.forEachIndexed { i, line ->
-                if (chars > 0 && chars + line.text.length > PART) {
+                val lineChars = Subtitles.codePointLength(line.text)
+                if (chars > 0 && chars + lineChars > PART) {
                     parts += from to i
                     from = i
                     chars = 0
                 }
-                chars += line.text.length + 16
+                chars += lineChars + 16
             }
             if (from < lines.size) parts += from to lines.size
             return parts
@@ -101,7 +102,7 @@ class HighlightFinder(private val client: AiClient) {
 
         private fun number(value: Any?): Int? {
             if (value is Number) return value.toLong().takeIf { value.toDouble() == it.toDouble() && it in 0..Int.MAX_VALUE }?.toInt()
-            return (value as? String)?.trim()?.toIntOrNull()
+            return (value as? String)?.let(Subtitles::trimSpaces)?.toIntOrNull()
         }
 
         /**
@@ -117,9 +118,10 @@ class HighlightFinder(private val client: AiClient) {
                 val first = minOf(a, b) - 1
                 val last = maxOf(a, b) - 1
                 if (first < from || last >= to) return@mapNotNull null
-                val title = (item.opt("title") as? String)?.trim()?.trim('"')?.take(80) ?: return@mapNotNull null
+                val rawTitle = item.opt("title") as? String ?: return@mapNotNull null
+                val title = Subtitles.takeCodePoints(Subtitles.trimSpaces(rawTitle).trim('"'), 80)
                 if (title.isEmpty()) return@mapNotNull null
-                val reason = (item.opt("reason") as? String).orEmpty().trim().take(240)
+                val reason = Subtitles.takeCodePoints(Subtitles.trimSpaces((item.opt("reason") as? String).orEmpty()), 240)
                 val score = (item.opt("score") as? Number)?.toDouble() ?: 5.0
                 score to Highlight(title, reason, first, last, lines[first].start, lines[last].end)
             }

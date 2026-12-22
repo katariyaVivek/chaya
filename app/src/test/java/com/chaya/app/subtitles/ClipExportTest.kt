@@ -336,4 +336,14 @@ class ClipExportTest {
         }
         composeRule.onNodeWithText("Word styles need subtitles made by Chaya.").assertExists()
     }
+
+    @Test
+    fun `fileFor folds Unicode spaces and truncates video and clip names by code points`() {
+        val dir = folder.newFolder()
+        val video = "\u00A0${"a".repeat(79)}😀extra\u3000"
+        val clip = "\u3000${"b".repeat(79)}🎉more\u00A0"
+        val expected = "${"a".repeat(79)}😀 - ${"b".repeat(79)}🎉.mp4"
+        assertEquals(expected, ClipExport.fileFor(dir, video, clip, "mp4").name)
+        assertEquals("hello world.mp4", ClipExport.fileFor(dir, "\u00A0\u3000", "\u00A0hello\u3000world\u00A0", "mp4").name)
+    }
 }

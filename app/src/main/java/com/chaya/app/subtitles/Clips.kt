@@ -48,7 +48,8 @@ object Clips {
         return from to to
     }
 
-    fun tidyName(name: String): String = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").take(LONGEST_NAME)
+    fun tidyName(name: String): String =
+        Subtitles.takeCodePoints(Subtitles.words(name).joinToString(" "), LONGEST_NAME)
 
     private fun ordered(clips: List<Clip>) = clips.sortedWith(compareBy({ it.start }, { it.end }, { it.id }))
 
@@ -90,14 +91,14 @@ object Clips {
 
     /** A clip's name from the first line it starts with: its first words, about 40 characters at most, no stop at the end. */
     fun nameFrom(text: String): String {
-        val words = text.replace(Regex("\\s+"), " ").trim().trimEnd('.', ',', ';', ':', '!', '?', '…').split(' ').filter { it.isNotEmpty() }
+        val words = Subtitles.words(Subtitles.words(text).joinToString(" ").trimEnd('.', ',', ';', ':', '!', '?', '…'))
         var name = ""
         for (word in words) {
             val longer = if (name.isEmpty()) word else "$name $word"
-            if (longer.length > 40) break
+            if (Subtitles.codePointLength(longer) > 40) break
             name = longer
         }
-        return name.ifEmpty { words.firstOrNull()?.take(40).orEmpty() }
+        return name.ifEmpty { words.firstOrNull()?.let { Subtitles.takeCodePoints(it, 40) }.orEmpty() }
     }
 
     /** What an edge snaps to: each line's start or end ([start] says which), and the chapters' starts. */

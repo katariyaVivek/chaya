@@ -194,4 +194,36 @@ class HighlightsTest {
         composeRule.onNodeWithText("Make a clip").assertExists()
         composeRule.onNodeWithText("Make clips of all 1").assertDoesNotExist()
     }
+
+    @Test
+    fun `parts counts Unicode code points and read and find handle Unicode spaces and emoji limits`() = runTest {
+        val emojiLines = listOf(
+            SubtitleLine(0, 4_000, "😀".repeat(25_000)),
+            SubtitleLine(5_000, 9_000, "😀".repeat(25_000)),
+        )
+        assertEquals(listOf(0 to 2), HighlightFinder.parts(emojiLines))
+
+        val expectedTitle = "${"a".repeat(79)}😀"
+        val expectedReason = "${"b".repeat(239)}🎉"
+        val replyArray = JSONArray()
+            .put(
+                JSONObject()
+                    .put("from", 1.0)
+                    .put("to", "\u00A02\u00A0")
+                    .put("title", "\u00A0\"${expectedTitle}tail\"\u3000")
+                    .put("reason", "\u3000${expectedReason}tail\u00A0")
+                    .put("score", 9),
+            )
+            .put(JSONObject().put("from", 1.5).put("to", 2).put("title", "Fractional").put("reason", "Invalid"))
+            .put(JSONObject().put("from", 1).put("to", 2).put("title", "\u00A0\u3000").put("reason", "Blank"))
+        val reply = JSONObject().put("highlights", replyArray)
+        val expected = Highlight(expectedTitle, expectedReason, 0, 1, 0, 9_000)
+
+        val read = HighlightFinder.read(reply, emojiLines, 0, 2)
+        assertEquals(listOf(9.0 to expected), read)
+
+        answering(replyArray.toString())
+        val found = (run("Emoji talk", emojiLines, "English", 5) as AiResult.Done).value
+        assertEquals(listOf(expected), found)
+    }
 }

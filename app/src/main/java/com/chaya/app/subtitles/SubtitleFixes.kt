@@ -84,12 +84,14 @@ object SubtitleFixes {
      */
     fun withText(lines: List<SubtitleLine>, index: Int, text: String): List<SubtitleLine>? {
         if (index !in lines.indices) return null
-        val cleaned = text.replace("\r\n", "\n")
-            .split('\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n")
-            .take(LONGEST_TEXT)
+        val cleaned = Subtitles.takeCodePoints(
+            text.replace("\r\n", "\n")
+                .split('\n')
+                .map(Subtitles::trimSpaces)
+                .filter { it.isNotEmpty() }
+                .joinToString("\n"),
+            LONGEST_TEXT,
+        )
         return lines.toMutableList().apply {
             if (cleaned.isEmpty()) removeAt(index) else this[index] = this[index].copy(text = cleaned)
         }

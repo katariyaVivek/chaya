@@ -89,4 +89,18 @@ class SubtitleFixesTest {
         assertEquals("Lines moved 2 s later.", SubtitleFixes.moved(2_000))
         assertTrue(SubtitleFixes.moved(0).startsWith("Lines left"))
     }
+
+    @Test
+    fun `withText trims Unicode spaces and truncates by code points without splitting emoji`() {
+        val trimmed = SubtitleFixes.withText(walk, 0, "\u00A0first line\u3000\n\u00A0\u3000\n\u3000second line\u00A0")!!
+        assertEquals("first line\nsecond line", trimmed[0].text)
+
+        val removed = SubtitleFixes.withText(walk, 0, "\u00A0\u3000")!!
+        assertEquals(walk.size - 1, removed.size)
+
+        val prefix = "a".repeat(SubtitleFixes.LONGEST_TEXT - 1)
+        val truncated = SubtitleFixes.withText(walk, 0, "${prefix}😀tail")!![0].text
+        assertEquals("${prefix}😀", truncated)
+        assertEquals(SubtitleFixes.LONGEST_TEXT, Subtitles.codePointLength(truncated))
+    }
 }

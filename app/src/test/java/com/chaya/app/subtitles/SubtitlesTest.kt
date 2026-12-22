@@ -300,4 +300,23 @@ class SubtitlesTest {
             Locale.setDefault(previous)
         }
     }
+
+    @Test
+    fun `trimSpaces, codePointLength, and takeCodePoints handle Unicode spaces, emoji, and edge limits`() {
+        assertEquals("hello\u2009world", Subtitles.trimSpaces("\u00A0\u3000hello\u2009world\u3000\u00A0"))
+        assertEquals("", Subtitles.trimSpaces("\u00A0\u3000"))
+        assertEquals("", Subtitles.trimSpaces(""))
+
+        assertEquals(0, Subtitles.codePointLength(""))
+        assertEquals(3, Subtitles.codePointLength("a😀b"))
+        assertEquals(5, Subtitles.codePointLength("😀".repeat(5)))
+
+        assertEquals("", Subtitles.takeCodePoints("", 5))
+        assertEquals("", Subtitles.takeCodePoints("a😀b", 0))
+        assertEquals("", Subtitles.takeCodePoints("a😀b", -1))
+        assertEquals("a😀", Subtitles.takeCodePoints("a😀b", 2))
+        assertEquals("a😀b", Subtitles.takeCodePoints("a😀b", 3))
+        assertEquals("a😀b", Subtitles.takeCodePoints("a😀b", 10))
+        assertEquals("😀😀", Subtitles.takeCodePoints("😀😀", 3))
+    }
 }

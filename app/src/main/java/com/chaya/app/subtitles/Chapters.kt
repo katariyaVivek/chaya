@@ -35,7 +35,7 @@ object Chapters {
                 val end = chapter.end?.takeIf { it.isFinite() && it >= 0 } ?: return@mapNotNull null
                 // Any run of white space is one space, a no-break space or a line break too, as on Windows
                 val title = Subtitles.words(chapter.title.orEmpty()).joinToString(" ")
-                Chapter(ms(start), ms(end), title.take(LONGEST_TITLE))
+                Chapter(ms(start), ms(end), Subtitles.takeCodePoints(title, LONGEST_TITLE))
             }
             .sortedBy { it.start }
             // Two that start together are one: the first listed stays

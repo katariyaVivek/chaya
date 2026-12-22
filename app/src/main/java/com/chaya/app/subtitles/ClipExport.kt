@@ -64,8 +64,11 @@ object ClipExport {
 
     /** "A walk in the park - The best bit.mp4": no character a file name can't take, and "(2)" when it is taken. */
     fun fileFor(folder: File, video: String, clip: String, extension: String): File {
-        fun clean(s: String) = s.map { if (it in "<>:\"/\\|?*" || it.isISOControl()) ' ' else it }.joinToString("")
-            .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").trim('.', ' ').take(80)
+        fun clean(s: String): String {
+            val cleaned = s.map { if (it in "<>:\"/\\|?*" || it.isISOControl()) ' ' else it }.joinToString("")
+            val folded = Subtitles.words(cleaned).joinToString(" ").trim('.', ' ')
+            return Subtitles.takeCodePoints(folded, 80)
+        }
         val v = clean(video)
         val c = clean(clip)
         val stem = when {

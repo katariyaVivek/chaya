@@ -83,12 +83,13 @@ fn parts(lines: &[Line]) -> Vec<(usize, usize)> {
     let mut parts = Vec::new();
     let (mut from, mut chars) = (0, 0);
     for (i, line) in lines.iter().enumerate() {
-        if chars > 0 && chars + line.text.len() > PART {
+        let line_chars = line.text.chars().count();
+        if chars > 0 && chars + line_chars > PART {
             parts.push((from, i));
             from = i;
             chars = 0;
         }
-        chars += line.text.len() + 16;
+        chars += line_chars + 16;
     }
     if from < lines.len() {
         parts.push((from, lines.len()));
@@ -122,7 +123,18 @@ fn question(video: &Video<'_>, from: usize, to: usize, count: usize) -> String {
 /// The highlights in a reply that can be used: inside lines `from..to`, the right way round, with a title; a range
 /// given backwards is turned round, and its times come from its lines. Each with its score (5 when not given).
 fn read(reply: &Value, lines: &[Line], from: usize, to: usize) -> Vec<(f64, Highlight)> {
-    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).map(|n| n as usize);
+    let number = |v: &Value| -> Option<usize> {
+        if let Some(n) = v.as_u64() {
+            return usize::try_from(n).ok();
+        }
+        if let Some(n) = v.as_f64() {
+            if n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n < (u64::MAX as f64) {
+                return usize::try_from(n as u64).ok();
+            }
+            return None;
+        }
+        v.as_str()?.trim().parse().ok()
+    };
     reply["highlights"]
         .as_array()
         .into_iter()
@@ -310,5 +322,47 @@ mod tests {
         let question = question(&video, parts[1].0, parts[1].1, case.ask_count);
         assert!(question.len() < PART + case.max_overhead);
         assert!(question.contains(&format!("using only the numbers {} to {}", parts[1].0 + 1, parts[1].1)));
+    }
+
+    #[test]
+    fn parts_counts_unicode_scalar_values_not_utf8_bytes() {
+        let emoji_lines = vec![
+            Line { start: 0, end: 4_000, text: "😀".repeat(25_000) },
+            Line { start: 5_000, end: 9_000, text: "😀".repeat(25_000) },
+        ];
+        assert_eq!(parts(&emoji_lines), vec![(0, 2)]);
+
+        let cjk_lines = vec![
+            Line { start: 0, end: 4_000, text: "漢".repeat(25_000) },
+            Line { start: 5_000, end: 9_000, text: "漢".repeat(25_000) },
+        ];
+        assert_eq!(parts(&cjk_lines), vec![(0, 2)]);
+    }
+
+    #[tokio::test]
+    async fn read_and_find_accept_integer_floats_and_reject_invalid_floats() {
+        let subtitle_lines = lines(5);
+        let highlights = json!([
+            {"from": 1.0, "to": 3.0, "title": "Integer float", "reason": "Accepted.", "score": 9},
+            {"from": 1.5, "to": 2, "title": "Fractional from", "reason": "Rejected."},
+            {"from": 1, "to": 2.5, "title": "Fractional to", "reason": "Rejected."},
+            {"from": -1.0, "to": 2.0, "title": "Negative", "reason": "Rejected."},
+            {"from": 1e30, "to": 2.0, "title": "Overflow", "reason": "Rejected."},
+        ]);
+        let expected = Highlight {
+            title: "Integer float".into(),
+            reason: "Accepted.".into(),
+            first: 0,
+            last: 2,
+            start: subtitle_lines[0].start,
+            end: subtitle_lines[2].end,
+        };
+
+        let parsed = read(&json!({"highlights": highlights}), &subtitle_lines, 0, subtitle_lines.len());
+        assert_eq!(parsed, vec![(9.0, expected.clone())]);
+
+        let stand_in = answering(highlights);
+        let found = run(&stand_in, "Float talk", &subtitle_lines, "English", 5).await.unwrap();
+        assert_eq!(found, vec![expected]);
     }
 }
