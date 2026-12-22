@@ -1,7 +1,7 @@
 // The Chaya window: the address bar, what it recognises, the built-in browser, downloads, and the appearance
 // settings.
 import { DownloadButton, setTheme, setMotion, stagger, leave, scrollBehavior } from './design/chaya-motion.js';
-import { selection, snap, moveEdge, stepEdge, rows, clipOf, nameFrom, view as clipView, exact } from './clips.js';
+import { selection, snap, moveEdge, edgeKey, rows, clipOf, nameFrom, view as clipView, exact } from './clips.js';
 import { chapterAt, stepChapter, snapEdges, dividers } from './chapters.js';
 import {
   LOOK_NAMES,
@@ -41,6 +41,7 @@ import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
+import { seekKey, tabKey } from './player-keys.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -1936,11 +1937,14 @@ new ResizeObserver(placeTabLight).observe(playerTabs);
 for (const [name, [tabId]] of Object.entries(TABS)) {
   document.getElementById(tabId).addEventListener('click', () => showTab(name));
 }
-/** The tab before or after the one shown (← and → in the tabs). */
-function stepTab(by) {
+/** Moves selection and focus in the player's tabs (`ArrowLeft`, `ArrowRight`, `Home`, `End`). */
+function moveTab(key) {
   const names = Object.keys(TABS);
   const at = names.findIndex((n) => document.getElementById(TABS[n][0]).getAttribute('aria-selected') === 'true');
-  showTab(names[(at + by + names.length) % names.length], true);
+  const next = tabKey(names, at, key);
+  if (!next) return false;
+  showTab(next, true);
+  return true;
 }
 
 // ── The player's controls ──
@@ -2723,9 +2727,8 @@ document.addEventListener(
         e.preventDefault();
         stopEditing(true);
       }
-    } else if (edge && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    } else if (edge && !e.ctrlKey && !e.metaKey && nudgeEdge(edge === cutStart ? 'start' : 'end', e.key, e.altKey)) {
       e.preventDefault();
-      nudgeEdge(edge === cutStart ? 'start' : 'end', e.key === 'ArrowRight' ? 1 : -1, e.altKey);
     } else if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && playing?.chapters.length) {
       e.preventDefault();
       goChapter(e.key === 'ArrowRight' ? 1 : -1);
@@ -2747,12 +2750,24 @@ document.addEventListener(
     } else if (e.key === ' ' && !onButton) {
       e.preventDefault();
       togglePlay();
-    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target.closest?.('[role="tab"]')) {
-      e.preventDefault();
-      stepTab(e.key === 'ArrowRight' ? 1 : -1);
+    } else if (e.target instanceof Element && e.target.closest('#player-tabs [role="tab"]')) {
+      if (moveTab(e.key)) e.preventDefault();
+    } else if (e.target instanceof Element && e.target.closest('#player-seek')) {
+      const next = seekKey(playerVideo.currentTime, playerVideo.duration, e.key);
+      if (next !== null) {
+        e.preventDefault();
+        if (playing) playing.until = null;
+        playerVideo.currentTime = next;
+        showPosition();
+      }
     } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !onButton) {
-      e.preventDefault();
-      playerVideo.currentTime = Math.max(0, playerVideo.currentTime + (e.key === 'ArrowLeft' ? -5 : 5));
+      const next = seekKey(playerVideo.currentTime, playerVideo.duration, e.key);
+      if (next !== null) {
+        e.preventDefault();
+        if (playing) playing.until = null;
+        playerVideo.currentTime = next;
+        showPosition();
+      }
     }
   },
   true,
@@ -5258,15 +5273,17 @@ function zoom(factor) {
 document.getElementById('cut-zoom-out').addEventListener('click', () => zoom(2));
 document.getElementById('cut-zoom-in').addEventListener('click', () => zoom(0.5));
 
-/** The arrow keys on a handle: a line at a time, or a tenth of a second with Alt. */
-function nudgeEdge(kind, by, free) {
+/** Slider keys on a handle: arrow keys step a line at a time (or 0.1 s with Alt), PageUp/PageDown step 5 s (1 s with Alt), Home/End jump to bounds. */
+function nudgeEdge(kind, key, free) {
   const clip = cutClip();
-  if (!clip) return;
-  const moved = stepEdge(clip, kind, by, edges(), lengthMs(), free);
+  if (!clip) return false;
+  const moved = edgeKey(clip, kind, key, edges(), lengthMs(), free);
+  if (!moved) return false;
   playerVideo.currentTime = moved[kind] / 1000;
   playing.clips = playing.clips.map((c) => (c.id === moved.id ? moved : c));
   showCut();
   saveClip(moved);
+  return true;
 }
 
 /** I and O: the clip's start or end at the playhead, snapped to a line unless Shift is held. */

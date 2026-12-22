@@ -51,6 +51,40 @@ export function stepEdge(clip, kind, by, lines, duration, free = false) {
   return moveEdge(clip, kind, to ?? now + by * 100, lines, duration, true);
 }
 
+/** PageUp / PageDown step for a clip edge, in milliseconds (1 s when `Alt` is held). */
+export const EDGE_PAGE_STEP = 5000;
+export const EDGE_PAGE_FINE_STEP = 1000;
+
+/**
+ * `clip` with its `kind` edge moved for an ARIA slider key (`ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown`,
+ * `PageUp`, `PageDown`, `Home`, `End`), preserving `Alt` fine stepping (`free`) and `SHORTEST` clip bounds;
+ * returns `null` for any other key or missing `clip`.
+ */
+export function edgeKey(clip, kind, key, lines, duration, free = false) {
+  if (!clip) return null;
+  const page = free ? EDGE_PAGE_FINE_STEP : EDGE_PAGE_STEP;
+  switch (key) {
+    case 'ArrowLeft':
+    case 'ArrowDown':
+      return stepEdge(clip, kind, -1, lines, duration, free);
+    case 'ArrowRight':
+    case 'ArrowUp':
+      return stepEdge(clip, kind, 1, lines, duration, free);
+    case 'PageDown':
+      return moveEdge(clip, kind, clip[kind] - page, lines, duration, true);
+    case 'PageUp':
+      return moveEdge(clip, kind, clip[kind] + page, lines, duration, true);
+    case 'Home':
+      return moveEdge(clip, kind, 0, lines, duration, true);
+    case 'End': {
+      const end = Number.isFinite(duration) && duration > 0 ? duration : clip.end;
+      return moveEdge(clip, kind, end, lines, duration, true);
+    }
+    default:
+      return null;
+  }
+}
+
 /** Each clip's row on the timeline, by id: the first row where it overlaps nothing already there. */
 export function rows(clips) {
   const ends = [];

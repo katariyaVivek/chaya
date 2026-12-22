@@ -319,11 +319,11 @@
     </div>
     <!-- The lines said in the videos that hold the words in the find box (search.js) -->
     <section class="lines" id="downloads-lines" aria-labelledby="lines-head" hidden>
-      <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary"></span></h2>
+      <h2 class="list__head" id="lines-head">Said in your videos<span class="lines__summary" aria-live="polite" aria-atomic="true"></span></h2>
       <p class="lines__error" role="status" hidden></p>
       <ul class="lines__list"></ul>
     </section>
-    <p class="downloads__none" id="downloads-none" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
+    <p class="downloads__none" id="downloads-none" role="status" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
     <div class="empty" id="downloads-empty">
       <span class="empty__icon"><svg><use href="#i-download"/></svg></span>
       <p>What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
@@ -454,7 +454,7 @@
         <p class="caption__line" id="player-caption-under"></p>
       </div>
       <p class="player__note glass" id="player-resumed" role="status" hidden><span></span><button class="downloads__all" type="button" id="player-restart">Start over</button></p>
-      <div class="player__problem" id="player-problem" hidden>
+      <div class="player__problem" id="player-problem" role="alert" hidden>
         <p>Chaya can't play this file. Another app on this PC may.</p>
         <button class="pill pill--primary glass pressable" type="button" id="player-problem-open">Open in another app</button>
       </div>
@@ -530,7 +530,7 @@
         <span class="cut__label">Sound</span>
         <div class="cut__lane cut__soundlane">
           <canvas class="cut__sound" id="cut-sound" aria-hidden="true"></canvas>
-          <span class="cut__note" id="cut-sound-note" hidden></span>
+          <span class="cut__note" id="cut-sound-note" role="status" hidden></span>
         </div>
         <span class="cut__label">Clips</span>
         <div class="cut__lane cut__clips" id="cut-clips"></div>
@@ -601,7 +601,7 @@
         <ol class="highlights" id="player-highlights"></ol>
         <div class="tabpanel__make" id="player-find-box">
           <p class="settings__label" id="player-find-label">Find highlights</p>
-          <p class="tabpanel__note" id="player-find-note"></p>
+          <p class="tabpanel__note" id="player-find-note" aria-live="polite"></p>
           <div class="ai__row" id="player-find-row">
             <select class="select" id="player-find-count" aria-label="How many">
               <option value="3">3 highlights</option>
@@ -616,7 +616,7 @@
       </section>
       <section class="tabpanel" role="tabpanel" id="panel-clips" aria-labelledby="tab-clips" hidden>
         <div class="tabpanel__headrow clips__top">
-          <p class="tabpanel__head num" id="player-clips-head" hidden></p>
+          <p class="tabpanel__head num" id="player-clips-head" role="status" hidden></p>
           <button class="downloads__all" type="button" id="player-chapter-clips" hidden>Add chapters to clips</button>
           <button class="pill glass pressable clips__export" type="button" id="player-export" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden><svg><use href="#i-export"/></svg>Export</button>
         </div>
@@ -663,7 +663,7 @@
         <div class="tabpanel__part" id="player-delete-box" hidden>
           <button class="ai__link" type="button" id="player-delete"></button>
           <div id="player-delete-ask" hidden>
-            <p class="tabpanel__note" id="player-delete-note"></p>
+            <p class="tabpanel__note" id="player-delete-note" aria-live="polite"></p>
             <div class="ai__row">
               <button class="pill glass pressable" type="button" id="player-delete-yes">Delete</button>
               <button class="pill glass pressable" type="button" id="player-delete-no">Keep</button>
