@@ -2,6 +2,7 @@ import json
 
 from gallery_dl import exception as gdl_exception
 import pytest
+from yt_dlp.utils import DownloadError, GeoRestrictedError
 
 from chaya_engine import extract as engine
 
@@ -15,11 +16,19 @@ from chaya_engine import extract as engine
     ("Instagram sent an empty media response. Check if this post is accessible in your browser without being "
      "logged-in. If it is not, then use --cookies-from-browser", 'needs_login'),
     ('Video unavailable. This video is not available in your country', 'geo'),
+    ('Video unavailable. The uploader has not made this video available in your country', 'geo'),
+    ('This video is not available from your location due to geo restriction', 'geo'),
     ('Unsupported URL: https://example.com/x', 'unsupported'),
     ('Video unavailable', 'unavailable'),
     ('This video has been removed by the uploader', 'unavailable'),
+    ('Requested pin could not be found', 'unavailable'),
+    ('Unable to download webpage: HTTP Error 404: Not Found', 'unavailable'),
+    ('Video 503 is unavailable', 'unavailable'),
     ('<urlopen error [Errno -2] Name or service not known>', 'network'),
     ('Unable to download webpage: HTTP Error 503', 'network'),
+    ('Unable to download webpage: HTTP Error 503: Service Unavailable', 'network'),
+    ('503 Service Unavailable', 'network'),
+    ('503 Server Error: Service Unavailable for url: https://example.com/v', 'network'),
     ('The read operation timed out', 'network'),
     ('HTTP Error 429: Too Many Requests', 'rate_limited'),
     ('Unable to download webpage: HTTP Error 429: Too Many Requests', 'rate_limited'),
@@ -43,9 +52,28 @@ from chaya_engine import extract as engine
     ('This is a live stream and cannot be downloaded', 'live'),
     ('Live broadcast is currently live', 'live'),
     ('something nobody has seen before', 'unknown'),
+    ('Unexpected ID 503', 'unknown'),
 ])
 def test_failures_are_sorted_into_kinds_the_app_can_explain(message, kind):
     assert engine._kind_of(Exception(message)) == kind
+
+
+def test_structured_extractor_exceptions_are_classified_by_type():
+    geo = GeoRestrictedError('Restricted in this territory', countries=['US'])
+    wrapped_geo = DownloadError('ERROR: [Test] 1: Video unavailable', exc_info=(type(geo), geo, None))
+    caused_geo = DownloadError('ERROR: [Test] 1: Video unavailable')
+    caused_geo.__cause__ = geo
+
+    assert engine._kind_of(geo) == 'geo'
+    assert engine._kind_of(wrapped_geo) == 'geo'
+    assert engine._kind_of(caused_geo) == 'geo'
+    assert engine._kind_of(gdl_exception.NotFoundError('pin')) == 'unavailable'
+    assert engine._kind_of(gdl_exception.HttpError('503 Service Unavailable')) == 'network'
+    # Guard against DownloadError with missing or short exc_info tuples.
+    assert engine._kind_of(DownloadError('Video unavailable', exc_info=None)) == 'unavailable'
+    short_exc = DownloadError('Video unavailable')
+    short_exc.exc_info = (RuntimeError,)
+    assert engine._kind_of(short_exc) == 'unavailable'
 
 
 # endregion
@@ -323,6 +351,7 @@ def test_a_very_long_failure_message_is_cut(monkeypatch):
     (gdl_exception.AuthorizationError('Forbidden'), '/cookies.txt', 'private'),
     (RuntimeError('HTTP Error 429: Too Many Requests'), None, 'rate_limited'),
     (RuntimeError('Connection timed out'), None, 'network'),
+    (gdl_exception.HttpError('503 Service Unavailable'), None, 'network'),
 ])
 def test_gallery_dl_fallback_surfaces_actionable_errors(monkeypatch, gdl_error, cookie_file, expected_kind):
     class Failing(_FakeYoutubeDL):

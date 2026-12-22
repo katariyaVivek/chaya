@@ -5,6 +5,7 @@ gallery-dl's lookup is replaced by a stand-in extractor, so nothing here touches
 import json
 
 import pytest
+from gallery_dl import exception as gdl_exception
 from gallery_dl.extractor.message import Message
 
 from chaya_engine import extract as engine
@@ -158,6 +159,23 @@ def test_when_gallery_dl_finds_nothing_yt_dlp_s_error_is_kept(tmp_path, monkeypa
     result = json.loads(engine.extract('https://www.instagram.com/p/gone/', str(tmp_path)))
 
     assert result['error']['kind'] == 'unavailable'
+
+
+def test_gallery_dl_503_in_post_fallback_surfaces_as_network_error(tmp_path, monkeypatch, ytdlp_fails):
+    class ServiceUnavailableExtractor:
+        category = 'instagram'
+
+        def __iter__(self):
+            raise gdl_exception.HttpError('503 Service Unavailable')
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: ServiceUnavailableExtractor())
+
+    post, fallback_error = engine._post_or_none('https://www.instagram.com/p/Cabc123/', str(tmp_path), None)
+    assert post is None
+    assert fallback_error['error']['kind'] == 'network'
+
+    result = json.loads(engine.extract('https://www.instagram.com/p/Cabc123/', str(tmp_path)))
+    assert result['error']['kind'] == 'network'
 
 
 def test_a_sign_in_wall_is_not_handed_to_gallery_dl(tmp_path, monkeypatch, ytdlp_fails):
@@ -641,6 +659,25 @@ def test_a_pin_it_resolution_network_error_is_classified_not_masked_as_unsupport
     result = json.loads(engine.extract('https://pin.it/timeout', str(tmp_path)))
 
     assert result['error']['kind'] == 'network'
+
+
+def test_a_dead_pin_it_short_link_is_classified_as_unavailable(tmp_path, monkeypatch):
+    class MissingShortLink:
+        category = 'pinterest'
+
+        def __iter__(self):
+            raise gdl_exception.NotFoundError('pin')
+
+    class ForbiddenYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            pytest.fail(f'yt-dlp should not run after dead pin.it resolution failure: {url}')
+
+    monkeypatch.setattr(engine, 'YoutubeDL', ForbiddenYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: MissingShortLink())
+
+    result = json.loads(engine.extract('https://pin.it/deadpin', str(tmp_path)))
+
+    assert result['error']['kind'] == 'unavailable'
 
 
 @pytest.mark.parametrize('url', [
