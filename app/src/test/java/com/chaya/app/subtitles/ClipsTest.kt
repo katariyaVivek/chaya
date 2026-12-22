@@ -127,4 +127,32 @@ class ClipsTest {
         SubtitleStore(dir).forget(12)
         assertTrue(store.load(12).isEmpty())
     }
+
+    @Test
+    fun `tidyName, add, change, and nameFrom fold Unicode spaces and truncate by code points`() {
+        assertEquals("hello world", Clips.tidyName("\u00A0hello\u3000world\u00A0"))
+        assertEquals("", Clips.tidyName("\u00A0\u3000"))
+
+        val prefix = "a".repeat(Clips.LONGEST_NAME - 1)
+        val expected = "${prefix}😀"
+        assertEquals(expected, Clips.tidyName("${prefix}😀tail"))
+
+        val (added, _) = Clips.add(
+            emptyList(),
+            listOf(new("\u00A0${prefix}😀tail\u3000", 0, 1_000), new("\u00A0\u3000", 2_000, 3_000)),
+            null,
+        )
+        assertEquals(expected, added[0].name)
+        assertEquals("Clip 2", added[1].name)
+
+        val renamed = Clips.change(added, Clip(1, "\u00A0new\u3000name\u00A0", 0, 1_000), null)!!
+        assertEquals("new name", renamed[0].name)
+        val kept = Clips.change(renamed, Clip(1, "\u00A0\u3000", 0, 1_000), null)!!
+        assertEquals("new name", kept[0].name)
+
+        assertEquals("Hello world", Clips.nameFrom("\u00A0Hello\u3000world.\u00A0"))
+        val twoEmojiWords = "${"😀".repeat(20)}\u3000${"😀".repeat(19)}."
+        assertEquals("${"😀".repeat(20)} ${"😀".repeat(19)}", Clips.nameFrom(twoEmojiWords))
+        assertEquals("😀".repeat(40), Clips.nameFrom("😀".repeat(45)))
+    }
 }

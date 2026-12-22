@@ -54,4 +54,19 @@ class ChaptersTest {
         assertTrue(Chapters.fromText("0\t42000\tIntro\nnot a chapter\n").isEmpty())
         assertTrue(Chapters.fromText("0\t42000\tIntro\n50\t10\tEnds before it starts\n").isEmpty())
     }
+
+    @Test
+    fun `read truncates titles by Unicode code points without splitting emoji surrogate pairs`() {
+        val prefix = "a".repeat(Chapters.LONGEST_TITLE - 1)
+        val expected = "${prefix}😀"
+        val chapters = Chapters.read(
+            listOf(
+                ListedChapter(0.0, 1.0, "\u00A0${prefix}😀extra\u3000"),
+                ListedChapter(1.0, 2.0, null),
+            ),
+            null,
+        )
+        assertEquals(expected, chapters[0].title)
+        assertEquals(Chapters.LONGEST_TITLE, Subtitles.codePointLength(chapters[0].title))
+    }
 }
