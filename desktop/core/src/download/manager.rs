@@ -30,7 +30,7 @@ use crate::library::{site_of, Site};
 use crate::media::LookupFrom;
 use crate::subtitles::{self, FromSite};
 
-use super::archive::{self, Account, ArchiveProgress, ListRequest, Listed, Lister};
+use super::archive::{self, Account, ArchiveProgress, ListRequest, Listed, Lister, Packed};
 use super::error::DownloadError;
 use super::http::{self, Outcome, Progress, Source};
 use super::join::Joiner;
@@ -354,6 +354,8 @@ struct Inner {
     save_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     fail_finish_once: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    on_pack_check: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -396,6 +398,8 @@ impl Manager {
                 save_count: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 fail_finish_once: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                on_pack_check: Mutex::new(None),
             }),
         };
         if found == Found::Known {
@@ -598,10 +602,12 @@ impl Manager {
         self.pump();
     }
 
-    /// Stops a download and deletes what arrived; a running download deletes the rest as it stops (`run`).
+    /// Stops a download and deletes what arrived; a running download deletes its leftovers as it stops (`run`).
     pub fn cancel(&self, id: u64) {
-        let Some(task) = self.take(id) else { return };
-        delete_leftovers(&task);
+        let Some((task, was_running)) = self.take(id) else { return };
+        if !was_running {
+            delete_leftovers(&task);
+        }
     }
 
     /// Takes a finished or failed download off the list. A finished file stays where it is.
@@ -615,20 +621,23 @@ impl Manager {
         }
     }
 
-    fn take(&self, id: u64) -> Option<Task> {
-        let task = {
+    fn take(&self, id: u64) -> Option<(Task, bool)> {
+        let (task, was_running) = {
             let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
             let index = tasks.iter().position(|t| t.id == id)?;
             lock(&self.inner.retries).remove(&id);
-            if let Some(stop) = running.get(&id) {
+            let was_running = if let Some(stop) = running.get(&id) {
                 let _ = stop.send(true);
-            }
-            tasks.remove(index)
+                true
+            } else {
+                false
+            };
+            (tasks.remove(index), was_running)
         };
         self.save();
         (self.inner.listener)(Event::Removed(id));
-        Some(task)
+        Some((task, was_running))
     }
 
     fn apply_state(&self, id: u64, from: impl Fn(&State) -> bool, to: State) -> bool {
@@ -746,7 +755,21 @@ impl Manager {
             Err(_) => {}
         }
         // A resume that came while the old transfer was stopping can now take its turn.
-        lock(&self.inner.running).remove(&task.id);
+        // If `cancel` arrived after `transfer` returned (while `id` was still in `running`), `cancel` deferred
+        // cleanup to us; delete leftovers before releasing the slot.
+        let cancelled_late = {
+            let mut running = lock(&self.inner.running);
+            let tasks = lock(&self.inner.tasks);
+            let absent = !tasks.iter().any(|t| t.id == task.id);
+            if !absent {
+                running.remove(&task.id);
+            }
+            absent
+        };
+        if cancelled_late {
+            delete_leftovers(&task);
+            lock(&self.inner.running).remove(&task.id);
+        }
         self.pump_async().await;
     }
 
@@ -1082,6 +1105,9 @@ impl Manager {
     /// A ZIP of an account's posts: its list (made once, by the lister), each file not yet fetched, then the ZIP
     /// packed into the `.part` file. What is done is read from the archive's folder, so it carries on from there.
     async fn make_archive(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
         let account = task.account.clone().ok_or(DownloadError::CouldNotList)?;
         let folder = archive::folder_of(&task.path);
         tokio::fs::create_dir_all(&folder).await.map_err(|e| DownloadError::from_io(&e))?;
@@ -1095,6 +1121,9 @@ impl Manager {
         }
         let mut before: u64 = entries.iter().map(|e| file_size(&folder.join(&e.name))).sum();
         for entry in &entries {
+            if *stop.borrow() {
+                return Ok(Outcome::Stopped);
+            }
             if archive::is_done(&folder, entry) {
                 continue;
             }
@@ -1105,20 +1134,41 @@ impl Manager {
             }
             before += file_size(&folder.join(&entry.name));
         }
+        if *stop.borrow() {
+            return Ok(Outcome::Stopped);
+        }
         self.set_archive(task.id, ArchiveProgress { found: entries.len(), saved: entries.len(), listing: false });
         let (out, packed_from) = (task.part_path(), folder.clone());
+        let pack_stop = stop.clone();
+        #[cfg(test)]
+        let on_pack_check = lock(&self.inner.on_pack_check).clone();
         let packed = self
             .inner
             .runtime
-            .spawn_blocking(move || archive::pack(&packed_from, &entries, &out))
+            .spawn_blocking(move || {
+                archive::pack(&packed_from, &entries, &out, || {
+                    #[cfg(test)]
+                    if let Some(hook) = &on_pack_check {
+                        hook();
+                    }
+                    *pack_stop.borrow()
+                })
+            })
             .await
             .unwrap_or(Err(DownloadError::CantWrite));
-        if let Err(error) = packed {
-            // The fetched files stay, so Retry only packs them again.
-            let _ = std::fs::remove_file(task.part_path());
-            return Err(error);
+        match packed {
+            Ok(Packed::Done) => Ok(Outcome::Done),
+            Ok(Packed::Stopped) => {
+                // Remove the partial ZIP; fetched files stay for resume (cancel deletes the folder in `run`).
+                let _ = std::fs::remove_file(task.part_path());
+                Ok(Outcome::Stopped)
+            }
+            Err(error) => {
+                // The fetched files stay, so Retry only packs them again.
+                let _ = std::fs::remove_file(task.part_path());
+                Err(error)
+            }
         }
-        Ok(Outcome::Done)
     }
 
     /// Lists `account` into the archive's folder, telling the window how many files it has found as it goes. A
@@ -1138,6 +1188,10 @@ impl Manager {
         self.set_archive(task.id, ArchiveProgress { found: 0, saved: 0, listing: true });
         let mut listing = self.inner.runtime.spawn_blocking(move || lister(&request));
         let mut stop = stop.clone();
+        let mut stop_written = *stop.borrow_and_update();
+        if stop_written {
+            let _ = std::fs::write(&stop_file, b"");
+        }
         let mut every_second = tokio::time::interval(Duration::from_secs(1));
         let listed = loop {
             tokio::select! {
@@ -1146,9 +1200,10 @@ impl Manager {
                     let found = archive::count_lines(&partial);
                     self.set_archive(task.id, ArchiveProgress { found, saved: 0, listing: true });
                 }
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
+                changed = stop.changed(), if !stop_written => {
+                    if changed.is_err() || *stop.borrow_and_update() {
                         let _ = std::fs::write(&stop_file, b"");
+                        stop_written = true;
                     }
                 }
             }
@@ -5106,5 +5161,281 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         std::fs::create_dir_all(&blocked_store).unwrap();
         assert!(blocked_manager.save_tasks(&second).is_err());
         assert!(!blocked_saving.exists(), "temporary saving file must be removed when rename fails");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_archive_during_listing_writes_stop_file_then_deletes_folder_and_frees_slot() {
+        let s = setup(AT_ONCE);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let saw_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let folder_vanished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (saw_stop_bg, folder_vanished_bg) = (saw_stop.clone(), folder_vanished.clone());
+
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let _ = started_tx.send(());
+            let folder = request.stop.parent().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if request.stop.exists() {
+                    saw_stop_bg.store(true, Ordering::SeqCst);
+                    return Ok(Listed::Stopped);
+                }
+                if !folder.exists() {
+                    folder_vanished_bg.store(true, Ordering::SeqCst);
+                    return Ok(Listed::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Stopped)
+        })));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        started_rx.recv_timeout(Duration::from_secs(3)).expect("lister started");
+
+        s.manager.cancel(task.id);
+        assert!(s.manager.get(task.id).is_none());
+
+        for _ in 0..300 {
+            if !lock(&s.manager.inner.running).contains_key(&task.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!folder_vanished.load(Ordering::SeqCst), "folder must stay intact until lister sees stop");
+        assert!(saw_stop.load(Ordering::SeqCst), "list_account must write folder/stop before folder is deleted");
+        assert!(!lock(&s.manager.inner.running).contains_key(&task.id), "running slot must be released");
+        assert!(!folder.exists(), "archive folder must be deleted once lister exits");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_archive_stuck_in_listing_lets_a_queued_download_start_and_complete() {
+        let server = TestServer::start(b"queued download body".to_vec(), Behaviour::default());
+        let s = setup(1);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let saw_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_stop_bg = saw_stop.clone();
+
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let _ = started_tx.send(());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if request.stop.exists() {
+                    saw_stop_bg.store(true, Ordering::SeqCst);
+                    return Ok(Listed::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Stopped)
+        })));
+
+        let archive = s.manager.add_archive(new_archive(&s));
+        let archive_folder = zip_archive::folder_of(&archive.path);
+        started_rx.recv_timeout(Duration::from_secs(3)).expect("lister started");
+
+        let queued = s.manager.add(new_download(&s, &server, "Queued.mp4"));
+        assert_eq!(queued.state, State::Queued);
+
+        s.manager.cancel(archive.id);
+
+        let done = wait_for(&s.manager, queued.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"queued download body");
+        assert!(saw_stop.load(Ordering::SeqCst), "lister must stop via folder/stop");
+        assert!(!archive_folder.exists(), "cancelled archive folder must be deleted");
+        assert!(lock(&s.manager.inner.running).is_empty(), "all running slots must be freed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn list_account_writes_stop_file_immediately_when_stop_was_already_signalled() {
+        let s = setup(AT_ONCE);
+        let saw_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_stop_bg = saw_stop.clone();
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if request.stop.exists() {
+                    saw_stop_bg.store(true, Ordering::SeqCst);
+                    return Ok(Listed::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Whole)
+        })));
+
+        let account = Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false };
+        let task = sample_task(1, s.folder.path(), State::Downloading);
+        let folder = s.folder.path().join("prestopped.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (_stop_tx, stop_rx) = watch::channel(true);
+
+        let listed = s.manager.list_account(&task, account, &folder, &stop_rx).await.unwrap();
+        assert_eq!(listed, Listed::Stopped);
+        assert!(saw_stop.load(Ordering::SeqCst), "folder/stop must be written before select! loop");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn make_archive_stops_before_creating_folder_or_listing_when_already_stopped() {
+        let s = setup(AT_ONCE);
+        let lister_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lister_called_bg = lister_called.clone();
+        s.manager.set_lister(Some(Arc::new(move |_: &ListRequest| {
+            lister_called_bg.store(true, Ordering::SeqCst);
+            Ok(Listed::Whole)
+        })));
+
+        let mut task = sample_task(1, s.folder.path(), State::Downloading);
+        task.path = s.folder.path().join("Downloads").join("prestopped (Instagram).zip");
+        task.account = Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false });
+        let folder = zip_archive::folder_of(&task.path);
+        let (_stop_tx, stop_rx) = watch::channel(true);
+
+        let outcome = s.manager.make_archive(&task, &stop_rx).await.unwrap();
+        assert_eq!(outcome, Outcome::Stopped);
+        assert!(!folder.exists(), "make_archive must not create archive folder when already stopped");
+        assert!(!lister_called.load(Ordering::SeqCst), "make_archive must not start listing when already stopped");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_an_archive_during_packing_stops_promptly_and_cleans_up() {
+        let server = TestServer::with_files(vec![("/big.mp4".into(), body(256 * 1024))], Behaviour::default());
+        let s = setup(AT_ONCE);
+        s.manager.set_lister(Some(listing(&server, &[("big.mp4", "/big.mp4")], Arc::new(Mutex::new(Vec::new())))));
+
+        let (packing_tx, packing_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let check_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        *lock(&s.manager.inner.on_pack_check) = Some(Arc::new(move || {
+            // 1: before file create, 2: before entry 1, 3: before first chunk (after .part is created)
+            if check_count.fetch_add(1, Ordering::SeqCst) == 2 {
+                let _ = packing_tx.send(());
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        }));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        packing_rx.recv_timeout(Duration::from_secs(5)).expect("entered archive::pack");
+        assert!(task.part_path().exists(), "partial zip must exist while packing");
+
+        s.manager.cancel(task.id);
+        let _ = release_tx.send(());
+
+        for _ in 0..300 {
+            if !lock(&s.manager.inner.running).contains_key(&task.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&s.manager.inner.running).contains_key(&task.id), "running slot must be freed");
+        assert!(s.manager.get(task.id).is_none());
+        assert!(!task.part_path().exists(), "partial zip must be removed");
+        assert!(!task.path.exists(), "final zip must not exist");
+        assert!(!folder.exists(), "archive folder must be deleted on cancel");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_and_resuming_an_archive_during_packing_removes_part_keeps_files_and_completes() {
+        let server = TestServer::with_files(
+            vec![("/a.jpg".into(), b"picture".to_vec()), ("/big.mp4".into(), body(256 * 1024))],
+            Behaviour::default(),
+        );
+        let s = setup(AT_ONCE);
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        s.manager.set_lister(Some(listing(
+            &server,
+            &[("a.jpg", "/a.jpg"), ("big.mp4", "/big.mp4")],
+            list_calls.clone(),
+        )));
+
+        let (packing_tx, packing_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let check_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        *lock(&s.manager.inner.on_pack_check) = Some(Arc::new(move || {
+            if check_count.fetch_add(1, Ordering::SeqCst) == 2 {
+                let _ = packing_tx.send(());
+                let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        }));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        packing_rx.recv_timeout(Duration::from_secs(5)).expect("entered archive::pack");
+
+        s.manager.pause(task.id);
+        let _ = release_tx.send(());
+
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        for _ in 0..300 {
+            if !lock(&s.manager.inner.running).contains_key(&task.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&s.manager.inner.running).contains_key(&task.id), "running slot must be freed on pause");
+        assert!(!task.part_path().exists(), "partial zip must be removed on pause during packing");
+        assert!(folder.exists(), "archive folder must be preserved on pause");
+        assert!(folder.join("a.jpg").exists(), "fetched files must remain for resume");
+        assert!(folder.join("big.mp4").exists(), "fetched files must remain for resume");
+
+        let reqs_before_resume = server.requests().len();
+        let list_calls_before_resume = list_calls.lock().unwrap().len();
+
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(server.requests().len(), reqs_before_resume, "resume must not re-fetch files");
+        assert_eq!(list_calls.lock().unwrap().len(), list_calls_before_resume, "resume must not re-list account");
+        assert_eq!(zip_names(&done.path), ["a.jpg", "big.mp4"]);
+        assert!(!folder.exists(), "archive folder must be deleted once completed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_paused_or_queued_archive_deletes_its_folder_immediately() {
+        // 1. Paused archive: cancel deletes its folder synchronously because it is not running.
+        let s = setup(AT_ONCE);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let _ = started_tx.send(());
+            while !request.stop.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Stopped)
+        })));
+
+        let paused = s.manager.add_archive(new_archive(&s));
+        let paused_folder = zip_archive::folder_of(&paused.path);
+        started_rx.recv_timeout(Duration::from_secs(3)).expect("lister started");
+        s.manager.pause(paused.id);
+        wait_for(&s.manager, paused.id, |st| *st == State::Paused).await;
+        for _ in 0..300 {
+            if !lock(&s.manager.inner.running).contains_key(&paused.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(paused_folder.exists(), "paused archive keeps its folder");
+
+        s.manager.cancel(paused.id);
+        assert!(!paused_folder.exists(), "cancelling a paused archive must delete its folder immediately");
+
+        // 2. Queued archive: cancel deletes its folder synchronously because it is not running.
+        let slow_server = TestServer::with_files(
+            vec![("/blocker.mp4".into(), body(2_000_000))],
+            Behaviour { chunk_delay: Duration::from_millis(20), ..Behaviour::default() },
+        );
+        let s1 = setup(1);
+        let blocker = s1.manager.add(new_download(&s1, &slow_server, "blocker.mp4"));
+        wait_for(&s1.manager, blocker.id, |st| *st == State::Downloading).await;
+
+        let queued = s1.manager.add_archive(new_archive(&s1));
+        assert_eq!(queued.state, State::Queued);
+        let queued_folder = zip_archive::folder_of(&queued.path);
+        std::fs::create_dir_all(&queued_folder).unwrap();
+        std::fs::write(queued_folder.join("leftover.jpg"), b"data").unwrap();
+
+        s1.manager.cancel(queued.id);
+        assert!(!queued_folder.exists(), "cancelling a queued archive must delete its folder immediately");
+        s1.manager.cancel(blocker.id);
     }
 }
