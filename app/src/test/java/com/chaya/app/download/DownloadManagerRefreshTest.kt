@@ -551,6 +551,288 @@ class DownloadManagerRefreshTest {
         assertEquals("the store held the fresh address when the transfer began", url("/new"), storedWhenAsked)
     }
 
+    // ---- gated retry relookups: non-denied vs denied failures & join-only retries ---- //
+
+    @Test
+    fun `retrying a two-track download after CouldNotCombine with missing version skips relookup, keeps tracks, and joins`() = runBlocking {
+        val picture = bytes(2000, salt = 21)
+        val sound = bytes(1000, salt = 22)
+        bodies["/video"] = picture
+        bodies["/audio"] = sound
+        val failFirstJoin = AtomicInteger(1)
+        val noVersionIdentity = TrackIdentity(formatId = "mp4", exactSize = null, version = null)
+        val manager = DownloadManager(
+            context,
+            dao,
+            HttpDownloader(chunkBytesFor = { null }),
+            relookup = { _, _ ->
+                lookups.incrementAndGet()
+                FreshTracks(
+                    freshTrack("/new-video", noVersionIdentity),
+                    freshTrack("/new-audio", noVersionIdentity),
+                )
+            },
+            merger = object : MediaMerger {
+                override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
+                    if (failFirstJoin.getAndDecrement() > 0) throw CombineException("muxer busy")
+                    output.writeBytes(picture.readBytes() + sound.readBytes())
+                }
+            },
+        ).also { managers += it }
+        manager.restore()
+
+        // Entry path 1: first start -> tracks download -> join fails with CouldNotCombine -> Try again
+        manager.startDownload(
+            DownloadRequest(
+                url = url("/video"),
+                headers = mapOf("User-Agent" to "test"),
+                audioUrl = url("/audio"),
+                audioHeaders = mapOf("User-Agent" to "test"),
+                pageUrl = PAGE,
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                title = "Clip",
+                expectedBytes = 3000L,
+                lookup = LookupSource(PAGE, choice = "720p", picture = noVersionIdentity, sound = noVersionIdentity),
+            ),
+        )
+        val failed = awaitTask(manager) { it.state == DownloadState.FAILED }
+        assertTrue(failed.error is DownloadError.CouldNotCombine)
+        val requestsBeforeRetry = seen.size
+
+        manager.resumeDownload(failed.id)
+        val done = awaitTask(manager) { it.state == DownloadState.COMPLETED }
+
+        assertEquals("CouldNotCombine retry must not call Relookup.find", 0, lookups.get())
+        assertEquals("tracks must not be re-downloaded on join retry", requestsBeforeRetry, seen.size)
+        assertArrayEquals(picture + sound, File(done.filePath!!).readBytes())
+
+        // Entry path 2: restored after restart from FAILED (CouldNotCombine) with both tracks on disk -> Try again
+        val restoredFile = File(context.filesDir, "downloads/restored.mp4").also { it.parentFile?.mkdirs() }
+        File("${restoredFile.path}.video").writeBytes(picture)
+        File("${restoredFile.path}.audio").writeBytes(sound)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 2,
+                    url = url("/video"),
+                    pageUrl = PAGE,
+                    fileName = "restored.mp4",
+                    mimeType = "video/mp4",
+                    filePath = restoredFile.absolutePath,
+                    state = DownloadState.FAILED,
+                    error = DownloadError.CouldNotCombine(CombineException("muxer busy")),
+                    requestHeaders = mapOf("User-Agent" to "test"),
+                    audioUrl = url("/audio"),
+                    audioRequestHeaders = mapOf("User-Agent" to "test"),
+                    lookup = LookupSource(PAGE, choice = "720p", picture = noVersionIdentity, sound = noVersionIdentity),
+                ),
+            ),
+        )
+        val restarted = manager(
+            relookup = { _, _ ->
+                lookups.incrementAndGet()
+                FreshTracks(freshTrack("/new-video", noVersionIdentity), freshTrack("/new-audio", noVersionIdentity))
+            },
+        )
+        restarted.restore()
+
+        val requestsBeforeRestoredRetry = seen.size
+        restarted.resumeDownload(2)
+        val restoredDone = awaitTask(restarted) { it.id == 2L && it.state == DownloadState.COMPLETED }
+
+        assertEquals("restored CouldNotCombine retry must not call Relookup.find", 0, lookups.get())
+        assertEquals("restored tracks must not be re-downloaded", requestsBeforeRestoredRetry, seen.size)
+        assertArrayEquals(picture + sound, File(restoredDone.filePath!!).readBytes())
+    }
+
+    @Test
+    fun `retrying after Network, StorageFull, or HTTP 500 preserves partial bytes, skips relookup, and keeps auto-refresh`() = runBlocking {
+        val whole = bytes(4000, salt = 23)
+        val nonYoutubeIdentity = TrackIdentity(formatId = "mp4", exactSize = null, version = null)
+
+        val cases = listOf(
+            Triple("NETWORK", null, DownloadError.Network(java.net.UnknownHostException("offline"))),
+            Triple("STORAGE_FULL", null, DownloadError.StorageFull),
+            Triple("HTTP", 500, DownloadError.HttpStatus(500)),
+        )
+
+        for ((index, spec) in cases.withIndex()) {
+            val (kind, code, expectedError) = spec
+            val taskId = (index + 1).toLong()
+            seen.clear()
+            bodies.clear()
+            lookups.set(0)
+
+            val file = File(context.filesDir, "downloads/social-$taskId.mp4").also {
+                it.parentFile?.mkdirs()
+                it.writeBytes(whole.copyOf(1500))
+            }
+            dao.insert(
+                DownloadEntity.fromTask(
+                    DownloadTask(
+                        id = taskId,
+                        url = url("/old"),
+                        pageUrl = "https://www.instagram.com/reel/abc/",
+                        fileName = file.name,
+                        mimeType = "video/mp4",
+                        filePath = file.absolutePath,
+                        downloadedBytes = 1500L,
+                        totalBytes = 4000L,
+                        state = DownloadState.FAILED,
+                        error = expectedError,
+                        requestHeaders = mapOf("User-Agent" to "test"),
+                        lookup = LookupSource("https://www.instagram.com/reel/abc/", choice = "720p", picture = nonYoutubeIdentity),
+                    ),
+                ).copy(errorKind = kind, errorCode = code),
+            )
+
+            // Part A: restored after restart -> Try again preserves partial bytes and skips eager relookup.
+            bodies["/old"] = whole
+            val managerA = manager(
+                relookup = { _, _ ->
+                    lookups.incrementAndGet()
+                    FreshTracks(freshTrack("/new", nonYoutubeIdentity), null)
+                },
+            )
+            managerA.restore()
+            managerA.resumeDownload(taskId)
+            val doneA = awaitTask(managerA) { it.id == taskId && it.state == DownloadState.COMPLETED }
+
+            assertEquals("$kind retry must skip eager relookup", 0, lookups.get())
+            assertEquals("$kind retry must resume from saved partial bytes", listOf("/old" to "bytes=1500-"), seen)
+            assertArrayEquals(whole, File(doneA.filePath!!).readBytes())
+
+            // Part B: if /old later returns 403 on that retry, the run still has its automatic refresh available.
+            seen.clear()
+            bodies.clear()
+            bodies["/new"] = whole // /old absent -> server returns 403
+            lookups.set(0)
+            file.writeBytes(whole.copyOf(1500))
+            dao.update(
+                dao.getById(taskId)!!.copy(
+                    url = url("/old"),
+                    state = DownloadState.FAILED,
+                    errorKind = kind,
+                    errorCode = code,
+                    downloadedBytes = 1500L,
+                ),
+            )
+            val managerB = manager(
+                relookup = { _, _ ->
+                    lookups.incrementAndGet()
+                    FreshTracks(freshTrack("/new", nonYoutubeIdentity), null)
+                },
+            )
+            managerB.restore()
+            managerB.resumeDownload(taskId)
+            val doneB = awaitTask(managerB) { it.id == taskId && it.state == DownloadState.COMPLETED }
+
+            assertEquals("$kind retry must still auto-refresh if /old returns 403", 1, lookups.get())
+            assertEquals("first request hits /old with Range before 403 triggers auto-refresh", "/old" to "bytes=1500-", seen.first())
+            assertEquals(url("/new"), doneB.url)
+            assertArrayEquals(whole, File(doneB.filePath!!).readBytes())
+        }
+    }
+
+    @Test
+    fun `retrying after 401, 403, or RefusedAgain with incomplete tracks runs eager relookup and avoids expired URL`() = runBlocking {
+        val whole = bytes(4000, salt = 24)
+        val cases = listOf(
+            Triple("HTTP", 401, DownloadError.HttpStatus(401)),
+            Triple("HTTP", 403, DownloadError.HttpStatus(403)),
+            Triple("REFUSED_AGAIN", null, DownloadError.RefusedAgain),
+        )
+
+        for ((index, spec) in cases.withIndex()) {
+            val (kind, code, error) = spec
+            val taskId = (index + 1).toLong()
+            seen.clear()
+            bodies.clear()
+            bodies["/new"] = whole
+            lookups.set(0)
+
+            val file = File(context.filesDir, "downloads/denied-$taskId.mp4").also {
+                it.parentFile?.mkdirs()
+                it.writeBytes(whole.copyOf(1000))
+            }
+            dao.insert(
+                DownloadEntity.fromTask(
+                    DownloadTask(
+                        id = taskId,
+                        url = url("/old"),
+                        pageUrl = PAGE,
+                        fileName = file.name,
+                        mimeType = "video/mp4",
+                        filePath = file.absolutePath,
+                        downloadedBytes = 1000L,
+                        totalBytes = 4000L,
+                        state = DownloadState.FAILED,
+                        error = error,
+                        requestHeaders = mapOf("User-Agent" to "test"),
+                        lookup = LookupSource(PAGE, choice = "720p", picture = oldIdentity),
+                    ),
+                ).copy(errorKind = kind, errorCode = code),
+            )
+
+            val mgr = manager(
+                relookup = { _, _ ->
+                    lookups.incrementAndGet()
+                    FreshTracks(freshTrack("/new"), null)
+                },
+            )
+            mgr.restore()
+            mgr.resumeDownload(taskId)
+            val done = awaitTask(mgr) { it.id == taskId && it.state == DownloadState.COMPLETED }
+
+            assertEquals("$kind retry must run eager relookup", 1, lookups.get())
+            assertTrue("$kind retry must not ask expired /old", seen.none { it.first == "/old" })
+            assertArrayEquals(whole, File(done.filePath!!).readBytes())
+        }
+    }
+
+    @Test
+    fun `retrying a two-track download after a denied failure when both tracks exist on disk skips relookup and joins`() = runBlocking {
+        val picture = bytes(2000, salt = 25)
+        val sound = bytes(1000, salt = 26)
+        val noVersionIdentity = TrackIdentity(formatId = "137", exactSize = null, version = null)
+        val file = File(context.filesDir, "downloads/both-tracks.mp4").also { it.parentFile?.mkdirs() }
+        File("${file.path}.video").writeBytes(picture)
+        File("${file.path}.audio").writeBytes(sound)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 1,
+                    url = url("/old-video"),
+                    pageUrl = PAGE,
+                    fileName = file.name,
+                    mimeType = "video/mp4",
+                    filePath = file.absolutePath,
+                    state = DownloadState.FAILED,
+                    error = DownloadError.HttpStatus(403),
+                    requestHeaders = mapOf("User-Agent" to "test"),
+                    audioUrl = url("/old-audio"),
+                    audioRequestHeaders = mapOf("User-Agent" to "test"),
+                    lookup = LookupSource(PAGE, choice = "720p", picture = noVersionIdentity, sound = noVersionIdentity),
+                ),
+            ),
+        )
+        val mgr = manager(
+            relookup = { _, _ ->
+                lookups.incrementAndGet()
+                FreshTracks(freshTrack("/new-video", noVersionIdentity), freshTrack("/new-audio", noVersionIdentity))
+            },
+        )
+        mgr.restore()
+
+        mgr.resumeDownload(1)
+        val done = awaitTask(mgr) { it.state == DownloadState.COMPLETED }
+
+        assertEquals("both tracks on disk: must skip eager relookup", 0, lookups.get())
+        assertTrue("no network requests should be made when both tracks are already on disk", seen.isEmpty())
+        assertArrayEquals(picture + sound, File(done.filePath!!).readBytes())
+    }
+
     private companion object {
         const val TIMEOUT_MS = 15_000L
         const val PAGE = "https://www.youtube.com/watch?v=jNQXAC9IVRw"

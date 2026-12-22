@@ -33,6 +33,7 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -243,46 +244,34 @@ class DownloadManagerRacesTest {
     // ---- the join ---- //
 
     /**
-     * A download joining its first picture and sound, paused, then looked up again by the second of two Try again taps,
-     * whose work was held (at its space check) until now: both tracks are another file, so they start over. Returns the
+     * A download joining its first picture and sound, paused, then overtaken by a refresh (after a missing track hits
+     * 403 on resume): both tracks are another file, so they start over while the old join is still running. Returns the
      * manager, the held join, and the fresh picture's transfer.
      */
     private suspend fun joinOvertakenByLookup(): Triple<DownloadManager, CountDownLatch, RaceDownloader.Start> {
-        val spaceChecks = AtomicInteger()
-        val bothTapped = CountDownLatch(1)
-        val secondTap = CountDownLatch(1)
-        val lookups = AtomicInteger()
         val looked = newManager(
-            freeBytes = {
-                when (spaceChecks.incrementAndGet()) {
-                    2 -> bothTapped.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                    3 -> secondTap.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                }
-                Long.MAX_VALUE
-            },
-            relookup = { _, _ -> if (lookups.incrementAndGet() == 1) FIRST_LOOKUP else SECOND_LOOKUP },
+            relookup = { _, _ -> SECOND_LOOKUP },
         )
         looked.restore()
         looked.startDownload(request())
-        awaitStart(1).onComplete(Result.failure(IOException("HTTP 500: Server Error")))
-        awaitTask(looked) { it.state == DownloadState.FAILED }
 
         val join = CountDownLatch(1)
         merger.hold = join
-        // Both taps find it failed: neither tap's work can go on until both have been made.
-        looked.resumeDownload(1)
-        looked.resumeDownload(1)
-        bothTapped.countDown()
-        val picture = awaitStart(2)
-        assertEquals(FIRST_LOOKUP.picture.url, picture.url)
+        val picture = awaitStart(1)
         downloader.finish(picture, VIDEO)
-        downloader.finish(awaitStart(3), AUDIO)
+        downloader.finish(awaitStart(2), AUDIO)
         awaitTask(looked) { it.step == DownloadStep.Joining }
         // The old join has its tracks open before anything happens to them.
         withTimeout(TIMEOUT_MS) { while (merger.reads.isEmpty()) delay(10) }
 
         looked.pauseDownload(1)
-        secondTap.countDown()
+        awaitTask(looked) { it.state == DownloadState.PAUSED }
+        // Simulate the sound track needing a re-fetch on resume, which hits 403 and refreshes to SECOND_LOOKUP
+        // while the old join is still held open on the original tracks.
+        val path = looked.downloads.value.single().filePath!!
+        File("$path.audio").delete()
+        looked.resumeDownload(1)
+        awaitStart(3).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
         val fresh = awaitStart(4)
         assertEquals(SECOND_LOOKUP.picture.url, fresh.url)
         return Triple(looked, join, fresh)
@@ -390,13 +379,18 @@ class DownloadManagerRacesTest {
         val retried = newManager(
             freeBytes = taps.space,
             relookup = { _, _ ->
-                // The first tap's lookup answers once the second tap is past its wait for a hand-over.
-                if (lookups.incrementAndGet() == 1) FRESH_ONE.also { taps.awaitSecondHeld() } else null
+                // First call fails the automatic 403 refresh so the task reaches FAILED (403);
+                // the first Try again tap's lookup answers once the second tap is past its wait for a hand-over.
+                when (lookups.incrementAndGet()) {
+                    1 -> null
+                    2 -> FRESH_ONE.also { taps.awaitSecondHeld() }
+                    else -> null
+                }
             },
         )
         retried.restore()
         retried.startDownload(request(withSound = false))
-        awaitStart(1).onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitStart(1).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
         awaitRow { it.state == DownloadState.FAILED }
 
         retried.beforeResumeTakes = taps.holdSecond
@@ -929,6 +923,166 @@ class DownloadManagerRacesTest {
         assertEquals("only the file-backed completed task should export", 1, gallery.exports.size)
     }
 
+    // ---- stale 401/403 callback races and same-run metadata updates during refresh ---- //
+
+    @Test
+    fun `a stale 403 callback arriving across pause and resume never consumes the new run's automatic refresh`(): Unit = runBlocking {
+        val lookups = AtomicInteger()
+        val mgr = newManager(
+            relookup = { _, _ ->
+                lookups.incrementAndGet()
+                FRESH_ONE
+            },
+        )
+        mgr.restore()
+
+        // Helper that races a stale 403 callback against a pause+resume between run check and refresh claim.
+        suspend fun verifyStale403DoesNotStealRefresh(target: DownloadManager, staleStart: RaceDownloader.Start) {
+            val beforeLookups = lookups.get()
+            val expectedResumeIndex = downloader.starts.size + 1
+            val stale403 = object : IOException() {
+                private val triggered = AtomicBoolean(false)
+                override val message: String
+                    get() {
+                        if (triggered.compareAndSet(false, true)) {
+                            target.pauseDownload(1)
+                            runBlocking { awaitTask(target) { it.state == DownloadState.PAUSED } }
+                            target.resumeDownload(1)
+                            runBlocking { awaitStart(expectedResumeIndex) }
+                        }
+                        return "HTTP 403: Forbidden"
+                    }
+            }
+            staleStart.onComplete(Result.failure(stale403))
+            delay(SETTLE_MS)
+
+            assertEquals("stale callback must not trigger a lookup", beforeLookups, lookups.get())
+            val newRunStart = downloader.starts[expectedResumeIndex - 1]
+            // Now the new run hits its first 403: it must still get its automatic refresh instead of RefusedAgain.
+            newRunStart.onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+            val refreshed = awaitStart(expectedResumeIndex + 1)
+            assertEquals("new run must auto-refresh to the fresh address", FRESH_ONE.picture.url, refreshed.url)
+            assertEquals(beforeLookups + 1, lookups.get())
+        }
+
+        // 1. First start entry path
+        mgr.startDownload(request(withSound = false))
+        verifyStale403DoesNotStealRefresh(mgr, awaitStart(1))
+
+        // 2. Resume from PAUSED entry path
+        mgr.pauseDownload(1)
+        awaitTask(mgr) { it.state == DownloadState.PAUSED }
+        val beforeResume = downloader.starts.size
+        mgr.resumeDownload(1)
+        verifyStale403DoesNotStealRefresh(mgr, awaitStart(beforeResume + 1))
+
+        // 3. Try again after non-denied failure (HTTP 500) entry path
+        downloader.starts.last().onComplete(Result.failure(IOException("HTTP 500: Server Error")))
+        awaitTask(mgr) { it.state == DownloadState.FAILED }
+        val beforeRetry = downloader.starts.size
+        mgr.resumeDownload(1)
+        verifyStale403DoesNotStealRefresh(mgr, awaitStart(beforeRetry + 1))
+
+        // 4. Restored after restart entry path
+        mgr.pauseDownload(1)
+        awaitRow { it.state == DownloadState.PAUSED }
+        val restarted = newManager(
+            relookup = { _, _ ->
+                lookups.incrementAndGet()
+                FRESH_ONE
+            },
+        )
+        restarted.restore()
+        val beforeRestored = downloader.starts.size
+        restarted.resumeDownload(1)
+        verifyStale403DoesNotStealRefresh(restarted, awaitStart(beforeRestored + 1))
+
+        // Finish cleanly
+        downloader.finish(downloader.starts.last(), FRESH_VIDEO)
+        awaitTask(restarted) { it.state == DownloadState.COMPLETED }
+    }
+
+    @Test
+    fun `updateSubtitlePipeline during an in-flight refreshAddresses survives in memory and in Room`() = runBlocking {
+        val lookupStarted = CompletableDeferred<Unit>()
+        val lookupGate = CompletableDeferred<FreshTracks?>()
+        val mgr = newManager(
+            relookup = { _, _ ->
+                lookupStarted.complete(Unit)
+                lookupGate.await()
+            },
+        )
+        mgr.restore()
+        val req = request(withSound = false).copy(
+            subtitlePipeline = SubtitlePipeline(
+                makeSubtitles = true,
+                targetLanguage = "en",
+                stage = SubtitlePipelineStage.PENDING,
+            ),
+        )
+        mgr.startDownload(req)
+        awaitStart(1).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+        lookupStarted.await()
+
+        // Mutate subtitlePipeline while refreshAddresses is suspended in relookup.find.
+        mgr.updateSubtitlePipeline(1) {
+            it.copy(stage = SubtitlePipelineStage.TRANSCRIBING)
+        }
+        lookupGate.complete(FRESH_ONE)
+
+        val fresh = awaitStart(2)
+        assertEquals(FRESH_ONE.picture.url, fresh.url)
+        val live = mgr.downloads.value.single()
+        assertEquals(
+            "refreshAddresses must preserve same-run subtitlePipeline updates in memory",
+            SubtitlePipelineStage.TRANSCRIBING,
+            live.subtitlePipeline?.stage,
+        )
+        awaitRow { it.url == FRESH_ONE.picture.url }
+        assertEquals(
+            "refreshAddresses must preserve same-run subtitlePipeline updates in Room",
+            SubtitlePipelineStage.TRANSCRIBING.name,
+            rows.getById(1)!!.subtitleStage,
+        )
+
+        // Also cover Try-again eager refresh after a restored 403 failure.
+        val retryStarted = CompletableDeferred<Unit>()
+        val retryGate = CompletableDeferred<FreshTracks?>()
+        rows.update(
+            rows.getById(1)!!.copy(
+                url = VIDEO_URL,
+                state = DownloadState.FAILED,
+                errorKind = "HTTP",
+                errorCode = 403,
+                subtitleStage = SubtitlePipelineStage.PENDING.name,
+            ),
+        )
+        val restarted = newManager(
+            relookup = { _, _ ->
+                retryStarted.complete(Unit)
+                retryGate.await()
+            },
+        )
+        restarted.restore()
+        val beforeRetryStart = downloader.starts.size
+        restarted.resumeDownload(1)
+        retryStarted.await()
+
+        restarted.updateSubtitlePipeline(1) {
+            it.copy(stage = SubtitlePipelineStage.TRANSLATING)
+        }
+        retryGate.complete(FRESH_ONE)
+
+        val retriedFresh = awaitStart(beforeRetryStart + 1)
+        assertEquals(FRESH_ONE.picture.url, retriedFresh.url)
+        assertEquals(
+            "Try-again refreshAddresses must preserve same-run subtitlePipeline updates in memory",
+            SubtitlePipelineStage.TRANSLATING,
+            restarted.downloads.value.single().subtitlePipeline?.stage,
+        )
+        awaitRow { it.url == FRESH_ONE.picture.url && it.subtitleStage == SubtitlePipelineStage.TRANSLATING.name }
+    }
+
     /**
      * Once Room's writes have settled it holds [fresh]'s address and identity, downloading; a restart lists the
      * download with them, paused.
@@ -1041,10 +1195,6 @@ class DownloadManagerRacesTest {
         val AUDIO = ByteArray(100) { 2 }
         val FRESH_VIDEO = ByteArray(300) { 3 }
         val FRESH_AUDIO = ByteArray(50) { 4 }
-        val FIRST_LOOKUP = FreshTracks(
-            FreshTrack("https://cdn.example/video-1", mapOf("User-Agent" to "UA"), TrackIdentity("137", 400L, "1")),
-            FreshTrack("https://cdn.example/audio-1", mapOf("User-Agent" to "UA"), TrackIdentity("140", 100L, "1")),
-        )
         val FRESH_PREFIX = ByteArray(120) { 5 }
         val FRESH_ONE = FreshTracks(
             FreshTrack("https://cdn.example/video-fresh", mapOf("User-Agent" to "UA"), TrackIdentity("18", 400L, "2")),
