@@ -212,3 +212,19 @@ def test_solver_check_rejects_malformed_construct_stdin_tail(fake_java, monkeypa
 
     with pytest.raises(RuntimeError, match='console\\.log'):
         selftest.solver_check()
+
+
+def test_instagram_share_links_resolve_to_instagram_share_extractor_without_network():
+    from gallery_dl import extractor as gdl_extractor
+
+    status = json.loads(selftest.status())
+    assert status['post_links_known'] is True
+
+    extractor = gdl_extractor.find('https://www.instagram.com/share/abcdefg/')
+
+    assert extractor is not None
+    assert type(extractor).__name__ == 'InstagramShareExtractor'
+    assert extractor.category == 'instagram'
+    assert callable(getattr(extractor, 'request_location', None))
+    assert callable(getattr(extractor, 'initialize', None))
+
