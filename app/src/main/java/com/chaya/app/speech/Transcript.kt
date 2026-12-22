@@ -2,6 +2,7 @@ package com.chaya.app.speech
 
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.Locale
 
 /** One word whisper.cpp heard, and when (milliseconds); [p] is how sure it was, from 0 to 1. */
 data class Word(val text: String, val start: Long, val end: Long, val p: Float)
@@ -37,7 +38,7 @@ data class Transcript(val language: String, val segments: List<Segment>) {
             } catch (_: JSONException) {
                 return null
             }
-            val language = root.optJSONObject("result")?.optString("language").orEmpty()
+            val language = root.optJSONObject("result")?.strictString("language").orEmpty()
             val unspaced = SpeechLines.isUnspaced(language)
             val list = root.optJSONArray("transcription") ?: return null
             var timed = true
@@ -47,17 +48,16 @@ data class Transcript(val language: String, val segments: List<Segment>) {
                 val tokens = s.optJSONArray("tokens")
                 for (t in 0 until (tokens?.length() ?: 0)) {
                     val token = tokens!!.optJSONObject(t) ?: continue
-                    val text = token.optString("text")
+                    val text = token.strictString("text")
                     if (text.startsWith("[_") || text.isEmpty()) continue
                     val offsets = token.optJSONObject("offsets") ?: continue
-                    if (!offsets.has("from") || !offsets.has("to")) continue
-                    val from = offsets.optLong("from")
-                    val to = offsets.optLong("to")
-                    val dtw = if (token.isNull("t_dtw") || !token.has("t_dtw")) null else token.optLong("t_dtw", -1).takeIf { it >= 0 }?.times(10)
+                    val from = offsets.nonNegativeLong("from") ?: continue
+                    val to = offsets.nonNegativeLong("to") ?: continue
+                    val dtw = token.nonNegativeLong("t_dtw")?.times(10)
                     timed = timed && dtw != null
                     val start = dtw ?: from
                     val end = dtw ?: to
-                    val p = if (token.isNull("p")) 0f else token.optDouble("p", 0.0).toFloat().takeIf { !it.isNaN() } ?: 0f
+                    val p = (token.opt("p") as? Number)?.toFloat()?.takeIf { !it.isNaN() } ?: 0f
                     if (unspaced) {
                         pushUnspacedToken(words, text, start, end, p)
                     } else {
@@ -66,16 +66,33 @@ data class Transcript(val language: String, val segments: List<Segment>) {
                             // A piece of the word before: no space in front of it.
                             words[words.lastIndex] = last.copy(text = last.text + text, end = maxOf(last.end, end), p = minOf(last.p, p))
                         } else {
-                            words += Word(text.trimStart(), start, end, p)
+                            words += Word(SpeechLines.trimStartSpace(text), start, end, p)
                         }
                     }
                 }
                 val offsets = s.optJSONObject("offsets") ?: return@mapNotNull null
-                if (!offsets.has("from") || !offsets.has("to")) return@mapNotNull null
-                Segment(offsets.optLong("from"), offsets.optLong("to"), s.optString("text").trim(), words.filter { it.text.isNotBlank() })
+                val segFrom = offsets.nonNegativeLong("from") ?: return@mapNotNull null
+                val segTo = offsets.nonNegativeLong("to") ?: return@mapNotNull null
+                Segment(
+                    segFrom,
+                    segTo,
+                    SpeechLines.trimSpace(s.strictString("text")),
+                    words.filter { SpeechLines.isNotBlankSpace(it.text) },
+                )
             }
             val ended = if (timed) endWords(segments) else segments
             return Transcript(language, dropRepeats(ended))
+        }
+
+        private fun JSONObject.strictString(key: String): String = opt(key) as? String ?: ""
+
+        private fun JSONObject.nonNegativeLong(key: String): Long? {
+            val value = opt(key) ?: return null
+            return when (value) {
+                is Int -> value.toLong().takeIf { it >= 0L }
+                is Long -> value.takeIf { it >= 0L }
+                else -> null
+            }
         }
 
         private fun isAsciiAlnum(cp: Int): Boolean =
@@ -94,12 +111,12 @@ data class Transcript(val language: String, val segments: List<Segment>) {
         }
 
         private fun pushUnspacedToken(words: MutableList<Word>, text: String, start: Long, end: Long, p: Float) {
-            val trimmed = text.trim()
+            val trimmed = SpeechLines.trimSpace(text)
             if (trimmed.isEmpty()) return
-            val hasLeadingSpace = Character.isWhitespace(text.codePointAt(0))
+            val hasLeadingSpace = SpeechLines.isWhitespace(text.codePointAt(0))
             val isTrailingPunct = allCodePoints(trimmed) { cp ->
                 (!SpeechLines.isAlnum(cp) || SpeechLines.isCombiningMark(cp)) &&
-                    !Character.isWhitespace(cp) &&
+                    !SpeechLines.isWhitespace(cp) &&
                     !SpeechLines.isOpeningPunct(cp)
             }
             val nextFirst = trimmed.codePointAt(0)
@@ -107,7 +124,7 @@ data class Transcript(val language: String, val segments: List<Segment>) {
             val merge = if (prev == null) {
                 false
             } else {
-                val prevTrimmed = prev.text.trim()
+                val prevTrimmed = SpeechLines.trimSpace(prev.text)
                 val prevLast = if (prevTrimmed.isEmpty()) -1 else prevTrimmed.codePointBefore(prevTrimmed.length)
                 val incompleteUtf8 = '\uFFFD' in text || prev.text.endsWith('\uFFFD')
                 val prevIsOpening = prevTrimmed.isNotEmpty() && allCodePoints(prevTrimmed) { SpeechLines.isOpeningPunct(it) }
@@ -125,7 +142,7 @@ data class Transcript(val language: String, val segments: List<Segment>) {
                 words[words.lastIndex] = prev.copy(text = prev.text + piece, end = maxOf(prev.end, end), p = minOf(prev.p, p))
             } else {
                 val keepSpace = hasLeadingSpace && prev != null && (
-                    (prev.text.trim().let { it.isNotEmpty() && isAsciiAlnum(it.codePointBefore(it.length)) }) ||
+                    (SpeechLines.trimSpace(prev.text).let { it.isNotEmpty() && isAsciiAlnum(it.codePointBefore(it.length)) }) ||
                         isAsciiAlnum(nextFirst)
                     )
                 words += Word(if (keepSpace) " $trimmed" else trimmed, start, end, p)
@@ -134,7 +151,17 @@ data class Transcript(val language: String, val segments: List<Segment>) {
 
         /** Leaves out a segment that says just what the one before said: whisper.cpp, stuck, says one line over and over. */
         private fun dropRepeats(segments: List<Segment>): List<Segment> {
-            fun said(s: Segment) = s.text.lowercase().filter { SpeechLines.isAlnum(it.code) }
+            fun said(s: Segment): String {
+                val lower = s.text.lowercase(Locale.ROOT)
+                val out = StringBuilder(lower.length)
+                var i = 0
+                while (i < lower.length) {
+                    val cp = lower.codePointAt(i)
+                    if (SpeechLines.isAlnum(cp)) out.appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
+                return out.toString()
+            }
             var last = ""
             return segments.filter { segment ->
                 val text = said(segment)

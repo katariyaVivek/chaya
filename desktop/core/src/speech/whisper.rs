@@ -812,6 +812,41 @@ mod tests {
     }
 
     #[test]
+    fn shared_parity_fixture_matches_parse_and_lines() {
+        let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/speech-parity.json")).unwrap();
+        for case in fixture["parse_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let raw = serde_json::to_string(&case["json"]).unwrap();
+            let transcript = parse(&raw).unwrap_or_else(|e| panic!("{name}: parse failed: {e:?}"));
+            assert_eq!(transcript.language, case["expected_language"].as_str().unwrap(), "{name}: language");
+            let expected_segments = case["expected_segments"].as_array().unwrap();
+            assert_eq!(transcript.segments.len(), expected_segments.len(), "{name}: segment count");
+            for (seg, exp_seg) in transcript.segments.iter().zip(expected_segments) {
+                assert_eq!(seg.start, exp_seg["start"].as_u64().unwrap(), "{name}: seg.start");
+                assert_eq!(seg.end, exp_seg["end"].as_u64().unwrap(), "{name}: seg.end");
+                assert_eq!(seg.text, exp_seg["text"].as_str().unwrap(), "{name}: seg.text");
+                let exp_words = exp_seg["words"].as_array().unwrap();
+                assert_eq!(seg.words.len(), exp_words.len(), "{name}: word count");
+                for (w, exp_w) in seg.words.iter().zip(exp_words) {
+                    assert_eq!(w.text, exp_w["text"].as_str().unwrap(), "{name}: word.text");
+                    assert_eq!(w.start, exp_w["start"].as_u64().unwrap(), "{name}: word.start");
+                    assert_eq!(w.end, exp_w["end"].as_u64().unwrap(), "{name}: word.end");
+                    assert!(
+                        (w.p - exp_w["p"].as_f64().unwrap() as f32).abs() < 0.001,
+                        "{name}: word.p {} != {}",
+                        w.p,
+                        exp_w["p"]
+                    );
+                }
+            }
+            let expected_lines: Vec<&str> =
+                case["expected_lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+            let actual_lines: Vec<String> = transcript.lines().into_iter().map(|l| l.text).collect();
+            assert_eq!(actual_lines, expected_lines, "{name}: lines");
+        }
+    }
+
+    #[test]
     fn whisper_listens_with_about_a_thread_a_core() {
         let n = threads();
         assert!((1..=12).contains(&n), "{n}");

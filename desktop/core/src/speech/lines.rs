@@ -1537,6 +1537,77 @@ mod tests {
     }
 
     #[test]
+    fn shared_parity_fixture_matches_lines_score_bare_and_ends_sentence() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/speech-parity.json")).unwrap();
+        for case in fixture["lines_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let language = case["language"].as_str().unwrap().to_string();
+            let segments: Vec<Segment> = case["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| Segment {
+                    start: s["start"].as_u64().unwrap(),
+                    end: s["end"].as_u64().unwrap(),
+                    text: s["text"].as_str().unwrap().to_string(),
+                    words: s["words"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|w| Word {
+                            text: w["text"].as_str().unwrap().to_string(),
+                            start: w["start"].as_u64().unwrap(),
+                            end: w["end"].as_u64().unwrap(),
+                            p: w["p"].as_f64().unwrap() as f32,
+                        })
+                        .collect(),
+                })
+                .collect();
+            let expected: Vec<&str> =
+                case["expected_lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+            let result = lines(&Transcript { language, segments });
+            assert_eq!(texts(&result), expected, "{name}: lines");
+        }
+        for case in fixture["score_cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let words = Words::of(case["language"].as_str().unwrap());
+            let at = case["at"].as_u64().unwrap() as usize;
+            let make_line = |arr: &serde_json::Value| -> Vec<Word> {
+                arr.as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| Word {
+                        text: v.as_str().unwrap().to_string(),
+                        start: i as u64 * 350,
+                        end: i as u64 * 350 + 300,
+                        p: 0.9,
+                    })
+                    .collect()
+            };
+            let a = make_line(&case["line_a"]);
+            let b = make_line(&case["line_b"]);
+            let refs_a: Vec<&Word> = a.iter().collect();
+            let refs_b: Vec<&Word> = b.iter().collect();
+            let sa = score(&refs_a, at, &words);
+            let sb = score(&refs_b, at, &words);
+            assert!((sa - sb).abs() < 1e-5, "{name}: score {sa} != {sb}");
+        }
+        for case in fixture["bare_cases"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["expected"].as_str().unwrap();
+            assert_eq!(bare(input), expected, "bare({input:?})");
+        }
+        for case in fixture["ends_sentence_cases"].as_array().unwrap() {
+            let words = Words::of(case["language"].as_str().unwrap());
+            let word = case["word"].as_str().unwrap();
+            let expected = case["expected"].as_bool().unwrap();
+            assert_eq!(words.ends_sentence(word), expected, "ends_sentence({word:?})");
+        }
+    }
+
+    #[test]
     fn the_silences_whisper_cpp_marks_are_left_out() {
         let mut t = transcript("en", vec![said("Hello there everyone.", 0, 300, 20)]);
         t.segments.push(Segment { start: 2_000, end: 9_000, text: "[BLANK_AUDIO]".into(), words: vec![] });

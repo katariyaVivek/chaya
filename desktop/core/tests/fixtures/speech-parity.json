@@ -1,0 +1,306 @@
+{
+  "parse_cases": [
+    {
+      "name": "strict_json_null_non_string_and_invalid_offsets",
+      "json": {
+        "result": { "language": null },
+        "transcription": [
+          {
+            "offsets": { "from": -10, "to": 500 },
+            "text": "Negative segment start skipped",
+            "tokens": []
+          },
+          {
+            "offsets": { "from": "0", "to": 500 },
+            "text": "String segment offset skipped",
+            "tokens": []
+          },
+          {
+            "offsets": { "from": 0, "to": null },
+            "text": "Null segment end skipped",
+            "tokens": []
+          },
+          {
+            "offsets": { "from": 100, "to": 900 },
+            "text": null,
+            "tokens": [
+              { "text": null, "offsets": { "from": 100, "to": 200 }, "p": 0.9, "t_dtw": 10 },
+              { "text": 123, "offsets": { "from": 100, "to": 200 }, "p": 0.9, "t_dtw": 10 },
+              { "text": " badneg", "offsets": { "from": -1, "to": 200 }, "p": 0.9, "t_dtw": 10 },
+              { "text": " badstr", "offsets": { "from": "100", "to": 200 }, "p": 0.9, "t_dtw": 10 },
+              { "text": " badnull", "offsets": { "from": 100, "to": null }, "p": 0.9, "t_dtw": 10 },
+              { "text": " valid", "offsets": { "from": 200, "to": 600 }, "p": null, "t_dtw": -1 }
+            ]
+          },
+          {
+            "offsets": { "from": 1000, "to": 2000 },
+            "text": " Hello world.",
+            "tokens": [
+              { "text": " Hello", "offsets": { "from": 1000, "to": 1400 }, "p": 0.8 },
+              { "text": " world.", "offsets": { "from": 1450, "to": 1950 }, "p": 0.9, "t_dtw": null }
+            ]
+          }
+        ]
+      },
+      "expected_language": "",
+      "expected_segments": [
+        {
+          "start": 100,
+          "end": 900,
+          "text": "",
+          "words": [
+            { "text": "valid", "start": 200, "end": 600, "p": 0.0 }
+          ]
+        },
+        {
+          "start": 1000,
+          "end": 2000,
+          "text": "Hello world.",
+          "words": [
+            { "text": "Hello", "start": 1000, "end": 1400, "p": 0.8 },
+            { "text": "world.", "start": 1450, "end": 1950, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["Hello world."]
+    },
+    {
+      "name": "supplementary_unicode_and_case_folded_repeats",
+      "json": {
+        "result": { "language": "en" },
+        "transcription": [
+          {
+            "offsets": { "from": 0, "to": 1000 },
+            "text": "A 𠮷",
+            "tokens": [
+              { "text": " A", "offsets": { "from": 0, "to": 400 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " 𠮷", "offsets": { "from": 500, "to": 900 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          },
+          {
+            "offsets": { "from": 1000, "to": 2000 },
+            "text": "a 𠮷!",
+            "tokens": [
+              { "text": " a", "offsets": { "from": 1000, "to": 1400 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " 𠮷!", "offsets": { "from": 1500, "to": 1900 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          },
+          {
+            "offsets": { "from": 2000, "to": 3000 },
+            "text": "A 𠮟",
+            "tokens": [
+              { "text": " A", "offsets": { "from": 2000, "to": 2400 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " 𠮟", "offsets": { "from": 2500, "to": 2900 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          },
+          {
+            "offsets": { "from": 4000, "to": 5000 },
+            "text": "In India.",
+            "tokens": [
+              { "text": " In", "offsets": { "from": 4000, "to": 4400 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " India.", "offsets": { "from": 4500, "to": 4900 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          },
+          {
+            "offsets": { "from": 5000, "to": 6000 },
+            "text": "in india",
+            "tokens": [
+              { "text": " in", "offsets": { "from": 5000, "to": 5400 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " india", "offsets": { "from": 5500, "to": 5900 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          }
+        ]
+      },
+      "expected_language": "en",
+      "expected_segments": [
+        {
+          "start": 0,
+          "end": 1000,
+          "text": "A 𠮷",
+          "words": [
+            { "text": "A", "start": 0, "end": 400, "p": 0.9 },
+            { "text": "𠮷", "start": 500, "end": 900, "p": 0.9 }
+          ]
+        },
+        {
+          "start": 2000,
+          "end": 3000,
+          "text": "A 𠮟",
+          "words": [
+            { "text": "A", "start": 2000, "end": 2400, "p": 0.9 },
+            { "text": "𠮟", "start": 2500, "end": 2900, "p": 0.9 }
+          ]
+        },
+        {
+          "start": 4000,
+          "end": 5000,
+          "text": "In India.",
+          "words": [
+            { "text": "In", "start": 4000, "end": 4400, "p": 0.9 },
+            { "text": "India.", "start": 4500, "end": 4900, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["A 𠮷 A 𠮟 In India."]
+    },
+    {
+      "name": "spaced_unicode_whitespace_nbsp_figure_nnbsp_nel",
+      "json": {
+        "result": { "language": "en" },
+        "transcription": [
+          {
+            "offsets": { "from": 0, "to": 2000 },
+            "text": "\u00A0Hello\u2007world.\u202F\u0085",
+            "tokens": [
+              { "text": " \u00A0\u2007\u202F\u0085", "offsets": { "from": 0, "to": 100 }, "p": 0.5, "t_dtw": -1 },
+              { "text": " \u00A0Hello", "offsets": { "from": 100, "to": 500 }, "p": 0.9, "t_dtw": -1 },
+              { "text": " \u202F\u0085", "offsets": { "from": 500, "to": 600 }, "p": 0.5, "t_dtw": -1 },
+              { "text": " \u2007world.\u00A0\u0085", "offsets": { "from": 600, "to": 1200 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          }
+        ]
+      },
+      "expected_language": "en",
+      "expected_segments": [
+        {
+          "start": 0,
+          "end": 2000,
+          "text": "Hello\u2007world.",
+          "words": [
+            { "text": "Hello", "start": 100, "end": 500, "p": 0.9 },
+            { "text": "world.\u00A0 ", "start": 600, "end": 1200, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["Hello world."]
+    },
+    {
+      "name": "unspaced_unicode_whitespace_tokens",
+      "json": {
+        "result": { "language": "zh" },
+        "transcription": [
+          {
+            "offsets": { "from": 0, "to": 2000 },
+            "text": "\u00A0我用\u202FChatGPT\u2007写代码\u0085",
+            "tokens": [
+              { "text": "\u00A0\u2007\u202F\u0085", "offsets": { "from": 0, "to": 100 }, "p": 0.5, "t_dtw": -1 },
+              { "text": "\u00A0我", "offsets": { "from": 100, "to": 300 }, "p": 0.9, "t_dtw": -1 },
+              { "text": "用", "offsets": { "from": 300, "to": 500 }, "p": 0.9, "t_dtw": -1 },
+              { "text": "\u202FChat", "offsets": { "from": 500, "to": 800 }, "p": 0.9, "t_dtw": -1 },
+              { "text": "GPT", "offsets": { "from": 800, "to": 1000 }, "p": 0.9, "t_dtw": -1 },
+              { "text": "\u2007写", "offsets": { "from": 1000, "to": 1300 }, "p": 0.9, "t_dtw": -1 },
+              { "text": "\u0085代码", "offsets": { "from": 1300, "to": 1600 }, "p": 0.9, "t_dtw": -1 }
+            ]
+          }
+        ]
+      },
+      "expected_language": "zh",
+      "expected_segments": [
+        {
+          "start": 0,
+          "end": 2000,
+          "text": "我用\u202FChatGPT\u2007写代码",
+          "words": [
+            { "text": "我", "start": 100, "end": 300, "p": 0.9 },
+            { "text": "用", "start": 300, "end": 500, "p": 0.9 },
+            { "text": " ChatGPT", "start": 500, "end": 1000, "p": 0.9 },
+            { "text": " 写", "start": 1000, "end": 1300, "p": 0.9 },
+            { "text": "代码", "start": 1300, "end": 1600, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["我用 ChatGPT 写代码"]
+    }
+  ],
+  "lines_cases": [
+    {
+      "name": "spaced_drops_unicode_whitespace_only_words_and_trims",
+      "language": "en",
+      "segments": [
+        {
+          "start": 0,
+          "end": 1500,
+          "text": "Hello world.",
+          "words": [
+            { "text": "\u00A0", "start": 0, "end": 100, "p": 0.9 },
+            { "text": "\u00A0Hello\u2007", "start": 100, "end": 500, "p": 0.9 },
+            { "text": "\u202F\u0085", "start": 500, "end": 600, "p": 0.9 },
+            { "text": "\u202Fworld.\u0085", "start": 600, "end": 1200, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["Hello world."]
+    },
+    {
+      "name": "unspaced_words_with_unicode_whitespace_and_embedded_ascii",
+      "language": "zh",
+      "segments": [
+        {
+          "start": 0,
+          "end": 2000,
+          "text": "我用 ChatGPT 写代码",
+          "words": [
+            { "text": "\u00A0\u2007", "start": 0, "end": 100, "p": 0.9 },
+            { "text": "\u00A0我\u0085", "start": 100, "end": 300, "p": 0.9 },
+            { "text": "用", "start": 300, "end": 500, "p": 0.9 },
+            { "text": "\u202FChatGPT\u2007", "start": 500, "end": 1000, "p": 0.9 },
+            { "text": "\u0085写", "start": 1000, "end": 1300, "p": 0.9 },
+            { "text": "代码\u00A0", "start": 1300, "end": 1600, "p": 0.9 }
+          ]
+        }
+      ],
+      "expected_lines": ["我用 ChatGPT 写代码"]
+    },
+    {
+      "name": "unspaced_empty_words_expansion_splits_on_unicode_whitespace",
+      "language": "zh",
+      "segments": [
+        {
+          "start": 0,
+          "end": 8000,
+          "text": "\u00A0今天\u2007ChatGPT\u202F帮我们写代码。\u0085明天再继续测试。",
+          "words": []
+        }
+      ],
+      "expected_lines": ["今天 ChatGPT", "帮我们写代码。", "明天再继续测试。"]
+    }
+  ],
+  "score_cases": [
+    {
+      "name": "trailing_nbsp_after_comma_matches_ascii_space",
+      "language": "en",
+      "at": 4,
+      "line_a": ["the", "people", "who", "came,\u00A0", "saw", "everything", "we", "built"],
+      "line_b": ["the", "people", "who", "came, ", "saw", "everything", "we", "built"]
+    },
+    {
+      "name": "trailing_nnbsp_after_leading_word_stays_unmarked",
+      "language": "en",
+      "at": 4,
+      "line_a": ["we", "drove", "all", "the\u202F", "way", "down", "to", "river"],
+      "line_b": ["we", "drove", "all", "the ", "way", "down", "to", "river"]
+    },
+    {
+      "name": "trailing_figure_space_and_nel_match_ascii_space",
+      "language": "en",
+      "at": 4,
+      "line_a": ["she", "wanted", "to", "stay;\u2007\u0085", "but", "the", "train", "left"],
+      "line_b": ["she", "wanted", "to", "stay; ", "but", "the", "train", "left"]
+    }
+  ],
+  "bare_cases": [
+    { "input": "INC.", "expected": "inc" },
+    { "input": "I", "expected": "i" },
+    { "input": "India,", "expected": "india" },
+    { "input": "\u00A0Hello\u202F!", "expected": "hello" },
+    { "input": "𠮷,", "expected": "𠮷" }
+  ],
+  "ends_sentence_cases": [
+    { "language": "en", "word": "Inc.", "expected": false },
+    { "language": "en", "word": "INC.", "expected": false },
+    { "language": "en", "word": "I.", "expected": false },
+    { "language": "en", "word": "U.S.", "expected": false },
+    { "language": "en", "word": "Hello.", "expected": true },
+    { "language": "en", "word": "Hello.\u00A0", "expected": false }
+  ]
+}

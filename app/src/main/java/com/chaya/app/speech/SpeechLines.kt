@@ -1,6 +1,8 @@
 package com.chaya.app.speech
 
 import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.subtitles.Subtitles
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -68,6 +70,17 @@ object SpeechLines {
         else -> false
     }
 
+    /** Unicode White_Space matching Rust's `char::is_whitespace`, delegating BMP code points to [Subtitles.isSpace]. */
+    internal fun isWhitespace(cp: Int): Boolean = cp <= 0xFFFF && Subtitles.isSpace(cp.toChar())
+
+    internal fun trimSpace(s: String): String = s.trim(Subtitles::isSpace)
+
+    internal fun trimStartSpace(s: String): String = s.trimStart(Subtitles::isSpace)
+
+    internal fun trimEndSpace(s: String): String = s.trimEnd(Subtitles::isSpace)
+
+    internal fun isNotBlankSpace(s: String): Boolean = s.any { !Subtitles.isSpace(it) }
+
     private fun isAsciiAlnum(cp: Int): Boolean =
         (cp in 'a'.code..'z'.code) || (cp in 'A'.code..'Z'.code) || (cp in '0'.code..'9'.code)
 
@@ -82,7 +95,7 @@ object SpeechLines {
         val all = if (words.unspaced) {
             collectUnspaced(spoken, words)
         } else {
-            spoken.flatMap { it.words }.filter { it.text.isNotBlank() }
+            spoken.flatMap { it.words }.filter { isNotBlankSpace(it.text) }
         }
         val pieces = mutableListOf<Pair<Int, Int>>()
         var from = 0
@@ -106,10 +119,10 @@ object SpeechLines {
     private fun collectUnspaced(segments: List<Segment>, words: Words): List<Word> {
         val out = mutableListOf<Word>()
         for (segment in segments) {
-            val nonEmpty = segment.words.filter { it.text.isNotBlank() }
+            val nonEmpty = segment.words.filter { isNotBlankSpace(it.text) }
             if (nonEmpty.isEmpty()) {
-                if (segment.end > segment.start && segment.text.isNotBlank()) {
-                    expandUnspaced(Word(segment.text.trim(), segment.start, segment.end, 1f), words, out)
+                if (segment.end > segment.start && isNotBlankSpace(segment.text)) {
+                    expandUnspaced(Word(trimSpace(segment.text), segment.start, segment.end, 1f), words, out)
                 }
             } else {
                 for (word in nonEmpty) expandUnspaced(word, words, out)
@@ -119,7 +132,7 @@ object SpeechLines {
     }
 
     private fun expandUnspaced(word: Word, words: Words, out: MutableList<Word>) {
-        val trimmed = word.text.trim()
+        val trimmed = trimSpace(word.text)
         val len = count(trimmed)
         val duration = maxOf(0L, word.end - word.start)
         var internalSentence = false
@@ -143,11 +156,11 @@ object SpeechLines {
             out += word
             return
         }
-        val total = units.sumOf { maxOf(1, count(it.trim())) }
+        val total = units.sumOf { maxOf(1, count(trimSpace(it))) }
         var seen = 0L
         val lastIdx = units.lastIndex
         units.forEachIndexed { i, unit ->
-            val weight = maxOf(1, count(unit.trim()))
+            val weight = maxOf(1, count(trimSpace(unit)))
             val uStart = word.start + (duration * seen) / total
             seen += weight
             val uEnd = if (i == lastIdx) {
@@ -175,7 +188,7 @@ object SpeechLines {
         var i = 0
         while (i < cps.size) {
             val cp = cps[i]
-            if (Character.isWhitespace(cp)) {
+            if (isWhitespace(cp)) {
                 pendingSpace = units.isNotEmpty()
                 i++
                 continue
@@ -236,17 +249,17 @@ object SpeechLines {
     private fun pause(before: Word, after: Word) = maxOf(0, after.start - before.end)
 
     private fun text(words: List<Word>, unspaced: Boolean = false): String {
-        if (!unspaced) return words.joinToString(" ") { it.text.trim() }
+        if (!unspaced) return words.joinToString(" ") { trimSpace(it.text) }
         val out = StringBuilder()
         var prevLast = -1
         for (w in words) {
-            val part = w.text.trimEnd()
-            val trimmed = part.trimStart()
+            val part = trimEndSpace(w.text)
+            val trimmed = trimStartSpace(part)
             if (trimmed.isEmpty()) continue
             if (out.isEmpty()) {
                 out.append(trimmed)
             } else {
-                val hasLeadingSpace = Character.isWhitespace(part.codePointAt(0))
+                val hasLeadingSpace = isWhitespace(part.codePointAt(0))
                 val firstCp = trimmed.codePointAt(0)
                 if (hasLeadingSpace || (prevLast >= 0 && isAsciiAlnum(prevLast) && isAsciiAlnum(firstCp))) {
                     out.append(' ')
@@ -259,15 +272,15 @@ object SpeechLines {
     }
 
     private fun chars(words: List<Word>, unspaced: Boolean = false): Int {
-        if (!unspaced) return words.sumOf { count(it.text.trim()) } + maxOf(0, words.size - 1)
+        if (!unspaced) return words.sumOf { count(trimSpace(it.text)) } + maxOf(0, words.size - 1)
         var total = 0
         var prevLast = -1
         for (w in words) {
-            val part = w.text.trimEnd()
-            val trimmed = part.trimStart()
+            val part = trimEndSpace(w.text)
+            val trimmed = trimStartSpace(part)
             if (trimmed.isEmpty()) continue
             if (prevLast >= 0) {
-                val hasLeadingSpace = Character.isWhitespace(part.codePointAt(0))
+                val hasLeadingSpace = isWhitespace(part.codePointAt(0))
                 val firstCp = trimmed.codePointAt(0)
                 if (hasLeadingSpace || (isAsciiAlnum(prevLast) && isAsciiAlnum(firstCp))) total++
             }
@@ -303,7 +316,7 @@ object SpeechLines {
     }
 
     private fun isPunctuated(text: String): Boolean {
-        val trimmed = text.trimEnd()
+        val trimmed = trimEndSpace(text)
         val last = if (trimmed.isEmpty()) ' '.code else trimmed.codePointBefore(trimmed.length)
         return !isAlnum(last)
     }
@@ -322,7 +335,7 @@ object SpeechLines {
     fun score(line: List<Word>, at: Int, words: Words): Float {
         val before = line[at - 1]
         val after = line[at]
-        val trimmed = before.text.trimEnd()
+        val trimmed = trimEndSpace(before.text)
         val last = if (trimmed.isEmpty()) ' '.code else trimmed.codePointBefore(trimmed.length)
         val marked = !isAlnum(last)
         var score = 0f
@@ -362,7 +375,7 @@ object SpeechLines {
         var end = word.length
         while (start < end && !keep(word.codePointAt(start))) start += Character.charCount(word.codePointAt(start))
         while (end > start && !keep(word.codePointBefore(end))) end -= Character.charCount(word.codePointBefore(end))
-        return word.substring(start, end).lowercase()
+        return word.substring(start, end).lowercase(Locale.ROOT)
     }
 
     /** Joins each piece too small to read on its own to the neighbour it is closer to in time, when the two fit. */
@@ -441,7 +454,7 @@ object SpeechLines {
                     while (s < stripped.length && !isAlnum(stripped.codePointAt(s))) s += Character.charCount(stripped.codePointAt(s))
                     val bare = stripped.substring(s)
                     // "Mr." and "U.S." are not a sentence's end, nor is a single letter ("John F. Kennedy").
-                    !(bare.lowercase() in abbreviations || count(bare) == 1 || '.' in bare)
+                    !(bare.lowercase(Locale.ROOT) in abbreviations || count(bare) == 1 || '.' in bare)
                 }
                 else -> false
             }
