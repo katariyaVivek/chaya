@@ -347,6 +347,8 @@ struct Inner {
     lister: Mutex<Option<Lister>>,
     #[cfg(test)]
     save_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    fail_finish_once: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -386,6 +388,8 @@ impl Manager {
                 lister: Mutex::new(None),
                 #[cfg(test)]
                 save_count: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                fail_finish_once: std::sync::atomic::AtomicBool::new(false),
             }),
         };
         manager.save();
@@ -702,33 +706,30 @@ impl Manager {
         }
         match result {
             // Whole, even if a pause came at the last moment: a finished file is finished.
-            Ok(Outcome::Done) => {
-                let state = match finish(&part, &task.path) {
-                    Ok(path) => {
-                        // Before the file is called saved, so the player finds its subtitles from the start.
-                        if let Some(from) = &task.subtitles {
-                            self.save_subtitles(from, &task.source.url, &path).await;
+            Ok(Outcome::Done) => match self.finish_file(&part, &task.path) {
+                Ok(path) => {
+                    if self.commit_completed(&task, &path).await {
+                        if let Some(from) = task.subtitles.clone() {
+                            let manager = self.clone();
+                            let source_url = task.source.url.clone();
+                            self.inner.runtime.spawn(async move {
+                                manager.save_subtitles(&from, &source_url, &path).await;
+                            });
                         }
-                        if let Some(t) = lock(&self.inner.tasks).iter_mut().find(|t| t.id == task.id) {
-                            // The file's own size: for a join or a stream, not what was fetched to make it.
-                            let size = file_size(&path);
-                            t.path = path;
-                            t.step = None;
-                            t.archive = None;
-                            t.done = size;
-                            t.total = Some(size);
-                        }
-                        State::Completed
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                        delete_leftovers(&task);
                     }
-                    Err(error) => State::Failed(error),
-                };
-                self.set_state_async(
-                    task.id,
-                    |s| matches!(s, State::Downloading | State::Paused | State::Queued),
-                    state,
-                )
-                .await;
-            }
+                }
+                Err(error) => {
+                    self.set_state_async(
+                        task.id,
+                        |s| matches!(s, State::Downloading | State::Paused | State::Queued),
+                        State::Failed(error),
+                    )
+                    .await;
+                }
+            },
             // Paused or cancelled: whoever stopped it already changed its state.
             Ok(Outcome::Stopped) => {}
             Err(error) if still_running => {
@@ -739,6 +740,66 @@ impl Manager {
         // A resume that came while the old transfer was stopping can now take its turn.
         lock(&self.inner.running).remove(&task.id);
         self.pump_async().await;
+    }
+
+    fn finish_file(&self, part: &Path, path: &Path) -> Result<PathBuf, DownloadError> {
+        #[cfg(test)]
+        if self.inner.fail_finish_once.swap(false, Ordering::SeqCst) {
+            return Err(DownloadError::CantWrite);
+        }
+        finish(part, path)
+    }
+
+    /// Persists `State::Completed` and final metadata to `downloads.json`, deletes intermediates only after
+    /// persistence succeeds, then updates the in-memory list; returns false if the task was cancelled meanwhile.
+    async fn commit_completed(&self, task: &Task, path: &Path) -> bool {
+        let manager = self.clone();
+        let id = task.id;
+        let task = task.clone();
+        let path = path.to_path_buf();
+        let size = file_size(&path);
+        let ended = now();
+        let committed = self
+            .inner
+            .runtime
+            .spawn_blocking(move || {
+                let apply = |t: &mut Task| {
+                    t.path = path.clone();
+                    t.step = None;
+                    t.archive = None;
+                    t.done = size;
+                    t.total = Some(size);
+                    t.ended = Some(ended);
+                    t.state = State::Completed;
+                };
+                let _guard = lock(&manager.inner.save_lock);
+                let mut snapshot = lock(&manager.inner.tasks).clone();
+                let Some(saved) = snapshot
+                    .iter_mut()
+                    .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+                else {
+                    return false;
+                };
+                apply(saved);
+                if manager.save_tasks(&snapshot).is_ok() {
+                    delete_leftovers(&task);
+                }
+                let mut tasks = lock(&manager.inner.tasks);
+                let Some(current) = tasks
+                    .iter_mut()
+                    .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+                else {
+                    return false;
+                };
+                apply(current);
+                true
+            })
+            .await
+            .unwrap_or(false);
+        if committed {
+            self.notify_changed(id);
+        }
+        committed
     }
 
     async fn transfer(
@@ -905,7 +966,7 @@ impl Manager {
         }
         let Ok(bytes) = answer.bytes().await else { return };
         let lines = subtitles::parse(&String::from_utf8_lossy(&bytes));
-        if !lines.is_empty() {
+        if !lines.is_empty() && video.exists() {
             let _ = std::fs::write(subtitles::file_for(video, &from.language), subtitles::to_srt(&lines));
         }
     }
@@ -995,11 +1056,6 @@ impl Manager {
             }
             _ => unreachable!("a download has one source or two"),
         };
-        if outcome == Outcome::Done {
-            for (_, _, file) in &halves {
-                let _ = std::fs::remove_file(file);
-            }
-        }
         Ok(outcome)
     }
 
@@ -1042,7 +1098,6 @@ impl Manager {
             let _ = std::fs::remove_file(task.part_path());
             return Err(error);
         }
-        let _ = tokio::fs::remove_dir_all(&folder).await;
         Ok(Outcome::Done)
     }
 
@@ -1430,7 +1485,9 @@ mod tests {
         let new = NewDownload { subtitles: Some(subtitles("/subs.vtt")), ..new_download(&s, &server, "Clip.mp4") };
         let task = s.manager.add(new);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
-        let srt = std::fs::read_to_string(done.path.with_file_name("Clip.en.srt")).unwrap();
+        let srt_path = done.path.with_file_name("Clip.en.srt");
+        wait_for_file(&srt_path).await;
+        let srt = std::fs::read_to_string(&srt_path).unwrap();
         assert_eq!(srt, "1\n00:00:00,500 --> 00:00:02,000\nHello there.\n\n");
         assert!(server.requests().iter().any(|r| r.contains("/subs.vtt")));
 
@@ -1438,6 +1495,12 @@ mod tests {
         let new = NewDownload { subtitles: Some(subtitles("/gone.vtt")), ..new_download(&s, &server, "Other.mp4") };
         let task = s.manager.add(new);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        for _ in 0..200 {
+            if server.requests().iter().any(|r| r.contains("/gone.vtt")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(std::fs::read(&done.path).unwrap(), body(50_000));
         assert!(!done.path.with_file_name("Other.en.srt").exists());
     }
@@ -1485,7 +1548,7 @@ mod tests {
         let task = s.manager.add(planned.into_iter().next().unwrap());
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
 
-        assert!(done.path.with_file_name("CrossOrigin (720p).en.srt").exists());
+        wait_for_file(&done.path.with_file_name("CrossOrigin (720p).en.srt")).await;
         assert!(video_server.requests().iter().any(|r| r.contains("cookie: chaya_canary=1")));
         let sub_received = sub_server.requests();
         assert!(!sub_received.is_empty());
@@ -1514,7 +1577,7 @@ mod tests {
         };
         let task = s.manager.add(legacy);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
-        assert!(done.path.with_file_name("Legacy.en.srt").exists());
+        wait_for_file(&done.path.with_file_name("Legacy.en.srt")).await;
         let sub_received = sub_server.requests();
         assert!(sub_received.iter().any(|r| r.contains("user-agent: legacyagent/1.0")));
         assert!(!sub_received.iter().any(|r| r.contains("cookie:")));
@@ -1539,7 +1602,7 @@ mod tests {
         };
         let task = s.manager.add(same);
         let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
-        assert!(done.path.with_file_name("SameOrigin.en.srt").exists());
+        wait_for_file(&done.path.with_file_name("SameOrigin.en.srt")).await;
         let same_sub_req = same_server.requests().into_iter().find(|r| r.contains("/subs.vtt")).unwrap();
         assert!(same_sub_req.contains("cookie: same_origin=1"));
         assert!(same_sub_req.contains("authorization: bearer same"));
@@ -3756,7 +3819,6 @@ mod tests {
         panic!("fake ffmpeg never wrote pid file {}", path.display());
     }
 
-    #[cfg(unix)]
     async fn wait_until_not_running(manager: &Manager, id: u64) {
         for _ in 0..400 {
             if !lock(&manager.inner.running).contains_key(&id) {
@@ -4378,5 +4440,229 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             assert_eq!(requests.len(), 1, "old URL must not be requested on retry after {error:?}; got {requests:?}");
             assert!(requests[0].starts_with("get /fresh "), "expected /fresh for {error:?}, got {:?}", requests[0]);
         }
+    }
+
+    async fn wait_for_file(path: &Path) {
+        for _ in 0..400 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("file never appeared: {}", path.display());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transient_finish_failure_reuses_preserved_intermediates_on_retry() {
+        // 1. Joined video (picture + sound)
+        {
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            let picture = TestServer::start(PICTURE.to_vec(), Behaviour::default());
+            let sound = TestServer::start(SOUND.to_vec(), Behaviour::default());
+            s.manager.inner.fail_finish_once.store(true, Ordering::SeqCst);
+
+            let task = s.manager.add(joined_download(&s, &picture, &sound));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(failed.half("picture").exists(), "picture half must stay until State::Completed is saved");
+            assert!(failed.half("sound").exists(), "sound half must stay until State::Completed is saved");
+            let pic_reqs = picture.requests().len();
+            let snd_reqs = sound.requests().len();
+            assert_eq!((pic_reqs, snd_reqs), (1, 1));
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(picture.requests().len(), pic_reqs, "retry must not re-fetch picture");
+            assert_eq!(sound.requests().len(), snd_reqs, "retry must not re-fetch sound");
+            assert!(done.path.exists());
+            assert!(done.leftovers().iter().all(|f| !f.exists()), "intermediates must be deleted after Completed");
+        }
+
+        // 2. Stream
+        {
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            let server = stream_server();
+            s.manager.inner.fail_finish_once.store(true, Ordering::SeqCst);
+
+            let task = s.manager.add(stream_download(&s, &server));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(failed.half("stream").exists(), "stream intermediate must stay until State::Completed is saved");
+            let reqs_before_retry = server.requests().len();
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(server.requests().len(), reqs_before_retry, "retry must not re-fetch stream");
+            assert!(done.path.exists());
+            assert!(
+                done.leftovers().iter().all(|f| !f.exists()),
+                "stream intermediates must be deleted after Completed"
+            );
+        }
+
+        // 3. Archive
+        {
+            let s = setup(AT_ONCE);
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"picture".to_vec()), ("/b.mp4".into(), body(40_000))],
+                Behaviour::default(),
+            );
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            s.manager.set_lister(Some(listing(
+                &server,
+                &[("2024-05-01 a.jpg", "/a.jpg"), ("2024-05-01 b.mp4", "/b.mp4")],
+                calls.clone(),
+            )));
+            s.manager.inner.fail_finish_once.store(true, Ordering::SeqCst);
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(
+                zip_archive::folder_of(&failed.path).exists(),
+                "archive folder must stay until State::Completed is saved"
+            );
+            let reqs_before_retry = server.requests().len();
+            assert_eq!(calls.lock().unwrap().len(), 1);
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(calls.lock().unwrap().len(), 1, "retry must not re-list the account");
+            assert_eq!(server.requests().len(), reqs_before_retry, "retry must not re-fetch archive posts");
+            assert_eq!(zip_names(&done.path), ["2024-05-01 a.jpg", "2024-05-01 b.mp4"]);
+            assert!(
+                !zip_archive::folder_of(&done.path).exists(),
+                "archive folder must be deleted after State::Completed"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn crash_during_slow_subtitle_fetch_reopens_as_completed_without_duplicate() {
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHello slow world.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(vec![("/video.mp4".into(), body(30_000))], Behaviour::default());
+        let sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(1200), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+        let new = NewDownload {
+            kind: Kind::Video,
+            source: Source { url: video_server.url("/video.mp4"), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_server.url("/subs.vtt"),
+                headers: Default::default(),
+            }),
+            ..new_download(&s, &video_server, "SlowSub.mp4")
+        };
+        let task = s.manager.add(new);
+
+        // Wait until the slow subtitle request has reached the server (meaning finish() already ran and
+        // save_subtitles is actively awaiting the slow response).
+        for _ in 0..400 {
+            if sub_server.requests().iter().any(|r| r.contains("/subs.vtt")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sub_server.requests().iter().any(|r| r.contains("/subs.vtt")));
+
+        // Simulate a crash right now by reopening downloads.json with Manager::with_limit.
+        let store = s.folder.path().join("data").join("downloads.json");
+        let reopened = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+        let restored = reopened.get(task.id).expect("task must exist in downloads.json");
+        assert_eq!(restored.state, State::Completed, "must reopen as Completed, not Paused");
+        assert_eq!(restored.path, s.folder.path().join("Downloads").join("SlowSub.mp4"));
+        assert!(!s.folder.path().join("Downloads").join("SlowSub (2).mp4").exists());
+
+        // The async subtitle fetch still finishes and writes the .srt beside the completed video.
+        let srt_path = restored.path.with_file_name("SlowSub.en.srt");
+        wait_for_file(&srt_path).await;
+        assert!(std::fs::read_to_string(&srt_path).unwrap().contains("Hello slow world."));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_subtitle_fetch_frees_slot_immediately_and_skips_orphan_srt_when_video_removed() {
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nLate subtitle.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(
+            vec![("/first.mp4".into(), body(20_000)), ("/second.mp4".into(), body(20_000))],
+            Behaviour::default(),
+        );
+        let sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(900), ..Behaviour::default() },
+        );
+        let s = setup(1);
+
+        let first = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            source: Source { url: video_server.url("/first.mp4"), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_server.url("/subs.vtt"),
+                headers: Default::default(),
+            }),
+            ..new_download(&s, &video_server, "First.mp4")
+        });
+        let second = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            source: Source { url: video_server.url("/second.mp4"), ..Source::default() },
+            subtitles: None,
+            ..new_download(&s, &video_server, "Second.mp4")
+        });
+
+        let started = Instant::now();
+        let second_done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        let elapsed = started.elapsed();
+        assert_eq!(second_done.state, State::Completed);
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "second queued download waited {elapsed:?} for first download's slow subtitle fetch"
+        );
+
+        // Wait until the slow subtitle request is in flight, then cancel/remove the first download and delete its file.
+        for _ in 0..200 {
+            if sub_server.requests().iter().any(|r| r.contains("/subs.vtt")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        s.manager.cancel(first.id);
+        let _ = std::fs::remove_file(&first.path);
+        assert!(!first.path.exists());
+
+        // Wait past the slow subtitle response delay and ensure no orphan .srt is written.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(
+            !first.path.with_file_name("First.en.srt").exists(),
+            "must not write a late .srt beside a missing video file"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_before_finish_never_orphans_renamed_file_and_frees_slot() {
+        let slow_server = TestServer::start(
+            body(500_000),
+            Behaviour { chunk_delay: Duration::from_millis(25), ..Behaviour::default() },
+        );
+        let fast_server = TestServer::start(body(20_000), Behaviour::default());
+        let s = setup(1);
+
+        let first = s.manager.add(new_download(&s, &slow_server, "Cancelled.mp4"));
+        let second = s.manager.add(new_download(&s, &fast_server, "Next.mp4"));
+
+        wait_for(&s.manager, first.id, |st| *st == State::Downloading).await;
+        s.manager.cancel(first.id);
+        wait_until_not_running(&s.manager, first.id).await;
+
+        let second_done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&second_done.path).unwrap(), body(20_000));
+        assert!(!first.path.exists(), "cancelled download must not leave a renamed file");
+        assert!(first.leftovers().iter().all(|f| !f.exists()), "cancelled download must not leave leftovers");
     }
 }
