@@ -41,7 +41,7 @@ import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
-import { seekKey, tabKey } from './player-keys.js';
+import { seekKey, tabKey as playerTabKey } from './player-keys.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -1941,7 +1941,7 @@ for (const [name, [tabId]] of Object.entries(TABS)) {
 function moveTab(key) {
   const names = Object.keys(TABS);
   const at = names.findIndex((n) => document.getElementById(TABS[n][0]).getAttribute('aria-selected') === 'true');
-  const next = tabKey(names, at, key);
+  const next = playerTabKey(names, at, key);
   if (!next) return false;
   showTab(next, true);
   return true;

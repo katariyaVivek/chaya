@@ -3,11 +3,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { SEEK_STEP, SEEK_PAGE_STEP, seekKey, tabKey } from '../ui/player-keys.js';
 
 const html = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
-const mainJs = readFileSync(new URL('../ui/main.js', import.meta.url), 'utf8');
+const mainJsPath = fileURLToPath(new URL('../ui/main.js', import.meta.url));
+const mainJs = readFileSync(mainJsPath, 'utf8');
 
 function tagById(id) {
   const match = html.match(new RegExp(`<([a-z0-9-]+)[^>]*\\bid="${id}"[^>]*>`, 'i'));
@@ -95,11 +98,15 @@ test('tabKey handles ArrowLeft, ArrowRight with wrapping, Home, and End', () => 
   assert.equal(tabKey(tabs, 0, 'Enter'), null);
 });
 
+test('main.js parses cleanly as an ES module without duplicate declarations', () => {
+  execFileSync(process.execPath, ['--check', mainJsPath], { stdio: 'pipe' });
+});
+
 test('main.js wires edgeKey, seekKey, and tabKey into the Player keydown listener', () => {
   assert.match(mainJs, /import\s+\{[^}]*\bedgeKey\b[^}]*\}\s+from\s+'\.\/clips\.js'/);
-  assert.match(mainJs, /import\s+\{[^}]*\bseekKey\b[^}]*\btabKey\b[^}]*\}\s+from\s+'\.\/player-keys\.js'/);
+  assert.match(mainJs, /import\s+\{[^}]*\bseekKey\b[^}]*\btabKey\s+as\s+playerTabKey\b[^}]*\}\s+from\s+'\.\/player-keys\.js'/);
   assert.match(mainJs, /edgeKey\(clip,\s*kind,\s*key,/);
-  assert.match(mainJs, /tabKey\(names,\s*at,\s*key\)/);
+  assert.match(mainJs, /playerTabKey\(names,\s*at,\s*key\)/);
   assert.match(mainJs, /e\.target\.closest\('#player-seek'\)/);
   assert.match(mainJs, /seekKey\(playerVideo\.currentTime,\s*playerVideo\.duration,\s*e\.key\)/);
 });
