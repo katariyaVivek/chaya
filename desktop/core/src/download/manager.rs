@@ -3819,7 +3819,6 @@ mod tests {
         panic!("fake ffmpeg never wrote pid file {}", path.display());
     }
 
-    #[cfg(unix)]
     async fn wait_until_not_running(manager: &Manager, id: u64) {
         for _ in 0..400 {
             if !lock(&manager.inner.running).contains_key(&id) {
