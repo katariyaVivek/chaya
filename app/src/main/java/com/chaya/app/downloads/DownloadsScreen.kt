@@ -77,6 +77,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -179,6 +180,10 @@ fun DownloadsScreen(
 
     val shown = remember(tasks, hidden) { tasks.filter { it.id !in hidden } }
 
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.commitPendingDeletes() }
+    }
+
     fun message(text: String) {
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
@@ -186,7 +191,9 @@ fun DownloadsScreen(
     /** Hides the downloads now and deletes them for real unless Undo is tapped. */
     fun requestDelete(chosen: List<DownloadTask>) {
         if (chosen.isEmpty()) return
-        chosen.forEach { viewModel.hideForDelete(it.id) }
+        val ids = chosen.map { it.id }
+        viewModel.scheduleDelete(ids)
+        snackbarHostState.currentSnackbarData?.dismiss()
         scope.launch {
             val result = snackbarHostState.showSnackbar(
                 message = if (chosen.size == 1) "Deleted ${displayTitle(chosen.single()).take(40)}"
@@ -194,8 +201,8 @@ fun DownloadsScreen(
                 actionLabel = "Undo",
                 duration = SnackbarDuration.Short
             )
-            chosen.forEach {
-                if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(it.id) else viewModel.commitDelete(it.id)
+            ids.forEach { id ->
+                if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(id) else viewModel.commitDelete(id)
             }
         }
     }

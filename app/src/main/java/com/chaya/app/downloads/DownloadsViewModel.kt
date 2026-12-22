@@ -19,16 +19,25 @@ import com.chaya.app.library.LibraryIntents
 import com.chaya.app.speech.Making
 import com.chaya.app.subtitles.LineSearch
 import com.chaya.app.subtitles.Translating
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
-class DownloadsViewModel(application: Application) : AndroidViewModel(application) {
+class DownloadsViewModel @JvmOverloads constructor(
+    application: Application,
+    private val undoTimeoutMs: Long = UNDO_TIMEOUT_MS,
+    private val deleteAction: ((Long) -> Unit)? = null,
+) : AndroidViewModel(application) {
     private val app: ChayaApplication get() = getApplication()
 
     private val manager: DownloadManager
@@ -56,6 +65,9 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingDeletes = MutableStateFlow<Set<Long>>(emptySet())
     val pendingDeletes: StateFlow<Set<Long>> = _pendingDeletes.asStateFlow()
 
+    /** Per-ID fallback timers in [viewModelScope] so a cancelled UI scope never orphans a pending delete. */
+    private val pendingDeleteTimers = ConcurrentHashMap<Long, Job>()
+
     fun pause(id: Long) = manager.pauseDownload(id)
     fun resume(id: Long) = manager.resumeDownload(id)
     fun cancel(id: Long) = manager.cancelDownload(id)
@@ -66,31 +78,60 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Deletes a download with what the library made for it: its frame, files taken out of its ZIP, where it was left. */
     private fun deleteNow(id: Long) {
+        deleteAction?.let {
+            it(id)
+            return
+        }
         downloads.value.firstOrNull { it.id == id }?.let(files::forget)
         app.playbackPositions.forget(id)
         manager.deleteTask(id)
     }
 
-    /** Hides a download right away; it is only deleted once [commitDelete] runs. */
-    fun hideForDelete(id: Long) {
-        _pendingDeletes.update { it + id }
+    /** Hides downloads right away and schedules a fallback commit after the Undo window. */
+    fun scheduleDelete(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val uniqueIds = ids.distinct()
+        _pendingDeletes.update { it + uniqueIds }
+        uniqueIds.forEach { id ->
+            lateinit var timerJob: Job
+            timerJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                delay(undoTimeoutMs)
+                pendingDeleteTimers.remove(id, timerJob)
+                commitDelete(id)
+            }
+            pendingDeleteTimers.put(id, timerJob)?.cancel()
+            timerJob.invokeOnCompletion { pendingDeleteTimers.remove(id, timerJob) }
+            timerJob.start()
+        }
     }
 
     /** Brings a hidden download back (the user tapped Undo). */
     fun undoDelete(id: Long) {
-        _pendingDeletes.update { it - id }
+        _pendingDeletes.getAndUpdate { it - id }
+        pendingDeleteTimers.remove(id)?.cancel()
     }
 
     /** Deletes a download that was hidden and not restored. */
     fun commitDelete(id: Long) {
-        if (id !in _pendingDeletes.value) return
-        _pendingDeletes.update { it - id }
-        deleteNow(id)
+        val previous = _pendingDeletes.getAndUpdate { it - id }
+        pendingDeleteTimers.remove(id)?.cancel()
+        if (id in previous) {
+            deleteNow(id)
+        }
+    }
+
+    /** Commits every still-hidden download right away (leaving the screen or clearing the ViewModel). */
+    fun commitPendingDeletes() {
+        val pending = _pendingDeletes.getAndUpdate { emptySet() }
+        pending.forEach { id ->
+            pendingDeleteTimers.remove(id)?.cancel()
+            deleteNow(id)
+        }
     }
 
     /** Leaving the screen ends the Undo window, so anything still hidden is deleted for real. */
     override fun onCleared() {
-        _pendingDeletes.value.forEach(::deleteNow)
+        commitPendingDeletes()
         super.onCleared()
     }
 
@@ -143,6 +184,9 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
 
     private companion object {
         const val KEY_GRID = "downloads_grid"
+        // Slightly longer than SnackbarDuration.Short (4s) so snackbar dismissal commits first
+        // while still guaranteeing a fallback commit if the UI scope is cancelled.
+        const val UNDO_TIMEOUT_MS = 5_000L
     }
 
     /**
