@@ -56,12 +56,23 @@ function canRestoreFocus(el) {
   return true;
 }
 
+/** Whether `region` and its ancestors are visible and non-inert, so its controls can participate in Tab order. */
+function isRegionActive(region) {
+  if (!region) return false;
+  for (let cur = region; cur; cur = cur.parentElement) {
+    if (cur.hidden || cur.inert || cur.hasAttribute?.('hidden') || cur.hasAttribute?.('inert')) return false;
+    if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+  }
+  return true;
+}
+
 /**
  * Coordinates a LIFO stack of modal dialogs.
  *
  * @param {object} [options]
  * @param {Array<Element|null|undefined>} [options.background] Landmarks marked `inert` whenever any modal is open.
  * @param {Element|null} [options.header] Titlebar/header kept non-inert unless an active modal's `coversHeader()` is true.
+ * @param {Array<Element|null|undefined>} [options.auxRegions] Non-inert auxiliary regions included in the modal Tab cycle after `top.container`.
  * @param {() => Element|null|undefined} [options.fallback] Deterministic visible fallback control when the opener is gone.
  * @param {() => boolean} [options.suspended] Returns true to suspend Tab trapping (e.g. while `#settings-panel` is open).
  * @param {Document|null} [options.doc] Document whose `activeElement` is inspected (defaults to global `document`).
@@ -69,12 +80,14 @@ function canRestoreFocus(el) {
 export function modalStack({
   background = [],
   header = null,
+  auxRegions = [],
   fallback = () => null,
   suspended = () => false,
   doc = typeof document !== 'undefined' ? document : null,
 } = {}) {
   const stack = [];
   const bg = background.filter(Boolean);
+  const aux = auxRegions.filter(Boolean);
 
   function rootOf(entry) {
     return entry.root ?? entry.container;
@@ -203,31 +216,51 @@ export function modalStack({
       return removed.opener ?? null;
     },
     /**
-     * Traps Tab and Shift+Tab inside the topmost modal container while the stack is non-empty
-     * and not suspended. Returns true when the key event was handled.
+     * Traps Tab and Shift+Tab inside the topmost modal container and any active non-inert
+     * auxiliary regions while the stack is non-empty and not suspended.
+     * Returns true when the key event was handled.
      */
     handleKeydown(e) {
       if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return false;
       if (stack.length === 0 || suspended()) return false;
       const top = stack[stack.length - 1];
-      const stops = focusableIn(top.container);
-      if (stops.length === 0) {
+      const regions = [top.container];
+      for (const region of aux) {
+        if (!regions.includes(region) && isRegionActive(region)) regions.push(region);
+      }
+      const entries = [];
+      for (const region of regions) {
+        for (const el of focusableIn(region)) entries.push({ el, region });
+      }
+      if (entries.length === 0) {
         e.preventDefault();
         if (typeof top.container?.focus === 'function') top.container.focus();
         return true;
       }
       const active = doc?.activeElement ?? null;
-      const at = stops.indexOf(active);
+      const at = entries.findIndex((item) => item.el === active);
       if (e.shiftKey) {
         if (at <= 0) {
           e.preventDefault();
-          stops[stops.length - 1].focus();
+          entries[entries.length - 1].el.focus();
           return true;
         }
-      } else if (at === -1 || at === stops.length - 1) {
-        e.preventDefault();
-        stops[0].focus();
-        return true;
+        if (entries[at - 1].region !== entries[at].region) {
+          e.preventDefault();
+          entries[at - 1].el.focus();
+          return true;
+        }
+      } else {
+        if (at === -1 || at === entries.length - 1) {
+          e.preventDefault();
+          entries[0].el.focus();
+          return true;
+        }
+        if (entries[at + 1].region !== entries[at].region) {
+          e.preventDefault();
+          entries[at + 1].el.focus();
+          return true;
+        }
       }
       return false;
     },

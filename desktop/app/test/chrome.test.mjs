@@ -35,7 +35,9 @@ test('the side sheet is the ground, not glass, so a picture behind it cannot run
 
 test("what a page did stays with the page: the Library hides the page's bar, and the notice is in it", () => {
   assert.match(rule('body.showing-downloads :is(.urlbar, .result, .found)') ?? '', /display:\s*none/);
-  const field = html.slice(html.indexOf('<label class="urlbar__field'), html.indexOf('</label>', html.indexOf('<label class="urlbar__field')));
+  const fieldStart = html.indexOf('<div class="urlbar__field');
+  assert.notEqual(fieldStart, -1);
+  const field = html.slice(fieldStart, html.indexOf('</div>', fieldStart));
   assert.match(field, /id="page-notice"/);
 });
 
@@ -68,7 +70,9 @@ test('no rule shows the bar again in the Library: one that lays it out over a pa
 
 test('nothing sits between the bar and the page: the page\'s notice is not a line of its own', () => {
   const main = html.slice(html.indexOf('<main class="main">'), html.indexOf('class="page-frame"'));
-  const outsideField = main.slice(0, main.indexOf('<label class="urlbar__field')) + main.slice(main.indexOf('</label>'));
+  const fieldStart = main.indexOf('<div class="urlbar__field');
+  assert.notEqual(fieldStart, -1);
+  const outsideField = main.slice(0, fieldStart) + main.slice(main.indexOf('</div>', fieldStart));
   assert.doesNotMatch(outsideField, /class="notice"/);
 });
 
@@ -512,4 +516,54 @@ test('selected timeline chips, hero hover buttons, and full-window player contro
   const mutedOnShade = over(rgbAlpha(tokens.get('--screen-text-muted')), shadeOverWhite);
   const playerRatio = contrast(mutedOnShade, shadeOverWhite);
   assert.ok(playerRatio >= 4.5, `player off-state toggle and chapter contrast over --screen-shade on white is ${playerRatio.toFixed(2)}:1`);
+});
+
+test('Browse page notices stay reachable on Tab/Ctrl+L focus, hide only while editing #address, and are not wrapped in <label>', () => {
+  const main = read('main.js');
+
+  // 1. .urlbar__field is a <div> (not <label>), keeping #page-notice and .notice__action as direct descendants.
+  assert.doesNotMatch(html, /<label[^>]*class="urlbar__field/);
+  const fieldStart = html.indexOf('<div class="urlbar__field glass">');
+  assert.notEqual(fieldStart, -1, 'expected <div class="urlbar__field glass">');
+  const field = html.slice(fieldStart, html.indexOf('</div>', fieldStart));
+  assert.match(field, /id="address"/);
+  assert.match(field, /id="page-notice"/);
+  assert.match(field, /class="notice__action"/);
+
+  // 2. CSS hides .notice only when .urlbar__field has [data-editing], not whenever .urlbar__input has :focus.
+  assert.equal(rule('.urlbar__input:focus ~ .notice'), null);
+  assert.match(rule('.urlbar__field[data-editing] .notice') ?? '', /display:\s*none/);
+
+  // 3. main.js forwards clicks on .urlbar__field outside #page-notice to #address, without the label preventDefault workaround.
+  assert.doesNotMatch(main, /notice\.addEventListener\('click',\s*\(e\)\s*=>\s*e\.preventDefault\(\)\)/);
+  assert.match(main, /addressField\.addEventListener\('click',\s*\(e\)\s*=>\s*\{[\s\S]*?if \(e\.target === address \|\| notice\.contains\(e\.target\)\) return;[\s\S]*?address\.focus\(\);/);
+
+  // 4. data-editing is set on #address input, and cleared on blur, Escape (browsing & home), submit, and showNotice().
+  assert.match(main, /function setAddressEditing\(editing\)\s*\{\s*addressField\.toggleAttribute\('data-editing',\s*editing\);/);
+  const showNoticeBlock = main.slice(main.indexOf('function showNotice('), main.indexOf('function hideNotice('));
+  assert.match(showNoticeBlock, /setAddressEditing\(false\)/);
+
+  const submitStart = main.indexOf("document.getElementById('address-form').addEventListener('submit'");
+  const keydownStart = main.indexOf("document.addEventListener('keydown'", submitStart);
+  const addressEventsBlock = main.slice(submitStart, keydownStart);
+  assert.match(addressEventsBlock, /addEventListener\('submit'[\s\S]*?setAddressEditing\(false\)/);
+  assert.match(addressEventsBlock, /address\.addEventListener\('input'[\s\S]*?setAddressEditing\(true\)/);
+  assert.match(addressEventsBlock, /address\.addEventListener\('blur',\s*\(\)\s*=>\s*setAddressEditing\(false\)\)/);
+
+  const keydownBlock = main.slice(keydownStart, main.indexOf('\naddress.focus();', keydownStart));
+  // Ctrl+L focuses and selects #address without setting data-editing
+  const ctrlLBlock = keydownBlock.slice(0, keydownBlock.indexOf("e.key.toLowerCase() === 'f'"));
+  assert.match(ctrlLBlock, /address\.focus\(\)/);
+  assert.doesNotMatch(ctrlLBlock, /setAddressEditing\(true\)/);
+  // Escape clears data-editing on both browsing and home paths
+  const escBlock = keydownBlock.slice(keydownBlock.indexOf("e.key === 'Escape'"));
+  assert.equal((escBlock.match(/setAddressEditing\(false\)/g) ?? []).length, 2);
+
+  // 5. modalStack includes [toasts, topHeader] in auxRegions and dismiss(toast) restores focus via modals.focusTop().
+  const modalConfig = main.slice(main.indexOf('const modals = modalStack('), main.indexOf("document.addEventListener('keydown', (e) => modals.handleKeydown(e), true)"));
+  assert.match(modalConfig, /auxRegions:\s*\[toasts,\s*topHeader\]/);
+
+  const dismissBlock = main.slice(main.indexOf('function dismiss(toast)'), main.indexOf('function sayInNotice('));
+  assert.match(dismissBlock, /else if \(modals\.size > 0\) modals\.focusTop\(\)/);
+  assert.doesNotMatch(dismissBlock, /else if \(!player\.hidden\) playerVideo\.focus\(\)/);
 });
