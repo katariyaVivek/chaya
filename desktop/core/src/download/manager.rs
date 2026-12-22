@@ -356,6 +356,8 @@ struct Inner {
     fail_finish_once: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     on_pack_check: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    #[cfg(test)]
+    archive_retry_waits: Mutex<Vec<Duration>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -400,6 +402,8 @@ impl Manager {
                 fail_finish_once: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 on_pack_check: Mutex::new(None),
+                #[cfg(test)]
+                archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
             }),
         };
         if found == Found::Known {
@@ -425,6 +429,11 @@ impl Manager {
     /// Sets what lists an account's files for its ZIP (the engine's `profile` command).
     pub fn set_lister(&self, lister: Option<Lister>) {
         *lock(&self.inner.lister) = lister;
+    }
+
+    #[cfg(test)]
+    fn set_archive_retry_waits(&self, waits: Vec<Duration>) {
+        *lock(&self.inner.archive_retry_waits) = waits;
     }
 
     /// Newest first.
@@ -1229,6 +1238,11 @@ impl Manager {
         // Never the browser's cookies: an archive uses the person's sign-in only to list, and only if chosen.
         let source =
             Source { url: entry.url.clone(), headers: entry.headers.iter().cloned().collect(), ..Source::default() };
+        #[cfg(test)]
+        let waits_override = lock(&self.inner.archive_retry_waits).clone();
+        #[cfg(test)]
+        let mut waits = waits_override.iter();
+        #[cfg(not(test))]
         let mut waits = archive::RETRY_WAITS.iter();
         loop {
             match self.fetch_into(task, &source, &part, (before, None), stop).await {
@@ -5437,5 +5451,432 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         s1.manager.cancel(queued.id);
         assert!(!queued_folder.exists(), "cancelling a queued archive must delete its folder immediately");
         s1.manager.cancel(blocker.id);
+    }
+
+    async fn wait_not_running(manager: &Manager, id: u64) {
+        for _ in 0..400 {
+            if !lock(&manager.inner.running).contains_key(&id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("task {id} still running after wait");
+    }
+
+    fn path_request_count(server: &TestServer, path: &str) -> usize {
+        let needle = format!("get {} ", path.to_lowercase());
+        server.requests().iter().filter(|r| r.starts_with(&needle)).count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_and_resuming_an_archive_mid_fetch_reuses_list_skips_done_and_accumulates_bytes() {
+        use crate::download::testserver::PathHook;
+        use std::sync::atomic::AtomicBool;
+
+        let a_bytes = body(1_024);
+        let b_bytes = body(2_048);
+        let c_bytes = body(512);
+        let (entered_b_tx, entered_b_rx) = std::sync::mpsc::channel();
+        let (release_b_tx, release_b_rx) = std::sync::mpsc::channel();
+        let release_b_rx = Arc::new(Mutex::new(release_b_rx));
+        let gated_once = Arc::new(AtomicBool::new(false));
+        let behaviour = Behaviour {
+            on_path: HashMap::from([(
+                "/b.mp4".into(),
+                PathHook::new(move |_| {
+                    if !gated_once.swap(true, Ordering::SeqCst) {
+                        let _ = entered_b_tx.send(());
+                        let _ = release_b_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                }),
+            )]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::with_files(
+            vec![
+                ("/a.jpg".into(), a_bytes.clone()),
+                ("/b.mp4".into(), b_bytes.clone()),
+                ("/c.jpg".into(), c_bytes.clone()),
+            ],
+            behaviour,
+        );
+        let s = setup(AT_ONCE);
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        s.manager.set_lister(Some(listing(
+            &server,
+            &[("a.jpg", "/a.jpg"), ("b.mp4", "/b.mp4"), ("c.jpg", "/c.jpg")],
+            list_calls.clone(),
+        )));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        entered_b_rx.recv_timeout(Duration::from_secs(5)).expect("reached second entry /b.mp4");
+        assert!(folder.join(zip_archive::LIST).exists(), "list.jsonl must exist before fetch");
+        assert!(folder.join("a.jpg").exists(), "first entry must already be fetched whole");
+
+        s.manager.pause(task.id);
+        let _ = release_b_tx.send(());
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(list_calls.lock().unwrap().len(), 1);
+        assert_eq!(path_request_count(&server, "/a.jpg"), 1);
+        assert_eq!(path_request_count(&server, "/c.jpg"), 0);
+        s.events.lock().unwrap().clear();
+
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(list_calls.lock().unwrap().len(), 1, "resume must reuse existing list.jsonl");
+        assert_eq!(path_request_count(&server, "/a.jpg"), 1, "completed entry must be skipped via archive::is_done");
+        assert_eq!(path_request_count(&server, "/c.jpg"), 1);
+        assert_eq!(zip_names(&done.path), ["a.jpg", "b.mp4", "c.jpg"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut got_a = Vec::new();
+        let mut got_b = Vec::new();
+        let mut got_c = Vec::new();
+        zip.by_name("a.jpg").unwrap().read_to_end(&mut got_a).unwrap();
+        zip.by_name("b.mp4").unwrap().read_to_end(&mut got_b).unwrap();
+        zip.by_name("c.jpg").unwrap().read_to_end(&mut got_c).unwrap();
+        assert_eq!(got_a, a_bytes);
+        assert_eq!(got_b, b_bytes);
+        assert_eq!(got_c, c_bytes);
+        assert!(!folder.exists(), "archive folder must be removed on completion");
+
+        let progress_after_resume: Vec<(u64, Option<u64>)> = s
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progress { id, done, total, .. } if *id == task.id => Some((*done, *total)),
+                _ => None,
+            })
+            .collect();
+        let a_len = a_bytes.len() as u64;
+        let ab_len = (a_bytes.len() + b_bytes.len()) as u64;
+        let abc_len = (a_bytes.len() + b_bytes.len() + c_bytes.len()) as u64;
+        assert!(
+            progress_after_resume.iter().any(|&(d, t)| d >= a_len && t == Some(ab_len)),
+            "resumed fetch of b.mp4 must accumulate before=a.jpg bytes: {progress_after_resume:?}"
+        );
+        assert!(
+            progress_after_resume.iter().any(|&(d, t)| d >= ab_len && t == Some(abc_len)),
+            "subsequent fetch of c.jpg must accumulate before=a.jpg+b.mp4 bytes: {progress_after_resume:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restarting_manager_restores_downloading_archive_paused_and_resumes_from_disk() {
+        let a_bytes = b"already fetched picture".to_vec();
+        let c_bytes = b"remaining video payload".to_vec();
+        let server = TestServer::with_files(
+            vec![
+                ("/a.jpg".into(), a_bytes.clone()),
+                ("/gone.jpg".into(), b"should not be requested".to_vec()),
+                ("/c.jpg".into(), c_bytes.clone()),
+            ],
+            Behaviour::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("data").join("downloads.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let zip_path = dir.path().join("Downloads").join("someone (Instagram).zip");
+        let folder = zip_archive::folder_of(&zip_path);
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let lines = [
+            serde_json::json!({"name": "a.jpg", "url": server.url("/a.jpg")}).to_string(),
+            serde_json::json!({"name": "gone.jpg", "url": server.url("/gone.jpg")}).to_string(),
+            serde_json::json!({"name": "c.jpg", "url": server.url("/c.jpg")}).to_string(),
+        ];
+        std::fs::write(folder.join(zip_archive::LIST), lines.join("\n")).unwrap();
+        std::fs::write(folder.join("a.jpg"), &a_bytes).unwrap();
+        std::fs::write(folder.join(format!("gone.jpg{}", zip_archive::LEFT_OUT)), b"").unwrap();
+
+        let persisted = Task {
+            id: 42,
+            title: "@someone · Instagram posts".into(),
+            page_url: "https://www.instagram.com/someone/".into(),
+            lookup_from: None,
+            choice: "All posts".into(),
+            kind: Kind::Archive,
+            path: zip_path.clone(),
+            source: Source { url: "https://www.instagram.com/someone/".into(), ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: State::Downloading,
+            done: a_bytes.len() as u64,
+            total: None,
+            added: 1,
+            ended: None,
+            sound: None,
+            step: None,
+            account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false }),
+            archive: None,
+            subtitles: None,
+        };
+        std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
+
+        let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        manager.set_lister(Some(listing(&server, &[], list_calls.clone())));
+
+        let restored = manager.get(42).expect("persisted archive must reload");
+        assert_eq!(restored.state, State::Paused, "persisted Downloading archive must reload as Paused");
+
+        manager.resume(42);
+        let done = wait_for(&manager, 42, |st| *st == State::Completed).await;
+
+        assert!(list_calls.lock().unwrap().is_empty(), "restart recovery must not re-list when list.jsonl exists");
+        assert_eq!(path_request_count(&server, "/a.jpg"), 0, "already fetched file must not be re-fetched");
+        assert_eq!(path_request_count(&server, "/gone.jpg"), 0, ".gone marker must be skipped");
+        assert_eq!(path_request_count(&server, "/c.jpg"), 1, "only remaining entry must be fetched");
+        assert_eq!(zip_names(&done.path), ["a.jpg", "c.jpg", zip_archive::NOT_SAVED_NOTE]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut note = String::new();
+        zip.by_name(zip_archive::NOT_SAVED_NOTE).unwrap().read_to_string(&mut note).unwrap();
+        assert!(note.contains("gone.jpg"), "{note}");
+        assert!(!folder.exists(), "archive folder must be deleted once packed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_entry_retries_transient_429_and_503_and_completes() {
+        let rate_bytes = b"rate limited then ok".to_vec();
+        let unavail_bytes = b"503 then ok".to_vec();
+        let behaviour = Behaviour {
+            path_status: HashMap::from([("/rate.jpg".into(), (429, Some(2))), ("/unavail.jpg".into(), (503, Some(1)))]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::with_files(
+            vec![("/rate.jpg".into(), rate_bytes.clone()), ("/unavail.jpg".into(), unavail_bytes.clone())],
+            behaviour,
+        );
+        let s = setup(AT_ONCE);
+        s.manager.set_archive_retry_waits(vec![Duration::ZERO; 3]);
+        s.manager.set_lister(Some(listing(
+            &server,
+            &[("rate.jpg", "/rate.jpg"), ("unavail.jpg", "/unavail.jpg")],
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(path_request_count(&server, "/rate.jpg"), 3, "two 429s then 200");
+        assert_eq!(path_request_count(&server, "/unavail.jpg"), 2, "one 503 then 200");
+        assert_eq!(zip_names(&done.path), ["rate.jpg", "unavail.jpg"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut got_rate = Vec::new();
+        let mut got_unavail = Vec::new();
+        zip.by_name("rate.jpg").unwrap().read_to_end(&mut got_rate).unwrap();
+        zip.by_name("unavail.jpg").unwrap().read_to_end(&mut got_unavail).unwrap();
+        assert_eq!(got_rate, rate_bytes);
+        assert_eq!(got_unavail, unavail_bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_entry_exhausted_5xx_fails_and_retry_recovers_without_refetching_done_entries() {
+        let ok_bytes = b"already saved".to_vec();
+        let flaky_bytes = b"recovered on retry".to_vec();
+        // Initial try + 3 retries = 4 failures with 503; 5th request (after Manager::retry) succeeds.
+        let behaviour =
+            Behaviour { path_status: HashMap::from([("/flaky.jpg".into(), (503, Some(4)))]), ..Behaviour::default() };
+        let server = TestServer::with_files(
+            vec![("/ok.jpg".into(), ok_bytes.clone()), ("/flaky.jpg".into(), flaky_bytes.clone())],
+            behaviour,
+        );
+        let s = setup(AT_ONCE);
+        s.manager.set_archive_retry_waits(vec![Duration::ZERO; 3]);
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        s.manager.set_lister(Some(listing(
+            &server,
+            &[("ok.jpg", "/ok.jpg"), ("flaky.jpg", "/flaky.jpg")],
+            list_calls.clone(),
+        )));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(failed.state, State::Failed(DownloadError::Http(503)));
+        assert!(TaskView::from(&failed).retryable);
+        assert_eq!(path_request_count(&server, "/ok.jpg"), 1);
+        assert_eq!(path_request_count(&server, "/flaky.jpg"), 4, "initial attempt + 3 retries");
+        assert!(folder.join("ok.jpg").exists(), "completed entry must stay on disk for retry");
+        assert!(
+            !folder.join(format!("flaky.jpg{}", zip_archive::LEFT_OUT)).exists(),
+            "exhausted 5xx must fail archive instead of writing .gone"
+        );
+
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(list_calls.lock().unwrap().len(), 1, "retry must reuse list.jsonl");
+        assert_eq!(path_request_count(&server, "/ok.jpg"), 1, "retry must not re-fetch ok.jpg");
+        assert_eq!(path_request_count(&server, "/flaky.jpg"), 5, "retry fetches flaky.jpg once and succeeds");
+        assert_eq!(zip_names(&done.path), ["ok.jpg", "flaky.jpg"]);
+        assert!(!folder.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_entry_exhausted_418_writes_gone_marker_and_completes() {
+        let behaviour =
+            Behaviour { path_status: HashMap::from([("/teapot.jpg".into(), (418, None))]), ..Behaviour::default() };
+        let server = TestServer::with_files(
+            vec![("/ok.jpg".into(), b"picture".to_vec()), ("/teapot.jpg".into(), b"unused".to_vec())],
+            behaviour,
+        );
+        let s = setup(AT_ONCE);
+        s.manager.set_archive_retry_waits(vec![Duration::ZERO; 3]);
+        s.manager.set_lister(Some(listing(
+            &server,
+            &[("ok.jpg", "/ok.jpg"), ("teapot.jpg", "/teapot.jpg")],
+            Arc::new(Mutex::new(Vec::new())),
+        )));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(path_request_count(&server, "/teapot.jpg"), 4, "initial attempt + 3 retries before .gone");
+        assert_eq!(zip_names(&done.path), ["ok.jpg", zip_archive::NOT_SAVED_NOTE]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut note = String::new();
+        zip.by_name(zip_archive::NOT_SAVED_NOTE).unwrap().read_to_string(&mut note).unwrap();
+        assert!(note.contains("teapot.jpg"), "{note}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_an_archive_during_retry_backoff_stops_immediately_and_resumes() {
+        use crate::download::testserver::PathHook;
+        use std::sync::atomic::AtomicBool;
+
+        let (sent_503_tx, sent_503_rx) = std::sync::mpsc::channel();
+        let signalled = Arc::new(AtomicBool::new(false));
+        let behaviour = Behaviour {
+            path_status: HashMap::from([("/retry.jpg".into(), (503, Some(1)))]),
+            after_path: HashMap::from([(
+                "/retry.jpg".into(),
+                PathHook::new(move |_| {
+                    if !signalled.swap(true, Ordering::SeqCst) {
+                        let _ = sent_503_tx.send(());
+                    }
+                }),
+            )]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::with_files(vec![("/retry.jpg".into(), b"after backoff".to_vec())], behaviour);
+        let s = setup(AT_ONCE);
+        s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+        s.manager.set_lister(Some(listing(&server, &[("retry.jpg", "/retry.jpg")], Arc::new(Mutex::new(Vec::new())))));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        sent_503_rx.recv_timeout(Duration::from_secs(5)).expect("503 response sent and closed");
+        // Allow fetch_entry to receive the closed 503 response and enter tokio::select! backoff sleep.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let started_pause = Instant::now();
+        s.manager.pause(task.id);
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert!(
+            started_pause.elapsed() < Duration::from_secs(5),
+            "pause must cancel 30s backoff via stop.wait_for, took {:?}",
+            started_pause.elapsed()
+        );
+        assert_eq!(path_request_count(&server, "/retry.jpg"), 1, "must not retry after backoff pause");
+
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(path_request_count(&server, "/retry.jpg"), 2);
+        assert_eq!(zip_names(&done.path), ["retry.jpg"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_entry_cant_write_fails_immediately_without_retrying() {
+        let server = TestServer::with_files(vec![("/blocked.jpg".into(), body(16 * 1024))], Behaviour::default());
+        let s = setup(AT_ONCE);
+        // Long retry wait ensures any retry attempt would noticeably stall the test.
+        s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+        let url = server.url("/blocked.jpg");
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            std::fs::write(&request.list, serde_json::json!({"name": "blocked.jpg", "url": url}).to_string()).unwrap();
+            // Blocking entry.part with a directory triggers DownloadError::CantWrite cross-platform.
+            let folder = request.list.parent().unwrap();
+            std::fs::create_dir_all(folder.join("blocked.jpg.part")).unwrap();
+            Ok(Listed::Whole)
+        })));
+
+        let started = Instant::now();
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+        assert!(started.elapsed() < Duration::from_secs(5), "CantWrite must fail immediately without backoff");
+        assert_eq!(path_request_count(&server, "/blocked.jpg"), 1, "CantWrite must not retry");
+        assert!(!folder.join(format!("blocked.jpg{}", zip_archive::LEFT_OUT)).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_pack_failure_keeps_fetched_files_and_retry_packs_without_refetching() {
+        let a_bytes = b"picture payload".to_vec();
+        let b_bytes = b"video payload".to_vec();
+        let server = TestServer::with_files(
+            vec![("/a.jpg".into(), a_bytes.clone()), ("/b.mp4".into(), b_bytes.clone())],
+            Behaviour::default(),
+        );
+        let s = setup(AT_ONCE);
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        let calls_bg = list_calls.clone();
+        let lines = [
+            serde_json::json!({"name": "a.jpg", "url": server.url("/a.jpg")}).to_string(),
+            serde_json::json!({"name": "b.mp4", "url": server.url("/b.mp4")}).to_string(),
+        ];
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            calls_bg.lock().unwrap().push(request.account.clone());
+            std::fs::write(&request.list, lines.join("\n")).unwrap();
+            // Block task.part_path() (<zip>.part) with a directory after add_archive chose the name,
+            // so archive::pack returns DownloadError::CantWrite cross-platform.
+            let folder = request.list.parent().unwrap();
+            let folder_name = folder.file_name().unwrap().to_str().unwrap();
+            let zip_name = folder_name.strip_suffix(".files").unwrap();
+            let part_path = folder.with_file_name(format!("{zip_name}.part"));
+            std::fs::create_dir_all(part_path).unwrap();
+            Ok(Listed::Whole)
+        })));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+        assert!(task.part_path().is_dir(), "blocking directory at task.part_path() caused pack failure");
+        assert!(folder.exists(), "archive folder must remain intact after pack failure");
+        assert!(folder.join("a.jpg").exists(), "fetched files must remain intact after pack failure");
+        assert!(folder.join("b.mp4").exists(), "fetched files must remain intact after pack failure");
+        assert_eq!(list_calls.lock().unwrap().len(), 1);
+        let reqs_before_retry = server.requests().len();
+        assert_eq!(reqs_before_retry, 2);
+
+        std::fs::remove_dir(task.part_path()).unwrap();
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(list_calls.lock().unwrap().len(), 1, "retry after pack failure must not re-list");
+        assert_eq!(server.requests().len(), reqs_before_retry, "retry after pack failure must not re-fetch");
+        assert_eq!(zip_names(&done.path), ["a.jpg", "b.mp4"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut got_a = Vec::new();
+        let mut got_b = Vec::new();
+        zip.by_name("a.jpg").unwrap().read_to_end(&mut got_a).unwrap();
+        zip.by_name("b.mp4").unwrap().read_to_end(&mut got_b).unwrap();
+        assert_eq!(got_a, a_bytes);
+        assert_eq!(got_b, b_bytes);
+        assert!(!folder.exists(), "archive folder must be removed once packed");
     }
 }

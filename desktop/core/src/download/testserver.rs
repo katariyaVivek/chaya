@@ -3,12 +3,33 @@
 //! refuse, drop the connection part-way, or send slowly. Nothing reaches the internet.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// A synchronization or observation callback attached to a specific request path on [`TestServer`].
+#[derive(Clone)]
+pub struct PathHook(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl PathHook {
+    pub fn new(f: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    fn call(&self, path: &str) {
+        (self.0)(path);
+    }
+}
+
+impl fmt::Debug for PathHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PathHook(..)")
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Behaviour {
@@ -31,6 +52,15 @@ pub struct Behaviour {
     pub bounded_range_status: Option<u16>,
     /// Answer requests for this path, and only this one, with 403.
     pub refuse_path: Option<String>,
+    /// For requests to a path (matched lowercased), answer with this status for the first `Some(n)`
+    /// requests, or always when `None`.
+    pub path_status: HashMap<String, (u16, Option<usize>)>,
+    /// Optional synchronization hook invoked when a request for a path (matched lowercased) arrives,
+    /// before writing the response.
+    pub on_path: HashMap<String, PathHook>,
+    /// Optional synchronization hook invoked after the response for a path (matched lowercased) has
+    /// been written, flushed, and closed.
+    pub after_path: HashMap<String, PathHook>,
     /// For bounded range requests starting at a byte offset, answer with this status for the first `Some(n)`
     /// requests, or always when `None`.
     pub range_status: HashMap<usize, (u16, Option<usize>)>,
@@ -78,6 +108,7 @@ impl TestServer {
         let seen = requests.clone();
         let files = Arc::new(files);
         let cut = Arc::new(Mutex::new(HashSet::new()));
+        let path_hits = Arc::new(Mutex::new(HashMap::new()));
         let range_hits = Arc::new(Mutex::new(HashMap::new()));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
@@ -85,8 +116,14 @@ impl TestServer {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (files, behaviour, seen, cut, range_hits) =
-                    (files.clone(), behaviour.clone(), seen.clone(), cut.clone(), range_hits.clone());
+                let (files, behaviour, seen, cut, path_hits, range_hits) = (
+                    files.clone(),
+                    behaviour.clone(),
+                    seen.clone(),
+                    cut.clone(),
+                    path_hits.clone(),
+                    range_hits.clone(),
+                );
                 let (in_flight, max_seen) = (in_flight.clone(), max_seen.clone());
                 thread::spawn(move || {
                     let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -96,7 +133,7 @@ impl TestServer {
                     // server saw one more at once than the client ever sent.
                     let answered = std::sync::Once::new();
                     let answering = || answered.call_once(|| _ = in_flight.fetch_sub(1, Ordering::SeqCst));
-                    let _ = serve(stream, &files, &behaviour, &cut, &range_hits, &seen, &answering);
+                    let _ = serve(stream, &files, &behaviour, &cut, &path_hits, &range_hits, &seen, &answering);
                     answering();
                     if !behaviour.linger.is_zero() {
                         thread::sleep(behaviour.linger);
@@ -127,11 +164,13 @@ impl TestServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     mut stream: TcpStream,
     files: &Files,
     behaviour: &Behaviour,
     cut: &Mutex<HashSet<String>>,
+    path_hits: &Mutex<HashMap<String, usize>>,
     range_hits: &Mutex<HashMap<usize, usize>>,
     seen: &Mutex<Vec<String>>,
     answering: &dyn Fn(),
@@ -165,11 +204,43 @@ fn serve(
 
     // "get /path http/1.1"
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    if let Some((_, hook)) = behaviour.on_path.iter().find(|(p, _)| p.to_lowercase() == path) {
+        hook.call(&path);
+    }
+    let result = serve_response(&mut stream, &path, range, files, behaviour, cut, path_hits, range_hits);
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    drop(reader);
+    drop(stream);
+    if let Some((_, hook)) = behaviour.after_path.iter().find(|(p, _)| p.to_lowercase() == path) {
+        hook.call(&path);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_response(
+    stream: &mut TcpStream,
+    path: &str,
+    range: Option<(usize, Option<usize>)>,
+    files: &Files,
+    behaviour: &Behaviour,
+    cut: &Mutex<HashSet<String>>,
+    path_hits: &Mutex<HashMap<String, usize>>,
+    range_hits: &Mutex<HashMap<usize, usize>>,
+) -> std::io::Result<()> {
     let refused = behaviour.refuse_path.as_ref().is_some_and(|p| p.to_lowercase() == path);
-    let status = behaviour.status.or(refused.then_some(403));
+    let path_status =
+        behaviour.path_status.iter().find(|(p, _)| p.to_lowercase() == path).and_then(|(key, &(status, limit))| {
+            let mut counts = path_hits.lock().unwrap();
+            let hits = counts.entry(key.to_lowercase()).or_insert(0);
+            *hits += 1;
+            limit.is_none_or(|limit| *hits <= limit).then_some(status)
+        });
+    let status = behaviour.status.or(refused.then_some(403)).or(path_status);
     let body = match files {
         Files::One(body) => Some(body),
-        Files::At(files) => files.get(&path),
+        Files::At(files) => files.get(path),
     };
     let (Some(body), None) = (body, status) else {
         let status = status.unwrap_or(404);
@@ -234,7 +305,7 @@ fn serve(
     response.push_str("\r\n");
     stream.write_all(response.as_bytes())?;
 
-    let first = cut.lock().unwrap().insert(path);
+    let first = cut.lock().unwrap().insert(path.to_string());
     let limit = if first { behaviour.cut_first_after.unwrap_or(usize::MAX) } else { usize::MAX };
     let mut sent = 0;
     for piece in payload.chunks(16 * 1024) {
@@ -257,9 +328,7 @@ fn serve(
     if chunked && sent == payload.len() {
         stream.write_all(b"0\r\n\r\n")?;
     }
-    stream.flush()?;
-    // Closing here is what "connection: close" promises, and what a dropped connection looks like.
-    stream.shutdown(std::net::Shutdown::Both)
+    Ok(())
 }
 
 #[cfg(test)]
