@@ -24,7 +24,7 @@ val enginePythonVersion = "3.13"
 val enginePackages = listOf(
     "yt-dlp==2026.12.12",
     "yt-dlp-ejs==0.9.0",
-    "gallery-dl==1.32.22",
+    "gallery-dl==1.32.23",
 )
 
 // The processor types (ABIs) named by -Pchaya.abis (comma-separated), or null for every one the app supports.

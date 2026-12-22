@@ -4,6 +4,7 @@ import json
 
 import pytest
 from gallery_dl import exception as gdl_exception
+from gallery_dl import extractor as gdl_extractor
 from gallery_dl.extractor.message import Message
 
 from chaya_engine import profiles
@@ -161,3 +162,139 @@ def test_a_stream_with_only_non_media_items_finishes_empty_instead_of_failing(tm
     assert out.exists()
     assert out.read_text() == ''
     assert not (tmp_path / 'list.jsonl.partial').exists()
+
+
+def _stub_x_tweet(rest_id, user_mentions=None):
+    return {
+        'rest_id': rest_id,
+        'core': {
+            'user_results': {
+                'result': {
+                    'rest_id': '1',
+                    'core': {'screen_name': 'someone', 'name': 'Someone'},
+                    'legacy': {'screen_name': 'someone', 'name': 'Someone'},
+                    'privacy': {},
+                    'location': {},
+                    'verification': {},
+                },
+            },
+        },
+        'legacy': {
+            'id_str': rest_id,
+            'created_at': 'Wed May 01 12:00:00 +0000 2024',
+            'full_text': f'post {rest_id}',
+            'lang': 'en',
+            'entities': {'user_mentions': user_mentions or []},
+        },
+    }
+
+
+def test_x_timeline_pagination_continues_past_tombstones(monkeypatch):
+    extractor = gdl_extractor.find(profiles.posts_url('twitter', 'someone'))
+    assert extractor is not None
+    extractor.initialize()
+
+    pages = [
+        {
+            'data': {
+                'user': {
+                    'result': {
+                        'timeline': {
+                            'timeline': {
+                                'instructions': [
+                                    {
+                                        'type': 'TimelineAddEntries',
+                                        'entries': [
+                                            {
+                                                'entryId': 'tweet-100',
+                                                'sortIndex': '100',
+                                                'content': {
+                                                    'itemContent': {
+                                                        'tweet_results': {'result': _stub_x_tweet('100')},
+                                                    },
+                                                },
+                                            },
+                                            {
+                                                'entryId': 'tombstone-101',
+                                                'sortIndex': '101',
+                                                'content': {
+                                                    'itemContent': {
+                                                        'tombstoneInfo': {
+                                                            'text': {'text': 'This Post is unavailable.'},
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                            {
+                                                'entryId': 'cursor-bottom-1',
+                                                'content': {'value': 'cursor-page-2'},
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            'data': {
+                'user': {
+                    'result': {
+                        'timeline': {
+                            'timeline': {
+                                'instructions': [
+                                    {
+                                        'type': 'TimelineAddEntries',
+                                        'entries': [
+                                            {
+                                                'entryId': 'tweet-200',
+                                                'sortIndex': '200',
+                                                'content': {
+                                                    'itemContent': {
+                                                        'tweet_results': {'result': _stub_x_tweet('200')},
+                                                    },
+                                                },
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ]
+
+    calls = []
+
+    def fake_call(endpoint, params):
+        calls.append(json.loads(params['variables']))
+        return pages[len(calls) - 1]
+
+    monkeypatch.setattr(extractor.api, '_call', fake_call)
+
+    yielded = list(extractor.api._pagination_tweets('/graphql/fake/UserMedia', {'userId': '1'}, stop_tweets=0))
+
+    assert [tweet['rest_id'] for tweet in yielded] == ['100', '200']
+    assert len(calls) == 2
+    assert calls[1]['cursor'] == 'cursor-page-2'
+
+
+def test_x_quote_mention_without_screen_name_or_name_does_not_raise_key_error():
+    extractor = gdl_extractor.find(profiles.posts_url('twitter', 'someone'))
+    assert extractor is not None
+    extractor.initialize()
+
+    tweet = _stub_x_tweet(
+        '300',
+        user_mentions=[{'id_str': '42'}],
+    )
+    tweet['legacy']['quoted_by_id_str'] = '299'
+
+    transformed = extractor._transform_tweet(tweet)
+
+    assert transformed['mentions'] == [{'id': 42, 'name': None, 'nick': None}]
+
