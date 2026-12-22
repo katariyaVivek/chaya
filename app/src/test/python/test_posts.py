@@ -871,4 +871,197 @@ def test_resolve_instagram_share_works_with_pinned_gallery_dl_extractor(tmp_path
 
 # endregion
 
+
+# region t.co short links
+
+
+class FakeTcoShortLink:
+    """gallery-dl's t.co extractor: yields Message.Queue with the resolved target URL."""
+    category = 'tco'
+
+    def __init__(self, target):
+        self.target = target
+
+    def __iter__(self):
+        yield Message.Queue, self.target, {}
+
+
+TWEET_PHOTOS = FakeExtractor('twitter', [
+    ('https://pbs.twimg.com/media/a.jpg?name=orig', {'extension': 'jpg', 'width': 1200, 'height': 900}),
+    ('https://pbs.twimg.com/media/b.jpg?name=orig', {'extension': 'jpg', 'width': 1200, 'height': 900}),
+], meta={'category': 'twitter', 'tweet_id': 42, 'content': 'Photos from the trip', 'author': {'name': 'traveler'}})
+
+TWEET_CAROUSEL = FakeExtractor('twitter', [
+    ('https://pbs.twimg.com/media/a.jpg?name=orig', {'extension': 'jpg', 'width': 1200, 'height': 900}),
+    ('https://video.twimg.com/ext_tw_video/42/pu/vid/720x1280/clip.mp4', {'extension': 'mp4', 'width': 720,
+                                                                         'height': 1280}),
+], meta={'category': 'twitter', 'tweet_id': 42, 'content': 'Mixed tweet', 'author': {'name': 'traveler'}})
+
+
+@pytest.mark.parametrize('url', [
+    'https://t.co/abc1234567',
+    'http://t.co/abc1234567',
+    'https://T.CO/abc1234567',
+])
+def test_tco_host_is_recognised_as_post_site(url):
+    assert engine._is_post_site(url)
+
+
+@pytest.mark.parametrize('url', [
+    'https://sub.t.co/abc1234567',
+    'https://t.co.example/abc1234567',
+    'https://not.co/abc1234567',
+    'https://myt.co/abc1234567',
+])
+def test_tco_subdomains_and_lookalikes_are_not_post_sites(url):
+    assert not engine._is_post_site(url)
+
+
+@pytest.mark.parametrize('target', [
+    'https://x.com/traveler/status/42',
+    'https://twitter.com/traveler/status/42',
+    'https://mobile.x.com/traveler/status/42?s=20',
+    'https://mobile.twitter.com/i/web/status/42',
+])
+def test_tco_short_link_to_x_status_is_followed(tmp_path, target):
+    found = {'https://t.co/abc1234567': FakeTcoShortLink(target), target: TWEET_PHOTOS}
+
+    meta, items = posts.items_of('https://t.co/abc1234567', str(tmp_path), find=found.get)
+
+    assert [item['url'] for item in items] == [
+        'https://pbs.twimg.com/media/a.jpg?name=orig',
+        'https://pbs.twimg.com/media/b.jpg?name=orig',
+    ]
+    assert posts.describe(meta, items)['extractor_key'] == 'Twitter'
+
+
+@pytest.mark.parametrize('target', [
+    'https://x.com/traveler',
+    'https://twitter.com/traveler/likes',
+    'https://example.com/article',
+    'https://example.com/user/status/42',
+    'https://x.com.evil.example/traveler/status/42',
+    'https://notx.com/traveler/status/42',
+    'https://www.pinterest.com/pin/1084663891475263837/',
+    'https://t.co/chained123',
+    'https://t.co/user/status/42',
+    'ftp://x.com/traveler/status/42',
+])
+def test_tco_short_link_to_non_x_status_is_ignored_without_following(tmp_path, target):
+    asked = []
+    links = {'https://t.co/bad': FakeTcoShortLink(target)}
+
+    def find(url):
+        asked.append(url)
+        return links.get(url)
+
+    assert posts.items_of('https://t.co/bad', str(tmp_path), find=find) == ({}, [])
+    assert asked == ['https://t.co/bad']
+
+
+def test_tco_extractor_is_rejected_when_no_hops_remain():
+    assert posts._list('https://t.co/abc1234567', lambda url: FakeTcoShortLink('https://x.com/u/status/42'), hops=0) is None
+
+
+def test_tco_works_with_pinned_gallery_dl_extractor(tmp_path):
+    from gallery_dl import extractor as gdl_extractor
+
+    target = 'https://x.com/traveler/status/42'
+    seen = []
+
+    def find(url):
+        seen.append(url)
+        if url == 'https://t.co/abc1234567':
+            found = gdl_extractor.find(url)
+            assert found is not None and found.category == 'tco'
+            found.request_location = lambda target_url, **kwargs: target
+            return found
+        if url == target:
+            return TWEET_PHOTOS
+        return None
+
+    _, items = posts.items_of('https://t.co/abc1234567', str(tmp_path), find=find)
+
+    assert seen == ['https://t.co/abc1234567', target]
+    assert len(items) == 2
+
+
+def test_photo_only_tco_tweet_falls_back_to_gallery_dl(tmp_path, monkeypatch, ytdlp_fails):
+    ytdlp_fails.message = 'ERROR: [twitter] 42: No video could be found in this tweet'
+    target = 'https://x.com/traveler/status/42'
+    links = {'https://t.co/photo1': FakeTcoShortLink(target), target: TWEET_PHOTOS}
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+
+    media = json.loads(engine.extract('https://t.co/photo1', str(tmp_path)))['media']
+
+    assert [item['kind'] for item in media['items']] == ['image', 'image']
+    assert media['formats'] == []
+    assert media['title'] == 'Photos from the trip'
+    assert media['extractor_key'] == 'Twitter'
+
+
+def test_carousel_tco_tweet_falls_back_to_gallery_dl(tmp_path, monkeypatch):
+    class TweetCarouselYoutubeDL(FailingYoutubeDL):
+        def extract_info(self, url, download):
+            return {'_type': 'playlist', 'entries': [{'id': '42', 'title': 'Mixed tweet', 'url': 'https://cdn/v.mp4'}]}
+
+    target = 'https://x.com/traveler/status/42'
+    links = {'https://t.co/mix1': FakeTcoShortLink(target), target: TWEET_CAROUSEL}
+    monkeypatch.setattr(engine, 'YoutubeDL', TweetCarouselYoutubeDL)
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+
+    media = json.loads(engine.extract('https://t.co/mix1', str(tmp_path)))['media']
+
+    assert [item['kind'] for item in media['items']] == ['image', 'video']
+    assert media['formats'] == []
+
+
+def test_single_video_tco_tweet_keeps_yt_dlp_formats_without_calling_gallery_dl(tmp_path, monkeypatch):
+    tweet_video = {
+        'id': '42',
+        'title': 'Clip',
+        'extractor_key': 'Twitter',
+        'formats': [{'format_id': 'http-720', 'url': 'https://video.twimg.com/clip.mp4'}],
+    }
+    _found_by_yt_dlp(monkeypatch, tweet_video)
+    asked = []
+    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: asked.append(url))
+
+    media = json.loads(engine.extract('https://t.co/vid1', str(tmp_path)))['media']
+
+    assert 'items' not in media
+    assert media['formats'][0]['format_id'] == 'http-720'
+    assert asked == []
+
+
+def test_non_x_tco_failure_preserves_yt_dlp_error(tmp_path, monkeypatch, ytdlp_fails):
+    ytdlp_fails.message = 'ERROR: [generic] Unable to download webpage: HTTP Error 404: Not Found'
+    asked = []
+    links = {'https://t.co/ext1': FakeTcoShortLink('https://example.com/missing')}
+
+    def fake_find(url):
+        asked.append(url)
+        return links.get(url)
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', fake_find)
+
+    result = json.loads(engine.extract('https://t.co/ext1', str(tmp_path)))
+
+    assert result['error']['kind'] == 'unavailable'
+    assert 'HTTP Error 404' in result['error']['detail']
+    assert asked == ['https://t.co/ext1']
+
+
+def test_tco_sign_in_wall_skips_gallery_dl(tmp_path, monkeypatch, ytdlp_fails):
+    ytdlp_fails.message = 'ERROR: [twitter] 42: NSFW tweet requires authentication; use --cookies to log in'
+    asked = []
+    monkeypatch.setattr(posts.gdl_extractor, 'find', lambda url: asked.append(url))
+
+    result = json.loads(engine.extract('https://t.co/nsfw1', str(tmp_path)))
+
+    assert result['error']['kind'] == 'needs_login'
+    assert asked == []
+
+# endregion
+
 # endregion

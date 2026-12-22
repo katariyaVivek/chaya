@@ -240,7 +240,7 @@ def _is_instagram_share_link(url):
 
 def _is_post_site(url):
     host = (urlparse(url).hostname or '').lower()
-    return any(host == site or host.endswith('.' + site) for site in _POST_HOSTS) or _is_pinterest(url)
+    return host == 't.co' or any(host == site or host.endswith('.' + site) for site in _POST_HOSTS) or _is_pinterest(url)
 
 
 def _may_hold_pictures(url, error):
