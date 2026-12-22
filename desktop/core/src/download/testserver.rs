@@ -42,6 +42,8 @@ pub struct Behaviour {
     pub content_range_override: Option<Option<String>>,
     /// Override the number of body bytes sent on 206 responses (for truncated or oversized 206 testing).
     pub partial_206_len: Option<usize>,
+    /// Send 200 responses with `Transfer-Encoding: chunked` instead of `Content-Length`.
+    pub chunked_200: bool,
     /// Send 206 responses with `Transfer-Encoding: chunked` instead of `Content-Length`.
     pub chunked_206: bool,
 }
@@ -216,7 +218,7 @@ fn serve(
     } else {
         std::borrow::Cow::Borrowed(&body[start..end])
     };
-    let chunked = is_206 && behaviour.chunked_206;
+    let chunked = (is_206 && behaviour.chunked_206) || (!is_206 && behaviour.chunked_200);
     let mut response = if chunked {
         format!("HTTP/1.1 {status}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n")
     } else {

@@ -968,11 +968,23 @@ impl Manager {
         for (name, value) in subtitles::headers_for(&from.url, source_url, &from.headers) {
             request = request.header(name, value);
         }
-        let Ok(answer) = request.send().await.and_then(reqwest::Response::error_for_status) else { return };
+        let Ok(mut answer) = request.send().await.and_then(reqwest::Response::error_for_status) else { return };
         if answer.content_length().is_some_and(|len| len > SUBTITLES_AT_MOST) {
             return;
         }
-        let Ok(bytes) = answer.bytes().await else { return };
+        let mut bytes = Vec::new();
+        loop {
+            match answer.chunk().await {
+                Ok(Some(chunk)) => {
+                    if (bytes.len() as u64).saturating_add(chunk.len() as u64) > SUBTITLES_AT_MOST {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => return,
+            }
+        }
         let lines = subtitles::parse(&String::from_utf8_lossy(&bytes));
         if !lines.is_empty() && video.exists() {
             let _ = std::fs::write(subtitles::file_for(video, &from.language), subtitles::to_srt(&lines));
@@ -1614,6 +1626,99 @@ mod tests {
         }
         assert_eq!(std::fs::read(&done.path).unwrap(), body(50_000));
         assert!(!done.path.with_file_name("Other.en.srt").exists());
+    }
+
+    fn padded_vtt(total_bytes: usize) -> Vec<u8> {
+        let prefix = b"WEBVTT\n\n00:00.500 --> 00:02.000\nHello there.\n\nNOTE ";
+        assert!(total_bytes >= prefix.len());
+        let mut buf = Vec::with_capacity(total_bytes);
+        buf.extend_from_slice(prefix);
+        buf.resize(total_bytes, b'a');
+        buf
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chunked_subtitles_are_capped_at_subtitles_at_most() {
+        let max_bytes = usize::try_from(SUBTITLES_AT_MOST).unwrap();
+        let exact = padded_vtt(max_bytes);
+        let too_big = padded_vtt(max_bytes + 1);
+        let server = TestServer::with_files(
+            vec![("/exact.vtt".into(), exact), ("/too-big.vtt".into(), too_big)],
+            Behaviour { chunked_200: true, ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+        let downloads_dir = s.folder.path().join("Downloads");
+        std::fs::create_dir_all(&downloads_dir).unwrap();
+
+        let exact_video = downloads_dir.join("Exact.mp4");
+        std::fs::write(&exact_video, b"video").unwrap();
+        let from_exact = FromSite { language: "en".into(), url: server.url("/exact.vtt"), headers: Default::default() };
+        s.manager.save_subtitles(&from_exact, &server.url("/file"), &exact_video).await;
+        let exact_srt = exact_video.with_file_name("Exact.en.srt");
+        assert_eq!(std::fs::read_to_string(&exact_srt).unwrap(), "1\n00:00:00,500 --> 00:00:02,000\nHello there.\n\n");
+
+        let big_video = downloads_dir.join("TooBig.mp4");
+        std::fs::write(&big_video, b"video").unwrap();
+        let from_big = FromSite { language: "en".into(), url: server.url("/too-big.vtt"), headers: Default::default() };
+        s.manager.save_subtitles(&from_big, &server.url("/file"), &big_video).await;
+        assert!(!big_video.with_file_name("TooBig.en.srt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn download_completes_when_chunked_subtitles_succeed_or_exceed_limit() {
+        let max_bytes = usize::try_from(SUBTITLES_AT_MOST).unwrap();
+        let small = "WEBVTT\n\n00:00.500 --> 00:02.000\nChunked ok.\n".as_bytes().to_vec();
+        let too_big = padded_vtt(max_bytes + 1);
+        let video_server = TestServer::with_files(vec![("/file".into(), body(50_000))], Behaviour::default());
+        let sub_server = TestServer::with_files(
+            vec![("/ok.vtt".into(), small), ("/big.vtt".into(), too_big)],
+            Behaviour { chunked_200: true, ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+        let subtitles =
+            |path: &str| FromSite { language: "en".into(), url: sub_server.url(path), headers: Default::default() };
+
+        let ok_task = s.manager.add(NewDownload {
+            subtitles: Some(subtitles("/ok.vtt")),
+            ..new_download(&s, &video_server, "ChunkedOk.mp4")
+        });
+        let ok_done = wait_for(&s.manager, ok_task.id, |st| *st == State::Completed).await;
+        let ok_srt = ok_done.path.with_file_name("ChunkedOk.en.srt");
+        wait_for_file(&ok_srt).await;
+        assert_eq!(std::fs::read_to_string(&ok_srt).unwrap(), "1\n00:00:00,500 --> 00:00:02,000\nChunked ok.\n\n");
+
+        let big_task = s.manager.add(NewDownload {
+            subtitles: Some(subtitles("/big.vtt")),
+            ..new_download(&s, &video_server, "ChunkedBig.mp4")
+        });
+        let big_done = wait_for(&s.manager, big_task.id, |st| *st == State::Completed).await;
+        for _ in 0..200 {
+            if sub_server.requests().iter().any(|r| r.contains("/big.vtt")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(std::fs::read(&big_done.path).unwrap(), body(50_000));
+        assert!(!big_done.path.with_file_name("ChunkedBig.en.srt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn truncated_chunked_subtitles_are_not_written() {
+        let vtt = padded_vtt(64 * 1024);
+        let server = TestServer::with_files(
+            vec![("/cut.vtt".into(), vtt)],
+            Behaviour { chunked_200: true, cut_first_after: Some(32 * 1024), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+        let downloads_dir = s.folder.path().join("Downloads");
+        std::fs::create_dir_all(&downloads_dir).unwrap();
+
+        let video = downloads_dir.join("Cut.mp4");
+        std::fs::write(&video, b"video").unwrap();
+        let from = FromSite { language: "en".into(), url: server.url("/cut.vtt"), headers: Default::default() };
+        s.manager.save_subtitles(&from, &server.url("/file"), &video).await;
+        assert!(!video.with_file_name("Cut.en.srt").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
