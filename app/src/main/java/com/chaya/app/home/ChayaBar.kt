@@ -186,7 +186,7 @@ fun ChayaBar(
                         lit = place == Place.HOME,
                         onPlace = onPlace,
                         nameStyle = nameStyle,
-                        width = Modifier.width(edgeSlot),
+                        modifier = Modifier.width(edgeSlot),
                     )
                     when (middle) {
                         BarMiddle.Browse -> PlaceSlot(
@@ -195,7 +195,7 @@ fun ChayaBar(
                             lit = place == Place.BROWSE,
                             onPlace = onPlace,
                             nameStyle = nameStyle,
-                            width = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f),
                         )
                         is BarMiddle.Page -> PageControls(middle, onBack, onForward, onTabs)
                     }
@@ -204,7 +204,7 @@ fun ChayaBar(
                         progress = progress,
                         onPlace = onPlace,
                         nameStyle = nameStyle,
-                        width = Modifier.width(edgeSlot),
+                        modifier = Modifier.width(edgeSlot),
                     )
                 }
             }
@@ -221,12 +221,12 @@ private fun PlaceSlot(
     onPlace: (Place) -> Unit,
     nameStyle: TextStyle,
     /** The middle slot takes the room between the ends; Home and the Library are the same width as each other. */
-    width: Modifier,
+    modifier: Modifier,
     iconContent: @Composable () -> Unit = { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
 ) {
     val content = if (lit) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        modifier = width
+        modifier = modifier
             .fillMaxHeight()
             .pressScale()
             .clip(CircleShape)
@@ -265,9 +265,9 @@ private fun LibrarySlot(
     progress: HomeShelf.Progress?,
     onPlace: (Place) -> Unit,
     nameStyle: TextStyle,
-    width: Modifier,
+    modifier: Modifier,
 ) {
-    PlaceSlot(Place.LIBRARY, Icons.Default.VideoLibrary, lit = lit, onPlace = onPlace, nameStyle = nameStyle, width = width) {
+    PlaceSlot(Place.LIBRARY, Icons.Default.VideoLibrary, lit = lit, onPlace = onPlace, nameStyle = nameStyle, modifier = modifier) {
         if (progress == null) {
             Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(22.dp))
         } else {
