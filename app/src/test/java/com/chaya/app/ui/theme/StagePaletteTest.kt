@@ -148,20 +148,34 @@ class StagePaletteTest {
     }
 
     @Test
-    fun `ActionCircle signalOnPrimary meets non-text contrast on primary in Day and Night while signal stays StageAmber`() {
-        assertReadable(
-            "Day signalOnPrimary on primary",
-            LightExtendedColors.signalOnPrimary,
-            LightColorScheme.primary,
-            at = 3.0,
-        )
-        assertReadable(
-            "Night signalOnPrimary on primary",
-            DarkExtendedColors.signalOnPrimary,
-            DarkColorScheme.primary,
-            at = 3.0,
-        )
-        assertEquals(StageAmber, LightExtendedColors.signal)
+    fun `Day and Night signal and signalOnPrimary meet non-text contrast across grounds and tracks`() {
+        for ((themeName, scheme, extended) in listOf(
+            Triple("Day", LightColorScheme, LightExtendedColors),
+            Triple("Night", DarkColorScheme, DarkExtendedColors),
+        )) {
+            assertReadable(
+                "$themeName signalOnPrimary on primary",
+                extended.signalOnPrimary,
+                scheme.primary,
+                at = 3.0,
+            )
+            for ((surfaceName, surface) in listOf(
+                "background" to scheme.background,
+                "surface" to scheme.surface,
+                "surfaceContainer" to scheme.surfaceContainer,
+                "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+                "primaryContainer" to scheme.primaryContainer,
+                "outlineVariant" to scheme.outlineVariant,
+            )) {
+                assertReadable(
+                    "$themeName signal on $surfaceName",
+                    extended.signal,
+                    surface,
+                    at = 3.0,
+                )
+            }
+        }
+        assertEquals(DayAmberDeep, LightExtendedColors.signal)
         assertEquals(StageAmber, DarkExtendedColors.signal)
         assertEquals(StageAmber, LightExtendedColors.signalOnPrimary)
         assertEquals(DayAmberDeep, DarkExtendedColors.signalOnPrimary)
