@@ -4,6 +4,7 @@ import android.util.Base64
 import android.webkit.WebResourceResponse
 import com.chaya.app.adblock.engine.RequestType
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 /**
  * What a blocked request gets instead of the real file, when a list's rule names a stand-in (`$redirect=noopjs`) or
@@ -232,7 +233,7 @@ internal object RedirectResources {
 
     /** The stand-in a blocked script at [url] gets without a rule naming one: one of [STAND_INS], or null. */
     fun standInFor(url: String): String? {
-        val address = url.substringAfter("://").substringBefore('#').substringBefore('?').lowercase()
+        val address = url.substringAfter("://").substringBefore('#').substringBefore('?').lowercase(Locale.ROOT)
         return STAND_INS[address]
     }
 

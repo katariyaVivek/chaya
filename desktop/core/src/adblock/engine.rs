@@ -880,7 +880,10 @@ impl Builder {
             if !narrowed && page_flags == 0 && regex_token(source).is_none() {
                 return false;
             }
-            regex = Some(Arc::new(RegexRule::new(source, match_case)));
+            let Some(compiled) = RegexRule::compile(source, match_case) else {
+                return false;
+            };
+            regex = Some(Arc::new(compiled));
         } else {
             if let Some(rest) = pattern.strip_prefix("||") {
                 host_anchored = true;

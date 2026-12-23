@@ -485,9 +485,53 @@ fn a_regular_expressions_word_is_one_the_address_must_hold() {
     assert_eq!(regex_token(r"\/ads\/|\/banner\/"), None, "the whole rule is a choice");
     assert_eq!(regex_token(r"\/(?:ads)?\/x"), None, "an optional word may be missing");
     assert_eq!(regex_token("adserver"), None, "a word that may go on");
-    // JavaScript's look-arounds, which Rust's expressions refuse: the rule matches nothing rather than failing.
+    // JavaScript's look-arounds, which Rust's expressions refuse: rejected during ingestion, never counted.
     let e = engine(&[r"/\/ads\/(?!keep)/"]);
     assert!(!blocks(&e, "https://x.example/ads/banner"));
+    assert_eq!(e.rule_count(), 0);
+}
+
+#[test]
+fn regex_dialect_guards_validation_and_unicode_case_folding_match_android() {
+    // Rejected patterns: unclosed, lookarounds, backreferences, named groups, [^], class intersections.
+    let rejected = engine(&[
+        r"/[unclosed/$domain=news.example",
+        r"/\/ads\/(?=foo)/",
+        r"/\/ads\/(?!bar)/",
+        r"/(?<=\/)ads\//",
+        r"/(?<!\/)ads\//",
+        r"/\/(ads)\/\1/",
+        r"/\/(a)(b)(c)(d)(e)(f)(g)(h)(i)\9/$domain=news.example",
+        r"/\/(?<name>ads)\/\k<name>/",
+        r"/\/(?<name>ads)\//",
+        r"/\/(?P<name>ads)\//",
+        r"/\/ads\/[^]/",
+        r"/\/ads\/[a-z&&[^bc]]/",
+        r"//",
+    ]);
+    assert_eq!(rejected.rule_count(), 0);
+    assert!(!blocks(&rejected, "https://x.example/ads/foo"));
+    assert!(!blocks(&rejected, "https://x.example/ads/ads"));
+    assert!(!blocks(&rejected, "https://x.example/ads/a"));
+
+    // Accepted patterns: escaped literals, && outside [...], syntax literals inside [...], Unicode case folding, and $match-case.
+    let accepted = engine(&[
+        r"/\/ads\/\\1/",
+        r"/\/ads\/a&&b/",
+        r"/\/ads\/[(?=a)]/",
+        r"/\/ads\/[\&&]/",
+        r"/\/Ü\//$domain=news.example",
+        r"/\/Ö\//$match-case,domain=news.example",
+    ]);
+    assert_eq!(accepted.rule_count(), 6);
+    assert!(blocks(&accepted, r"https://x.example/ads/\1"));
+    assert!(blocks(&accepted, "https://x.example/ads/a&&b"));
+    assert!(blocks(&accepted, "https://x.example/ads/?"));
+    assert!(blocks(&accepted, "https://x.example/ads/&"));
+    assert!(blocks(&accepted, "https://x.example/ü/"));
+    assert!(blocks(&accepted, "https://x.example/Ü/"));
+    assert!(blocks(&accepted, "https://x.example/Ö/"));
+    assert!(!blocks(&accepted, "https://x.example/ö/"));
 }
 
 #[test]
