@@ -72,7 +72,7 @@ fun chapterMarks(chapters: List<Chapter>, lengthMs: Long): List<Float> {
 @Composable
 fun ChapterTrack(fraction: Float, marks: List<Float>, enabled: Boolean, modifier: Modifier = Modifier) {
     val played = if (enabled) NightInk else NightMuted
-    val left = Color.White.copy(alpha = if (enabled) 0.22f else 0.12f)
+    val left = if (enabled) PlayerOverlayTokens.seekTrackUnplayed else PlayerOverlayTokens.seekTrackDisabled
     Canvas(modifier = modifier.fillMaxWidth().height(4.dp)) {
         val gap = CHAPTER_GAP.toPx()
         val height = size.height
