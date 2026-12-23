@@ -6,10 +6,13 @@
 //! (`chaya_engine/cli.py`). A lookup that runs too long is stopped; an engine that crashes, or prints something
 //! that is not its answer, is reported as the engine's failure, not the link's.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,11 +24,119 @@ use crate::links::Platform;
 use crate::media::{self, Failure, FailureKind, Media};
 use crate::program::program_blocking;
 
+/// Shared cancellation signal polled by synchronous [`Engine`] subprocesses.
+pub type CancelFlag = Arc<AtomicBool>;
+
+/// Creates an unset [`CancelFlag`].
+pub fn cancel_flag() -> CancelFlag {
+    Arc::new(AtomicBool::new(false))
+}
+
+/// Flips its [`CancelFlag`] when dropped, so cancelling an async future stops the blocking engine thread behind it.
+#[derive(Debug)]
+pub struct CancelOnDrop(pub CancelFlag);
+
+impl CancelOnDrop {
+    pub fn new(flag: CancelFlag) -> Self {
+        Self(flag)
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Tracks active synchronous [`Engine`] runs so app shutdown can signal and wait for all of them to exit.
+#[derive(Clone, Debug, Default)]
+pub struct ProcessRegistry {
+    inner: Arc<ProcessRegistryInner>,
+}
+
+#[derive(Debug, Default)]
+struct ProcessRegistryInner {
+    next_id: AtomicU64,
+    entries: Mutex<HashMap<u64, CancelFlag>>,
+    idle: Condvar,
+}
+
+fn lock_registry<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct ProcessGuard {
+    registry: ProcessRegistry,
+    id: u64,
+}
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        let mut entries = lock_registry(&self.registry.inner.entries);
+        entries.remove(&self.id);
+        if entries.is_empty() {
+            self.registry.inner.idle.notify_all();
+        }
+    }
+}
+
+impl ProcessRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn register(&self, flag: CancelFlag) -> ProcessGuard {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        lock_registry(&self.inner.entries).insert(id, flag);
+        ProcessGuard { registry: self.clone(), id }
+    }
+
+    /// Number of currently tracked active engine runs.
+    pub fn active_count(&self) -> usize {
+        lock_registry(&self.inner.entries).len()
+    }
+
+    /// Signals every active engine run to cancel.
+    pub fn cancel_all(&self) {
+        let entries = lock_registry(&self.inner.entries);
+        for flag in entries.values() {
+            flag.store(true, Ordering::Release);
+        }
+    }
+
+    /// Signals every active engine run to cancel and waits up to `timeout` for them to exit and reap their children.
+    /// Returns `true` if all active runs exited before `timeout`.
+    pub fn cancel_all_and_wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut entries = lock_registry(&self.inner.entries);
+        loop {
+            for flag in entries.values() {
+                flag.store(true, Ordering::Release);
+            }
+            if entries.is_empty() {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, wait_res) =
+                self.inner.idle.wait_timeout(entries, remaining).unwrap_or_else(PoisonError::into_inner);
+            entries = guard;
+            if wait_res.timed_out() && entries.is_empty() {
+                return true;
+            }
+        }
+    }
+}
+
 /// How long one lookup may take. yt-dlp gives up on a silent server after 20 s and tries twice more, and a
 /// YouTube page with a challenge to solve takes several seconds on its own.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long listing an account may take. gallery-dl goes at the site's pace, and a big account takes many minutes;
-/// a pause stops it sooner (`ListRequest::stop`).
+/// a pause stops it sooner (`ListRequest::stop` and `ListRequest::cancel`).
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -37,6 +148,8 @@ pub struct Engine {
     /// yt-dlp's cache (YouTube's player scripts, which are slow to fetch).
     pub cache_dir: PathBuf,
     pub timeout: Duration,
+    /// Active engine runs started from this engine (or its clones), signalled on shutdown.
+    pub registry: ProcessRegistry,
 }
 
 impl Engine {
@@ -56,27 +169,60 @@ impl Engine {
             js_runtime: qjs.is_file().then_some(qjs),
             cache_dir,
             timeout: LOOKUP_TIMEOUT,
+            registry: ProcessRegistry::new(),
         }
     }
 
     /// Looks `url` up: its title, poster, and the formats it can be saved in, or why not.
     pub fn look_up(&self, url: &str) -> Result<Media, Failure> {
-        self.extract(url, None, None)
+        self.look_up_with_cancel(url, &cancel_flag())
+    }
+
+    /// Looks `url` up, stopping promptly if `cancel` turns true.
+    pub fn look_up_with_cancel(&self, url: &str, cancel: &CancelFlag) -> Result<Media, Failure> {
+        self.extract(url, None, None, cancel)
     }
 
     /// Looks `url` up with the person's sign-in for its site (`session::CookieFile`), only when they chose it.
     pub fn look_up_signed_in(&self, url: &str, cookies: &Path) -> Result<Media, Failure> {
-        self.extract(url, None, Some(cookies))
+        self.look_up_signed_in_with_cancel(url, cookies, &cancel_flag())
+    }
+
+    /// Looks `url` up with `cookies`, stopping promptly if `cancel` turns true.
+    pub fn look_up_signed_in_with_cancel(
+        &self,
+        url: &str,
+        cookies: &Path,
+        cancel: &CancelFlag,
+    ) -> Result<Media, Failure> {
+        self.extract(url, None, Some(cookies), cancel)
     }
 
     /// Looks up a stream's own address, found on the page at `referer` (an HLS playlist, a DASH manifest), for its
     /// qualities; its server may answer only the page's player, so the page goes with the request, and with
     /// `cookies` (the browser's for the stream, `session::CookieFile`) when it has any.
     pub fn look_up_stream(&self, url: &str, referer: &str, cookies: Option<&Path>) -> Result<Media, Failure> {
-        self.extract(url, Some(referer), cookies)
+        self.look_up_stream_with_cancel(url, referer, cookies, &cancel_flag())
     }
 
-    fn extract(&self, url: &str, referer: Option<&str>, cookies: Option<&Path>) -> Result<Media, Failure> {
+    /// Looks up a stream's own address, stopping promptly if `cancel` turns true.
+    pub fn look_up_stream_with_cancel(
+        &self,
+        url: &str,
+        referer: &str,
+        cookies: Option<&Path>,
+        cancel: &CancelFlag,
+    ) -> Result<Media, Failure> {
+        self.extract(url, Some(referer), cookies, cancel)
+    }
+
+    fn extract(
+        &self,
+        url: &str,
+        referer: Option<&str>,
+        cookies: Option<&Path>,
+        cancel: &CancelFlag,
+    ) -> Result<Media, Failure> {
         let mut args: Vec<OsString> =
             vec!["extract".into(), url.into(), "--cache".into(), self.cache_dir.clone().into()];
         if let Some(cookies) = cookies {
@@ -91,12 +237,12 @@ impl Engine {
         if let Some(qjs) = &self.js_runtime {
             args.extend(["--js-runtime".into(), qjs.clone().into()]);
         }
-        media::parse(&self.run(&args)?)
+        media::parse(&self.run(&args, cancel)?)
     }
 
     /// Lists everything `request.account` has posted into `request.list`, for its ZIP (`profiles.list_profile`), with
     /// `cookies` (the person's sign-in, `session::CookieFile`) only when they chose it. Stops when `request.stop`
-    /// appears.
+    /// appears or `request.cancel` turns true.
     pub fn list_profile(&self, request: &ListRequest, cookies: Option<&Path>) -> Result<Listed, DownloadError> {
         let account = &request.account;
         let mut args: Vec<OsString> = vec![
@@ -113,11 +259,15 @@ impl Engine {
         if let Some(cookies) = cookies {
             args.extend(["--cookies".into(), cookies.into()]);
         }
-        let line = self.run_for(&args, LISTING_TIMEOUT).map_err(|failure| match failure.kind {
-            FailureKind::Network => DownloadError::Network,
-            _ => DownloadError::CouldNotList,
-        })?;
-        listing_summary(&line, account.platform, cookies.is_some())
+        match self.run_for_outcome(&args, LISTING_TIMEOUT, &request.cancel) {
+            Ok(line) => listing_summary(&line, account.platform, cookies.is_some()),
+            Err(RunError::Cancelled) => Ok(Listed::Stopped),
+            Err(RunError::Failed(_)) if request.cancel.load(Ordering::Acquire) => Ok(Listed::Stopped),
+            Err(RunError::Failed(failure)) => Err(match failure.kind {
+                FailureKind::Network => DownloadError::Network,
+                _ => DownloadError::CouldNotList,
+            }),
+        }
     }
 
     /// The engine's versions and whether its pieces fit together, without using the network.
@@ -126,16 +276,30 @@ impl Engine {
         if let Some(qjs) = &self.js_runtime {
             args.extend(["--js-runtime".into(), qjs.clone().into()]);
         }
-        let line = self.run(&args)?;
+        let line = self.run(&args, &cancel_flag())?;
         serde_json::from_str(&line).map_err(|e| Failure::new(FailureKind::Engine, format!("Unreadable selftest: {e}")))
     }
 
     /// Runs the engine with `args` and returns the last line it printed.
-    fn run(&self, args: &[OsString]) -> Result<String, Failure> {
-        self.run_for(args, self.timeout)
+    fn run(&self, args: &[OsString], cancel: &CancelFlag) -> Result<String, Failure> {
+        self.run_for(args, self.timeout, cancel)
     }
 
-    fn run_for(&self, args: &[OsString], timeout: Duration) -> Result<String, Failure> {
+    fn run_for(&self, args: &[OsString], timeout: Duration, cancel: &CancelFlag) -> Result<String, Failure> {
+        self.run_for_outcome(args, timeout, cancel).map_err(|err| match err {
+            RunError::Cancelled => Failure::new(FailureKind::Network, "The lookup was cancelled."),
+            RunError::Failed(failure) => failure,
+        })
+    }
+
+    fn run_for_outcome(&self, args: &[OsString], timeout: Duration, cancel: &CancelFlag) -> Result<String, RunError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(RunError::Cancelled);
+        }
+        let _guard = self.registry.register(cancel.clone());
+        if cancel.load(Ordering::Acquire) {
+            return Err(RunError::Cancelled);
+        }
         let mut command = program_blocking(&self.python);
         command
             .arg("-I")
@@ -148,30 +312,37 @@ impl Engine {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| {
-            Failure::new(FailureKind::Engine, format!("Could not start {}: {e}", self.python.display()))
+            RunError::Failed(Failure::new(
+                FailureKind::Engine,
+                format!("Could not start {}: {e}", self.python.display()),
+            ))
         })?;
 
         let stdout = read_in_background(child.stdout.take());
         let stderr = read_in_background(child.stderr.take());
-        let status = wait_at_most(&mut child, timeout);
+        let outcome = wait_at_most(&mut child, timeout, cancel);
         let out = stdout.join().unwrap_or_default();
         let err = stderr.join().unwrap_or_default();
 
-        let Some(status) = status else {
-            return Err(Failure::new(
-                FailureKind::Network,
-                format!("The lookup took longer than {} s and was stopped.", timeout.as_secs()),
-            ));
+        let status = match outcome {
+            WaitOutcome::Exited(status) => status,
+            WaitOutcome::Cancelled => return Err(RunError::Cancelled),
+            WaitOutcome::TimedOut => {
+                return Err(RunError::Failed(Failure::new(
+                    FailureKind::Network,
+                    format!("The lookup took longer than {} s and was stopped.", timeout.as_secs()),
+                )));
+            }
         };
         if !status.success() {
-            return Err(Failure::new(FailureKind::Engine, format!("The engine exited with {status}: {}", tail(&err))));
+            return Err(RunError::Failed(Failure::new(
+                FailureKind::Engine,
+                format!("The engine exited with {status}: {}", tail(&err)),
+            )));
         }
-        out.lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| Failure::new(FailureKind::Engine, format!("The engine printed nothing: {}", tail(&err))))
+        out.lines().rev().map(str::trim).find(|line| !line.is_empty()).map(str::to_string).ok_or_else(|| {
+            RunError::Failed(Failure::new(FailureKind::Engine, format!("The engine printed nothing: {}", tail(&err))))
+        })
     }
 }
 
@@ -210,17 +381,38 @@ fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> thread::JoinH
     })
 }
 
-/// The exit status, or `None` after stopping the engine when it runs past `timeout`.
-fn wait_at_most(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+enum RunError {
+    Cancelled,
+    Failed(Failure),
+}
+
+enum WaitOutcome {
+    Exited(std::process::ExitStatus),
+    TimedOut,
+    Cancelled,
+}
+
+/// Polls `child` every 25 ms until it exits, `cancel` turns true, or `timeout` elapses. Always calls `child.wait()`
+/// after `child.kill()` before returning so the child is reaped and Windows closes file handles on `.files/` and
+/// `CookieFile`.
+///
+/// Known limitation: `child.kill()` terminates `python.exe` directly and does not automatically terminate detached
+/// grandchild `qjs.exe` processes on Windows.
+fn wait_at_most(child: &mut Child, timeout: Duration, cancel: &CancelFlag) -> WaitOutcome {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return WaitOutcome::Cancelled;
+        }
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => return WaitOutcome::Exited(status),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return WaitOutcome::TimedOut;
             }
         }
     }
@@ -285,6 +477,7 @@ mod tests {
             js_runtime: Some(folder.path().join("qjs.exe")),
             cache_dir: folder.path().join("cache"),
             timeout,
+            registry: ProcessRegistry::new(),
         };
         Some((engine, folder))
     }
@@ -330,6 +523,7 @@ print(json.dumps({"count": 1}))
             account: Account { platform: Platform::X, username: "someone".into(), sign_in: true },
             list: dir.path().join("list.jsonl"),
             stop: dir.path().join("stop"),
+            cancel: cancel_flag(),
         };
         let cookies = dir.path().join("cookies.txt");
         assert_eq!(engine.list_profile(&request, Some(&cookies)), Ok(Listed::Whole));
@@ -380,6 +574,7 @@ print(json.dumps({"count": 1}))
             account: Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false },
             list: dir.path().join("visitor.jsonl"),
             stop: dir.path().join("visitor.stop"),
+            cancel: cancel_flag(),
         };
         assert_eq!(engine.list_profile(&visitor, None), Err(DownloadError::Http(429)));
 
@@ -387,6 +582,7 @@ print(json.dumps({"count": 1}))
             account: Account { platform: Platform::X, username: "someone".into(), sign_in: true },
             list: dir.path().join("signed_in.jsonl"),
             stop: dir.path().join("signed_in.stop"),
+            cancel: cancel_flag(),
         };
         let cookies = dir.path().join("cookies.txt");
         assert_eq!(engine.list_profile(&signed_in, Some(&cookies)), Err(DownloadError::Http(429)));
@@ -478,6 +674,7 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
             js_runtime: None,
             cache_dir: "cache".into(),
             timeout: LOOKUP_TIMEOUT,
+            registry: ProcessRegistry::new(),
         };
         assert_eq!(engine.look_up("https://youtu.be/x").unwrap_err().kind, FailureKind::Engine);
     }
@@ -515,5 +712,130 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
         assert_eq!(kept.chars().count(), 400);
         assert!(kept.ends_with("the reason"));
         assert_eq!(tail("  short  "), "short");
+    }
+
+    #[test]
+    fn setting_cancel_flag_stops_sleeping_engine_within_100ms_and_reaps_child() {
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import os, sys, time
+pid_file = sys.argv[2]
+with open(pid_file, "w") as f:
+    f.write(str(os.getpid()))
+time.sleep(30)
+"#,
+            Duration::from_secs(2),
+        ) else {
+            return;
+        };
+        let pid_file = dir.path().join("child.pid");
+        let flag = cancel_flag();
+        let trigger = flag.clone();
+        let pid_path = pid_file.clone();
+        let stopper = thread::spawn(move || {
+            for _ in 0..200 {
+                if pid_path.is_file() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let cancelled_at = Instant::now();
+            trigger.store(true, Ordering::Release);
+            cancelled_at
+        });
+
+        let result = engine.look_up_with_cancel(&pid_file.display().to_string(), &flag);
+        let cancelled_at = stopper.join().unwrap();
+        let elapsed = cancelled_at.elapsed();
+
+        assert!(result.is_err(), "cancelled lookup must return Err");
+        assert!(elapsed < Duration::from_millis(100), "expected cancel within 100 ms, took {elapsed:?}");
+        assert_eq!(engine.registry.active_count(), 0, "registry entry must be cleaned up");
+    }
+
+    #[test]
+    fn list_profile_returns_stopped_when_cancel_flag_is_set() {
+        use crate::download::archive::Account;
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import sys, time
+args = sys.argv[1:]
+out = args[args.index("--out") + 1]
+with open(out + ".started", "w") as f:
+    f.write("1")
+time.sleep(30)
+"#,
+            Duration::from_secs(2),
+        ) else {
+            return;
+        };
+        let list_path = dir.path().join("list.jsonl");
+        let started_marker = dir.path().join("list.jsonl.started");
+        let flag = cancel_flag();
+        let trigger = flag.clone();
+        let stopper = thread::spawn(move || {
+            for _ in 0..200 {
+                if started_marker.is_file() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let cancelled_at = Instant::now();
+            trigger.store(true, Ordering::Release);
+            cancelled_at
+        });
+
+        let request = ListRequest {
+            account: Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false },
+            list: list_path,
+            stop: dir.path().join("stop"),
+            cancel: flag,
+        };
+        let result = engine.list_profile(&request, None);
+        let cancelled_at = stopper.join().unwrap();
+
+        assert_eq!(result, Ok(Listed::Stopped));
+        assert!(cancelled_at.elapsed() < Duration::from_millis(100), "took {:?}", cancelled_at.elapsed());
+    }
+
+    #[test]
+    fn registry_cancel_all_terminates_all_active_fake_engine_processes() {
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import sys, time
+marker = sys.argv[2]
+with open(marker, "w") as f:
+    f.write("1")
+time.sleep(30)
+"#,
+            Duration::from_secs(2),
+        ) else {
+            return;
+        };
+        let m1 = dir.path().join("m1");
+        let m2 = dir.path().join("m2");
+        let e1 = engine.clone();
+        let e2 = engine.clone();
+        let p1 = m1.display().to_string();
+        let p2 = m2.display().to_string();
+        let h1 = thread::spawn(move || e1.look_up(&p1));
+        let h2 = thread::spawn(move || e2.look_up(&p2));
+
+        for _ in 0..200 {
+            if m1.is_file() && m2.is_file() && engine.registry.active_count() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(engine.registry.active_count(), 2);
+
+        let started = Instant::now();
+        assert!(engine.registry.cancel_all_and_wait(Duration::from_millis(500)));
+        let elapsed = started.elapsed();
+
+        assert!(h1.join().unwrap().is_err());
+        assert!(h2.join().unwrap().is_err());
+        assert_eq!(engine.registry.active_count(), 0);
+        assert!(elapsed < Duration::from_millis(250), "cancel_all_and_wait took {elapsed:?}");
     }
 }

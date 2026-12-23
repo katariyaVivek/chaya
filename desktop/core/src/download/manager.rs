@@ -45,6 +45,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 /// How long a video's subtitles may take to arrive, and how big they may be.
 const SUBTITLES_WITHIN: Duration = Duration::from_secs(30);
 const SUBTITLES_AT_MOST: u64 = 20 * 1024 * 1024;
+/// How long a paused or cancelled archive listing gets to notice `folder/stop` gracefully before its cancel flag
+/// kills Python (`Engine::list_profile`).
+const LISTING_STOP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -597,6 +600,34 @@ impl Manager {
         }
     }
 
+    /// Pauses every queued or active download and signals every running transfer to stop (for app shutdown).
+    pub fn pause_all(&self) {
+        let changed_ids: Vec<u64> = {
+            let running = lock(&self.inner.running);
+            let mut tasks = lock(&self.inner.tasks);
+            let mut ids = Vec::new();
+            for task in tasks.iter_mut() {
+                if matches!(task.state, State::Queued | State::Downloading) {
+                    task.state = State::Paused;
+                    if let Some(stop) = running.get(&task.id) {
+                        let _ = stop.send(true);
+                    }
+                    ids.push(task.id);
+                }
+            }
+            for stop in running.values() {
+                let _ = stop.send(true);
+            }
+            ids
+        };
+        if !changed_ids.is_empty() {
+            self.save();
+            for id in changed_ids {
+                self.notify_changed(id);
+            }
+        }
+    }
+
     pub fn resume(&self, id: u64) {
         if self.set_state(id, |s| *s == State::Paused, State::Queued) {
             self.pump();
@@ -909,6 +940,9 @@ impl Manager {
 
     async fn refresh(&self, task: &mut Task, stop: &watch::Receiver<bool>) -> Result<RefreshOutcome, DownloadError> {
         let Some(refresh) = lock(&self.inner.refresh).clone() else { return Ok(RefreshOutcome::NotTried) };
+        if *stop.borrow() {
+            return Ok(RefreshOutcome::NotTried);
+        }
         let mut stop = stop.clone();
         let fresh = tokio::select! {
             biased;
@@ -1225,7 +1259,8 @@ impl Manager {
     }
 
     /// Lists `account` into the archive's folder, telling the window how many files it has found as it goes. A
-    /// pause or cancel asks the listing to stop at its next file.
+    /// pause or cancel writes `folder/stop`, waits briefly for a graceful stop, and then flips `request.cancel` so
+    /// a stalled engine process is killed promptly.
     async fn list_account(
         &self,
         task: &Task,
@@ -1234,7 +1269,14 @@ impl Manager {
         stop: &watch::Receiver<bool>,
     ) -> Result<Listed, DownloadError> {
         let lister = lock(&self.inner.lister).clone().ok_or(DownloadError::CouldNotList)?;
-        let request = ListRequest { account, list: folder.join(archive::LIST), stop: folder.join(archive::STOP) };
+        let cancel = crate::engine::cancel_flag();
+        let _cancel_on_drop = crate::engine::CancelOnDrop::new(cancel.clone());
+        let request = ListRequest {
+            account,
+            list: folder.join(archive::LIST),
+            stop: folder.join(archive::STOP),
+            cancel: cancel.clone(),
+        };
         let _ = std::fs::remove_file(&request.stop);
         let partial = archive::partial_of(&request.list);
         let stop_file = request.stop.clone();
@@ -1242,8 +1284,10 @@ impl Manager {
         let mut listing = self.inner.runtime.spawn_blocking(move || lister(&request));
         let mut stop = stop.clone();
         let mut stop_written = *stop.borrow_and_update();
+        let mut force_at: Option<Pin<Box<tokio::time::Sleep>>> = None;
         if stop_written {
             let _ = std::fs::write(&stop_file, b"");
+            force_at = Some(Box::pin(tokio::time::sleep(LISTING_STOP_GRACE)));
         }
         let mut every_second = tokio::time::interval(Duration::from_secs(1));
         let listed = loop {
@@ -1257,7 +1301,16 @@ impl Manager {
                     if changed.is_err() || *stop.borrow_and_update() {
                         let _ = std::fs::write(&stop_file, b"");
                         stop_written = true;
+                        force_at = Some(Box::pin(tokio::time::sleep(LISTING_STOP_GRACE)));
                     }
+                }
+                _ = async {
+                    if let Some(sleep) = force_at.as_mut() {
+                        sleep.await;
+                    }
+                }, if force_at.is_some() => {
+                    cancel.store(true, Ordering::Release);
+                    force_at = None;
                 }
             }
         };
@@ -6760,5 +6813,312 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             assert_eq!(path_request_count(&server, "/seg-2.ts"), 3);
             assert_eq!(path_request_count(&server, "/seg-3.ts"), 3);
         }
+    }
+
+    /// A lister that ignores `request.stop` on its first call (simulating gallery-dl stalled on a socket or 429
+    /// backoff) and only exits when `request.cancel` turns true (or after a safety timeout so a failing test exits).
+    fn stalled_lister(started: Arc<std::sync::atomic::AtomicUsize>, follow_up_url: Option<String>) -> Lister {
+        Arc::new(move |request: &ListRequest| {
+            let call = started.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 1 || follow_up_url.is_none() {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if request.cancel.load(Ordering::Acquire) {
+                        return Ok(Listed::Stopped);
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                return Ok(Listed::Stopped);
+            }
+            std::fs::write(
+                &request.list,
+                serde_json::json!({"name": "a.jpg", "url": follow_up_url.as_ref().unwrap()}).to_string(),
+            )
+            .unwrap();
+            Ok(Listed::Whole)
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pausing_a_stalled_archive_listing_and_immediately_resuming_frees_slot_and_completes() {
+        let server = TestServer::with_files(vec![("/a.jpg".into(), b"picture".to_vec())], Behaviour::default());
+        let s = setup(AT_ONCE);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        s.manager.set_lister(Some(stalled_lister(started.clone(), Some(server.url("/a.jpg")))));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        for _ in 0..200 {
+            if started.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        let paused_at = Instant::now();
+        s.manager.pause(task.id);
+        s.manager.resume(task.id);
+
+        let done =
+            tokio::time::timeout(Duration::from_secs(3), wait_for(&s.manager, task.id, |st| *st == State::Completed))
+                .await
+                .expect("pause + immediate resume on stalled listing must complete within 3 s");
+        assert!(paused_at.elapsed() < Duration::from_secs(3), "took {:?}", paused_at.elapsed());
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(zip_names(&done.path), ["a.jpg"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_stalled_archive_listing_frees_slot_and_cleans_up_files_folder() {
+        let s = setup(AT_ONCE);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        for _ in 0..200 {
+            if started.load(Ordering::SeqCst) >= 1 && folder.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(folder.exists());
+
+        let cancelled_at = Instant::now();
+        s.manager.cancel(task.id);
+
+        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, task.id))
+            .await
+            .expect("cancelling stalled listing must free slot within 3 s");
+        assert!(cancelled_at.elapsed() < Duration::from_secs(3), "took {:?}", cancelled_at.elapsed());
+        assert!(!folder.exists(), ".files/ folder must be deleted once cancelled listing stops");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removing_a_stalled_archive_listing_frees_slot_and_cleans_up_files_folder() {
+        let s = setup(AT_ONCE);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        for _ in 0..200 {
+            if started.load(Ordering::SeqCst) >= 1 && folder.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(folder.exists());
+
+        let removed_at = Instant::now();
+        s.manager.remove(task.id);
+
+        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, task.id))
+            .await
+            .expect("removing stalled listing must free slot within 3 s");
+        assert!(removed_at.elapsed() < Duration::from_secs(3), "took {:?}", removed_at.elapsed());
+        assert!(!folder.exists(), ".files/ folder must be deleted once removed listing stops");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_one_of_three_stalled_archive_listings_starts_fourth_queued_download() {
+        let server = TestServer::start(body(2_000), Behaviour::default());
+        let s = setup(AT_ONCE);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+
+        let a1 = s.manager.add_archive(new_archive(&s));
+        let a2 = s.manager.add_archive(new_archive(&s));
+        let a3 = s.manager.add_archive(new_archive(&s));
+        for _ in 0..200 {
+            if started.load(Ordering::SeqCst) == AT_ONCE {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(started.load(Ordering::SeqCst), AT_ONCE);
+
+        let fourth = s.manager.add(new_download(&s, &server, "Fourth.mp4"));
+        assert_eq!(s.manager.get(fourth.id).unwrap().state, State::Queued);
+
+        let cancelled_at = Instant::now();
+        s.manager.cancel(a1.id);
+
+        tokio::time::timeout(Duration::from_secs(3), wait_for(&s.manager, fourth.id, |st| *st == State::Completed))
+            .await
+            .expect("4th queued download must start and finish within 3 s after cancelling one stalled listing");
+        assert!(cancelled_at.elapsed() < Duration::from_secs(3), "took {:?}", cancelled_at.elapsed());
+
+        s.manager.cancel(a2.id);
+        s.manager.cancel(a3.id);
+        wait_not_running(&s.manager, a2.id).await;
+        wait_not_running(&s.manager, a3.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_or_pausing_during_401_403_or_retry_refresh_triggers_drop_guard_and_releases_turn() {
+        use crate::engine::{cancel_flag, CancelOnDrop};
+        use crate::session::{CookieFile, SessionCookie};
+
+        async fn run_case(status: u16, via_retry: bool, cancel_task: bool) {
+            let server = TestServer::start(body(1_000), Behaviour { status: Some(status), ..Behaviour::default() });
+            let s = setup(AT_ONCE);
+            let turn = Arc::new(Mutex::new(()));
+            let in_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cookie_dir = s.folder.path().join("sign-in");
+            let cookie_path_slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+
+            if via_retry {
+                // First fail with 403 and no refresh installed, then install the blocking refresh and call retry().
+                let mut dl = new_download(&s, &server, "Clip.mp4");
+                dl.page_url = "https://youtu.be/x".into();
+                let task = s.manager.add(dl);
+                wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+                wait_not_running(&s.manager, task.id).await;
+
+                let (turn_r, in_r, dir_r, path_r) =
+                    (turn.clone(), in_refresh.clone(), cookie_dir.clone(), cookie_path_slot.clone());
+                s.manager.set_refresh(Arc::new(move |_| {
+                    let (turn, in_refresh, cookie_dir, cookie_path_slot) =
+                        (turn_r.clone(), in_r.clone(), dir_r.clone(), path_r.clone());
+                    Box::pin(async move {
+                        let flag = cancel_flag();
+                        let _guard = CancelOnDrop::new(flag.clone());
+                        let cookies = CookieFile::write(
+                            &cookie_dir,
+                            &[SessionCookie {
+                                domain: Some(".youtube.com".into()),
+                                name: "SID".into(),
+                                value: "secret".into(),
+                                ..SessionCookie::default()
+                            }],
+                            "",
+                        )
+                        .unwrap()
+                        .unwrap();
+                        *lock(&cookie_path_slot) = Some(cookies.path().to_path_buf());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _turn = lock(&turn);
+                            in_refresh.store(true, Ordering::Release);
+                            let deadline = Instant::now() + Duration::from_secs(5);
+                            while Instant::now() < deadline && !flag.load(Ordering::Acquire) {
+                                std::thread::sleep(Duration::from_millis(15));
+                            }
+                            drop(cookies);
+                        })
+                        .await;
+                        None
+                    })
+                }));
+
+                s.manager.retry(task.id);
+                for _ in 0..200 {
+                    if in_refresh.load(Ordering::Acquire) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert!(in_refresh.load(Ordering::Acquire));
+
+                let stopped_at = Instant::now();
+                if cancel_task {
+                    s.manager.cancel(task.id);
+                } else {
+                    s.manager.pause(task.id);
+                }
+                let _unblocked = lock(&turn);
+                assert!(stopped_at.elapsed() < Duration::from_millis(100), "turn took {:?}", stopped_at.elapsed());
+                let cookie_path = lock(&cookie_path_slot).clone().unwrap();
+                assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
+                return;
+            }
+
+            let (turn_r, in_r, dir_r, path_r) =
+                (turn.clone(), in_refresh.clone(), cookie_dir.clone(), cookie_path_slot.clone());
+            s.manager.set_refresh(Arc::new(move |_| {
+                let (turn, in_refresh, cookie_dir, cookie_path_slot) =
+                    (turn_r.clone(), in_r.clone(), dir_r.clone(), path_r.clone());
+                Box::pin(async move {
+                    let flag = cancel_flag();
+                    let _guard = CancelOnDrop::new(flag.clone());
+                    let cookies = CookieFile::write(
+                        &cookie_dir,
+                        &[SessionCookie {
+                            domain: Some(".youtube.com".into()),
+                            name: "SID".into(),
+                            value: "secret".into(),
+                            ..SessionCookie::default()
+                        }],
+                        "",
+                    )
+                    .unwrap()
+                    .unwrap();
+                    *lock(&cookie_path_slot) = Some(cookies.path().to_path_buf());
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _turn = lock(&turn);
+                        in_refresh.store(true, Ordering::Release);
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while Instant::now() < deadline && !flag.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        drop(cookies);
+                    })
+                    .await;
+                    None
+                })
+            }));
+
+            let mut dl = new_download(&s, &server, "Clip.mp4");
+            dl.page_url = "https://youtu.be/x".into();
+            let task = s.manager.add(dl);
+            for _ in 0..200 {
+                if in_refresh.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(in_refresh.load(Ordering::Acquire));
+
+            let stopped_at = Instant::now();
+            if cancel_task {
+                s.manager.cancel(task.id);
+            } else {
+                s.manager.pause(task.id);
+            }
+            let _unblocked = lock(&turn);
+            assert!(stopped_at.elapsed() < Duration::from_millis(100), "turn took {:?}", stopped_at.elapsed());
+            let cookie_path = lock(&cookie_path_slot).clone().unwrap();
+            assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
+        }
+
+        // Pause on 403 auto-refresh, cancel on 401 auto-refresh, and cancel on Retry refresh.
+        run_case(403, false, false).await;
+        run_case(401, false, true).await;
+        run_case(403, true, true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_pauses_active_and_queued_downloads() {
+        let s = setup(1);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+
+        let first = s.manager.add_archive(new_archive(&s));
+        for _ in 0..200 {
+            if started.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let second = s.manager.add_archive(new_archive(&s));
+        assert_eq!(s.manager.get(second.id).unwrap().state, State::Queued);
+
+        s.manager.pause_all();
+
+        assert_eq!(s.manager.get(first.id).unwrap().state, State::Paused);
+        assert_eq!(s.manager.get(second.id).unwrap().state, State::Paused);
+        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, first.id))
+            .await
+            .expect("pause_all must stop active listing within 3 s");
     }
 }
