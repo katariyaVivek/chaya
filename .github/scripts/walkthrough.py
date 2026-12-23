@@ -247,16 +247,19 @@ def wait_for_gone(label, timeout=40, **criteria):
         require_app()
         nodes, _ = ui_dump()
         dismiss_not_responding(nodes)
-        if find(nodes, **criteria) is None:
+        if nodes and find(nodes, **criteria) is None:
             record(label, True)
             return nodes, True
         if time.time() > deadline:
-            record(label, False, f"still present: {criteria}")
+            detail = f"empty UI dump while waiting for gone: {criteria}" if not nodes else f"still present: {criteria}"
+            record(label, False, detail)
             return nodes, False
         time.sleep(2)
 
 
 def _transition_done(nodes, expect=None, expect_gone=None):
+    if not nodes:
+        return False
     if expect and not find(nodes, **expect):
         return False
     if expect_gone and find(nodes, **expect_gone):
@@ -296,6 +299,8 @@ def retap_until(criteria, expect=None, expect_gone=None, tries=2, wait=10):
         dismiss_not_responding(nodes)
         if _transition_done(nodes, expect=expect, expect_gone=expect_gone):
             return
+        if not nodes:
+            continue
         node = find(nodes, **criteria)
         if node is None:
             return
@@ -373,11 +378,13 @@ def launch_fresh():
     return field is not None
 
 
-def open_url(url):
-    require_app()
-    nodes, _ = ui_dump()
-    dismiss_not_responding(nodes)
-    field = find(nodes, cls="android.widget.EditText")
+def focus_address_bar(label, field=None):
+    """Taps the address bar and verifies focus or soft keyboard, retrying a dropped tap once."""
+    if field is None:
+        require_app()
+        nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
+        field = find(nodes, cls="android.widget.EditText")
     if field:
         tap_node(field)
     else:
@@ -388,7 +395,7 @@ def open_url(url):
     dismiss_not_responding(nodes)
     active_field = find(nodes, cls="android.widget.EditText")
     if active_field is None:
-        record(f"opened {url}", False, "address bar not found")
+        record(label, False, "address bar not found")
         return False
     if active_field.get("focused") == "false" and not keyboard_shown()[0]:
         tap_node(active_field)
@@ -398,8 +405,14 @@ def open_url(url):
         dismiss_not_responding(nodes)
         active_field = find(nodes, cls="android.widget.EditText")
         if active_field is None or (active_field.get("focused") == "false" and not keyboard_shown()[0]):
-            record(f"opened {url}", False, "address bar not focused")
+            record(label, False, "address bar not focused")
             return False
+    return True
+
+
+def open_url(url):
+    if not focus_address_bar(f"opened {url}"):
+        return False
     type_text(url)
     time.sleep(1)
     adb("shell", "input", "keyevent", "66")  # Enter -> Go
@@ -444,21 +457,28 @@ def monitor_download(tag, seconds):
     start = time.time()
     last_shot = 0.0
     done = False
+    failure_detail = None
     while time.time() - start < seconds:
         require_app()
         nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
         texts = visible_texts(nodes)
         interesting = [t.replace("\n", " / ") for t in texts if re.search(r"\d+%|Saved|Failed|Paused|\bMB\b|\bKB\b| B /", t)]
         log(f"[{tag}] t={int(time.time() - start)}s cache={cache_kb()}KB ui={interesting[:6]}")
         if any("Saved" in t for t in texts):
             done = True
             break
+        if any("Failed" in t for t in texts):
+            failed_texts = [t.replace("\n", " / ") for t in texts if "Failed" in t]
+            failure_detail = f"download failed after {int(time.time() - start)}s: {' | '.join(failed_texts[:3])}"
+            break
         if time.time() - last_shot > 60:
             snapshot(f"{tag}-downloads-{int(time.time() - start)}s")
             last_shot = time.time()
         time.sleep(15)
     snapshot(f"{tag}-downloads-final")
-    record(f"{tag}: download finishes", done, f"after {int(time.time() - start)}s")
+    detail = failure_detail if failure_detail is not None else f"after {int(time.time() - start)}s"
+    record(f"{tag}: download finishes", done, detail)
 
 
 def detect_crash(text, pkg=PKG):
@@ -803,9 +823,7 @@ def scenario_history():
     snapshot("history-screen")
     adb("shell", "input", "keyevent", "4")  # Back to the browser
     _, field = wait_for("history: back on the start screen", 20, cls="android.widget.EditText")
-    if field:
-        tap_node(field)
-        time.sleep(1.5)
+    if field and focus_address_bar("history: focus address bar", field=field):
         type_text("Launch")
         wait_for("history: typing suggests the bookmark", 20, desc_contains="Bookmark")
         snapshot("history-suggestions")
