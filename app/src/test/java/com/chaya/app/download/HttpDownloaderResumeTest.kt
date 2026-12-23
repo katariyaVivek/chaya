@@ -338,11 +338,12 @@ class HttpDownloaderResumeTest {
         }
 
         val deleteEntered = CountDownLatch(1)
+        val cancelLanded = CountDownLatch(1)
         val file = object : File(tempDir, "p.bin") {
             override fun delete(): Boolean {
                 deleteEntered.countDown()
-                // Hold the delete window open so the concurrent cancel lands before restart runs.
-                Thread.sleep(100)
+                // Hold the delete window open until the concurrent cancel has landed, however busy the machine is.
+                cancelLanded.await(5, TimeUnit.SECONDS)
                 return super.delete()
             }
         }
@@ -368,6 +369,7 @@ class HttpDownloaderResumeTest {
         assertTrue("mismatched 206 never reached delete", deleteEntered.await(5, TimeUnit.SECONDS))
         cancelled.set(true)
         downloader.cancel(2L)
+        cancelLanded.countDown()
 
         assertFalse("cancelled 206 restart must not resurrect and complete", completed.await(1, TimeUnit.SECONDS))
         assertFalse("onProgress must not fire after cancel", progressAfterCancel.get())
