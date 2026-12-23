@@ -182,8 +182,12 @@ pub enum Outcome {
     Stopped,
 }
 
-/// Tries after a dropped connection before giving up, and how long to wait before each.
-const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// Tries after a dropped connection or transient server error before giving up, and how long to wait before each.
+pub(super) const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+async fn part_size(part: &Path) -> u64 {
+    tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0)
+}
 
 /// Fetches `source` into `part`, continuing what `part` already holds. `stop` turning true stops it.
 pub async fn fetch(
@@ -192,6 +196,29 @@ pub async fn fetch(
     part: &Path,
     stop: &watch::Receiver<bool>,
     on_progress: &mut (dyn FnMut(Progress) + Send),
+) -> Result<Outcome, DownloadError> {
+    fetch_inner(client, source, part, stop, on_progress, &RETRY_WAITS).await
+}
+
+#[cfg(test)]
+pub(super) async fn fetch_with_waits(
+    client: &Client,
+    source: &Source,
+    part: &Path,
+    stop: &watch::Receiver<bool>,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+    retry_waits: &[Duration],
+) -> Result<Outcome, DownloadError> {
+    fetch_inner(client, source, part, stop, on_progress, retry_waits).await
+}
+
+async fn fetch_inner(
+    client: &Client,
+    source: &Source,
+    part: &Path,
+    stop: &watch::Receiver<bool>,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+    retry_waits: &[Duration],
 ) -> Result<Outcome, DownloadError> {
     if source.stream {
         return stream::fetch(client, source, part, stop, on_progress).await;
@@ -204,17 +231,25 @@ pub async fn fetch(
             PieceOutcome::NoPieces => {}
         }
     }
-    let mut waits = RETRY_WAITS.iter();
+    let mut waits = retry_waits.iter();
     loop {
+        let before = part_size(part).await;
         match fetch_once(client, source, part, stop.clone(), on_progress).await {
-            Err(DownloadError::Network | DownloadError::Incomplete) if !*stop.borrow() => match waits.next() {
-                Some(wait) => {
-                    if stoppable_sleep(*wait, stop.clone()).await {
-                        return Ok(Outcome::Stopped);
-                    }
+            Err(error @ (DownloadError::Network | DownloadError::Incomplete | DownloadError::Http(500..=599)))
+                if !*stop.borrow() =>
+            {
+                if part_size(part).await > before {
+                    waits = retry_waits.iter();
                 }
-                None => return Err(DownloadError::Network),
-            },
+                match waits.next() {
+                    Some(wait) => {
+                        if stoppable_sleep(*wait, stop.clone()).await {
+                            return Ok(Outcome::Stopped);
+                        }
+                    }
+                    None => return Err(error),
+                }
+            }
             other => return other,
         }
     }
@@ -796,6 +831,128 @@ mod tests {
                 "{label} fallback continues from exact byte offset without truncating: {:?}",
                 requests
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_5xx_responses_are_retried_and_recover() {
+        let content = body(120_000);
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { path_status: [("/file".to_string(), (503, Some(2)))].into(), ..Behaviour::default() },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        assert_eq!(server.requests().len(), 3, "two 503s then 200");
+    }
+
+    #[tokio::test]
+    async fn persistent_5xx_exhausts_retries_and_preserves_http_error() {
+        let server = TestServer::start(
+            body(10_000),
+            Behaviour { path_status: [("/file".to_string(), (503, None))].into(), ..Behaviour::default() },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Err(DownloadError::Http(503)));
+        assert_eq!(result.unwrap_err().message(), "The site had a problem. Try again in a while.");
+        assert_eq!(server.requests().len(), 3, "initial attempt + 2 retries");
+        assert!(!part.exists());
+    }
+
+    #[tokio::test]
+    async fn persistent_incomplete_exhausts_retries_and_preserves_incomplete_error() {
+        let content = body(100_000);
+        let server = TestServer::start(content.clone(), Behaviour { partial_206_len: Some(0), ..Behaviour::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        std::fs::write(&part, &content[..40_000]).unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Err(DownloadError::Incomplete));
+        assert_eq!(result.unwrap_err().message(), "The download ended before the whole file arrived.");
+        assert_eq!(server.requests().len(), 3, "initial attempt + 2 retries");
+        assert_eq!(std::fs::read(&part).unwrap().len(), 40_000);
+    }
+
+    #[tokio::test]
+    async fn repeated_drops_with_forward_progress_reset_the_retry_budget() {
+        let content = body(200_000);
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { path_cut_after: [("/file".to_string(), (40_000, Some(4)))].into(), ..Behaviour::default() },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 5, "4 drops with forward progress exceed the 2-retry budget and finish on the 5th");
+        for (i, req) in requests.iter().enumerate().skip(1) {
+            assert!(req.contains("range: bytes="), "request {i} resumes from partial file: {req}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_resumable_200_drops_do_not_reset_the_retry_budget() {
+        let content = body(200_000);
+        let server = TestServer::start(
+            content,
+            Behaviour {
+                ignore_range: true,
+                path_cut_after: [("/file".to_string(), (40_000, None))].into(),
+                ..Behaviour::default()
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Err(DownloadError::Network));
+        assert_eq!(
+            server.requests().len(),
+            3,
+            "first 200 grows .part (0 -> 40k), next two truncate to 40k without progress and exhaust retries"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_retryable_4xx_statuses_fail_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+        for status in [401, 403, 404, 410, 429] {
+            let server = TestServer::start(body(10), Behaviour { status: Some(status), ..Behaviour::default() });
+            let part = dir.path().join(format!("{status}.mp4.part"));
+            let source = Source { url: server.url("/file"), ..Source::default() };
+
+            let result =
+                fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+            assert_eq!(result, Err(DownloadError::Http(status)), "HTTP {status}");
+            assert_eq!(server.requests().len(), 1, "HTTP {status} must not be retried");
         }
     }
 }
