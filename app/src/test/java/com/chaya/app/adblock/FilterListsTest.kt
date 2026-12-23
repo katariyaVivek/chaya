@@ -157,6 +157,27 @@ class FilterListsTest {
         assertFalse(FilterLists.looksLikeList(html, minRules = 2))
     }
 
+    @Test
+    fun `looksLikeList ignores blank and whitespace-only lines on both LF and CRLF`() {
+        dir.mkdirs()
+        val lfBlanksOnly = File(dir, "lf-blanks.txt").apply {
+            writeText("[Adblock Plus 2.0]\n\n   \n\t\n||a.example^\n\n")
+        }
+        assertFalse("blank LF lines do not count toward minRules", FilterLists.looksLikeList(lfBlanksOnly, minRules = 2))
+        assertTrue("one non-blank LF rule meets minRules = 1", FilterLists.looksLikeList(lfBlanksOnly, minRules = 1))
+
+        val crlfBlanksOnly = File(dir, "crlf-blanks.txt").apply {
+            writeText("[Adblock Plus 2.0]\r\n\r\n   \r\n\t\r\n||a.example^\r\n\r\n")
+        }
+        assertFalse("blank CRLF lines do not count toward minRules", FilterLists.looksLikeList(crlfBlanksOnly, minRules = 2))
+        assertTrue("one non-blank CRLF rule meets minRules = 1", FilterLists.looksLikeList(crlfBlanksOnly, minRules = 1))
+
+        val crlfEnough = File(dir, "crlf-enough.txt").apply {
+            writeText("! Title: Test\r\n\r\n||a.example^\r\n  \r\n||b.example^\r\n")
+        }
+        assertTrue("two non-blank CRLF rules meet minRules = 2", FilterLists.looksLikeList(crlfEnough, minRules = 2))
+    }
+
     /** Lists with one of uBlock Origin's own, which includes sub-lists from beside it. */
     private fun listsWithUblock() = FilterLists(
         dir = dir,

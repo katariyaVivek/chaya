@@ -273,5 +273,11 @@ pub(crate) fn looks_like_list(body: &[u8], min_rules: usize) -> bool {
     if !header.starts_with(b"[Adblock Plus") && !header.starts_with(b" Title:") {
         return false;
     }
-    body.split(|&b| b == b'\n').skip(1).filter(|l| !l.is_empty()).count() >= min_rules
+    body.split(|&b| b == b'\n')
+        .skip(1)
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .filter(|l| l.iter().any(|b| !b.is_ascii_whitespace()))
+        .take(min_rules)
+        .count()
+        >= min_rules
 }

@@ -67,6 +67,21 @@ fn wildcards_separators_and_anchors() {
 }
 
 #[test]
+fn separators_and_wildcards_handle_non_ascii_punctuation_and_letters_consistently() {
+    let e = engine(&["||example.com/ad^", "||example.com/ad^1", "||example.com/p*z^", "^ad^", "café^"]);
+
+    assert!(blocks(&e, "https://example.com/ad§1"), "section sign is a separator");
+    assert!(blocks(&e, "https://example.com/ad€1"), "euro sign is a separator");
+    assert!(!blocks(&e, "https://example.com/adé1"), "accented letter is not a separator");
+    assert!(blocks(&e, "https://example.com/p§é€z§"), "wildcard backtracks cleanly across multi-byte characters");
+    assert!(!blocks(&e, "https://example.com/p§zée"), "wildcard does not treat accented letter as trailing separator");
+    assert!(blocks(&e, "https://site.example/§ad€"), "leading separator matches non-ASCII punctuation");
+    assert!(!blocks(&e, "https://site.example/éad§"), "leading separator does not match non-ASCII letter");
+    assert!(blocks(&e, "https://site.example/café§1"), "non-ASCII literal followed by separator");
+    assert!(!blocks(&e, "https://site.example/caféé"), "non-ASCII literal not followed by separator");
+}
+
+#[test]
 fn rules_match_whatever_the_case_of_the_address_unless_they_ask_not_to() {
     let e = engine(&["/AdServer/*", "/TrackMe$match-case"]);
     assert!(blocks(&e, "https://x.example/adserver/a.js"));
@@ -1340,6 +1355,46 @@ mod guard_tests {
             "inside a longer"
         );
         assert!(!leads_to("https://r.example/go?to=%E2%82%ac%", "https://b.example/", "b.example"), "odd escapes");
+        assert!(
+            leads_to(
+                "https://r.example/go?q=100%&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+            "malformed percent before valid escape still decodes redirect target",
+        );
+        assert!(
+            leads_to(
+                "https://r.example/go?url=https%3A%2F%2Fdest.example%2Fpage&trail=%",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+            "trailing percent does not abort earlier escapes",
+        );
+        assert!(
+            leads_to(
+                "https://r.example/go?q=%%2F&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+            "double percent preserves first and decodes following escape",
+        );
+        assert!(
+            !leads_to(
+                "https://r.example/go?bad=%FF%FE&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+            "invalid UTF-8 bytes fall back to raw query",
+        );
+        assert!(
+            leads_to(
+                "https://r.example/go?bad=%FF%FE&url=https://dest.example/page",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+            "invalid UTF-8 bytes still match unencoded host in raw query fallback",
+        );
     }
 }
 
@@ -1456,6 +1511,17 @@ fn a_list_is_known_by_its_header_and_its_length() {
     assert!(looks_like_list(b"\xef\xbb\xbf![Adblock Plus 2.0]\n||a.example^\n", 1));
     assert!(!looks_like_list(b"<html>Captive portal</html>\n||a.example^\n", 1));
     assert!(!looks_like_list(b"[Adblock Plus 2.0]\n", 1));
+    assert!(
+        !looks_like_list(b"[Adblock Plus 2.0]\n\n   \n\t\n||a.example^\n\n", 2),
+        "blank LF lines do not count toward min_rules",
+    );
+    assert!(looks_like_list(b"[Adblock Plus 2.0]\n\n   \n\t\n||a.example^\n\n", 1));
+    assert!(
+        !looks_like_list(b"[Adblock Plus 2.0]\r\n\r\n   \r\n\t\r\n||a.example^\r\n\r\n", 2),
+        "blank CRLF lines do not count toward min_rules",
+    );
+    assert!(looks_like_list(b"[Adblock Plus 2.0]\r\n\r\n   \r\n\t\r\n||a.example^\r\n\r\n", 1));
+    assert!(looks_like_list(b"! Title: Test\r\n\r\n||a.example^\r\n  \r\n||b.example^\r\n", 2));
 }
 
 #[test]

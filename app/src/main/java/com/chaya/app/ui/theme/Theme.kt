@@ -1,5 +1,6 @@
 package com.chaya.app.ui.theme
 
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -7,8 +8,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Shapes
 
@@ -140,8 +144,23 @@ private val ChayaShapes = Shapes(
 )
 
 @Composable
+internal fun isSystemReducedMotion(): Boolean {
+    val context = LocalContext.current
+    val animatorScale = runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
+    }.getOrDefault(1f)
+    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor
+    return animatorScale == 0f || motionScale == 0f
+}
+
+@Composable
 fun ChayaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    reducedMotion: Boolean = isSystemReducedMotion(),
     content: @Composable () -> Unit
 ) {
     // Deliberately NOT using Material You dynamic color: the brand palette is
@@ -150,7 +169,10 @@ fun ChayaTheme(
 
     val extended = if (darkTheme) DarkExtendedColors else LightExtendedColors
 
-    CompositionLocalProvider(LocalChayaColors provides extended) {
+    CompositionLocalProvider(
+        LocalChayaColors provides extended,
+        LocalReducedMotion provides reducedMotion,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,
