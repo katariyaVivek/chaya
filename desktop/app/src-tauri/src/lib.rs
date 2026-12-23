@@ -657,7 +657,7 @@ pub fn run() {
             tauri::async_runtime::spawn(speech::Speaking::work(app.handle().clone()));
             app.manage(translate::Translating::default());
             app.manage(Videos::in_folder(app.path().app_data_dir()?.join(video::FOLDER)));
-            app.manage(pipeline::Pipeline);
+            app.manage(pipeline::Pipeline::default());
             app.manage(highlights::Finding::default());
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());

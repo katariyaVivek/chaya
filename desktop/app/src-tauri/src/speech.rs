@@ -4,7 +4,6 @@
 //! whose key is kept in Credential Manager beside the AI model's (`cloud::OWN_KEY`). One video at a time, the rest waiting their turn; the window hears
 //! how each goes as `speech` events, and finds the subtitles next to the video when they are made.
 
-use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant};
 use chaya_core::ai::Endpoint;
 use chaya_core::download::join::Joiner;
 use chaya_core::download::manager::{Kind, State as TaskState, Task};
+use chaya_core::jobs::{EnqueueResult, QueuedJobs, RunToken, StopOutcome};
 use chaya_core::reqwest::Client;
 use chaya_core::speech::cloud::{self, Ask, Cloud};
 use chaya_core::speech::models::{self, Model};
@@ -33,17 +33,13 @@ pub struct Speaking {
     /// ffmpeg and whisper.cpp, when the engine carries both; without them, subtitles are not offered.
     tools: Option<Tools>,
     client: Client,
-    jobs: Mutex<Jobs>,
+    jobs: Mutex<QueuedJobs<SpeechJob, watch::Sender<bool>, JobView>>,
     wake: Notify,
 }
 
-#[derive(Default)]
-struct Jobs {
-    waiting: VecDeque<u64>,
-    /// The video being listened to, and what stops it.
-    running: Option<(u64, watch::Sender<bool>)>,
-    /// How each video asked for has got on, for the window.
-    views: HashMap<u64, JobView>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SpeechJob {
+    pipeline_token: Option<RunToken>,
 }
 
 /// How making a video's subtitles is going, as the window shows it.
@@ -85,39 +81,56 @@ impl Speaking {
         self.speech.forget(id);
     }
 
-    /// Asks for download `id`'s subtitles to be made, after any already asked for.
-    pub(crate) fn ask_for(&self, app: &AppHandle, id: u64) {
-        self.ask(app, id);
-    }
-
-    /// Stops making download `id`'s subtitles, or takes it out of the queue.
-    pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) {
-        let mut jobs = lock(&self.jobs);
-        if let Some((_, stop)) = jobs.running.as_ref().filter(|(running, _)| *running == id) {
-            let _ = stop.send(true);
+    /// Asks for download `id`'s subtitles to be made, after any already asked for, optionally associated with a
+    /// `Pipeline` stage token.
+    pub(crate) fn ask_for(&self, app: &AppHandle, id: u64, pipeline_token: Option<RunToken>) {
+        if self.tools.is_none() {
             return;
         }
-        let had = jobs.waiting.iter().any(|waiting| *waiting == id) || jobs.views.contains_key(&id);
-        jobs.waiting.retain(|waiting| *waiting != id);
-        jobs.views.remove(&id);
-        drop(jobs);
-        if had {
-            let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+        let waiting_view = JobView { id, state: "waiting", ..JobView::default() };
+        let wanted = SpeechJob { pipeline_token };
+        let enqueued = {
+            let mut jobs = lock(&self.jobs);
+            matches!(
+                jobs.enqueue_or_update(id, wanted, waiting_view.clone(), |active| {
+                    if pipeline_token.is_some() {
+                        active.pipeline_token = pipeline_token;
+                    }
+                }),
+                EnqueueResult::Enqueued(_)
+            )
+        };
+        if enqueued {
+            let _ = app.emit("speech", waiting_view);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Stops making download `id`'s subtitles, or takes it out of the queue. Returns the stopped job's pipeline
+    /// stage token, if any.
+    pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) -> Option<RunToken> {
+        let outcome = lock(&self.jobs).stop(id);
+        match outcome {
+            StopOutcome::StoppedRunning { payload, stop, .. } => {
+                let _ = stop.send(true);
+                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                payload.pipeline_token
+            }
+            StopOutcome::RemovedQueued { payload, .. } => {
+                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                payload.pipeline_token
+            }
+            StopOutcome::ClearedView => {
+                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                None
+            }
+            StopOutcome::Idle => None,
         }
     }
 
     /// Asks for download `id`'s subtitles to be made, after any already asked for.
     fn ask(&self, app: &AppHandle, id: u64) {
-        {
-            let mut jobs = lock(&self.jobs);
-            let busy = jobs.waiting.contains(&id) || jobs.running.as_ref().is_some_and(|(r, _)| *r == id);
-            if busy || self.tools.is_none() {
-                return;
-            }
-            jobs.waiting.push_back(id);
-        }
-        self.show(app, JobView { id, state: "waiting", ..JobView::default() });
-        self.wake.notify_one();
+        self.ask_for(app, id, None);
     }
 
     /// A video downloaded: its subtitles are made when the person asked for every download's, and it came without any.
@@ -134,48 +147,80 @@ impl Speaking {
         }
     }
 
-    fn show(&self, app: &AppHandle, view: JobView) {
-        lock(&self.jobs).views.insert(view.id, view.clone());
-        let _ = app.emit("speech", view);
+    fn show_if_current(&self, app: &AppHandle, token: RunToken, view: JobView) {
+        if lock(&self.jobs).update_view(view.id, token, view.clone()) {
+            let _ = app.emit("speech", view);
+        }
     }
 
     /// Makes the subtitles asked for, one video at a time, for as long as the app runs.
     pub async fn work(app: AppHandle) {
         loop {
             let speaking = app.state::<Speaking>();
-            let next = lock(&speaking.jobs).waiting.pop_front();
-            let Some(id) = next else {
+            let next = lock(&speaking.jobs).start_next(|| watch::channel(false));
+            let Some((queued, stop)) = next else {
                 speaking.wake.notified().await;
                 continue;
             };
-            let (tx, stop) = watch::channel(false);
-            lock(&speaking.jobs).running = Some((id, tx));
-            let result = speaking.make(&app, id, &stop).await;
-            lock(&speaking.jobs).running = None;
+            let id = queued.id;
+            let token = queued.token;
+            let result = speaking.make(&app, id, token, &stop).await;
             match result {
                 Ok(done) => {
-                    speaking.show(&app, JobView { id, state: "done", ..done });
-                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "done", None);
+                    let done_view = JobView { id, state: "done", ..done };
+                    let finished = lock(&speaking.jobs).finish(id, token, Some(done_view.clone()));
+                    if let Some(finished) = finished {
+                        let _ = app.emit("speech", done_view);
+                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
+                            &app,
+                            id,
+                            finished.pipeline_token,
+                            "done",
+                            None,
+                        );
+                    }
                 }
                 Err(SpeechError::Stopped) => {
-                    lock(&speaking.jobs).views.remove(&id);
-                    let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
-                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "stopped", None);
+                    let finished = lock(&speaking.jobs).finish(id, token, None);
+                    if let Some(finished) = finished {
+                        let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
+                            &app,
+                            id,
+                            finished.pipeline_token,
+                            "stopped",
+                            None,
+                        );
+                    }
                 }
                 Err(error) => {
                     let message = error.message();
-                    speaking.show(
-                        &app,
-                        JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() },
-                    );
-                    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "failed", Some(message));
+                    let failed_view =
+                        JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() };
+                    let finished = lock(&speaking.jobs).finish(id, token, Some(failed_view.clone()));
+                    if let Some(finished) = finished {
+                        let _ = app.emit("speech", failed_view);
+                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
+                            &app,
+                            id,
+                            finished.pipeline_token,
+                            "failed",
+                            Some(message),
+                        );
+                    }
                 }
             }
         }
     }
 
     /// Makes download `id`'s subtitles; the language they are in, where they were heard, and how long that took.
-    async fn make(&self, app: &AppHandle, id: u64, stop: &watch::Receiver<bool>) -> Result<JobView, SpeechError> {
+    async fn make(
+        &self,
+        app: &AppHandle,
+        id: u64,
+        token: RunToken,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<JobView, SpeechError> {
         let tools = self.tools.as_ref().ok_or(SpeechError::NoProgram)?;
         let task = app.state::<Downloads>().manager.get(id).filter(|t| t.state == TaskState::Completed);
         let task = task.ok_or(SpeechError::NoSound)?;
@@ -221,9 +266,12 @@ impl Speaking {
                         JobView { id, state: "listening", percent, on, model, ..JobView::default() }
                     }
                 };
-                self.show(app, view);
+                self.show_if_current(app, token, view);
             })
             .await?;
+        if !lock(&self.jobs).is_current(id, token) {
+            return Err(SpeechError::Stopped);
+        }
         let language = made.path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('.')).map(|(_, l)| l);
         let language = language.map(str::to_string);
         let seconds = began.map(|began| began.elapsed().as_secs());
@@ -321,7 +369,7 @@ pub fn speech_status(speaking: State<'_, Speaking>) -> SpeechStatus {
         own_key: crate::ai::key_of(cloud::OWN_KEY).is_some(),
         settings,
         models,
-        jobs: lock(&speaking.jobs).views.values().cloned().collect(),
+        jobs: lock(&speaking.jobs).views(),
     }
 }
 
@@ -384,7 +432,7 @@ pub fn set_speech(settings: Settings, speaking: State<'_, Speaking>) -> Result<(
 #[tauri::command]
 pub fn delete_speech_model(id: String, speaking: State<'_, Speaking>) -> Result<(), String> {
     let model = models::find(&id).ok_or("There is no such model.")?;
-    if lock(&speaking.jobs).running.is_some() {
+    if lock(&speaking.jobs).is_worker_busy() {
         return Err("Subtitles are being made. Delete the model once they are done.".into());
     }
     speaking.speech.models.delete(model);
@@ -421,6 +469,6 @@ pub fn make_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
 /// Stops making download `id`'s subtitles, or takes it out of the queue. A model's fetch keeps what arrived.
 #[tauri::command]
 pub fn stop_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
-    speaking.stop_for(&app, id);
-    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, "stopped", None);
+    let pipeline_token = speaking.stop_for(&app, id);
+    app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, pipeline_token, "stopped", None);
 }
