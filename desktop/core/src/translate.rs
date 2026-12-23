@@ -138,9 +138,8 @@ fn batches(lines: &[String], done: &[Option<String>]) -> Vec<Vec<usize>> {
     for n in (0..lines.len()).filter(|&n| done[n].is_none()) {
         let line_chars = char_count(&lines[n]);
         let follows = batches.last().and_then(|b| b.last()).is_some_and(|&prev| prev + 1 == n);
-        let fits = batches
-            .last()
-            .is_some_and(|b| b.len() < BATCH_LINES && chars + line_chars <= BATCH_CHARS && follows);
+        let fits =
+            batches.last().is_some_and(|b| b.len() < BATCH_LINES && chars + line_chars <= BATCH_CHARS && follows);
         if !fits {
             let mut next = Vec::new();
             // A full batch cut mid-sentence gives the sentence's start to the next batch, if it ends somewhere.
