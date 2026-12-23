@@ -170,3 +170,9 @@ export function stripFocus(doc, strip) {
   if (!at || !doc.hasFocus() || !strip.contains(at)) return null;
   return { id: at.closest('.tab')?.dataset.id, close: at.classList.contains('tab__close') };
 }
+
+/** Screen-reader context after the running download count in the sidebar Library badge. */
+export function runningBadgeSuffix(n) {
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return n === 1 ? ' download under way' : ' downloads under way';
+}

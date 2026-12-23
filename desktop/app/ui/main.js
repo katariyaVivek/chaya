@@ -38,7 +38,7 @@ import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
-import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus } from './shell.js';
+import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
 import { seekKey, tabKey as playerTabKey } from './player-keys.js';
@@ -653,6 +653,11 @@ function count(n, word) {
   return n === 0 ? '' : `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
+/** Markup for a decorative sprite icon, hidden from assistive technology. */
+function iconMarkup(id) {
+  return `<svg aria-hidden="true"><use href="#${id}"/></svg>`;
+}
+
 // ── Downloading ─────────────────────────────────────────────────────────────────────────────
 
 const dlTemplate = document.getElementById('dl-template');
@@ -792,8 +797,12 @@ function taskRemoved(id) {
 function countRunning() {
   const running = [...tasks.values()].filter((t) => t.state === 'downloading' || t.state === 'queued').length;
   const badge = document.querySelector('#place-library .side__badge');
-  badge.textContent = String(running);
   badge.hidden = running === 0;
+  if (running === 0) {
+    badge.replaceChildren();
+  } else {
+    badge.replaceChildren(String(running), span('sr-only', runningBadgeSuffix(running)));
+  }
   showMark();
   showLibrary();
 }
@@ -4378,7 +4387,7 @@ function showHighlights() {
       remove.className = 'icon-btn pressable highlight__remove';
       remove.setAttribute('aria-label', `Remove the highlight “${h.title}”`);
       remove.title = 'Remove this highlight';
-      remove.innerHTML = '<svg aria-hidden="true"><use href="#i-close"/></svg>';
+      remove.innerHTML = iconMarkup('i-close');
       remove.addEventListener('click', () => removeHighlight(h, i));
       const acts = document.createElement('div');
       acts.className = 'highlight__acts';
@@ -5833,7 +5842,7 @@ function noticeFor(job, notice) {
   close.className = 'icon-btn pressable toast__close';
   close.setAttribute('aria-label', 'Dismiss');
   close.title = 'Dismiss';
-  close.innerHTML = '<svg><use href="#i-close"/></svg>';
+  close.innerHTML = iconMarkup('i-close');
   close.addEventListener('click', () => dismiss(toast));
   toast.append(close);
   toasts.insertBefore(toast, document.getElementById('toast-exports'));
@@ -5908,7 +5917,7 @@ function lineActions(index) {
     button.className = 'line__act';
     button.setAttribute('aria-label', label);
     button.title = label;
-    button.innerHTML = `<svg><use href="#${icon}"/></svg>`;
+    button.innerHTML = iconMarkup(icon);
     button.addEventListener('click', (e) => {
       e.stopPropagation();
       action();

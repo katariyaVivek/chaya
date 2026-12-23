@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeOf, tabToBrowse, libraryTotals, stripFocus } from '../ui/shell.js';
+import { placeOf, tabToBrowse, libraryTotals, stripFocus, runningBadgeSuffix } from '../ui/shell.js';
 
 test('a page open is Browse, the home is Home', () => {
   assert.equal(placeOf({ browsing: true }), 'browse');
@@ -177,4 +177,12 @@ test('a redrawn tab strip gives the keys back only while the window has them, no
   assert.equal(stripFocus(doc(false), strip), null);
   assert.equal(stripFocus(doc(true, { closest: () => null, classList: { contains: () => false } }), strip), null);
   assert.equal(stripFocus(doc(true, null), strip), null);
+});
+
+test('runningBadgeSuffix adds screen-reader context for singular and plural active downloads', () => {
+  assert.equal(runningBadgeSuffix(0), '');
+  assert.equal(runningBadgeSuffix(-1), '');
+  assert.equal(runningBadgeSuffix(NaN), '');
+  assert.equal(runningBadgeSuffix(1), ' download under way');
+  assert.equal(runningBadgeSuffix(2), ' downloads under way');
 });
