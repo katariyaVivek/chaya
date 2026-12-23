@@ -5894,6 +5894,238 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert!(!folder.exists(), "archive folder must be removed once packed");
     }
 
+    const GOOGLEVIDEO_HOST: &str = "rr1---sn-test.googlevideo.com";
+
+    fn piece_content() -> Vec<u8> {
+        let len = (pieces::PIECE + 4096) as usize;
+        let mut data = vec![0x5au8; len];
+        data[0] = 0x11;
+        data[pieces::PIECE as usize - 1] = 0x22;
+        data[pieces::PIECE as usize..].fill(0xa5);
+        data
+    }
+
+    fn setup_for_googlevideo(server: &TestServer) -> Setup {
+        let folder = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let client = Client::builder()
+            .resolve(GOOGLEVIDEO_HOST, std::net::SocketAddr::from(([127, 0, 0, 1], server.port())))
+            .build()
+            .unwrap();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            client,
+            Handle::current(),
+            Box::new(move |e| seen.lock().unwrap().push(e)),
+            AT_ONCE,
+        );
+        Setup { manager, events, folder }
+    }
+
+    fn googlevideo_download(setup: &Setup, server: &TestServer, name: &str, total: u64) -> NewDownload {
+        let mut new = new_download(setup, server, name);
+        new.source.url = format!("http://{GOOGLEVIDEO_HOST}:{}/videoplayback", server.port());
+        new.source.exact_size = Some(total);
+        new
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_first_start_completes_and_removes_piece_log() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Clip.mp4", total));
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!task.part_path().exists());
+        assert!(!pieces::log_path(&task.part_path()).exists());
+        let mut asked: Vec<String> = server
+            .requests()
+            .iter()
+            .filter_map(|r| r.lines().find(|l| l.starts_with("range:")).map(String::from))
+            .collect();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [format!("range: bytes=0-{}", pieces::PIECE - 1), format!("range: bytes={}-{}", pieces::PIECE, total - 1),]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_resume_with_stale_log_prunes_before_resizing_and_completes() {
+        use crate::download::testserver::PathHook;
+        use std::sync::atomic::AtomicUsize;
+
+        let content = piece_content();
+        let total = content.len() as u64;
+        let (hit0_tx, hit0_rx) = std::sync::mpsc::channel();
+        let (release0_tx, release0_rx) = std::sync::mpsc::channel();
+        let release0_rx = Arc::new(Mutex::new(release0_rx));
+        let (hit1_tx, hit1_rx) = std::sync::mpsc::channel();
+        let (release1_tx, release1_rx) = std::sync::mpsc::channel();
+        let release1_rx = Arc::new(Mutex::new(release1_rx));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let behaviour = Behaviour {
+            // Hold hit 0 (initial start) and hit 1 (first resume after set_len(total)) so we can pause cleanly.
+            on_path: HashMap::from([(
+                "/videoplayback".into(),
+                PathHook::new(move |_| match hits.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        let _ = hit0_tx.send(());
+                        let _ = release0_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                    1 => {
+                        let _ = hit1_tx.send(());
+                        let _ = release1_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                    _ => {}
+                }),
+            )]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::start(content.clone(), behaviour);
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Resume.mp4", total));
+        hit0_rx.recv_timeout(Duration::from_secs(5)).expect("first request reached server");
+        s.manager.pause(task.id);
+        let _ = release0_tx.send(());
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        // Replace .part with only piece 0 while <part>.pieces stales piece 1.
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        std::fs::write(&part, &content[..pieces::PIECE as usize]).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // First resume prunes stale piece 1 and calls set_len(total); pause while piece 1 is in flight.
+        s.manager.resume(task.id);
+        hit1_rx.recv_timeout(Duration::from_secs(5)).expect("resumed request for piece 1 reached server");
+        s.manager.pause(task.id);
+        let _ = release1_tx.send(());
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        assert_eq!(
+            pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap()),
+            std::collections::BTreeSet::from([0]),
+            "stale piece 1 must be pruned from <part>.pieces before set_len(total)"
+        );
+
+        // Second resume fetches piece 1 and completes with exact bytes.
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_retry_with_stale_log_prunes_before_resizing_and_completes() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        // Piece 1 returns 403 on the first two attempts (initial run + first retry), then succeeds on second retry.
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour {
+                range_status: HashMap::from([(pieces::PIECE as usize, (403, Some(2)))]),
+                ..Behaviour::default()
+            },
+        );
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Retry.mp4", total));
+        let failed = wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+        assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
+
+        // Shorten .part to piece 0 and inject a stale piece 1 entry into <part>.pieces.
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        std::fs::write(&part, &content[..pieces::PIECE as usize]).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // First retry (Try again) prunes stale piece 1 before set_len(total), then fails on the second 403.
+        s.manager.retry(task.id);
+        wait_for(&s.manager, task.id, |st| *st == State::Downloading).await;
+        wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        assert_eq!(
+            pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap()),
+            std::collections::BTreeSet::from([0]),
+            "retry must prune stale piece 1 before resizing .part"
+        );
+
+        // Second retry succeeds and produces exact bytes without zero-filled gaps.
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_restored_after_restart_prunes_stale_log_and_completes() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        // Piece 0 fails with 403 on the first attempt after restart, then succeeds on retry.
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { range_status: HashMap::from([(0usize, (403, Some(1)))]), ..Behaviour::default() },
+        );
+        let s = setup_for_googlevideo(&server);
+        let store = s.folder.path().join("data").join("downloads.json");
+
+        // Add task and immediately wait for initial 403 failure (which persists the task to downloads.json).
+        let task = s.manager.add(googlevideo_download(&s, &server, "Restart.mp4", total));
+        wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        // Simulate a restarted app where .part is missing while <part>.pieces still lists stale pieces 0 and 1.
+        let _ = std::fs::remove_file(&part);
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // Start a fresh server that fails piece 0 once after restart so we verify pruning before set_len(total).
+        let server2 = TestServer::start(
+            content.clone(),
+            Behaviour { range_status: HashMap::from([(0usize, (403, Some(1)))]), ..Behaviour::default() },
+        );
+        let saved_json = std::fs::read_to_string(&store).unwrap().replace(
+            &format!("{GOOGLEVIDEO_HOST}:{}", server.port()),
+            &format!("{GOOGLEVIDEO_HOST}:{}", server2.port()),
+        );
+        std::fs::write(&store, saved_json).unwrap();
+        let client2 = Client::builder()
+            .resolve(GOOGLEVIDEO_HOST, std::net::SocketAddr::from(([127, 0, 0, 1], server2.port())))
+            .build()
+            .unwrap();
+        let reopened = Manager::with_limit(store, client2, Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        reopened.retry(task.id);
+        wait_for(&reopened, task.id, |st| *st == State::Downloading).await;
+        wait_for(&reopened, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&reopened, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        // Piece 0 failed with 403, so it must NOT be logged; piece 1 may have completed in parallel and if so its bytes are real.
+        let logged = pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap());
+        assert!(!logged.contains(&0), "stale piece 0 must have been pruned before set_len(total)");
+
+        reopened.retry(task.id);
+        let done = wait_for(&reopened, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn archive_syncs_packed_zip_before_finish_on_all_entry_paths() {
         use std::sync::atomic::AtomicUsize;
