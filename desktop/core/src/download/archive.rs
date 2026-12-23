@@ -160,7 +160,17 @@ pub fn pack(
     folder: &Path,
     entries: &[Entry],
     out: &Path,
+    stopped: impl FnMut() -> bool,
+) -> Result<Packed, DownloadError> {
+    pack_with_sync(folder, entries, out, stopped, std::fs::File::sync_all)
+}
+
+pub(super) fn pack_with_sync(
+    folder: &Path,
+    entries: &[Entry],
+    out: &Path,
     mut stopped: impl FnMut() -> bool,
+    sync: impl FnOnce(&std::fs::File) -> io::Result<()>,
 ) -> Result<Packed, DownloadError> {
     if stopped() {
         return Ok(Packed::Stopped);
@@ -218,6 +228,7 @@ pub fn pack(
     }
     let mut writer = zip.finish().map_err(zip_error)?;
     writer.flush().map_err(|e| io_error(&e))?;
+    sync(writer.get_ref()).map_err(|e| io_error(&e))?;
     Ok(Packed::Done)
 }
 
@@ -358,5 +369,108 @@ mod tests {
         let out = dir.path().join("someone.zip.part");
         assert_eq!(pack(&folder, &entries, &out, || true).unwrap(), Packed::Stopped);
         assert!(!out.exists(), "stopped before start must not create output file");
+    }
+
+    #[test]
+    fn pack_syncs_flushed_zip_before_returning_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("someone.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"picture").unwrap();
+        let entries = [Entry { name: "a.jpg".into(), url: "https://cdn.example/a.jpg".into(), headers: vec![] }];
+
+        let out = dir.path().join("someone.zip.part");
+        let mut sync_calls = 0usize;
+        let result = pack_with_sync(
+            &folder,
+            &entries,
+            &out,
+            || false,
+            |file| {
+                sync_calls += 1;
+                // The ZIP must already be flushed to disk before sync_all() runs.
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+                let mut text = String::new();
+                zip.by_name("a.jpg").unwrap().read_to_string(&mut text).unwrap();
+                assert_eq!(text, "picture");
+                file.sync_all()
+            },
+        )
+        .unwrap();
+        assert_eq!(result, Packed::Done);
+        assert_eq!(sync_calls, 1, "pack must call sync_all() once before returning Packed::Done");
+    }
+
+    #[test]
+    fn pack_maps_sync_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("someone.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"picture").unwrap();
+        let entries = [Entry { name: "a.jpg".into(), url: "https://cdn.example/a.jpg".into(), headers: vec![] }];
+
+        let out_full = dir.path().join("full.zip.part");
+        let err_full = pack_with_sync(
+            &folder,
+            &entries,
+            &out_full,
+            || false,
+            |_| Err(io::Error::new(io::ErrorKind::StorageFull, "disk full")),
+        )
+        .unwrap_err();
+        assert_eq!(err_full, DownloadError::StorageFull);
+
+        let out_other = dir.path().join("other.zip.part");
+        let err_other =
+            pack_with_sync(&folder, &entries, &out_other, || false, |_| Err(io::Error::other("io failure")))
+                .unwrap_err();
+        assert_eq!(err_other, DownloadError::CantWrite);
+    }
+
+    #[test]
+    fn pack_does_not_sync_when_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("someone.zip.files");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"picture").unwrap();
+        let entries = [Entry { name: "a.jpg".into(), url: "https://cdn.example/a.jpg".into(), headers: vec![] }];
+
+        // Stopped before start.
+        let mut synced = false;
+        let out_before = dir.path().join("before.zip.part");
+        let result = pack_with_sync(
+            &folder,
+            &entries,
+            &out_before,
+            || true,
+            |_| {
+                synced = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, Packed::Stopped);
+        assert!(!synced, "must not sync when stopped before start");
+
+        // Stopped right before zip.finish() (checks: 1 before create, 2 before entry, 3 before chunk 1, 4 before EOF, 5 before finish).
+        let mut checks = 0usize;
+        let mut synced_mid = false;
+        let out_mid = dir.path().join("mid.zip.part");
+        let result = pack_with_sync(
+            &folder,
+            &entries,
+            &out_mid,
+            || {
+                checks += 1;
+                checks >= 5
+            },
+            |_| {
+                synced_mid = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, Packed::Stopped);
+        assert!(!synced_mid, "must not sync when stopped before zip.finish()");
     }
 }
