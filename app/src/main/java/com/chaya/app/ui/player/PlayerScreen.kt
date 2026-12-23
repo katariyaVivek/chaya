@@ -1370,8 +1370,8 @@ internal fun FullScreenTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.fullScreenTopBarScrimStops))
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1499,9 +1499,9 @@ internal fun SeekSlider(
     val colors = SliderDefaults.colors(
         thumbColor = NightInk,
         activeTrackColor = NightInk,
-        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+        inactiveTrackColor = PlayerOverlayTokens.seekTrackUnplayed,
         disabledThumbColor = NightMuted,
-        disabledInactiveTrackColor = Color.White.copy(alpha = 0.12f),
+        disabledInactiveTrackColor = PlayerOverlayTokens.seekTrackDisabled,
     )
     Box(
         modifier = modifier
@@ -1633,11 +1633,12 @@ internal fun SlimControls(
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
 ) {
+    val topFade = if (stacked) 24.dp else 20.dp
     val shade = Modifier
         .fillMaxWidth()
-        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+        .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.slimControlsScrimStops))
         .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .padding(start = 16.dp, end = 16.dp, top = topFade, bottom = 8.dp)
     if (stacked) {
         Column(modifier = modifier.then(shade)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
