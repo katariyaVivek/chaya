@@ -785,13 +785,17 @@ class EngineCookieIsolationTest {
         )
         val freshIdentity = TrackIdentity(formatId = "hls-720", version = "fresh")
         val lookups = CopyOnWriteArrayList<LookupSource>()
-        val relookup = Relookup { source, wantSound ->
-            lookups += source
-            assertFalse("a stream has no separate sound track to look up", wantSound)
-            FreshTracks(
-                picture = FreshTrack(url = freshUrl, headers = mapOf("User-Agent" to "EngineUA/3.0"), identity = freshIdentity),
-                sound = null,
-            )
+        val relookup = object : Relookup {
+            // What finds a plain file never answers with a stream, so a stream that asked it would stay expired.
+            override suspend fun find(source: LookupSource, wantSound: Boolean): FreshTracks? = null
+
+            override suspend fun findStream(source: LookupSource): FreshTracks {
+                lookups += source
+                return FreshTracks(
+                    picture = FreshTrack(url = freshUrl, headers = mapOf("User-Agent" to "EngineUA/3.0"), identity = freshIdentity),
+                    sound = null,
+                )
+            }
         }
         val manager = newManager(relookup = relookup)
         manager.startDownload(

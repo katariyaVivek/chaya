@@ -290,6 +290,39 @@ class LinkRelookupTest {
     }
 
     @Test
+    fun `a stream's refresh finds the same stream by id or label and never a plain file`() = runBlocking {
+        val hls = PlatformFormatFixtures.format(
+            id = "hls-720", formatId = "hls-720", ext = "mp4", protocol = "m3u8_native", width = 1280, height = 720,
+            url = "https://cdn.example/fresh/720.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val unsized = PlatformFormatFixtures.format(
+            id = "hls", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/fresh/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val audioHls = PlatformFormatFixtures.format(
+            id = "hls-audio", formatId = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/fresh/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2",
+        )
+        val direct = PlatformFormatFixtures.format(
+            id = "hls-720", formatId = "hls-720", ext = "mp4", width = 1280, height = 720,
+            url = "https://cdn.example/fresh/720.mp4", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val byId = LookupSource(page, choice = "720p", picture = TrackIdentity(formatId = "hls-720"))
+
+        assertEquals(hls.url, relookup(Finder { media(hls) }).findStream(byId)?.picture?.url)
+        assertEquals(hls.url, relookup(Finder { media(hls) }).findStream(LookupSource(page, choice = "720p"))?.picture?.url)
+        assertEquals(unsized.url, relookup(Finder { media(unsized) }).findStream(LookupSource(page, choice = "Video"))?.picture?.url)
+        assertEquals(
+            audioHls.url,
+            relookup(Finder { media(audioHls) }).findStream(LookupSource(page, choice = "Audio only", picture = audioHls.identity()))?.picture?.url,
+        )
+
+        assertNull(relookup(Finder { media(direct) }).findStream(byId))
+        assertNull(relookup(Finder { media(direct) }).findStream(LookupSource(page, choice = "720p")))
+        assertNull(relookup(Finder { media(audioHls.copy(id = "hls-720", formatId = "hls-720")) }).findStream(byId))
+    }
+
+    @Test
     fun `label-matched refresh rejects manifest formats and mismatched track kinds`() = runBlocking {
         val unsizedHls = PlatformFormatFixtures.format(
             id = "hls-unsized", ext = "ts", protocol = "m3u8_native",

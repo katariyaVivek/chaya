@@ -20,28 +20,42 @@ class LinkRelookup(
     private val canJoin: (PlatformFormat) -> Boolean = { Mp4Merger.canJoinPicture(it.videoCodec) },
 ) : Relookup {
 
-    override suspend fun find(source: LookupSource, wantSound: Boolean): FreshTracks? {
+    override suspend fun find(source: LookupSource, wantSound: Boolean): FreshTracks? =
+        lookUp(source)?.let { pick(it, source, wantSound) }
+
+    override suspend fun findStream(source: LookupSource): FreshTracks? =
+        lookUp(source)?.let { pick(it, source, wantSound = false, wantStream = true) }
+
+    private suspend fun lookUp(source: LookupSource): PlatformMedia? {
         val cookies = if (source.usedSignIn) matcher(source.url)?.let { signIn.cookieFile(it.platform) } else null
-        val media = try {
+        return try {
             finder.find(source.url, cookies)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return null
+            null
         } finally {
             cookies?.delete()
         }
-        return pick(media, source, wantSound)
     }
 
-    /** The same format by its id; the same choice by its label only when the first lookup had no ids to go by. */
-    internal fun pick(media: PlatformMedia, source: LookupSource, wantSound: Boolean): FreshTracks? {
+    /**
+     * The same format by its id; the same choice by its label only when the first lookup had no ids to go by. A plain
+     * file is only ever replaced by a plain file, and a stream ([wantStream]) by a stream: what fetches the one can't
+     * read the other.
+     */
+    internal fun pick(
+        media: PlatformMedia,
+        source: LookupSource,
+        wantSound: Boolean,
+        wantStream: Boolean = false,
+    ): FreshTracks? {
         val audioOnly = !wantSound && source.choice == AUDIO_ONLY_CHOICE
         val pictureId = source.picture.formatId
         val soundId = source.sound?.formatId
         if (pictureId != null && (!wantSound || soundId != null)) {
             val picture = media.formats.firstOrNull {
-                it.formatId == pictureId && it.isDirectFile && it.isAudioOnly == audioOnly
+                it.formatId == pictureId && it.isDirectFile != wantStream && it.isAudioOnly == audioOnly
             } ?: return null
             val sound = if (wantSound) {
                 media.formats.firstOrNull {
@@ -66,7 +80,7 @@ class LinkRelookup(
             ?: return null
         val sound = choice.audioToMerge
         if ((sound != null) != wantSound) return null
-        if (!choice.file.isDirectFile || choice.file.isAudioOnly != audioOnly) return null
+        if (choice.file.isDirectFile == wantStream || choice.file.isAudioOnly != audioOnly) return null
         if (sound != null && (!sound.isDirectFile || !sound.isAudioOnly)) return null
         return FreshTracks(choice.file.toFresh(), sound?.toFresh())
     }
