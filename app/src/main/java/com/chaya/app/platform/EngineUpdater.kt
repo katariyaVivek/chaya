@@ -98,12 +98,17 @@ class EngineUpdater(
             val previous = sets.newest()
             val ytDlpFallback = fallbackUnit(previous, YT_DLP_UNIT)
             val galleryDlFallback = fallbackUnit(previous, GALLERY_DL_UNIT)
+            // What gallery-dl comes to if nothing about it is refused below.
+            val galleryDlPlanned = newerOrBundled("gallery-dl", latest.getValue("gallery-dl")).let { desired ->
+                if (sets.isUnitSkipped("gallery-dl", desired)) galleryDlFallback else mapOf("gallery-dl" to desired)
+            }
 
             val ytDlpResult = resolveUnit(
                 unitName = "yt-dlp",
                 latestVersion = latest.getValue("yt-dlp"),
                 fallback = ytDlpFallback,
                 otherFallback = galleryDlFallback,
+                otherPlanned = galleryDlPlanned,
                 previous = previous,
                 resolveVersions = { desiredYtDlp ->
                     // yt-dlp checks its solver scripts against the ejs release it was built with.
@@ -119,6 +124,7 @@ class EngineUpdater(
                 latestVersion = latest.getValue("gallery-dl"),
                 fallback = galleryDlFallback,
                 otherFallback = ytDlpResult.versions,
+                otherPlanned = ytDlpResult.versions,
                 previous = previous,
                 resolveVersions = { desiredGalleryDl ->
                     linkedMapOf("gallery-dl" to desiredGalleryDl)
@@ -205,6 +211,7 @@ class EngineUpdater(
         latestVersion: String,
         fallback: Map<String, String>,
         otherFallback: Map<String, String>,
+        otherPlanned: Map<String, String>,
         previous: EngineSets.EngineSet?,
         resolveVersions: (desired: String) -> Map<String, String>,
         release: (name: String, version: String) -> JSONObject,
@@ -230,6 +237,10 @@ class EngineUpdater(
         val unitStaged = LinkedHashMap<String, File>()
         return try {
             val unitVersions = resolveVersions(desired)
+            // A set of these versions already failed on this phone: don't fetch its wheels again every day.
+            if (sets.isSkipped(otherPlanned + unitVersions)) {
+                return UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true)
+            }
             val validationVersions = otherFallback + unitVersions
             val unitFiles = LinkedHashMap<String, String>()
             val toFetch = ArrayList<Pair<String, String>>()

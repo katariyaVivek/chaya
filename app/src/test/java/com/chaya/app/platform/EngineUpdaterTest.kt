@@ -879,6 +879,37 @@ class EngineUpdaterTest {
         assertTrue(sets.status.value.note!!.contains("native code"))
     }
 
+    /** Python with an engine from PyPI that never passes its self-test. */
+    private val brokenPython = object : EngineRuntime {
+        override fun use(files: List<File>) = Unit
+        override fun drop() = Unit
+        override fun status(): String = throw IllegalStateException("ImportError: broken on purpose")
+    }
+
+    @Test
+    fun `a set that failed its check is not fetched again every day`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertNull(sets.activate(brokenPython))
+        assertNull(sets.newest())
+
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertEquals(emptyList<String>(), paths().filter { it.startsWith("/files/") })
+        assertEquals(emptyList<String>(), compiled)
+
+        // With yt-dlp's failed release still the latest, a new gallery-dl is fetched on its own.
+        publish("gallery-dl", "1.33.0")
+        sets.skip(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0"))
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertEquals(bundled + ("gallery-dl" to "1.33.0"), sets.newest()!!.versions)
+        assertEquals(listOf("gallery-dl-1.33.0.whl.download"), compiled)
+    }
+
     private companion object {
         fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
