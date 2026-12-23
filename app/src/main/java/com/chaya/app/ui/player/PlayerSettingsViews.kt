@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,14 +81,12 @@ internal fun PlayerSettingsSheet(
             chosen = speed,
             onChoose = onSpeed,
         )
-        SettingRow(Icons.Default.Repeat, "Loop video") {
-            Switch(
-                checked = loop,
-                onCheckedChange = onLoop,
-                colors = SwitchDefaults.colors(checkedTrackColor = NightInk, checkedThumbColor = NightGround),
-                modifier = Modifier.semantics { contentDescription = "Loop video" },
-            )
-        }
+        SettingSwitchRow(
+            icon = Icons.Default.Repeat,
+            title = "Loop video",
+            checked = loop,
+            onCheckedChange = onLoop,
+        )
         SettingHeading(Icons.Default.Bedtime, "Sleep timer", sleep.label(nowMs))
         ChoiceRow(
             choices = listOf<Pair<SleepTimer, String>>(SleepTimer.Off to "Off") +
@@ -115,6 +114,32 @@ private fun SettingHeading(icon: ImageVector, title: String, value: String) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
         Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f).headingSemantics())
         Text(value, color = NightMuted, style = TextStyle(fontSize = 14.sp))
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = MinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(checkedTrackColor = NightInk, checkedThumbColor = NightGround),
+        )
     }
 }
 

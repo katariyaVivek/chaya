@@ -280,7 +280,12 @@ private fun ZipTile(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .combinedClickable(onClick = { onView(item) }, onLongClick = { menuOpen = true })
+            .combinedClickable(
+                onClickLabel = "Open",
+                onLongClickLabel = "More actions",
+                onClick = { onView(item) },
+                onLongClick = { menuOpen = true },
+            )
             .semantics(mergeDescendants = true) { contentDescription = item.name },
     ) {
         val shown = picture
