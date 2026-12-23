@@ -47,12 +47,14 @@ Light or dark follows the phone unless the person picks one under Settings › *
 | error | #FF958D |
 | success (ext) | #7CCD93 |
 
-**Ink** is the one strong control: Save, Play, the chosen item. **Stage's amber** (`StageAmber`, #F2B25A, the same in
-both themes, `LocalChayaColors.signal`) is a signal only: a download's progress, a page loading, the mark. It is never
-text: on Day's ground it is 1.7:1. When a signal sits directly on `primary` ink (`LocalChayaColors.signalOnPrimary`),
-Day keeps `StageAmber` (#F2B25A on #1A1917, 9.45:1) while Night deepens it to `DayAmberDeep` (#8F5B1E on #F5F3F0,
-5.15:1) so non-text signals stay above 3:1 contrast. Success green is reserved for COMPLETED state dots.
-`StagePaletteTest` holds every text colour to 4.5:1 on the grounds it is set on (7:1 for ink).
+**Ink** is the one strong control: Save, Play, the chosen item. **Stage's amber** (`StageAmber`, #F2B25A, the mark's
+own light) is a signal only: a download's progress, a page loading, the mark. It is never text: on Day's ground
+`StageAmber` is 1.7:1, so `LocalChayaColors.signal` deepens to `DayAmberDeep` (#8F5B1E, 4.09:1–5.51:1 across Day
+grounds and tracks) in Day mode and stays `StageAmber` in Night mode. When a signal sits directly on `primary` ink
+(`LocalChayaColors.signalOnPrimary`), Day keeps `StageAmber` (#F2B25A on #1A1917, 9.45:1) while Night deepens it to
+`DayAmberDeep` (#8F5B1E on #F5F3F0, 5.15:1) so non-text signals stay above 3:1 contrast. Success green is reserved for
+COMPLETED state dots. `StagePaletteTest` holds every text colour to 4.5:1 on the grounds it is set on (7:1 for ink)
+and every signal to 3:1.
 
 ## Typography
 
