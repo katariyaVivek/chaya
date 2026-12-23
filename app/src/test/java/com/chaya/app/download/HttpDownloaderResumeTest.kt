@@ -338,12 +338,13 @@ class HttpDownloaderResumeTest {
         }
 
         val deleteEntered = CountDownLatch(1)
-        val cancelLanded = CountDownLatch(1)
+        lateinit var canceller: Thread
         val file = object : File(tempDir, "p.bin") {
             override fun delete(): Boolean {
                 deleteEntered.countDown()
-                // Hold the delete window open until the concurrent cancel has landed, however busy the machine is.
-                cancelLanded.await(5, TimeUnit.SECONDS)
+                // The restart holds the transfer's lock here. Keep it until the cancel is waiting for that lock.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (canceller.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.yield()
                 return super.delete()
             }
         }
@@ -353,6 +354,7 @@ class HttpDownloaderResumeTest {
         val completed = CountDownLatch(1)
         val progressAfterCancel = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
+        canceller = Thread { downloader.cancel(2L) }
 
         downloader.start(
             taskId = 2L,
@@ -368,8 +370,9 @@ class HttpDownloaderResumeTest {
 
         assertTrue("mismatched 206 never reached delete", deleteEntered.await(5, TimeUnit.SECONDS))
         cancelled.set(true)
-        downloader.cancel(2L)
-        cancelLanded.countDown()
+        canceller.start()
+        canceller.join(TimeUnit.SECONDS.toMillis(10))
+        assertFalse("cancel never returned", canceller.isAlive)
 
         assertFalse("cancelled 206 restart must not resurrect and complete", completed.await(1, TimeUnit.SECONDS))
         assertFalse("onProgress must not fire after cancel", progressAfterCancel.get())
