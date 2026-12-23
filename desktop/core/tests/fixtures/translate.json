@@ -1,4 +1,64 @@
 {
+  "ends_sentence": [
+    { "line": "Hello world.", "expected": true },
+    { "line": "Really?", "expected": true },
+    { "line": "Watch out!", "expected": true },
+    { "line": "Wait…", "expected": true },
+    { "line": "本当ですか？", "expected": true },
+    { "line": "すごい！", "expected": true },
+    { "line": "終わり。", "expected": true },
+    { "line": "هل هذا صحيح؟", "expected": true },
+    { "line": "नमस्ते दुनिया।", "expected": true },
+    { "line": "La la la ♪", "expected": true },
+    { "line": "Really?”   ", "expected": true },
+    { "line": "(Wait!)”’)]» ", "expected": true },
+    { "line": "", "expected": true },
+    { "line": "   ", "expected": true },
+    { "line": "This is the most beautiful", "expected": false },
+    { "line": "こんにちは世界", "expected": false },
+    { "line": "नमस्ते दुनिया", "expected": false },
+    { "line": "مرحبا بالعالم", "expected": false },
+    { "line": "Smiling face 😀", "expected": false }
+  ],
+  "sentences": [
+    {
+      "name": "multi_line_and_single_line_runs",
+      "lines": [
+        "This is the most beautiful",
+        "pair of hands I have ever seen.",
+        "Thank you.",
+        "And then",
+        "we",
+        "left!"
+      ],
+      "asked": [0, 1, 2, 3, 4, 5],
+      "expected": [[1, 2], [4, 6]]
+    },
+    {
+      "name": "single_line_asked_is_not_a_run",
+      "lines": ["Hello", "world."],
+      "asked": [0],
+      "expected": []
+    },
+    {
+      "name": "empty_asked_is_empty",
+      "lines": ["Hello", "world."],
+      "asked": [],
+      "expected": []
+    },
+    {
+      "name": "non_consecutive_asked_breaks_run",
+      "lines": ["Part one", "part two", "part three", "part four", "part five."],
+      "asked": [0, 1, 3, 4],
+      "expected": [[1, 2], [4, 5]]
+    },
+    {
+      "name": "multilingual_runs",
+      "lines": ["今日はとても", "いい天気です。", "नमस्ते", "दुनिया।", "مرحبا", "بالعالم؟"],
+      "asked": [0, 1, 2, 3, 4, 5],
+      "expected": [[1, 2], [3, 4], [5, 6]]
+    }
+  ],
   "batches": [
     {
       "name": "runs_around_already_done",
@@ -16,6 +76,50 @@
       ],
       "done": [null, null, "x", "x", null, null, null, null, null, null],
       "expected": [[0, 1], [4, 5, 6, 7, 8, 9]]
+    },
+    {
+      "name": "full_batch_shifts_incomplete_trailing_sentence",
+      "lines": [
+        "L1.", "L2.", "L3.", "L4.", "L5.", "L6.", "L7.", "L8.", "L9.", "L10.",
+        "L11.", "L12.", "L13.", "L14.", "L15.", "L16.", "L17.", "L18.", "L19.", "L20.",
+        "L21.", "L22.", "L23.", "L24.", "L25.", "L26.", "L27.", "L28.", "L29.", "L30.",
+        "L31.", "L32.", "L33.", "L34.", "L35.", "L36.", "L37.", "L38.", "L39.",
+        "This sentence", "runs over", "three lines.",
+        "More 1.", "More 2."
+      ],
+      "done": [
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null,
+        null, null, null,
+        null, null
+      ],
+      "expected": [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38],
+        [39, 40, 41, 42, 43]
+      ]
+    },
+    {
+      "name": "full_batch_without_any_sentence_end_splits_at_limit",
+      "lines": [
+        "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10",
+        "L11", "L12", "L13", "L14", "L15", "L16", "L17", "L18", "L19", "L20",
+        "L21", "L22", "L23", "L24", "L25", "L26", "L27", "L28", "L29", "L30",
+        "L31", "L32", "L33", "L34", "L35", "L36", "L37", "L38", "L39", "L40",
+        "L41."
+      ],
+      "done": [
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        null
+      ],
+      "expected": [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+        [40]
+      ]
     }
   ],
   "char_limit_batch": {
@@ -24,6 +128,40 @@
     "repeat_count": 1400,
     "expected": [[0, 1], [2, 3], [4]]
   },
+  "char_limit_batches": [
+    {
+      "name": "cjk_scalar_values",
+      "count": 5,
+      "repeat_char": "漢",
+      "repeat_count": 1400,
+      "suffix": "。",
+      "expected": [[0, 1], [2, 3], [4]]
+    },
+    {
+      "name": "devanagari_scalar_values",
+      "count": 5,
+      "repeat_char": "न",
+      "repeat_count": 1400,
+      "suffix": "।",
+      "expected": [[0, 1], [2, 3], [4]]
+    },
+    {
+      "name": "arabic_scalar_values",
+      "count": 5,
+      "repeat_char": "م",
+      "repeat_count": 1400,
+      "suffix": "؟",
+      "expected": [[0, 1], [2, 3], [4]]
+    },
+    {
+      "name": "emoji_scalar_values",
+      "count": 5,
+      "repeat_char": "😀",
+      "repeat_count": 1400,
+      "suffix": ".",
+      "expected": [[0, 1], [2, 3], [4]]
+    }
+  ],
   "read": [
     {
       "name": "mixed_number_types_and_invalid_entries",
@@ -49,6 +187,23 @@
       },
       "count": 2,
       "expected": [[1, "Ok"]]
+    },
+    {
+      "name": "whole_floats_accepted_and_fractional_or_negative_rejected",
+      "reply": {
+        "lines": [
+          { "n": 1.0, "text": " Uno " },
+          { "n": 2.5, "text": "Fractional" },
+          { "n": 3.0, "text": "Tres" },
+          { "n": -1, "text": "Neg" },
+          { "n": 0.0, "text": "ZeroFloat" },
+          { "n": 4.0, "text": "OutOfRange" },
+          { "n": "2.0", "text": "FloatString" },
+          { "n": null, "text": "Null" }
+        ]
+      },
+      "count": 3,
+      "expected": [[0, "Uno"], [2, "Tres"]]
     }
   ],
   "question_long_transcript": {
@@ -63,5 +218,55 @@
     "max_length_over_around": 8000,
     "must_contain": ["Video title: Long", "into Hindi", "1490: ", "1550: "],
     "must_not_contain": ["\n1: "]
-  }
+  },
+  "question_cases": [
+    {
+      "name": "sentence_runs_annotation",
+      "title": "Hands",
+      "lines": [
+        "This is the most beautiful",
+        "pair of hands I have ever seen.",
+        "Thank you.",
+        "And then",
+        "we",
+        "left!"
+      ],
+      "into": "Spanish",
+      "model": "m",
+      "asked": [0, 1, 2, 3, 4, 5],
+      "must_contain": [
+        "Video title: Hands",
+        "into Spanish",
+        "These lines are one sentence each, translated as a whole and shared out over the same lines: 1–2, 4–6."
+      ],
+      "must_not_contain": []
+    },
+    {
+      "name": "unicode_whole_transcript_fits_in_scalar_values",
+      "title": "Unicode",
+      "repeat_line": "漢नم😀",
+      "repeat_times": 10,
+      "line_count": 1000,
+      "into": "English",
+      "model": "m",
+      "asked_start": 500,
+      "asked_end": 505,
+      "must_contain": ["1: ", "1000: "],
+      "must_not_contain": []
+    },
+    {
+      "name": "unicode_long_transcript_uses_around_in_scalar_values",
+      "title": "LongUnicode",
+      "repeat_line": "漢नم😀",
+      "repeat_times": 10,
+      "line_count": 2000,
+      "into": "English",
+      "model": "m",
+      "asked_start": 1000,
+      "asked_end": 1010,
+      "max_chars_over_around": 8000,
+      "must_contain": ["950: ", "1050: "],
+      "must_not_contain": ["\n1: "]
+    }
+  ]
 }
