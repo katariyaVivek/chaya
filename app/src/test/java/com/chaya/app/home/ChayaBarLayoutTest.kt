@@ -151,16 +151,20 @@ class ChayaBarLayoutTest {
     /** The name's size in pixels. */
     private fun nameSize(name: String): Float = layoutOf(name).layoutInput.run { with(density) { style.fontSize.toPx() } }
 
-    /** The name's feet, where the curve closes in on it, are inside the slot's rounded shape. */
+    /** All of the name is drawn, and its feet, where the curve closes in on it, are inside the slot's rounded shape. */
     private fun assertNameInsideCurve(name: String, message: String) {
         val layout = layoutOf(name)
-        assertTrue("$message is cut off", !layout.hasVisualOverflow)
         val slot = slot(name)
         val text = composeRule.onNodeWithText(name, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val baseline = text.top + with(composeRule.density) { layout.firstBaseline.toDp() }
+        // Measured here: hasVisualOverflow is true for any Text narrower than the room it was offered
+        val (wide, tall, baseline) = with(composeRule.density) {
+            Triple(layout.multiParagraph.maxIntrinsicWidth.toDp(), layout.multiParagraph.height.toDp(), text.top + layout.firstBaseline.toDp())
+        }
+        assertTrue("$message is cut off: $wide wide in ${text.width}", wide <= text.width + 0.5.dp)
+        assertTrue("$message is cut off: $tall tall in ${text.height}", tall <= text.height + 0.5.dp)
         val radius = slot.height.value / 2
         val below = abs((baseline - slot.top).value - radius)
         val halfChord = slot.width.value / 2 - radius + sqrt(radius * radius - below * below)
-        assertTrue("$message: half its width is ${text.width / 2}, the curve allows $halfChord", text.width.value / 2 <= halfChord)
+        assertTrue("$message: half its width is ${wide / 2}, the curve allows $halfChord", wide.value / 2 <= halfChord)
     }
 }
