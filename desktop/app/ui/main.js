@@ -32,7 +32,7 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
 import { secondsLeft, listeningWords } from './pace.js';
-import { onePanel } from './panels.js';
+import { onePanel, restorePopoverFocus } from './panels.js';
 import { deleteWords } from './subtitle-files.js';
 import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
@@ -41,7 +41,7 @@ import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
-import { seekKey, tabKey as playerTabKey } from './player-keys.js';
+import { seekKey, tabKey as playerTabKey, applyRovingTabIndex, moveRovingFocus } from './player-keys.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -187,11 +187,20 @@ for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'],
 
 // Settings, the ad blocker's shield and what the page holds: one panel open at a time (panels.js). Each panel's
 // open function asks for it here; its draw function only draws it.
-const panels = onePanel((name, open) => {
-  if (name === 'settings') drawSettings(open);
-  else if (name === 'shield') drawShield(open);
-  else drawMedia(open);
-});
+const panels = onePanel(
+  (name, open) => {
+    if (name === 'settings') drawSettings(open);
+    else if (name === 'shield') drawShield(open);
+    else drawMedia(open);
+  },
+  {
+    panels: (name) => ({ settings: settingsPanel, shield: shieldPanel, media: mediaPanel }[name] ?? null),
+    fallback: () => {
+      if (modals.size > 0) modals.focusTop();
+    },
+    alwaysRestore: () => modals.size > 0,
+  },
+);
 
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
@@ -212,14 +221,10 @@ const modals = modalStack({
 });
 document.addEventListener('keydown', (e) => modals.handleKeydown(e), true);
 
-let settingsOpener = null;
-function showSettings(open) {
-  panels.set('settings', open);
+function showSettings(open, options) {
+  panels.set('settings', open, options);
 }
 function drawSettings(open) {
-  if (open) {
-    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  }
   drawPanel(settingsPanel, open);
   drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
@@ -227,13 +232,6 @@ function drawSettings(open) {
   if (open) {
     loadAi();
     loadSpeech();
-  } else if (settingsOpener) {
-    const back = settingsOpener;
-    settingsOpener = null;
-    if (settingsPanel.contains(document.activeElement) || document.activeElement === document.body || modals.size > 0) {
-      if (back.isConnected && back.offsetParent !== null && !back.closest?.('[inert]')) back.focus();
-      else modals.focusTop();
-    }
   }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
@@ -2032,8 +2030,14 @@ function showChapter(ms) {
   playerChapter.hidden = index < 0;
   playerChapter.textContent = index < 0 ? '' : chapters[index].title;
   showFacts();
-  for (const el of document.querySelectorAll('#cut-chapters .cut__chapter')) {
+  const chapterLane = document.getElementById('cut-chapters');
+  const chapterButtons = [...chapterLane.querySelectorAll('.cut__chapter')];
+  for (const el of chapterButtons) {
     el.setAttribute('aria-current', String(el.dataset.chapter === String(index)));
+  }
+  if (chapterButtons.length && !chapterLane.contains(document.activeElement)) {
+    const activeIndex = chapterButtons.findIndex((el) => el.dataset.chapter === String(index));
+    applyRovingTabIndex(chapterButtons, activeIndex);
   }
 }
 
@@ -2055,29 +2059,34 @@ function drawChapters() {
     lane.replaceChildren();
     return;
   }
+  const focusedChapter = lane.contains(document.activeElement) ? document.activeElement.dataset.chapter : null;
   const { from, to, at } = scale();
   const playingNow = chapterAt(chapters, (playerVideo.currentTime || 0) * 1000);
-  lane.replaceChildren(
-    ...chapters.flatMap((c, i) => {
-      if (c.end <= from || c.start >= to) return [];
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'cut__chapter';
-      el.tabIndex = -1;
-      el.dataset.chapter = String(i);
-      el.textContent = c.title;
-      el.title = `${c.title} · ${clock(c.start / 1000)} – ${clock(c.end / 1000)}`;
-      el.setAttribute('aria-current', String(i === playingNow));
-      el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
-      el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
-      el.addEventListener('pointerdown', (e) => e.stopPropagation());
-      el.addEventListener('click', () => {
-        playing.until = null;
-        playerVideo.currentTime = c.start / 1000;
-      });
-      return [el];
-    }),
-  );
+  const buttons = chapters.flatMap((c, i) => {
+    if (c.end <= from || c.start >= to) return [];
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'cut__chapter';
+    el.dataset.chapter = String(i);
+    el.textContent = c.title;
+    el.title = `${c.title} · ${clock(c.start / 1000)} – ${clock(c.end / 1000)}`;
+    el.setAttribute('aria-current', String(i === playingNow));
+    el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
+    el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', () => {
+      const currentButtons = [...lane.querySelectorAll('.cut__chapter')];
+      applyRovingTabIndex(currentButtons, currentButtons.indexOf(el));
+      playing.until = null;
+      playerVideo.currentTime = c.start / 1000;
+    });
+    return [el];
+  });
+  const focusedIdx = focusedChapter != null ? buttons.findIndex((el) => el.dataset.chapter === focusedChapter) : -1;
+  const currentIdx = buttons.findIndex((el) => el.dataset.chapter === String(playingNow));
+  const activeIdx = applyRovingTabIndex(buttons, focusedIdx !== -1 ? focusedIdx : currentIdx);
+  lane.replaceChildren(...buttons);
+  if (focusedIdx !== -1 && activeIdx !== -1) buttons[activeIdx]?.focus();
 }
 
 /** The Clips tab's Add chapters to clips, while some chapter is not a clip yet. */
@@ -2211,10 +2220,16 @@ function refill(group, buttons) {
 
 /** The speeds, in a small panel over the speed button. */
 function openSpeeds(open) {
+  const wasOpen = !playerSpeedPanel.hidden;
+  const active = document.activeElement;
   playerSpeedPanel.hidden = !open;
   playerSpeedButton.setAttribute('aria-expanded', String(open));
-  if (open) playerSpeed.querySelector('[aria-pressed="true"]')?.focus();
-  else showControls();
+  if (open) {
+    playerSpeed.querySelector('[aria-pressed="true"]')?.focus();
+  } else {
+    restorePopoverFocus({ panel: playerSpeedPanel, trigger: playerSpeedButton, wasOpen, active });
+    showControls();
+  }
 }
 
 playerSpeedButton.addEventListener('click', () => openSpeeds(playerSpeedPanel.hidden));
@@ -2842,6 +2857,12 @@ document.addEventListener(
       togglePlay();
     } else if (e.target instanceof Element && e.target.closest('#player-tabs [role="tab"]')) {
       if (moveTab(e.key)) e.preventDefault();
+    } else if (e.target instanceof Element && e.target.closest('#cut-chapters .cut__chapter')) {
+      const lane = document.getElementById('cut-chapters');
+      if (moveRovingFocus(lane.querySelectorAll('.cut__chapter'), e.target.closest('.cut__chapter'), e.key)) e.preventDefault();
+    } else if (e.target instanceof Element && e.target.closest('#cut-clips .cut__other')) {
+      const lane = document.getElementById('cut-clips');
+      if (moveRovingFocus(lane.querySelectorAll('.cut__other'), e.target.closest('.cut__other'), e.key)) e.preventDefault();
     } else if (e.target instanceof Element && e.target.closest('#player-seek')) {
       const next = seekKey(playerVideo.currentTime, playerVideo.duration, e.key);
       if (next !== null) {
@@ -3904,8 +3925,8 @@ let mediaCount = 0;
 /** What the card on show is a lookup of ("video", "post"), for the pill to name it. */
 let resultNoun = '';
 
-function openMedia(open) {
-  panels.set('media', open);
+function openMedia(open, options) {
+  panels.set('media', open, options);
 }
 function drawMedia(open) {
   drawPanel(mediaPanel, open);
@@ -3944,7 +3965,7 @@ function offerMedia() {
   const something = !!result.querySelector('.card:not(.card--failed)') || !!foundBox.querySelector('.found__item--main');
   const offer = offerFound({ address: pageLookedAt, offeredFor: foundOfferedFor, something, open: panels.open, fits: roomForPanel() });
   foundOfferedFor = offer.offeredFor;
-  if (offer.open) openMedia(true);
+  if (offer.open) openMedia(true, { focus: false });
 }
 
 /** Whether the page keeps NARROWEST_PAGE beside the panel, as pageBounds would place it. */
@@ -3979,8 +4000,8 @@ for (const panel of [settingsPanel, shieldPanel, mediaPanel]) new ResizeObserver
 /** The ad blocker as last heard, for the panel's buttons. */
 let ads = null;
 
-function openShield(open) {
-  panels.set('shield', open);
+function openShield(open, options) {
+  panels.set('shield', open, options);
 }
 function drawShield(open) {
   drawPanel(shieldPanel, open);
@@ -4068,7 +4089,7 @@ shieldPanel.querySelectorAll('[data-all-ads]').forEach((button) =>
   button.addEventListener('click', () => chooseAds('block_ads', { on: button.dataset.allAds === 'block' })),
 );
 document.addEventListener('click', (e) => {
-  if (panels.open === 'shield' && !e.target.closest('.shield')) openShield(false);
+  if (panels.open === 'shield' && e.target.isConnected && !e.target.closest('.shield')) openShield(false);
 });
 document.getElementById('shield-close').addEventListener('click', () => openShield(false));
 
@@ -5026,24 +5047,28 @@ function drawClipsLane() {
   const placed = rows(playing.clips);
   const shown = playing.clips.filter((c) => c.end > from && c.start < to);
   const lane = document.getElementById('cut-clips');
+  const focusedClip = lane.contains(document.activeElement) ? document.activeElement.dataset.clip : null;
   lane.style.setProperty('--rows', String(Math.max(1, ...[...placed.values()].map((r) => r + 1))));
-  lane.replaceChildren(
-    ...shown.map((c) => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'cut__other';
-      el.tabIndex = -1;
-      el.title = `${c.name} · ${exact(c.start)} – ${exact(c.end)}`;
-      el.textContent = c.name;
-      el.setAttribute('aria-pressed', String(c.id === chosen));
-      el.style.setProperty('--row', String(placed.get(c.id)));
-      el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
-      el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
-      el.addEventListener('pointerdown', (e) => e.stopPropagation());
-      el.addEventListener('click', () => openCut(c.id, false));
-      return el;
-    }),
-  );
+  const buttons = shown.map((c) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'cut__other';
+    el.dataset.clip = String(c.id);
+    el.title = `${c.name} · ${exact(c.start)} – ${exact(c.end)}`;
+    el.textContent = c.name;
+    el.setAttribute('aria-pressed', String(c.id === chosen));
+    el.style.setProperty('--row', String(placed.get(c.id)));
+    el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
+    el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', () => openCut(c.id, false));
+    return el;
+  });
+  const focusedIdx = focusedClip != null ? buttons.findIndex((el) => el.dataset.clip === focusedClip) : -1;
+  const chosenIdx = chosen != null ? buttons.findIndex((el) => el.dataset.clip === String(chosen)) : -1;
+  const activeIdx = applyRovingTabIndex(buttons, focusedIdx !== -1 ? focusedIdx : chosenIdx);
+  lane.replaceChildren(...buttons);
+  if (focusedIdx !== -1 && activeIdx !== -1) buttons[activeIdx]?.focus();
 }
 
 /** The clip chosen, or the one being swept, between its handles; its times; and the sound, lit inside it. */

@@ -920,7 +920,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   text-overflow: ellipsis;
 }
 .controls__chapter::before { content: '·'; margin: 0 var(--space-1) 0 var(--space-half); }
-.controls__seek { position: relative; height: var(--space-2); cursor: pointer; touch-action: none; }
+.controls__seek { position: relative; height: var(--space-3); cursor: pointer; touch-action: none; }
 .controls__seek::before, .controls__buffered, .controls__played {
   content: '';
   position: absolute;
@@ -1668,8 +1668,8 @@ body.showing-downloads .found { display: none !important; }
   --picture: 46px;
   --lines: 1.625rem;
   --sound: 2.375rem;
-  --clips: 1.125rem;
-  --chapters: 1.25rem;
+  --clips: 1.625rem;
+  --chapters: 1.75rem;
   display: grid;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
@@ -1736,7 +1736,7 @@ body.showing-downloads .found { display: none !important; }
 .cut__pictures { display: block; height: var(--picture); min-height: 0; }
 .cut__lines { min-height: var(--lines); }
 .cut__soundlane { height: var(--sound); min-height: 0; }
-.cut__clips { min-height: var(--clips); }
+.cut__clips { min-height: calc(var(--clips) * var(--rows, 1)); }
 
 /* The ruler: its times, and five small ticks to a step drawn as a pattern under them */
 .cut__ruler {
@@ -1780,6 +1780,8 @@ body.showing-downloads .found { display: none !important; }
   position: absolute;
   top: 2px;
   bottom: 2px;
+  min-width: 24px;
+  min-height: 24px;
   overflow: hidden;
   padding: 0 var(--space-half);
   border: 0;
@@ -1787,13 +1789,14 @@ body.showing-downloads .found { display: none !important; }
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--editor-block);
   color: var(--editor-text);
-  font: 500 0.6875rem / 1rem var(--font-ui);
+  font: 500 0.6875rem / 1.5rem var(--font-ui);
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
   cursor: pointer;
 }
 .cut__chapter:hover { background: var(--editor-block-hover); }
+.cut__chapter:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; z-index: 1; }
 .cut__chapter[aria-current="true"] { border-left-color: var(--accent); }
 .cut__sound { display: block; width: 100%; height: 100%; }
 .cut__note { position: absolute; inset: 0 auto 0 var(--space-1); display: flex; align-items: center; color: var(--editor-muted); font-size: 0.75rem; }
@@ -1801,7 +1804,8 @@ body.showing-downloads .found { display: none !important; }
   position: absolute;
   top: calc(100% / var(--rows, 1) * var(--row, 0));
   height: calc(100% / var(--rows, 1) - 1px);
-  min-width: 3px;
+  min-width: 24px;
+  min-height: 24px;
   overflow: hidden;
   padding: 0 4px;
   border: 0;
@@ -1814,6 +1818,7 @@ body.showing-downloads .found { display: none !important; }
   text-overflow: ellipsis;
   cursor: pointer;
 }
+.cut__other:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; z-index: 1; }
 .cut__other[aria-pressed="true"] { background: var(--editor-block-hover); box-shadow: inset 0 0 0 1px var(--accent); color: var(--scrim-text); }
 
 /* Over the tracks, lined up with them */
