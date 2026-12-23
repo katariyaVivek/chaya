@@ -221,6 +221,9 @@ async fn fetch_inner(
     retry_waits: &[Duration],
 ) -> Result<Outcome, DownloadError> {
     if source.stream {
+        #[cfg(test)]
+        return stream::fetch_with_waits(client, source, part, stop, on_progress, retry_waits).await;
+        #[cfg(not(test))]
         return stream::fetch(client, source, part, stop, on_progress).await;
     }
     // YouTube's servers send one request at about the speed of playback; several pieces at once go faster.

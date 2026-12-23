@@ -28,7 +28,7 @@ use super::http::{same_http_origin, until_stopped, without_credentials, Outcome,
 /// Pieces fetched at once, as for YouTube's files (`pieces`).
 pub const AT_ONCE: usize = 3;
 
-/// Tries after a dropped connection, and how long to wait before each.
+/// Tries after a dropped connection, transient server error, or incomplete response, and how long to wait before each.
 const RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// Maximum bytes buffered in memory for an AES-128 key.
@@ -93,12 +93,36 @@ pub async fn fetch(
     stop: &watch::Receiver<bool>,
     on_progress: &mut (dyn FnMut(Progress) + Send),
 ) -> Result<Outcome, DownloadError> {
+    fetch_inner(client, source, part, stop, on_progress, &RETRY_WAITS).await
+}
+
+#[cfg(test)]
+pub(super) async fn fetch_with_waits(
+    client: &Client,
+    source: &Source,
+    part: &Path,
+    stop: &watch::Receiver<bool>,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+    retry_waits: &[Duration],
+) -> Result<Outcome, DownloadError> {
+    fetch_inner(client, source, part, stop, on_progress, retry_waits).await
+}
+
+async fn fetch_inner(
+    client: &Client,
+    source: &Source,
+    part: &Path,
+    stop: &watch::Receiver<bool>,
+    on_progress: &mut (dyn FnMut(Progress) + Send),
+    retry_waits: &[Duration],
+) -> Result<Outcome, DownloadError> {
     let mut stop_signal = stop.clone();
     let sent = Sent::new(source);
     let pieces = if source.fragments.is_empty() {
         tokio::select! {
-            pieces = pieces_of(client, source, &sent) => pieces?,
+            biased;
             _ = until_stopped(&mut stop_signal) => return Ok(Outcome::Stopped),
+            pieces = pieces_of(client, source, &sent, stop, retry_waits) => pieces?,
         }
     } else {
         listed(&source.fragments)?
@@ -119,14 +143,19 @@ pub async fn fetch(
     let keys = Mutex::new(HashMap::new());
     let (headers, keys, arrived_so_far) = (&sent, &keys, &arrived);
     // Owned pieces, and references copied into each future, keep this future `Send` for the runtime.
-    let mut queue = stream::iter(pieces[count..].to_vec())
-        .map(move |piece| async move { fetch_piece(client, headers, &piece, keys, arrived_so_far).await })
-        .buffered(AT_ONCE);
+    let mut queue =
+        stream::iter(pieces[count..].to_vec())
+            .map(move |piece| async move {
+                fetch_piece(client, headers, &piece, keys, arrived_so_far, stop, retry_waits).await
+            })
+            .buffered(AT_ONCE);
     let mut ticker = tokio::time::interval(Duration::from_millis(200));
     on_progress(Progress { done: written, total: estimate(count, written) });
 
     loop {
         tokio::select! {
+            biased;
+            _ = until_stopped(&mut stop_signal) => return Ok(Outcome::Stopped),
             next = queue.next() => match next {
                 Some(Ok(bytes)) => {
                     file.write_all(&bytes).await.map_err(io)?;
@@ -142,7 +171,6 @@ pub async fn fetch(
                 let done = arrived.load(Ordering::Relaxed).max(written);
                 on_progress(Progress { done, total: estimate(count, written).map(|t| t.max(done)) });
             }
-            _ = until_stopped(&mut stop_signal) => return Ok(Outcome::Stopped),
         }
     }
     file.sync_all().await.map_err(io)?;
@@ -165,11 +193,19 @@ fn listed(fragments: &[String]) -> Result<Vec<Piece>, DownloadError> {
 }
 
 /// The pieces of the HLS stream at `source`: its playlist's, or for a playlist of qualities, the best one's.
-async fn pieces_of(client: &Client, source: &Source, sent: &Sent<'_>) -> Result<Vec<Piece>, DownloadError> {
+async fn pieces_of(
+    client: &Client,
+    source: &Source,
+    sent: &Sent<'_>,
+    stop: &watch::Receiver<bool>,
+    retry_waits: &[Duration],
+) -> Result<Vec<Piece>, DownloadError> {
     let mut url = Url::parse(&source.url).map_err(|_| DownloadError::UnreadableStream)?;
     for _ in 0..2 {
         // Pieces named relative to the playlist are found from where it really is, after any redirect.
-        let (at, body) = fetch_bytes(client, sent.to(&url), &url, None, MAX_PLAYLIST_BYTES, None).await?;
+        let (at, body) =
+            fetch_bytes_inner(client, sent.to(&url), &url, None, MAX_PLAYLIST_BYTES, None, Some(stop), retry_waits)
+                .await?;
         match parse(&String::from_utf8_lossy(&body), &at)? {
             Playlist::Pieces(pieces) => return Ok(pieces),
             Playlist::Variants(variants) => {
@@ -374,11 +410,22 @@ async fn fetch_piece(
     piece: &Piece,
     keys: &Mutex<HashMap<Url, [u8; 16]>>,
     arrived: &AtomicU64,
+    stop: &watch::Receiver<bool>,
+    retry_waits: &[Duration],
 ) -> Result<Vec<u8>, DownloadError> {
-    let (_, mut bytes) =
-        fetch_bytes(client, headers.to(&piece.url), &piece.url, piece.range, MAX_SEGMENT_BYTES, Some(arrived)).await?;
+    let (_, mut bytes) = fetch_bytes_inner(
+        client,
+        headers.to(&piece.url),
+        &piece.url,
+        piece.range,
+        MAX_SEGMENT_BYTES,
+        Some(arrived),
+        Some(stop),
+        retry_waits,
+    )
+    .await?;
     if let Some(key) = &piece.key {
-        let secret = key_bytes(client, headers, &key.url, keys).await?;
+        let secret = key_bytes(client, headers, &key.url, keys, stop, retry_waits).await?;
         let length = cbc::Decryptor::<aes::Aes128>::new(&secret.into(), &key.iv.into())
             .decrypt_padded::<Pkcs7>(&mut bytes)
             .map_err(|_| DownloadError::UnreadableStream)?
@@ -394,19 +441,24 @@ async fn key_bytes(
     headers: &Sent<'_>,
     url: &Url,
     keys: &Mutex<HashMap<Url, [u8; 16]>>,
+    stop: &watch::Receiver<bool>,
+    retry_waits: &[Duration],
 ) -> Result<[u8; 16], DownloadError> {
     let mut keys = keys.lock().await;
     if let Some(key) = keys.get(url) {
         return Ok(*key);
     }
-    let (_, body) = fetch_bytes(client, headers.to(url), url, None, MAX_KEY_BYTES, None).await?;
+    let (_, body) =
+        fetch_bytes_inner(client, headers.to(url), url, None, MAX_KEY_BYTES, None, Some(stop), retry_waits).await?;
     let key: [u8; 16] = body.try_into().map_err(|_| DownloadError::UnreadableStream)?;
     keys.insert(url.clone(), key);
     Ok(key)
 }
 
-/// Fetches `url` (bytes `range` of it, when given) up to `max_bytes`, trying a dropped connection twice more; returns
-/// where it really came from and what it holds. What arrives is counted in `arrived` as it comes.
+/// Fetches `url` (bytes `range` of it, when given) up to `max_bytes`, trying a dropped connection, transient server
+/// error, or incomplete response twice more; returns where it really came from and what it holds. What arrives is
+/// counted in `arrived` as it comes.
+#[cfg(test)]
 async fn fetch_bytes(
     client: &Client,
     headers: &BTreeMap<String, String>,
@@ -415,7 +467,21 @@ async fn fetch_bytes(
     max_bytes: usize,
     arrived: Option<&AtomicU64>,
 ) -> Result<(Url, Vec<u8>), DownloadError> {
-    let mut waits = RETRY_WAITS.iter();
+    fetch_bytes_inner(client, headers, url, range, max_bytes, arrived, None, &RETRY_WAITS).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_bytes_inner(
+    client: &Client,
+    headers: &BTreeMap<String, String>,
+    url: &Url,
+    range: Option<(u64, u64)>,
+    max_bytes: usize,
+    arrived: Option<&AtomicU64>,
+    stop: Option<&watch::Receiver<bool>>,
+    retry_waits: &[Duration],
+) -> Result<(Url, Vec<u8>), DownloadError> {
+    let mut waits = retry_waits.iter();
     loop {
         let mut received = 0;
         let result = fetch_bytes_once(client, headers, url, range, max_bytes, arrived, &mut received).await;
@@ -423,10 +489,15 @@ async fn fetch_bytes(
             arrived.fetch_sub(received, Ordering::Relaxed);
         }
         match result {
-            Err(DownloadError::Network) => match waits.next() {
-                Some(wait) => tokio::time::sleep(*wait).await,
-                None => return Err(DownloadError::Network),
-            },
+            Err(error @ (DownloadError::Network | DownloadError::Http(500..=599) | DownloadError::Incomplete)) => {
+                if stop.is_some_and(|s| *s.borrow()) {
+                    return Err(error);
+                }
+                match waits.next() {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => return Err(error),
+                }
+            }
             other => return other,
         }
     }
@@ -1473,6 +1544,395 @@ mod tests {
                 Err(DownloadError::Incomplete),
                 "partial_206_len={partial_206_len}, chunked_206={chunked_206}"
             );
+        }
+    }
+
+    async fn run_fast(source: &Source, part: &Path) -> (Result<Outcome, DownloadError>, Vec<Progress>) {
+        let (_tx, stop) = watch::channel(false);
+        let mut seen = Vec::new();
+        let result =
+            fetch_with_waits(&Client::new(), source, part, &stop, &mut |p| seen.push(p), &[Duration::ZERO; 2]).await;
+        (result, seen)
+    }
+
+    fn path_hits(server: &TestServer, path: &str) -> usize {
+        let prefix = format!("get {} ", path.to_lowercase());
+        server.requests().iter().filter(|r| r.starts_with(&prefix)).count()
+    }
+
+    #[tokio::test]
+    async fn transient_5xx_recovers_for_hls_playlists_keys_init_maps_segments_ranged_pieces_and_dash() {
+        // 1. HLS master playlist, media playlist, AES-128 key, EXT-X-MAP init map, and segments.
+        {
+            let key = *b"0123456789abcdef";
+            let init_plain = body(4_000, 1);
+            let seg0_plain = body(6_000, 2);
+            let seg1_plain = body(6_000, 3);
+            let seg0_enc = encrypt(&seg0_plain, key, 1u128.to_be_bytes());
+            let seg1_enc = encrypt(&seg1_plain, key, 2u128.to_be_bytes());
+            let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nhigh.m3u8\n";
+            let media = b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+                          #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\nseg-0.m4s\n#EXTINF:2,\nseg-1.m4s\n#EXT-X-ENDLIST\n";
+            let behaviour = Behaviour {
+                path_status: HashMap::from([
+                    ("/master.m3u8".into(), (502, Some(2))),
+                    ("/high.m3u8".into(), (503, Some(2))),
+                    ("/key.bin".into(), (500, Some(2))),
+                    ("/init.mp4".into(), (504, Some(2))),
+                    ("/seg-0.m4s".into(), (503, Some(2))),
+                ]),
+                ..Behaviour::default()
+            };
+            let server = TestServer::with_files(
+                vec![
+                    ("/master.m3u8".into(), master.to_vec()),
+                    ("/high.m3u8".into(), media.to_vec()),
+                    ("/key.bin".into(), key.to_vec()),
+                    ("/init.mp4".into(), init_plain.clone()),
+                    ("/seg-0.m4s".into(), seg0_enc),
+                    ("/seg-1.m4s".into(), seg1_enc),
+                ],
+                behaviour,
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("hls-5xx.part");
+
+            let (result, _) = run_fast(&source(&server, "/master.m3u8"), &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done));
+            assert_eq!(std::fs::read(&part).unwrap(), [init_plain, seg0_plain, seg1_plain].concat());
+            assert_eq!(path_hits(&server, "/master.m3u8"), 3);
+            assert_eq!(path_hits(&server, "/high.m3u8"), 3);
+            assert_eq!(path_hits(&server, "/key.bin"), 3, "key retried once under mutex for all encrypted segments");
+            assert_eq!(path_hits(&server, "/init.mp4"), 3);
+            assert_eq!(path_hits(&server, "/seg-0.m4s"), 3);
+            assert_eq!(path_hits(&server, "/seg-1.m4s"), 1);
+        }
+
+        // 2. Ranged HLS pieces (EXT-X-MAP + EXT-X-BYTERANGE).
+        {
+            let file = body(2_400, 11);
+            let media = b"#EXTM3U\n#EXT-X-MAP:URI=\"main.mp4\",BYTERANGE=\"400@0\"\n\
+                          #EXTINF:2,\n#EXT-X-BYTERANGE:1000@400\nmain.mp4\n\
+                          #EXTINF:2,\n#EXT-X-BYTERANGE:1000@1400\nmain.mp4\n#EXT-X-ENDLIST\n";
+            let behaviour = Behaviour {
+                range_status: HashMap::from([(0, (502, Some(2))), (1400, (503, Some(2)))]),
+                ..Behaviour::default()
+            };
+            let server = TestServer::with_files(
+                vec![("/index.m3u8".into(), media.to_vec()), ("/main.mp4".into(), file.clone())],
+                behaviour,
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("ranged-5xx.part");
+
+            let (result, _) = run_fast(&source(&server, "/index.m3u8"), &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done));
+            assert_eq!(std::fs::read(&part).unwrap(), file);
+            assert_eq!(
+                path_hits(&server, "/main.mp4"),
+                7,
+                "two retries on range 0, one try on 400, two retries on 1400"
+            );
+        }
+
+        // 3. DASH fragments.
+        {
+            let parts = [body(5_000, 1), body(5_000, 2), body(5_000, 3)];
+            let behaviour = Behaviour {
+                path_status: HashMap::from([("/frag-1.m4s".into(), (503, Some(2)))]),
+                ..Behaviour::default()
+            };
+            let server = TestServer::with_files(
+                vec![
+                    ("/frag-0.m4s".into(), parts[0].clone()),
+                    ("/frag-1.m4s".into(), parts[1].clone()),
+                    ("/frag-2.m4s".into(), parts[2].clone()),
+                ],
+                behaviour,
+            );
+            let dash = Source {
+                url: server.url("/manifest.mpd"),
+                fragments: (0..3).map(|i| server.url(&format!("/frag-{i}.m4s"))).collect(),
+                ..source(&server, "/manifest.mpd")
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("dash-5xx.part");
+
+            let (result, _) = run_fast(&dash, &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done));
+            assert_eq!(std::fs::read(&part).unwrap(), parts.concat());
+            assert_eq!(path_hits(&server, "/frag-1.m4s"), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_incomplete_recovers_for_hls_playlists_keys_init_maps_segments_ranged_pieces_and_dash() {
+        // 1. HLS master playlist, media playlist, AES-128 key, EXT-X-MAP init map, and segment.
+        for flaky_path in ["/master.m3u8", "/high.m3u8", "/key.bin", "/init.mp4", "/seg-0.m4s"] {
+            let key = *b"0123456789abcdef";
+            let init_plain = body(3_000, 1);
+            let seg0_plain = body(5_000, 2);
+            let seg1_plain = body(5_000, 3);
+            let seg0_enc = encrypt(&seg0_plain, key, 1u128.to_be_bytes());
+            let seg1_enc = encrypt(&seg1_plain, key, 2u128.to_be_bytes());
+            let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nhigh.m3u8\n";
+            let media = b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-MAP:URI=\"init.mp4\"\n\
+                          #EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:2,\nseg-0.m4s\n#EXTINF:2,\nseg-1.m4s\n#EXT-X-ENDLIST\n";
+            let server = TestServer::with_files(
+                vec![
+                    ("/master.m3u8".into(), master.to_vec()),
+                    ("/high.m3u8".into(), media.to_vec()),
+                    ("/key.bin".into(), key.to_vec()),
+                    ("/init.mp4".into(), init_plain.clone()),
+                    ("/seg-0.m4s".into(), seg0_enc),
+                    ("/seg-1.m4s".into(), seg1_enc),
+                ],
+                Behaviour {
+                    unsolicited_206_path: Some(flaky_path.into()),
+                    unsolicited_206_limit: Some(2),
+                    ..Behaviour::default()
+                },
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("hls-incomplete.part");
+
+            let (result, _) = run_fast(&source(&server, "/master.m3u8"), &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done), "flaky_path={flaky_path}");
+            assert_eq!(std::fs::read(&part).unwrap(), [init_plain, seg0_plain, seg1_plain].concat());
+            assert_eq!(path_hits(&server, flaky_path), 3, "flaky_path={flaky_path}");
+        }
+
+        // 2. Ranged HLS piece truncated twice with chunked 206, then succeeds on 3rd try.
+        {
+            let file = body(1_000, 7);
+            let media = b"#EXTM3U\n#EXTINF:2,\n#EXT-X-BYTERANGE:400@200\nmain.mp4\n#EXT-X-ENDLIST\n";
+            let server = TestServer::with_files(
+                vec![("/index.m3u8".into(), media.to_vec()), ("/main.mp4".into(), file.clone())],
+                Behaviour {
+                    partial_206_len: Some(150),
+                    partial_206_limit: Some(2),
+                    chunked_206: true,
+                    ..Behaviour::default()
+                },
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("ranged-incomplete.part");
+
+            let (result, seen) = run_fast(&source(&server, "/index.m3u8"), &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done));
+            assert_eq!(std::fs::read(&part).unwrap(), file[200..600]);
+            assert_eq!(path_hits(&server, "/main.mp4"), 3);
+            assert!(seen.iter().all(|p| p.done <= 400), "retried incomplete bytes must not double-count: {seen:?}");
+        }
+
+        // 3. DASH fragment with transient Incomplete.
+        {
+            let parts = [body(4_000, 4), body(4_000, 5)];
+            let server = TestServer::with_files(
+                vec![("/frag-0.m4s".into(), parts[0].clone()), ("/frag-1.m4s".into(), parts[1].clone())],
+                Behaviour {
+                    unsolicited_206_path: Some("/frag-1.m4s".into()),
+                    unsolicited_206_limit: Some(2),
+                    ..Behaviour::default()
+                },
+            );
+            let dash = Source {
+                url: server.url("/manifest.mpd"),
+                fragments: (0..2).map(|i| server.url(&format!("/frag-{i}.m4s"))).collect(),
+                ..source(&server, "/manifest.mpd")
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("dash-incomplete.part");
+
+            let (result, _) = run_fast(&dash, &part).await;
+
+            assert_eq!(result, Ok(Outcome::Done));
+            assert_eq!(std::fs::read(&part).unwrap(), parts.concat());
+            assert_eq!(path_hits(&server, "/frag-1.m4s"), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_exhaustion_preserves_http_5xx_and_incomplete_and_keeps_completed_pieces() {
+        let parts: Vec<Vec<u8>> = (0..3).map(|i| body(4_000, i)).collect();
+
+        // Persistent 503 preserves DownloadError::Http(503).
+        {
+            let server = stream(
+                &parts,
+                Behaviour { path_status: HashMap::from([("/seg-1.ts".into(), (503, None))]), ..Behaviour::default() },
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("exhaust-503.part");
+
+            let (result, _) = run_fast(&source(&server, "/index.m3u8"), &part).await;
+
+            assert_eq!(result, Err(DownloadError::Http(503)));
+            assert_eq!(path_hits(&server, "/seg-1.ts"), 3, "initial attempt + 2 retries");
+            assert_eq!(std::fs::read(&part).unwrap(), parts[0]);
+            assert_eq!(std::fs::read_to_string(log_path(&part)).unwrap(), format!("1 {} 3\n", parts[0].len()));
+        }
+
+        // Persistent Incomplete preserves DownloadError::Incomplete.
+        {
+            let server =
+                stream(&parts, Behaviour { unsolicited_206_path: Some("/seg-1.ts".into()), ..Behaviour::default() });
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("exhaust-incomplete.part");
+
+            let (result, _) = run_fast(&source(&server, "/index.m3u8"), &part).await;
+
+            assert_eq!(result, Err(DownloadError::Incomplete));
+            assert_eq!(path_hits(&server, "/seg-1.ts"), 3, "initial attempt + 2 retries");
+            assert_eq!(std::fs::read(&part).unwrap(), parts[0]);
+            assert_eq!(std::fs::read_to_string(log_path(&part)).unwrap(), format!("1 {} 3\n", parts[0].len()));
+        }
+    }
+
+    #[tokio::test]
+    async fn non_retryable_4xx_and_unreadable_stream_fail_on_first_attempt() {
+        let parts: Vec<Vec<u8>> = (0..2).map(|i| body(2_000, i)).collect();
+        let dir = tempfile::tempdir().unwrap();
+
+        for status in [401, 403, 404, 410, 429] {
+            let server = stream(
+                &parts,
+                Behaviour {
+                    path_status: HashMap::from([("/seg-0.ts".into(), (status, None))]),
+                    ..Behaviour::default()
+                },
+            );
+            let part = dir.path().join(format!("err-{status}.part"));
+
+            let (result, _) = run_fast(&source(&server, "/index.m3u8"), &part).await;
+
+            assert_eq!(result, Err(DownloadError::Http(status)), "HTTP {status}");
+            assert_eq!(path_hits(&server, "/seg-0.ts"), 1, "HTTP {status} must fail on attempt 1");
+        }
+
+        // UnreadableStream: non-playlist response fails on attempt 1.
+        let bad_playlist =
+            TestServer::with_files(vec![("/index.m3u8".into(), b"<html>error</html>".to_vec())], Behaviour::default());
+        let (result, _) = run_fast(&source(&bad_playlist, "/index.m3u8"), &dir.path().join("bad.part")).await;
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+        assert_eq!(path_hits(&bad_playlist, "/index.m3u8"), 1);
+
+        // UnreadableStream: wrong-sized AES-128 key fails on attempt 1.
+        let bad_key = TestServer::with_files(
+            vec![
+                (
+                    "/index.m3u8".into(),
+                    b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/key\"\n#EXTINF:2,\nseg-0.ts\n#EXT-X-ENDLIST\n".to_vec(),
+                ),
+                ("/key".into(), vec![0u8; 8]),
+                ("/seg-0.ts".into(), vec![0u8; 32]),
+            ],
+            Behaviour::default(),
+        );
+        let (result, _) = run_fast(&source(&bad_key, "/index.m3u8"), &dir.path().join("bad-key.part")).await;
+        assert_eq!(result, Err(DownloadError::UnreadableStream));
+        assert_eq!(path_hits(&bad_key, "/key"), 1);
+    }
+
+    #[tokio::test]
+    async fn arrived_progress_rolls_back_on_retried_incomplete_responses() {
+        let file = body(1_000, 3);
+        let server = TestServer::with_files(
+            vec![("/main.mp4".into(), file.clone())],
+            Behaviour {
+                partial_206_len: Some(150),
+                partial_206_limit: Some(2),
+                chunked_206: true,
+                ..Behaviour::default()
+            },
+        );
+        let url = Url::parse(&server.url("/main.mp4")).unwrap();
+        let arrived = AtomicU64::new(0);
+
+        let (_, bytes) = fetch_bytes_inner(
+            &Client::new(),
+            &BTreeMap::new(),
+            &url,
+            Some((100, 200)),
+            1024,
+            Some(&arrived),
+            None,
+            &[Duration::ZERO; 2],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(bytes, file[100..300]);
+        assert_eq!(path_hits(&server, "/main.mp4"), 3);
+        assert_eq!(
+            arrived.load(Ordering::Relaxed),
+            200,
+            "partial bytes from retried incomplete attempts must be rolled back"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_or_pause_during_retry_backoff_stops_immediately() {
+        use crate::download::testserver::PathHook;
+        use std::time::Instant;
+
+        let parts: Vec<Vec<u8>> = (0..3).map(|i| body(4_000, i)).collect();
+        let long_waits = [Duration::from_secs(10), Duration::from_secs(10)];
+
+        for (label, target_path, behaviour_base) in [
+            (
+                "playlist 503",
+                "/index.m3u8",
+                Behaviour { path_status: HashMap::from([("/index.m3u8".into(), (503, None))]), ..Behaviour::default() },
+            ),
+            (
+                "playlist incomplete",
+                "/index.m3u8",
+                Behaviour { unsolicited_206_path: Some("/index.m3u8".into()), ..Behaviour::default() },
+            ),
+            (
+                "segment 503",
+                "/seg-1.ts",
+                Behaviour { path_status: HashMap::from([("/seg-1.ts".into(), (503, None))]), ..Behaviour::default() },
+            ),
+            (
+                "segment incomplete",
+                "/seg-1.ts",
+                Behaviour { unsolicited_206_path: Some("/seg-1.ts".into()), ..Behaviour::default() },
+            ),
+        ] {
+            let (stop_tx, stop) = watch::channel(false);
+            let mut behaviour = behaviour_base;
+            behaviour.after_path.insert(
+                target_path.into(),
+                PathHook::new(move |_| {
+                    let _ = stop_tx.send(true);
+                }),
+            );
+            let server = stream(&parts, behaviour);
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("stop.part");
+
+            let started = Instant::now();
+            let result = fetch_with_waits(
+                &Client::new(),
+                &source(&server, "/index.m3u8"),
+                &part,
+                &stop,
+                &mut |_| {},
+                &long_waits,
+            )
+            .await;
+            let elapsed = started.elapsed();
+
+            assert_eq!(result, Ok(Outcome::Stopped), "{label}");
+            assert!(elapsed < Duration::from_secs(2), "{label}: expected immediate stop, took {elapsed:?}");
+            assert_eq!(path_hits(&server, target_path), 1, "{label}: must not issue another request after stop");
         }
     }
 }
