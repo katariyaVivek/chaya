@@ -314,7 +314,10 @@ class EngineUpdaterTest {
         publish("gallery-dl", "1.33.1")
         publish("yt-dlp", "2026.9.1", requires = emptyList())
         now += day
-        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertEquals("1.33.1", sets.newest()!!.versions["gallery-dl"])
+        assertEquals(bundled["yt-dlp"], sets.newest()!!.versions["yt-dlp"])
+        assertTrue(sets.status.value.note!!.contains("gallery-dl 1.33.1"))
         assertTrue(sets.status.value.note!!.contains("does not name its yt-dlp-ejs"))
     }
 
@@ -769,6 +772,111 @@ class EngineUpdaterTest {
         assertEquals(EngineUpdater.Outcome.DOWNLOADED, upgradedUpdater.check())
         assertEquals("1.33.0", upgradedSets.newest()!!.versions["gallery-dl"])
         assertEquals("3.14", upgradedSets.newest()!!.pythonVersion)
+    }
+
+    @Test
+    fun `a refused gallery-dl does not block a compatible yt-dlp and yt-dlp-ejs update`() = runBlocking {
+        publish("gallery-dl", "1.33.0", requiresPython = ">=3.14")
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+
+        val set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.32.16"), set.versions)
+        assertEquals(listOf("yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
+        assertTrue(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertTrue(sets.status.value.note!!.contains("yt-dlp 2026.9.1"))
+        assertTrue(sets.status.value.note!!.contains("needs Python >=3.14"))
+
+        // Next check with nothing new returns REFUSED without re-fetching wheels.
+        requests.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertFalse(paths().any { it.startsWith("/files/") })
+    }
+
+    @Test
+    fun `a refused yt-dlp does not block a compatible gallery-dl update and preserves previous yt-dlp`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        requests.clear()
+        compiled.clear()
+
+        // yt-dlp 2026.9.2 is refused, while gallery-dl 1.33.0 is compatible.
+        publish("yt-dlp", "2026.9.2", requiresPython = ">=3.14", requires = listOf("yt-dlp-ejs==0.8.2; extra == \"default\""))
+        publish("gallery-dl", "1.33.0")
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+
+        val set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0"), set.versions)
+        assertEquals(
+            mapOf(
+                "yt-dlp" to "yt-dlp-2026.9.1.zip",
+                "yt-dlp-ejs" to "yt-dlp-ejs-0.8.1.zip",
+                "gallery-dl" to "gallery-dl-1.33.0.zip",
+            ),
+            set.files,
+        )
+        assertEquals(listOf("gallery-dl-1.33.0.whl.download"), compiled)
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.2"))
+        assertTrue(sets.status.value.note!!.contains("gallery-dl 1.33.0"))
+        assertTrue(sets.status.value.note!!.contains("needs Python >=3.14"))
+    }
+
+    @Test
+    fun `a refused yt-dlp-ejs blocks yt-dlp without downloading yt-dlp wheel while allowing gallery-dl`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1", requiresPython = ">=3.14")
+        publish("gallery-dl", "1.33.0")
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+
+        val set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.8.19", "yt-dlp-ejs" to "0.8.0", "gallery-dl" to "1.33.0"), set.versions)
+        assertEquals(mapOf("gallery-dl" to "gallery-dl-1.33.0.zip"), set.files)
+        assertEquals(listOf("gallery-dl-1.33.0.zip"), keptFiles())
+        assertEquals(listOf("gallery-dl-1.33.0.whl.download"), compiled)
+        assertFalse(paths().any { it.contains("yt_dlp-2026.9.1") })
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertTrue(sets.status.value.note!!.contains("gallery-dl 1.33.0"))
+        assertTrue(sets.status.value.note!!.contains("yt-dlp-ejs 0.8.1 needs Python >=3.14"))
+    }
+
+    @Test
+    fun `a mid-run failure leaves zero leftover zip or tmp files on disk`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0", sha256 = "0".repeat(64))
+
+        assertEquals(EngineUpdater.Outcome.FAILED, updater().check())
+
+        assertNull(sets.newest())
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `a native binary in yt-dlp-ejs wheel cleans up staged yt-dlp tmp while allowing gallery-dl`() = runBlocking {
+        val nativeEjs = customWheel(
+            listOf(
+                "yt_dlp_ejs/__init__.py" to "__version__ = '0.8.1'\n".toByteArray(),
+                "yt_dlp_ejs/helper.so" to byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+                "yt_dlp_ejs-0.8.1.dist-info/METADATA" to "Name: yt-dlp-ejs\nVersion: 0.8.1\n".toByteArray(),
+            ),
+        )
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1", wheel = nativeEjs)
+        publish("gallery-dl", "1.33.0")
+
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+
+        val set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.8.19", "yt-dlp-ejs" to "0.8.0", "gallery-dl" to "1.33.0"), set.versions)
+        assertEquals(listOf("gallery-dl-1.33.0.zip"), keptFiles())
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertTrue(sets.status.value.note!!.contains("native code"))
     }
 
     private companion object {
