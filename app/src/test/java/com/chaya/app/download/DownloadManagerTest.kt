@@ -12,6 +12,8 @@ import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -333,7 +335,7 @@ class DownloadManagerTest {
         awaitTaskState(1, DownloadState.COMPLETED)
 
         manager.resumeDownload(1)
-        delay(250)
+        manager.drainBackgroundWork()
 
         assertEquals(DownloadState.COMPLETED, awaitTaskState(1, DownloadState.COMPLETED).state)
         assertEquals("no-op resume must not re-start the downloader", 1, downloader.starts.size)
@@ -408,7 +410,7 @@ class DownloadManagerTest {
         // deleteTask defensively cancels even ids it cannot find — harmless,
         // but it must not mint a start or leave flow/DB state behind.
         manager.deleteTask(99)
-        delay(250)
+        manager.drainBackgroundWork()
 
         assertTrue(manager.downloads.value.isEmpty())
         assertEquals(listOf(99L), downloader.cancelled)
@@ -618,29 +620,39 @@ class DownloadManagerTest {
 
     @Test
     fun `a transfer that stops getting bytes stops showing its last speed`() = runBlocking {
-        var now = 1_000L
-        val clocked = DownloadManager(context, dao, downloader, nowMillis = { now }).also { extraManagers += it }
+        val now = AtomicLong(1_000L)
+        val clockReads = AtomicInteger(0)
+        val clocked = DownloadManager(
+            context,
+            dao,
+            downloader,
+            nowMillis = {
+                clockReads.incrementAndGet()
+                now.get()
+            },
+        ).also { extraManagers += it }
         clocked.restore()
 
         clocked.startDownload(media())
         val call = awaitStart(1L)
         call.onProgress(0L, 10_000_000L)
-        now += 500L
+        now.addAndGet(500L)
         call.onProgress(1_000_000L, 10_000_000L)
         assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
 
-        // Not yet a stall: the speed stands
-        now += 2_000L
-        delay(1_200)
+        // Not yet a stall: wait for at least two stall-watch ticks at the new timestamp and confirm the speed stands.
+        now.addAndGet(2_000L)
+        val readsBefore = clockReads.get()
+        assertTrue(awaitUntil { clockReads.get() >= readsBefore + 2 })
         assertEquals(2_000_000L, clocked.downloads.value.single().bytesPerSecond)
 
         // Three seconds with no bytes: no speed, so no time left either
-        now += 1_000L
+        now.addAndGet(1_000L)
         assertTrue(awaitUntil { clocked.downloads.value.single().bytesPerSecond == 0L })
         assertEquals(DownloadState.DOWNLOADING, clocked.downloads.value.single().state)
 
         // Bytes again: a speed again, from the stalled stretch's average rather than the old figure
-        now += 1_000L
+        now.addAndGet(1_000L)
         call.onProgress(5_000_000L, 10_000_000L)
         assertEquals(1_000_000L, clocked.downloads.value.single().bytesPerSecond)
     }
