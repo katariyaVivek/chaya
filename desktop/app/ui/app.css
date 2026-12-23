@@ -8,7 +8,7 @@ body {
   /* Stage: the sidebar down the left, the title bar and the window's places beside it */
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  grid-template-rows: minmax(var(--titlebar-height), auto) minmax(0, 1fr);
   overflow: hidden;
   /* Glass needs something to soften: two very faint warm lights behind everything */
   background:
@@ -37,7 +37,7 @@ body {
  * space is the window's to drag, as Windows' own title bar is: snapping to a screen's edge, double-click to maximize,
  * the window's menu on a right click (app-region, which WebView2 hands to Windows; Tauri's drag on Linux).
  */
-:root { --titlebar-height: var(--space-5); }
+:root { --titlebar-height: max(var(--space-5), var(--control-height)); }
 .top {
   grid-row: 1;
   grid-column: 2;
@@ -45,7 +45,7 @@ body {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-1);
-  height: var(--titlebar-height);
+  min-height: var(--titlebar-height);
   padding-left: var(--space-3);
   app-region: drag;
   -webkit-app-region: drag;
@@ -84,15 +84,16 @@ body.railed { --side-width: var(--side-rail); }
   backdrop-filter: blur(var(--surface-blur));
   box-shadow: var(--shadow);
   box-sizing: border-box;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .side__brand {
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  height: calc(var(--titlebar-height) + var(--space-1));
-  padding: 0 var(--space-1) 0 7px;
+  min-height: calc(var(--titlebar-height) + var(--space-1));
+  padding: var(--space-half) var(--space-1) var(--space-half) 7px;
   app-region: drag;
   -webkit-app-region: drag;
 }
@@ -105,9 +106,9 @@ body.railed { --side-width: var(--side-rail); }
   align-items: center;
   gap: var(--space-1);
   width: 100%;
-  height: var(--control-height);
+  min-height: var(--control-height);
   /* 10 px: the icon centred in a button as wide as it is high, which is what the rail shows */
-  padding: 0 var(--space-1) 0 10px;
+  padding: var(--space-half) var(--space-1) var(--space-half) 10px;
   white-space: nowrap;
   border: 0;
   border-radius: var(--radius-sm);
@@ -135,25 +136,25 @@ body.railed { --side-width: var(--side-rail); }
 /* The Library's sources: where its downloads came from, a count beside each; one pressed narrows the Library to it */
 .side__sources { display: flex; flex-direction: column; gap: 2px; margin-top: var(--space-2); }
 .side__group { margin: 0; padding: 0 var(--space-1) var(--space-half); color: var(--muted); font: 600 var(--text-sm) / var(--leading-sm) var(--font-ui); }
-.side__source { justify-content: space-between; height: var(--space-4); }
+.side__source { justify-content: space-between; min-height: var(--space-4); }
 .side__source[aria-pressed='true'] { background: var(--wash-strong); font-weight: 600; }
 .side__count { color: var(--muted); font-size: var(--text-sm); }
 /* How many downloads are under way, on the Library: at the end of its row, or on the icon's corner in the rail */
 .side__badge {
   margin-left: auto;
-  min-width: 18px;
-  height: 18px;
+  min-width: 1.125rem;
+  min-height: 1.125rem;
   padding: 0 5px;
   box-sizing: border-box;
   border: 1px solid var(--accent-edge);
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 0.6875rem;
+  line-height: 1rem;
   text-align: center;
 }
-body.railed .side__badge { position: absolute; top: 1px; right: 0; padding: 0 4px; min-width: 16px; height: 16px; line-height: 14px; }
+body.railed .side__badge { position: absolute; top: 1px; right: 0; padding: 0 4px; min-width: 1rem; min-height: 1rem; line-height: 0.875rem; }
 /* The rail, over a page only: icons only, each still named by its tooltip and for a screen reader. The names fade as
  * it narrows, and come back as it widens. Place labels stay in the accessibility tree via visually-hidden clipping. */
 .side__name,
@@ -175,7 +176,7 @@ body.railed .side__place > span:not(.side__badge) {
   border: 0;
   opacity: 0;
 }
-body.railed .side__place { width: var(--control-height); }
+body.railed .side__place { width: var(--space-5); min-height: var(--space-5); }
 
 /*
  * Home and the Library share the downloads' section. On Home it lists only what is under way (running, paused,
@@ -222,15 +223,15 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
 }
 .hero__copy { position: relative; display: grid; gap: var(--space-1); max-width: 620px; padding: var(--space-5) var(--space-5) var(--space-4); }
 .hero__eyebrow { margin: 0; font: 600 var(--text-sm) / var(--leading-sm) var(--font-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--screen-text-muted); }
-.hero__title { margin: 0; font: 700 clamp(30px, 4vw, 52px) / 1.05 var(--font-ui); letter-spacing: -0.035em; overflow-wrap: anywhere; }
+.hero__title { margin: 0; font: 700 clamp(1.875rem, 4vw, 3.25rem) / 1.05 var(--font-ui); letter-spacing: -0.035em; overflow-wrap: anywhere; }
 .hero__meta { margin: 0; color: var(--screen-text-muted); font: var(--text-md) / var(--leading-md) var(--font-ui); }
 .hero__actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .hero__btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-half);
-  height: var(--control-height);
-  padding: 0 var(--space-2);
+  min-height: var(--control-height);
+  padding: var(--space-half) var(--space-2);
   border: 1px solid var(--screen-track);
   border-radius: var(--radius-pill);
   background: var(--subtitle);
@@ -323,15 +324,17 @@ body.browsing:has(.player:not([hidden]), .viewer:not([hidden])) { --sheet-top: v
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1);
-  height: var(--space-6);
+  min-height: max(var(--space-6), var(--control-height));
+  padding-block: var(--space-half);
   margin-right: calc(var(--space-1) * -1);
   background: var(--bg);
 }
 .sheet__title { margin: 0; font: 600 var(--text-md) / var(--leading-md) var(--font-ui); }
 /* A choice of two in the sheet shares its width evenly */
+.sheet .seg { flex-wrap: wrap; border-radius: var(--radius-md); }
 .sheet .seg button { flex: 1 1 auto; white-space: nowrap; }
 /* A group gone to from the head's chips lands under the head, not behind it */
-.sheet > * { scroll-margin-top: calc(var(--space-6) + var(--space-1)); }
+.sheet > * { scroll-margin-top: calc(max(var(--space-6), var(--control-height)) + var(--space-1)); }
 /* Notices come up beside the open sheet, not over its foot */
 body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100vw - var(--side-width)) + var(--space-2)); }
 /* The settings fall into groups, each under its name: Look, Subtitles, Copied links, AI model, Update */
@@ -396,8 +399,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .model__delete { height: auto; margin-right: var(--space-1); padding: var(--space-half) var(--space-1); font-size: var(--text-sm); }
 .model__meta { color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .select {
-  height: var(--control-height);
-  padding: 0 var(--space-2);
+  min-height: var(--control-height);
+  padding: var(--space-half) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -410,8 +413,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: var(--control-height);
-  padding: 0 var(--space-2);
+  min-height: var(--control-height);
+  padding: var(--space-half) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -429,8 +432,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 
 .seg { display: flex; gap: 2px; padding: var(--space-half); border-radius: var(--radius-pill); background: var(--wash); }
 .seg button {
-  height: var(--space-4);
-  padding: 0 var(--space-2);
+  min-height: var(--space-4);
+  padding: var(--space-half) var(--space-2);
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -511,10 +514,10 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   border-radius: 6px;
   background: var(--scrim);
   color: var(--scrim-text);
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 16px;
+  line-height: 1rem;
 }
 .card__meta { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .card__meta:empty { display: none; }
@@ -674,8 +677,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   align-items: center;
   gap: var(--space-1);
   width: min(240px, 50%);
-  height: var(--space-4);
-  padding: 0 var(--space-1);
+  min-height: var(--space-4);
+  padding: var(--space-half) var(--space-1);
   border-radius: var(--radius-pill);
   background: var(--wash);
   color: var(--muted);
@@ -696,8 +699,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .narrow__group[hidden], .narrow__rule[hidden] { display: none; }
 .narrow__rule { width: 1px; height: 20px; background: var(--border); }
 .chip {
-  height: var(--space-4);
-  padding: 0 var(--space-2);
+  min-height: var(--space-4);
+  padding: var(--space-half) var(--space-2);
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--wash);
@@ -792,7 +795,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   background: var(--bg);
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-.viewer__top { display: flex; align-items: center; gap: var(--space-1); height: var(--control-height); padding: 0 var(--space-2) 0 var(--space-3); }
+.viewer__top { display: flex; align-items: center; gap: var(--space-1); min-height: var(--control-height); padding: var(--space-half) var(--space-2) var(--space-half) var(--space-3); }
 .viewer__title { flex: 1; min-width: 0; margin: 0; overflow: hidden; font: 500 var(--text-md) / 1 var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
 .viewer__count { color: var(--muted); font-size: var(--text-sm); }
 .viewer__stage { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); padding: 0 var(--space-2) var(--space-3); min-height: 0; }
@@ -890,7 +893,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .controls__play, .controls__btn {
   display: grid;
   place-items: center;
-  height: var(--space-5);
+  min-height: var(--space-5);
   min-width: var(--space-5);
   padding: 0;
   border: 0;
@@ -1054,14 +1057,18 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 }
 .tabs__tab {
   position: relative;
-  height: var(--space-4);
+  min-width: 0;
+  min-height: max(var(--space-4), calc(var(--leading-md) + var(--space-1)));
   /* Not the button's own 6px: at the panel's narrowest (280px) the four names fit only with less */
   padding: 0 var(--space-half);
+  overflow: hidden;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
   font: 500 var(--text-md) / 1 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
   transition: color var(--dur-hover) var(--ease-out);
 }
@@ -1153,8 +1160,8 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
   display: inline-flex;
   align-items: center;
   gap: var(--space-half);
-  height: 36px;
-  padding: 0 var(--space-2);
+  min-height: max(36px, calc(var(--leading-md) + var(--space-1)));
+  padding: var(--space-half) var(--space-2);
   border: 0;
   border-radius: var(--radius-pill);
   background: var(--wash-strong);
@@ -1214,7 +1221,7 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player:not(.player--full) .controls__btn[aria-expanded="true"] { background: var(--wash-strong); }
 /* Speed, Subtitles and Clip: words on a pill, as Stage draws them */
 .controls__text { padding: 0 var(--space-1); font: 600 var(--text-sm) / 1 var(--font-ui); }
-.player:not(.player--full) :is(.controls__text, .controls__speed) { height: 36px; padding: 0 12px; background: var(--wash-strong); font-weight: 600; }
+.player:not(.player--full) :is(.controls__text, .controls__speed) { min-height: max(36px, calc(var(--leading-sm) + var(--space-1))); padding: var(--space-half) 12px; background: var(--wash-strong); font-weight: 600; }
 .player:not(.player--full) .controls__btn[aria-pressed="false"] { opacity: 1; background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--border); }
 .player--full #player-clip-button { display: none; }
 /* A narrow window has no room for the bar's one row (about 490px; the video's column is 360px in the smallest
@@ -1237,7 +1244,7 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 
 /* Its name, large, and what it is */
 .player__about { display: grid; gap: var(--space-half); padding: 0 var(--space-half); }
-.player__heading { margin: 0; font: 700 clamp(24px, 2.6vw, 34px) / 1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.player__heading { margin: 0; font: 700 clamp(1.5rem, 2.6vw, 2.125rem) / 1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .player__facts { margin: 0; color: var(--muted); font-size: var(--text-md); line-height: var(--leading-md); }
 .player__facts:empty { display: none; }
 /* While the timeline is open the picture needs the room: its name is on the bar and in the window's title */
@@ -1251,7 +1258,7 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 /* The transcript as Stage reads it: the lines large, the one being said larger, in ink, without a card */
 /* The time's column in pixels, not ch: ch grows with the line being said, and would push its words across */
 .player__line { grid-template-columns: 48px minmax(0, 1fr); align-items: baseline; font: 600 var(--text-lg) / 1.3 var(--font-ui); letter-spacing: -0.01em; transition: background-color var(--dur-enter) var(--ease-out), color var(--dur-enter) var(--ease-out), font-size var(--dur-morph) var(--ease-out); }
-.player__line[aria-current="true"] { border-color: transparent; background: none; box-shadow: none; font-size: 24px; font-weight: 700; }
+.player__line[aria-current="true"] { border-color: transparent; background: none; box-shadow: none; font-size: var(--title-size); font-weight: 700; }
 .player__line[aria-current="true"]:hover { background: var(--wash); }
 .player__line .num { letter-spacing: 0; }
 .downloads__all {
@@ -1321,7 +1328,7 @@ body.browsing:not(.showing-downloads) .main {
   padding: var(--space-1) var(--space-3) var(--space-3);
   overflow: hidden;
 }
-body.browsing .urlbar__field { height: var(--control-height); }
+body.browsing .urlbar__field { min-height: var(--control-height); }
 body.browsing:not(.showing-downloads) .main > * { flex: none; }
 body.browsing:not(.showing-downloads) .downloads { display: none; }
 body.browsing.showing-downloads .page-frame { display: none; }
@@ -1355,16 +1362,16 @@ body.browsing .urlbar__field .kbd { display: none; }
   position: absolute;
   top: 2px;
   right: 0;
-  min-width: 16px;
-  height: 16px;
+  min-width: 1rem;
+  min-height: 1rem;
   padding: 0 4px;
   box-sizing: border-box;
   border: 1px solid var(--accent-edge);
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--text);
-  font-size: 11px;
-  line-height: 14px;
+  font-size: 0.6875rem;
+  line-height: 0.875rem;
 }
 
 /*
@@ -1415,11 +1422,12 @@ body.browsing .urlbar__field .kbd { display: none; }
   flex: 0 1 auto;
   align-items: center;
   gap: var(--space-1);
+  box-sizing: border-box;
   min-width: 0;
   max-width: 60%;
-  height: 28px;
+  min-height: max(28px, calc(var(--leading-sm) + 4px));
   margin: 0;
-  padding: 0 var(--space-1) 0 var(--space-2);
+  padding: 2px var(--space-1) 2px var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--wash);
   color: var(--muted);
@@ -1453,7 +1461,7 @@ body.browsing .urlbar__field .kbd { display: none; }
 /* Inside the panel a card is its content: the picture across the top, then its name, its qualities and Save */
 .found-panel .card { grid-template-columns: minmax(0, 1fr); padding: 0; border: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .found-panel .poster { border-radius: var(--radius-md); }
-.found-panel .card__title { font: 700 22px / 1.15 var(--font-display); letter-spacing: -0.01em; }
+.found-panel .card__title { font: 700 1.375rem / 1.15 var(--font-display); letter-spacing: -0.01em; }
 .found-panel .card__state, .found-panel .card__save { justify-items: stretch; }
 /* Save fills the sheet's width at rest; as it saves it narrows to its ring, as everywhere */
 /* Save fills the sheet's width at rest, solid ink, the one strong control (Stage); as it saves it narrows to its
@@ -1509,13 +1517,14 @@ body.showing-downloads .found { display: none !important; }
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
 .tabstrip[hidden] { display: none; }
-.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; margin: 0; padding: 0; overflow: hidden; list-style: none; }
+.tabstrip__tabs { display: flex; gap: var(--space-half); min-width: 0; margin: 0; padding: 0; overflow-x: clip; list-style: none; }
 .tab {
   display: flex;
   align-items: center;
   flex: 0 1 200px;
   min-width: 72px;
-  height: 32px;
+  min-height: var(--space-4);
+  padding-block: 2px;
   border-radius: var(--radius-sm);
   color: var(--muted);
   transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
@@ -1525,7 +1534,7 @@ body.showing-downloads .found { display: none !important; }
 .tab__title {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  min-height: 100%;
   padding: 0 var(--space-half) 0 var(--space-1);
   overflow: hidden;
   border: 0;
@@ -1655,12 +1664,12 @@ body.showing-downloads .found { display: none !important; }
 .cut {
   --focus: var(--focus-on-dark);
   --label: 4.75rem;
-  --ruler: 22px;
+  --ruler: 1.375rem;
   --picture: 46px;
-  --lines: 26px;
-  --sound: 38px;
-  --clips: 18px;
-  --chapters: 20px;
+  --lines: 1.625rem;
+  --sound: 2.375rem;
+  --clips: 1.125rem;
+  --chapters: 1.25rem;
   display: grid;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
@@ -1669,13 +1678,14 @@ body.showing-downloads .found { display: none !important; }
   color: var(--editor-text);
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-.cut__bar { display: flex; align-items: center; gap: var(--space-1); min-height: 32px; }
+.cut__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-height: 32px; }
 .cut__clip { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .cut__clip[hidden], .cut__title[hidden], .cut__btn[hidden] { display: none; }
 .cut__name {
   flex: 0 1 12rem;
   min-width: 6rem;
-  height: 30px;
+  min-height: max(30px, calc(var(--leading-md) + var(--space-1)));
+  padding-block: 2px;
   border-color: var(--editor-rule);
   background: var(--editor-lane);
   color: var(--editor-text);
@@ -1689,8 +1699,8 @@ body.showing-downloads .found { display: none !important; }
   flex: none;
   align-items: center;
   gap: var(--space-half);
-  height: 30px;
-  padding: 0 var(--space-1);
+  min-height: max(30px, calc(var(--leading-sm) + var(--space-1)));
+  padding: var(--space-half) var(--space-1);
   border: 1px solid var(--editor-rule);
   border-radius: var(--radius-pill);
   background: var(--editor-lane);
@@ -1719,18 +1729,18 @@ body.showing-downloads .found { display: none !important; }
 }
 [data-lane][hidden] { display: none; }
 .cut__label { align-self: center; overflow: hidden; color: var(--editor-muted); font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
-.cut__lane { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: var(--radius-sm); background: var(--editor-lane); }
-.cut__ruler { height: var(--ruler); }
-.cut__chapters { height: var(--chapters); }
-.cut__pictures { display: block; height: var(--picture); }
-.cut__lines { height: var(--lines); }
-.cut__soundlane { height: var(--sound); }
-.cut__clips { height: var(--clips); }
+.cut__lane { position: relative; width: 100%; min-height: 100%; overflow-x: clip; border-radius: var(--radius-sm); background: var(--editor-lane); }
+.cut__ruler { min-height: var(--ruler); }
+.cut__chapters { min-height: var(--chapters); }
+.cut__pictures { display: block; min-height: var(--picture); }
+.cut__lines { min-height: var(--lines); }
+.cut__soundlane { min-height: var(--sound); }
+.cut__clips { min-height: var(--clips); }
 
 /* The ruler: its times, and five small ticks to a step drawn as a pattern under them */
 .cut__ruler {
   position: relative;
-  overflow: hidden;
+  overflow-x: clip;
   background-image: linear-gradient(to right, var(--editor-rule) 1px, transparent 1px);
   background-size: var(--minor, 20px) 5px;
   background-position: var(--minor-at, 0) 100%;
@@ -1744,7 +1754,7 @@ body.showing-downloads .found { display: none !important; }
   padding: 2px 0 0 4px;
   border-left: 1px solid var(--editor-muted);
   color: var(--editor-muted);
-  font-size: 11px;
+  font-size: 0.6875rem;
   line-height: 1;
   white-space: nowrap;
 }
@@ -1758,8 +1768,8 @@ body.showing-downloads .found { display: none !important; }
   border-radius: var(--radius-sm);
   background: var(--editor-block);
   color: var(--editor-text);
-  font-size: 12px;
-  line-height: 22px;
+  font-size: 0.75rem;
+  line-height: 1.375rem;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1776,7 +1786,7 @@ body.showing-downloads .found { display: none !important; }
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--editor-block);
   color: var(--editor-text);
-  font: 500 11px / 16px var(--font-ui);
+  font: 500 0.6875rem / 1rem var(--font-ui);
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1785,7 +1795,7 @@ body.showing-downloads .found { display: none !important; }
 .cut__chapter:hover { background: var(--editor-block-hover); }
 .cut__chapter[aria-current="true"] { border-left-color: var(--accent); }
 .cut__sound { display: block; width: 100%; height: 100%; }
-.cut__note { position: absolute; inset: 0 auto 0 var(--space-1); display: flex; align-items: center; color: var(--editor-muted); font-size: 12px; }
+.cut__note { position: absolute; inset: 0 auto 0 var(--space-1); display: flex; align-items: center; color: var(--editor-muted); font-size: 0.75rem; }
 .cut__other {
   position: absolute;
   top: calc(100% / var(--rows, 1) * var(--row, 0));
@@ -1797,7 +1807,7 @@ body.showing-downloads .found { display: none !important; }
   border-radius: var(--radius-sm);
   background: var(--accent-edge);
   color: var(--editor-text);
-  font: 500 10px / 1.5 var(--font-ui);
+  font: 500 0.625rem / 1.5 var(--font-ui);
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1847,7 +1857,7 @@ body.showing-downloads .found { display: none !important; }
   transform: translateX(-50%);
 }
 .cut__hover { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--editor-muted); }
-.cut__hover { color: var(--editor-text); font-size: 11px; line-height: 1; white-space: nowrap; }
+.cut__hover { color: var(--editor-text); font-size: 0.6875rem; line-height: 1; white-space: nowrap; }
 /* The time there, on a chip over the ruler's own */
 .cut__hover::before { content: attr(data-time); position: absolute; top: 2px; left: 3px; padding: 2px 4px; border-radius: var(--radius-sm); background: var(--editor); box-shadow: 0 0 0 1px var(--editor-rule); }
 .cut__hover[hidden], .cut__head[hidden], .cut__region[hidden], .cut__sweep[hidden] { display: none; }
@@ -1863,7 +1873,7 @@ body.showing-downloads .found { display: none !important; }
 
 /* The Clips tab's head: how many clips and how long, and Export */
 .clips__top { align-items: center; }
-.clips__export { gap: var(--space-half); height: var(--space-4); padding: 0 var(--space-2) 0 var(--space-1); font-size: var(--text-sm); }
+.clips__export { gap: var(--space-half); min-height: var(--space-4); padding: var(--space-half) var(--space-2) var(--space-half) var(--space-1); font-size: var(--text-sm); }
 .clips__export svg { width: 16px; height: 16px; color: var(--muted); }
 
 /* The sheet, over the player, which shows softened behind it */
@@ -1913,7 +1923,7 @@ body.showing-downloads .found { display: none !important; }
 @media (max-height: 720px) {
   .export__sheet { gap: var(--space-1); padding: var(--space-1) var(--space-3) var(--space-2); }
   .export__form { row-gap: var(--space-half); }
-  .look__picture { height: 52px; }
+  .look__picture { min-height: 3.25rem; }
 }
 
 /* A look to choose: a small dark picture with the first words drawn in it, as the video will have them */
@@ -1937,7 +1947,7 @@ body.showing-downloads .found { display: none !important; }
   display: grid;
   place-items: end center;
   width: 116px;
-  height: 66px;
+  min-height: 4.125rem;
   box-sizing: border-box;
   padding: 0 var(--space-half) var(--space-1);
   overflow: hidden;
@@ -1947,7 +1957,7 @@ body.showing-downloads .found { display: none !important; }
     radial-gradient(60% 80% at 90% 100%, var(--screen-hover), transparent 70%),
     var(--editor);
 }
-.look__words { display: grid; justify-items: center; gap: 2px; max-width: 100%; font-size: 11px; font-weight: 600; line-height: 1.25; }
+.look__words { display: grid; justify-items: center; gap: 2px; max-width: 100%; font-size: 0.6875rem; font-weight: 600; line-height: 1.25; }
 .look__line {
   max-width: 100%;
   overflow: hidden;
@@ -1961,7 +1971,7 @@ body.showing-downloads .found { display: none !important; }
     -1px -1px 0 var(--subtitle-outline), 1px -1px 0 var(--subtitle-outline),
     -1px 1px 0 var(--subtitle-outline), 1px 1px 0 var(--subtitle-outline);
 }
-.look__words--large { font-size: 14px; font-weight: 700; }
+.look__words--large { font-size: var(--text-md); font-weight: 700; }
 /* The word looks: outlined as Outline is, the word being said lit in the accent colour the app draws it in */
 .look__words--highlight .look__line, .look__words--karaoke .look__line,
 .look__words--pop .look__line, .look__words--oneAtATime .look__line {
@@ -1971,7 +1981,7 @@ body.showing-downloads .found { display: none !important; }
 }
 .look__now { color: var(--now-color, var(--subtitle-yellow)); }
 .look__words--pop .look__now { display: inline-block; transform: scale(1.12); }
-.look__words--oneAtATime { margin-bottom: 8px; font-size: 15px; font-weight: 800; }
+.look__words--oneAtATime { margin-bottom: 8px; font-size: 0.9375rem; font-weight: 800; }
 /* Why the word looks aren't offered: a line of its own under the looks */
 .looks__note { flex-basis: 100%; }
 .look__words--boxed .look__line { padding: 1px var(--space-half); border-radius: 3px; background: var(--subtitle); }
@@ -2043,7 +2053,7 @@ body.browsing .toast, body:has(.player:not([hidden])) .toast { background: var(-
 /* The Downloads heading: the title, then its controls packed at the right */
 .downloads__head > .title { margin-right: auto; }
 .downloads__head > .downloads__view { margin-left: 0; }
-.downloads__add { flex: none; height: var(--space-4); padding: 0 var(--space-2) 0 var(--space-1); gap: var(--space-half); font-size: var(--text-sm); }
+.downloads__add { flex: none; min-height: var(--space-4); padding: var(--space-half) var(--space-2) var(--space-half) var(--space-1); gap: var(--space-half); font-size: var(--text-sm); }
 .downloads__add svg { width: 16px; height: 16px; }
 .own-note { display: flex; align-items: baseline; gap: var(--space-1); margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .own-note[hidden] { display: none; }
@@ -2194,10 +2204,10 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .clip-transport__btn svg { width: 16px; height: 16px; }
 .clip-transport__play svg { width: 18px; height: 18px; }
 .clip-transport__span { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
-.clip-transport__span b { color: var(--text); font: 700 22px / 1 var(--font-ui); letter-spacing: -0.02em; }
+.clip-transport__span b { color: var(--text); font: 700 1.375rem / 1 var(--font-ui); letter-spacing: -0.02em; }
 .clip-transport__extras { display: flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
 .clip-transport__extras > * { order: 0; flex-shrink: 0; }
-.clip-transport__extras .controls__btn { height: 36px; min-width: 36px; background: var(--wash-strong); }
+.clip-transport__extras .controls__btn { min-height: 36px; min-width: 36px; padding-block: var(--space-half); background: var(--wash-strong); }
 .clip-transport__extras .controls__btn:hover,
 .clip-transport__extras .controls__btn[aria-expanded="true"] { background: var(--wash-strong); box-shadow: var(--shadow); }
 .clip-transport__extras .controls__btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -2219,7 +2229,7 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .clip-card[hidden] { display: none; }
 .clip-card .settings__label[hidden] { display: none; }
 .clip-card .cut__clip { display: grid; gap: var(--space-half); }
-.clip-card .cut__name { width: 100%; height: 40px; box-sizing: border-box; font-weight: 600; }
+.clip-card .cut__name { width: 100%; min-height: var(--control-height); box-sizing: border-box; font-weight: 600; }
 .clip-card .cut__times { color: var(--muted); }
 .clip-card__lines { display: grid; gap: var(--space-1); margin: 0 0 var(--space-1); padding: 0; list-style: none; font: 600 var(--text-md) / 1.35 var(--font-ui); }
 .clip-card__note { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
