@@ -27,6 +27,7 @@ import com.chaya.app.OpenedDownloads
 import com.chaya.app.SharedLinks
 import com.chaya.app.browser.BrowserScreen
 import com.chaya.app.diagnostics.DiagnosticsScreen
+import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadsScreen
 import com.chaya.app.downloads.DownloadsViewModel
 import com.chaya.app.history.BookmarksScreen
@@ -44,6 +45,7 @@ import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PlayerBackdrop
+import kotlinx.coroutines.flow.StateFlow
 
 /** Fade-through transitions: soft rise + scale on enter, quick fade on exit. */
 private fun <T> enterTween() = tween<T>(ChayaMotion.DurationMedium, easing = ChayaMotion.EasingStandard)
@@ -80,6 +82,44 @@ internal fun NavController.goTo(place: Place) {
 }
 
 @Composable
+internal fun PendingIntentEffects(
+    navController: NavHostController,
+    restored: StateFlow<Boolean> = (LocalContext.current.applicationContext as ChayaApplication).downloadManager.restored,
+    downloads: StateFlow<List<DownloadTask>> = (LocalContext.current.applicationContext as ChayaApplication).downloadManager.downloads,
+) {
+    // A link shared to Chaya is opened by the browser; brought forward, or opened, whatever is showing. The browser's
+    // pages live in WebViewHolder, not on its screen, so they are as they were left.
+    val sharedLink by SharedLinks.pending.collectAsState()
+    LaunchedEffect(sharedLink) {
+        if (sharedLink != null) navController.goTo(Place.BROWSE)
+    }
+    // A page picked on the History or Bookmarks screen, or what was copied, from the bar's Paste a link on Home or in
+    // the Library, is opened by the browser too.
+    val pageToOpen by PagesToOpen.pending.collectAsState()
+    LaunchedEffect(pageToOpen) {
+        if (pageToOpen != null) navController.goTo(Place.BROWSE)
+    }
+
+    // A "Download complete" notification tapped: wait until stored downloads have finished restoring on cold start
+    // before consuming the pending ID, then open videos in the player, pictures and ZIPs in Chaya's viewers,
+    // and anything else in the Library.
+    val openedDownload by OpenedDownloads.pending.collectAsState()
+    val downloadsRestored by restored.collectAsState()
+    LaunchedEffect(openedDownload, downloadsRestored) {
+        val id = openedDownload ?: return@LaunchedEffect
+        if (!downloadsRestored) return@LaunchedEffect
+        OpenedDownloads.consume(id)
+        val task = downloads.value.firstOrNull { it.id == id }
+        when (val target = task?.let(::openTargetOf)) {
+            is SavedOpenTarget.Player -> navController.navigate(Screen.playerRoute(target.taskId))
+            is SavedOpenTarget.Pictures -> navController.navigate(Screen.pictureViewerRoute(target.taskId, target.post))
+            is SavedOpenTarget.Zip -> navController.navigate(Screen.zipViewerRoute(target.taskId))
+            is SavedOpenTarget.External, null -> navController.goTo(Place.LIBRARY)
+        }
+    }
+}
+
+@Composable
 fun ChayaNavHost(navController: NavHostController) {
     fun go(place: Place) = navController.goTo(place)
 
@@ -88,34 +128,8 @@ fun ChayaNavHost(navController: NavHostController) {
     // still holds, and then save that tab as empty. Its tabs live in WebViewHolder for the same reason.
     val activityOwner = checkNotNull(LocalViewModelStoreOwner.current) { "Chaya's screens need a ViewModelStoreOwner" }
 
-    // A link shared to Chaya is opened by the browser; brought forward, or opened, whatever is showing. The browser's
-    // pages live in WebViewHolder, not on its screen, so they are as they were left.
-    val sharedLink by SharedLinks.pending.collectAsState()
-    LaunchedEffect(sharedLink) {
-        if (sharedLink != null) go(Place.BROWSE)
-    }
-    // A page picked on the History or Bookmarks screen, or what was copied, from the bar's Paste a link on Home or in
-    // the Library, is opened by the browser too.
-    val pageToOpen by PagesToOpen.pending.collectAsState()
-    LaunchedEffect(pageToOpen) {
-        if (pageToOpen != null) go(Place.BROWSE)
-    }
-
-    // A "Download complete" notification tapped: videos play, pictures and ZIPs open in Chaya's viewers,
-    // and anything else is shown in the Library.
     val app = LocalContext.current.applicationContext as ChayaApplication
-    val openedDownload by OpenedDownloads.pending.collectAsState()
-    LaunchedEffect(openedDownload) {
-        val id = openedDownload ?: return@LaunchedEffect
-        OpenedDownloads.consume(id)
-        val task = app.downloadManager.downloads.value.firstOrNull { it.id == id }
-        when (val target = task?.let(::openTargetOf)) {
-            is SavedOpenTarget.Player -> navController.navigate(Screen.playerRoute(target.taskId))
-            is SavedOpenTarget.Pictures -> navController.navigate(Screen.pictureViewerRoute(target.taskId, target.post))
-            is SavedOpenTarget.Zip -> navController.navigate(Screen.zipViewerRoute(target.taskId))
-            is SavedOpenTarget.External, null -> go(Place.LIBRARY)
-        }
-    }
+    PendingIntentEffects(navController = navController)
 
     val reducedMotion = LocalReducedMotion.current
     NavHost(
