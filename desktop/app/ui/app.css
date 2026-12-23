@@ -1732,9 +1732,10 @@ body.showing-downloads .found { display: none !important; }
 .cut__lane { position: relative; width: 100%; min-height: 100%; overflow-x: clip; border-radius: var(--radius-sm); background: var(--editor-lane); }
 .cut__ruler { min-height: var(--ruler); }
 .cut__chapters { min-height: var(--chapters); }
-.cut__pictures { display: block; min-height: var(--picture); }
+/* A canvas without a height takes its bitmap's shape, so the two lanes drawn on one keep theirs fixed */
+.cut__pictures { display: block; height: var(--picture); min-height: 0; }
 .cut__lines { min-height: var(--lines); }
-.cut__soundlane { min-height: var(--sound); }
+.cut__soundlane { height: var(--sound); min-height: 0; }
 .cut__clips { min-height: var(--clips); }
 
 /* The ruler: its times, and five small ticks to a step drawn as a pattern under them */

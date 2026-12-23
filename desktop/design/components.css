@@ -301,6 +301,7 @@ body {
 .urlbar__input {
   flex: 1;
   min-width: 0;
+  align-self: stretch; /* the whole height of the field takes a click */
   min-height: var(--leading-lg);
   border: 0;
   outline: 0;

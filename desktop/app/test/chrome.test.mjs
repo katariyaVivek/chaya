@@ -827,9 +827,7 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
     '.cut__btn',
     '.cut__ruler',
     '.cut__chapters',
-    '.cut__pictures',
     '.cut__lines',
-    '.cut__soundlane',
     '.cut__clips',
     '.clips__export',
     '.look__picture',
@@ -844,6 +842,12 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
     assert.match(body, /(?<![\w-])min-height\s*:/, `${selector} must declare min-height`);
     assert.doesNotMatch(body, /(?<![\w-])height\s*:/, `${selector} must not lock a fixed height`);
   }
+
+  // The lanes drawn on a canvas keep a fixed height: with only a min-height, a canvas as wide as the timeline takes
+  // its bitmap's shape and the timeline grows over the window.
+  assert.match(html, /<canvas[^>]*\bclass="cut__lane cut__pictures"/);
+  assert.match(rulesBySelector.get('.cut__pictures') ?? '', /(?<![\w-])height\s*:\s*var\(--picture\)/);
+  assert.match(rulesBySelector.get('.cut__soundlane') ?? '', /(?<![\w-])height\s*:\s*var\(--sound\)/);
 
   // 3. Timeline text lane height tokens scale in rem
   const cutRule = rule('.cut') ?? '';

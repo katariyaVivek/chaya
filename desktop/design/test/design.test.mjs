@@ -1194,6 +1194,8 @@ test('text-bearing design primitives use min-height while DownloadButton ring st
     assert.doesNotMatch(body, /(?<![\w-])height\s*:/, `${selector} must not lock a fixed height`);
   }
 
+  assert.match(ruleBody('.urlbar__input'), /align-self\s*:\s*stretch\b/, 'the address input must fill its field, so a click anywhere in it types');
+
   const ringStates = ruleBody('.dl:is([data-state="progress"], [data-state="paused"], [data-state="done"])');
   assert.match(ringStates, /(?<![\w-])height\s*:\s*40px\b/, 'DownloadButton ring states must preserve 40px ring height');
 });
