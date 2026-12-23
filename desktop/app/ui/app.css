@@ -570,7 +570,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   width: 34px;
   height: 20px;
   margin: 0;
-  border: 1px solid var(--border);
+  border: 1.5px solid var(--muted);
   border-radius: var(--radius-pill);
   background: var(--wash-strong);
   cursor: pointer;
@@ -579,8 +579,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__check::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1.5px;
+  left: 1.5px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -1314,8 +1314,21 @@ body.browsing .urlbar__field .kbd { display: none; }
 
 .page-shield { position: relative; }
 .page-shield[aria-expanded="true"] { background: var(--wash-strong); color: var(--text); }
-/* Ads shown here: the shield stays, quieter, so the person can find the switch again. */
-.page-shield--off svg { opacity: 0.45; }
+/* Ads shown here: keep the shield at full --muted contrast and draw a diagonal slash for the off state. */
+.page-shield--off::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 1.5px;
+  border-radius: var(--radius-pill);
+  background: var(--muted);
+  transform: translate(-50%, -50%) rotate(45deg);
+  pointer-events: none;
+}
+.page-shield--off:hover::after,
+.page-shield--off[aria-expanded="true"]::after { background: var(--text); }
 .page-count {
   position: absolute;
   top: 2px;
@@ -1536,9 +1549,10 @@ body.showing-downloads .found { display: none !important; }
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 2px solid var(--border);
+  border: 2px solid var(--muted);
   border-radius: 50%;
   background: var(--swatch);
+  box-shadow: inset 0 0 0 1px var(--subtitle-outline);
   cursor: pointer;
 }
 .swatch[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface); }

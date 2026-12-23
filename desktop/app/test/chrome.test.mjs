@@ -567,3 +567,114 @@ test('Browse page notices stay reachable on Tab/Ctrl+L focus, hide only while ed
   assert.match(dismissBlock, /else if \(modals\.size > 0\) modals\.focusTop\(\)/);
   assert.doesNotMatch(dismissBlock, /else if \(!player\.hidden\) playerVideo\.focus\(\)/);
 });
+
+test('subtitle swatches, off-state ad-blocker shield, and unchecked Make subtitles switch meet 3:1+ contrast across all themes', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const extractBlock = (src, selector) => {
+    const start = src.indexOf(`${selector} {`);
+    assert.notEqual(start, -1, `no block for ${selector}`);
+    let depth = 0;
+    let open = -1;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (depth++ === 0) open = i;
+      } else if (src[i] === '}' && --depth === 0) {
+        const out = new Map();
+        const clean = src.slice(open + 1, i).replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const m of clean.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim());
+        return out;
+      }
+    }
+    throw new Error(`unclosed block for ${selector}`);
+  };
+  const extractNested = (src, atRule, selector) => {
+    const at = src.indexOf(atRule);
+    assert.notEqual(at, -1, `no ${atRule}`);
+    return extractBlock(src.slice(at), selector);
+  };
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const rgbAlpha = (v) => {
+    const m = v.match(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/);
+    return { rgb: [m[1], m[2], m[3]].map(Number), alpha: Number(m[4]) };
+  };
+  const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i] * (1 - alpha));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const resolveToken = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      value = theme.get(value.slice(4, -1).trim());
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const compositeColor = (raw, ground, opacity = 1) => {
+    const base = raw.startsWith('#') ? { rgb: hex(raw), alpha: 1 } : rgbAlpha(raw);
+    return over({ rgb: base.rgb, alpha: base.alpha * opacity }, ground);
+  };
+
+  // 1. Subtitle swatches: muted border + inset --subtitle-outline hairline
+  const swatchRule = rule('.swatch') ?? '';
+  const swatchBorderToken = swatchRule.match(/border\s*:\s*[\d.]+px\s+solid\s+var\((--[\w-]+)\)/)?.[1];
+  assert.equal(swatchBorderToken, '--muted', '.swatch unselected border must use var(--muted)');
+  assert.match(swatchRule, /box-shadow\s*:\s*inset\s+0\s+0\s+0\s+1px\s+var\(--subtitle-outline\)/);
+
+  // 2. Off-state Browse ad-blocker shield: no svg opacity dimming + ::after diagonal slash in var(--muted)
+  const shieldOffSvgRule = rule('.page-shield--off svg');
+  const shieldSvgOpacity = Number(shieldOffSvgRule?.match(/opacity\s*:\s*([\d.]+)/)?.[1] ?? 1);
+  assert.equal(shieldSvgOpacity, 1, '.page-shield--off svg must not dim opacity below 1');
+  const shieldSlashRule = rule('.page-shield--off::after') ?? '';
+  const shieldSlashToken = shieldSlashRule.match(/background\s*:\s*var\((--[\w-]+)\)/)?.[1];
+  assert.equal(shieldSlashToken, '--muted', '.page-shield--off::after must use var(--muted)');
+  assert.match(shieldSlashRule, /content\s*:\s*""/);
+  assert.match(shieldSlashRule, /rotate\(/);
+  assert.match(shieldSlashRule, /pointer-events\s*:\s*none/);
+  assert.match(html, /id="page-shield"[^>]*>.*<span class="page-count num" hidden><\/span>/);
+
+  // 3. Unchecked Make subtitles switch: 1.5px solid var(--muted) border
+  const checkRule = rule('.paste-subs__check') ?? '';
+  const checkBorderMatch = checkRule.match(/border\s*:\s*([\d.]+)px\s+solid\s+var\((--[\w-]+)\)/);
+  assert.ok(checkBorderMatch, '.paste-subs__check must declare a tokenized solid border');
+  assert.ok(Number(checkBorderMatch[1]) >= 1.5);
+  assert.equal(checkBorderMatch[2], '--muted', '.paste-subs__check unchecked border must use var(--muted)');
+
+  // 4. Verify >= 3:1 non-text contrast across all four theme entry paths
+  const day = extractBlock(tokensCss, ':root');
+  const nightSystem = extractNested(tokensCss, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="day"])');
+  const nightPicked = extractBlock(tokensCss, ':root[data-theme="night"]');
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const bg = hex(resolveToken(theme, '--bg'));
+    const surface = over(rgbAlpha(resolveToken(theme, '--surface')), bg);
+    const wash = rgbAlpha(resolveToken(theme, '--wash'));
+    const washOverBg = over(wash, bg);
+    const washOverSurface = over(wash, surface);
+
+    const swatchRatio = contrast(compositeColor(resolveToken(theme, swatchBorderToken), washOverBg), washOverBg);
+    assert.ok(swatchRatio >= 3, `${name}: .swatch border on .styles__lang is ${swatchRatio.toFixed(2)}:1`);
+
+    const shieldIconRatio = contrast(compositeColor(resolveToken(theme, '--muted'), bg, shieldSvgOpacity), bg);
+    assert.ok(shieldIconRatio >= 3, `${name}: .page-shield--off svg on --bg is ${shieldIconRatio.toFixed(2)}:1`);
+
+    const shieldSlashRatio = contrast(compositeColor(resolveToken(theme, shieldSlashToken), bg), bg);
+    assert.ok(shieldSlashRatio >= 3, `${name}: .page-shield--off::after on --bg is ${shieldSlashRatio.toFixed(2)}:1`);
+
+    const checkRatio = contrast(compositeColor(resolveToken(theme, checkBorderMatch[2]), washOverSurface), washOverSurface);
+    assert.ok(checkRatio >= 3, `${name}: .paste-subs__check border on .paste-subs is ${checkRatio.toFixed(2)}:1`);
+  }
+});
