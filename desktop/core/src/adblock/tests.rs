@@ -492,7 +492,7 @@ fn a_regular_expressions_word_is_one_the_address_must_hold() {
 }
 
 #[test]
-fn regex_dialect_guards_validation_and_unicode_case_folding_match_android() {
+fn regex_dialect_guards_validation_and_unicode_case_folding() {
     // Rejected patterns: unclosed, lookarounds, backreferences, named groups, [^], class intersections.
     let rejected = engine(&[
         r"/[unclosed/$domain=news.example",

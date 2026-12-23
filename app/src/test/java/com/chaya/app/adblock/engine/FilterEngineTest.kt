@@ -370,15 +370,9 @@ class FilterEngineTest {
     }
 
     @Test
-    fun `regex dialect guards, validation, and Unicode case folding match Windows`() {
+    fun `regex dialect guards and validation refuse what this phone reads differently`() {
         val rejected = engine(
             "/[unclosed/\$domain=news.example",
-            "/\\/ads\\/(?=foo)/",
-            "/\\/ads\\/(?!bar)/",
-            "/(?<=\\/)ads\\//",
-            "/(?<!\\/)ads\\//",
-            "/\\/(ads)\\/\\1/",
-            "/\\/(a)(b)(c)(d)(e)(f)(g)(h)(i)\\9/\$domain=news.example",
             "/\\/(?<name>ads)\\/\\k<name>/",
             "/\\/(?<name>ads)\\//",
             "/\\/(?P<name>ads)\\//",
@@ -408,6 +402,28 @@ class FilterEngineTest {
         assertTrue(accepted.blocks("https://x.example/Ü/"))
         assertTrue(accepted.blocks("https://x.example/Ö/"))
         assertFalse(accepted.blocks("https://x.example/ö/"))
+    }
+
+    @Test
+    fun `look-arounds and back-references, which uBlock Origin's lists use, keep working`() {
+        val ahead = engine("/\\.cloudfront\\.net\\/(?=[a-z]{0,6}\\d)[a-f0-9]{7}\\.js\$/\$domain=news.example,match-case")
+        assertEquals(1, ahead.ruleCount)
+        assertTrue(ahead.blocks("https://d1.cloudfront.net/abc12de.js"))
+        assertFalse("no digit", ahead.blocks("https://d1.cloudfront.net/abcdefa.js"))
+
+        val notAhead = engine("/^https?:\\/\\/(?!assets|static)[a-z]{6}\\.example\\/x\\.js\$/\$domain=news.example")
+        assertTrue(notAhead.blocks("https://qwerty.example/x.js"))
+        assertFalse(notAhead.blocks("https://static.example/x.js"))
+
+        val behind = engine("/(?<=\\/ads)\\/x/\$domain=news.example", "/(?<!\\/ok)\\/banner\\//\$domain=news.example")
+        assertEquals(2, behind.ruleCount)
+        assertTrue(behind.blocks("https://x.example/ads/x"))
+        assertTrue(behind.blocks("https://x.example/a/banner/"))
+        assertFalse(behind.blocks("https://x.example/ok/banner/"))
+
+        val back = engine("/\\/(ads|pop)\\/\\1\\//\$domain=news.example")
+        assertTrue(back.blocks("https://x.example/ads/ads/"))
+        assertFalse(back.blocks("https://x.example/ads/pop/"))
     }
 
     @Test

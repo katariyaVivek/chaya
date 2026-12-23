@@ -609,9 +609,10 @@ class FilterEngine private constructor(
         }
 
         /**
-         * Rejects regex constructs where JavaScript, Android ICU/JVM, and Windows Rust `regex` disagree: empty
-         * patterns, `[^]`, lookarounds, backreferences, named capture groups, and character-class intersections (`&&`
-         * inside `[...]`). Escaped sequences and character-class literals are skipped so valid patterns still compile.
+         * Whether this phone reads [source] as JavaScript does: not for an empty pattern, `[^]`, a named group, or a
+         * class intersection (`&&` inside `[...]`). Look-arounds and back-references mean the same in both, and uBlock
+         * Origin's lists use them, so they stay, though Windows' engine has neither and leaves those rules out.
+         * Escapes and what is inside a class are read as such, so `\\(?<` or `[(?<]` is no named group.
          */
         private fun isSupportedRegex(source: String): Boolean {
             if (source.isEmpty()) return false
@@ -636,9 +637,6 @@ class FilterEngine private constructor(
                     when (c) {
                         '\\' -> {
                             if (i + 1 >= source.length) return false
-                            val next = source[i + 1]
-                            if (next in '1'..'9') return false
-                            if (next == 'k' && i + 2 < source.length && source[i + 2] == '<') return false
                             i += 2
                         }
                         '[' -> {
@@ -649,11 +647,8 @@ class FilterEngine private constructor(
                             if (i < source.length && source[i] == ']') i++
                         }
                         '(' -> {
-                            if (i + 2 < source.length && source[i + 1] == '?') {
-                                val c2 = source[i + 2]
-                                if (c2 == '=' || c2 == '!' || c2 == '<') return false
-                                if (c2 == 'P' && i + 3 < source.length && source[i + 3] == '<') return false
-                            }
+                            if (source.startsWith("(?P<", i)) return false
+                            if (source.startsWith("(?<", i) && source.getOrNull(i + 3) != '=' && source.getOrNull(i + 3) != '!') return false
                             i++
                         }
                         else -> i++

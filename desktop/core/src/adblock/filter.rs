@@ -15,7 +15,7 @@ pub(crate) struct RegexRule {
 }
 
 impl RegexRule {
-    /// Compiles `source` if it uses only syntax shared with Android's regex engine and fits within the size cap.
+    /// Compiles `source` if this engine reads it as JavaScript does and it fits within the size cap.
     pub fn compile(source: &str, match_case: bool) -> Option<RegexRule> {
         if !is_supported_regex(source) {
             return None;
@@ -29,7 +29,8 @@ impl RegexRule {
     }
 }
 
-/// Rejects regex constructs where JavaScript, Android ICU/JVM, and Rust `regex` disagree: empty patterns, `[^]`,
+/// Rejects regex constructs JavaScript has and Rust's `regex` lacks or reads differently (Android's engine has
+/// look-arounds and back-references, so it keeps those rules): empty patterns, `[^]`,
 /// look-arounds, back-references, named capture groups (`(?<` / `(?P<`), and character-class intersections (`&&`
 /// inside `[...]`). Escaped sequences and character-class literals are skipped so valid patterns still compile.
 pub(crate) fn is_supported_regex(source: &str) -> bool {
