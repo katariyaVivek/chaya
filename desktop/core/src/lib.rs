@@ -14,6 +14,7 @@ pub mod fix;
 pub mod formats;
 pub mod found;
 pub mod highlights;
+pub mod jobs;
 pub mod library;
 pub mod links;
 pub mod lookup;

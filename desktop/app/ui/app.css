@@ -337,7 +337,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   width: 7px;
   height: 7px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--signal);
 }
 .settings__credit { max-width: 32ch; margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 
@@ -1074,7 +1074,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 }
 .making__text { display: flex; align-items: center; gap: var(--space-1); justify-content: space-between; font-size: var(--text-sm); }
 .making__bar { height: 2px; overflow: hidden; border-radius: var(--radius-pill); background: var(--wash-strong); }
-.making__bar > span { display: block; height: 100%; width: calc(var(--p, 0) * 1%); background: var(--accent); transition: width var(--dur-enter) var(--ease-out); }
+.making__bar > span { display: block; height: 100%; width: calc(var(--p, 0) * 1%); background: var(--signal); transition: width var(--dur-enter) var(--ease-out); }
 
 /* The transcript: each line with its time; the one on show a card lit with the accent */
 .player__lines { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
@@ -1208,7 +1208,7 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player:not(.player--full) .controls__seek::before { background: var(--wash-strong); }
 .player:not(.player--full) .controls__buffered { background: var(--wash-strong); }
 .player:not(.player--full) .controls__played { background: var(--text); }
-.player:not(.player--full) .controls__mark { background: var(--accent); box-shadow: none; }
+.player:not(.player--full) .controls__mark { background: var(--signal); box-shadow: none; }
 .player:not(.player--full) .controls__divider { background: var(--bg); }
 .player:not(.player--full) .controls__thumb { background: var(--text); }
 .player:not(.player--full) .controls__hover { background: var(--text); color: var(--bg); }
@@ -1359,7 +1359,7 @@ body.browsing .urlbar__field .kbd { display: none; }
 .page-load {
   height: 2px;
   border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, transparent 0%, transparent 35%, var(--accent) 50%, transparent 65%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, transparent 35%, var(--signal) 50%, transparent 65%, transparent 100%);
   background-size: 300% 100%;
   opacity: 0;
   transition: opacity var(--dur-exit) var(--ease-out);

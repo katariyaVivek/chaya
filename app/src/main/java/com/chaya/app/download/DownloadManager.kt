@@ -740,6 +740,7 @@ class DownloadManager(
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
             refreshedRuns.remove(id)
+            archiveFailures.remove(id)
             galleryExports.remove(id)?.cancel()
             val latest = find(id)
             speedSamples.remove(id)
@@ -1677,67 +1678,108 @@ class DownloadManager(
         }
     }
 
-    /** Packs every fetched file into the ZIP, names the ones that could not be fetched, tidies up, and completes. */
+    /** Called inside [packNow] while `<output>.zipping` is open for writing; tests inject mid-pack races here. */
+    @VisibleForTesting
+    internal var onArchivePackWriting: (Long) -> Unit = {}
+
+    /**
+     * A ZIP pack of an archive under way: the run that last asked for it ([askedBy]), whose result it is.
+     * Read, updated, and its place in [packs] changed only under [lockOf] for that archive.
+     */
+    private class Pack(var askedBy: Long)
+
+    /** The ZIP pack under way for each archive, so a resume adopts the running one rather than starting a second. */
+    private val packs = ConcurrentHashMap<Long, Pack>()
+
+    /**
+     * Packs every fetched file into the ZIP, names the ones that could not be fetched, tidies up, and completes.
+     * Like [joinTracks], only one packer writes `<output>.zipping` at a time: a pause and resume while packing
+     * adopts the active [Pack] instead of launching a second writer, and a pause, cancel, or delete takes effect
+     * when the packer finishes by discarding `<output>.zipping` while keeping `.items/` intact.
+     */
     private fun packArchive(id: Long, run: Long, folder: File, entries: List<ArchiveEntry>) {
-        scope.launch {
-            val t = synchronized(lockOf(id)) {
-                if (stillRunning(id, run)) find(id) else null
-            } ?: return@launch
-            val output = File(t.filePath ?: return@launch)
-            val packing = File("${output.path}$ZIPPING_SUFFIX")
-            try {
-                ZipOutputStream(packing.outputStream().buffered()).use { zip ->
-                    // Pictures and videos are compressed already; storing them as they are is faster and no bigger.
-                    zip.setLevel(Deflater.NO_COMPRESSION)
-                    val missing = mutableListOf<String>()
-                    for (entry in entries) {
-                        val file = File(folder, entry.name)
-                        if (!file.exists()) {
-                            missing += entry.name
-                            continue
-                        }
-                        zip.putNextEntry(ZipEntry(entry.name).apply { time = file.lastModified() })
-                        file.inputStream().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                    }
-                    if (missing.isNotEmpty()) {
-                        zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
-                        zip.write(
-                            ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
-                                missing.joinToString("\n") + "\n").toByteArray()
-                        )
-                        zip.closeEntry()
-                    }
-                }
-            } catch (e: CancellationException) {
-                packing.delete()
-                throw e
-            } catch (e: Exception) {
-                // The fetched files stay, so a retry only packs them again.
-                packing.delete()
-                failRun(id, run, e)
-                return@launch
+        synchronized(lockOf(id)) {
+            if (!stillRunning(id, run)) return
+            packs[id]?.let {
+                it.askedBy = run
+                return
             }
-            var committed = false
-            val stillActive = withRun(id, run) {
-                output.delete()
-                if (packing.renameTo(output)) {
-                    val length = output.length()
-                    committed = commitCompletedLocked(id) { it.copy(downloadedBytes = length, totalBytes = length) }
-                } else {
+            val pack = Pack(askedBy = run)
+            packs[id] = pack
+            scope.launch { packNow(id, pack, folder, entries) }
+        }
+    }
+
+    private suspend fun packNow(id: Long, pack: Pack, folder: File, entries: List<ArchiveEntry>) {
+        val output = synchronized(lockOf(id)) {
+            val file = if (stillRunning(id, pack.askedBy)) find(id)?.filePath?.let(::File) else null
+            if (file == null) packs.remove(id, pack)
+            file
+        } ?: return
+        val packing = File("${output.path}$ZIPPING_SUFFIX")
+        val failure = try {
+            ZipOutputStream(packing.outputStream().buffered()).use { zip ->
+                onArchivePackWriting(id)
+                // Pictures and videos are compressed already; storing them as they are is faster and no bigger.
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                val missing = mutableListOf<String>()
+                for (entry in entries) {
+                    val file = File(folder, entry.name)
+                    if (!file.exists()) {
+                        missing += entry.name
+                        continue
+                    }
+                    zip.putNextEntry(ZipEntry(entry.name).apply { time = file.lastModified() })
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+                if (missing.isNotEmpty()) {
+                    zip.putNextEntry(ZipEntry(NOT_SAVED_NOTE))
+                    zip.write(
+                        ("Chaya couldn't save these: the site no longer had them, or would not send them.\n\n" +
+                            missing.joinToString("\n") + "\n").toByteArray()
+                    )
+                    zip.closeEntry()
+                }
+            }
+            null
+        } catch (e: CancellationException) {
+            packing.delete()
+            synchronized(lockOf(id)) { packs.remove(id, pack) }
+            throw e
+        } catch (e: Exception) {
+            e
+        }
+        val committed = synchronized(lockOf(id)) {
+            packs.remove(id, pack)
+            when {
+                !stillRunning(id, pack.askedBy) -> {
                     packing.delete()
-                    failRun(id, run, IOException("Couldn't keep the archive"))
+                    false
+                }
+                failure != null -> {
+                    // The fetched files stay, so a retry only packs them again.
+                    packing.delete()
+                    failRun(id, pack.askedBy, failure)
+                    false
+                }
+                else -> {
+                    output.delete()
+                    if (packing.renameTo(output)) {
+                        val length = output.length()
+                        commitCompletedLocked(id) { it.copy(downloadedBytes = length, totalBytes = length) }
+                    } else {
+                        packing.delete()
+                        failRun(id, pack.askedBy, IOException("Couldn't keep the archive"))
+                        false
+                    }
                 }
             }
-            if (!stillActive) {
-                packing.delete()
-                return@launch
-            }
-            if (committed) {
-                persist(id)
-                folder.deleteRecursively()
-                launchGalleryExport(id)
-            }
+        }
+        if (committed) {
+            persist(id)
+            folder.deleteRecursively()
+            launchGalleryExport(id)
         }
     }
 
