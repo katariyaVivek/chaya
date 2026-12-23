@@ -39,6 +39,9 @@ pub struct Behaviour {
     pub ignore_range: bool,
     /// Close the first connection for each path after this many bytes of the body.
     pub cut_first_after: Option<usize>,
+    /// Close connections for a path (matched lowercased) after this many bytes of the body for the first
+    /// `Some(n)` body responses, or always when `None`.
+    pub path_cut_after: HashMap<String, (usize, Option<usize>)>,
     /// Pause between 16 KiB pieces of the body.
     pub chunk_delay: Duration,
     /// Pause before answering each request.
@@ -68,10 +71,14 @@ pub struct Behaviour {
     pub range_delay: HashMap<usize, Duration>,
     /// Answer non-ranged requests for this path with an unsolicited 206 Partial Content.
     pub unsolicited_206_path: Option<String>,
+    /// Limit how many non-ranged requests to `unsolicited_206_path` receive an unsolicited 206 (`None` = always).
+    pub unsolicited_206_limit: Option<usize>,
     /// Override (`Some(Some(value))`) or omit (`Some(None)`) the `Content-Range` header on 206 responses.
     pub content_range_override: Option<Option<String>>,
     /// Override the number of body bytes sent on 206 responses (for truncated or oversized 206 testing).
     pub partial_206_len: Option<usize>,
+    /// Limit how many 206 responses apply `partial_206_len` (`None` = always).
+    pub partial_206_limit: Option<usize>,
     /// Send 200 responses with `Transfer-Encoding: chunked` instead of `Content-Length`.
     pub chunked_200: bool,
     /// Send 206 responses with `Transfer-Encoding: chunked` instead of `Content-Length`.
@@ -108,22 +115,27 @@ impl TestServer {
         let seen = requests.clone();
         let files = Arc::new(files);
         let cut = Arc::new(Mutex::new(HashSet::new()));
+        let cut_hits = Arc::new(Mutex::new(HashMap::new()));
         let path_hits = Arc::new(Mutex::new(HashMap::new()));
         let range_hits = Arc::new(Mutex::new(HashMap::new()));
+        let unsolicited_206_hits = Arc::new(AtomicUsize::new(0));
+        let partial_206_hits = Arc::new(AtomicUsize::new(0));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
         let max_seen = max_in_flight.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (files, behaviour, seen, cut, path_hits, range_hits) = (
+                let (files, behaviour, seen, cut, cut_hits, path_hits, range_hits) = (
                     files.clone(),
                     behaviour.clone(),
                     seen.clone(),
                     cut.clone(),
+                    cut_hits.clone(),
                     path_hits.clone(),
                     range_hits.clone(),
                 );
+                let (unsolicited_206_hits, partial_206_hits) = (unsolicited_206_hits.clone(), partial_206_hits.clone());
                 let (in_flight, max_seen) = (in_flight.clone(), max_seen.clone());
                 thread::spawn(move || {
                     let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -133,7 +145,19 @@ impl TestServer {
                     // server saw one more at once than the client ever sent.
                     let answered = std::sync::Once::new();
                     let answering = || answered.call_once(|| _ = in_flight.fetch_sub(1, Ordering::SeqCst));
-                    let _ = serve(stream, &files, &behaviour, &cut, &path_hits, &range_hits, &seen, &answering);
+                    let _ = serve(
+                        stream,
+                        &files,
+                        &behaviour,
+                        &cut,
+                        &cut_hits,
+                        &path_hits,
+                        &range_hits,
+                        &unsolicited_206_hits,
+                        &partial_206_hits,
+                        &seen,
+                        &answering,
+                    );
                     answering();
                     if !behaviour.linger.is_zero() {
                         thread::sleep(behaviour.linger);
@@ -170,8 +194,11 @@ fn serve(
     files: &Files,
     behaviour: &Behaviour,
     cut: &Mutex<HashSet<String>>,
+    cut_hits: &Mutex<HashMap<String, usize>>,
     path_hits: &Mutex<HashMap<String, usize>>,
     range_hits: &Mutex<HashMap<usize, usize>>,
+    unsolicited_206_hits: &AtomicUsize,
+    partial_206_hits: &AtomicUsize,
     seen: &Mutex<Vec<String>>,
     answering: &dyn Fn(),
 ) -> std::io::Result<()> {
@@ -207,7 +234,19 @@ fn serve(
     if let Some((_, hook)) = behaviour.on_path.iter().find(|(p, _)| p.to_lowercase() == path) {
         hook.call(&path);
     }
-    let result = serve_response(&mut stream, &path, range, files, behaviour, cut, path_hits, range_hits);
+    let result = serve_response(
+        &mut stream,
+        &path,
+        range,
+        files,
+        behaviour,
+        cut,
+        cut_hits,
+        path_hits,
+        range_hits,
+        unsolicited_206_hits,
+        partial_206_hits,
+    );
     let _ = stream.flush();
     let _ = stream.shutdown(std::net::Shutdown::Both);
     drop(reader);
@@ -226,8 +265,11 @@ fn serve_response(
     files: &Files,
     behaviour: &Behaviour,
     cut: &Mutex<HashSet<String>>,
+    cut_hits: &Mutex<HashMap<String, usize>>,
     path_hits: &Mutex<HashMap<String, usize>>,
     range_hits: &Mutex<HashMap<usize, usize>>,
+    unsolicited_206_hits: &AtomicUsize,
+    partial_206_hits: &AtomicUsize,
 ) -> std::io::Result<()> {
     let refused = behaviour.refuse_path.as_ref().is_some_and(|p| p.to_lowercase() == path);
     let path_status =
@@ -263,7 +305,10 @@ fn serve_response(
     let total = body.len();
     let end = range.and_then(|(_, end)| end).map_or(total, |end| (end + 1).min(total));
     let unsolicited_206 =
-        range.is_none() && behaviour.unsolicited_206_path.as_ref().is_some_and(|p| p.to_lowercase() == path);
+        range.is_none() && behaviour.unsolicited_206_path.as_ref().is_some_and(|p| p.to_lowercase() == path) && {
+            let hits = unsolicited_206_hits.fetch_add(1, Ordering::SeqCst) + 1;
+            behaviour.unsolicited_206_limit.is_none_or(|limit| hits <= limit)
+        };
     let (status, start) = match range.map(|(start, _)| start) {
         Some(start) if start >= total => {
             return write!(
@@ -276,8 +321,16 @@ fn serve_response(
         None => ("200 OK", 0),
     };
     let is_206 = status.starts_with("206");
+    let partial_206_len = if is_206 {
+        behaviour.partial_206_len.filter(|_| {
+            let hits = partial_206_hits.fetch_add(1, Ordering::SeqCst) + 1;
+            behaviour.partial_206_limit.is_none_or(|limit| hits <= limit)
+        })
+    } else {
+        None
+    };
     let payload: std::borrow::Cow<'_, [u8]> = if is_206 {
-        match behaviour.partial_206_len {
+        match partial_206_len {
             Some(n) if n <= end - start => std::borrow::Cow::Borrowed(&body[start..start + n]),
             Some(n) => {
                 let mut extra = body[start..end].to_vec();
@@ -305,8 +358,15 @@ fn serve_response(
     response.push_str("\r\n");
     stream.write_all(response.as_bytes())?;
 
+    let path_cut =
+        behaviour.path_cut_after.iter().find(|(p, _)| p.to_lowercase() == path).and_then(|(key, &(bytes, limit))| {
+            let mut counts = cut_hits.lock().unwrap();
+            let hits = counts.entry(key.to_lowercase()).or_insert(0);
+            *hits += 1;
+            limit.is_none_or(|limit| *hits <= limit).then_some(bytes)
+        });
     let first = cut.lock().unwrap().insert(path.to_string());
-    let limit = if first { behaviour.cut_first_after.unwrap_or(usize::MAX) } else { usize::MAX };
+    let limit = path_cut.or_else(|| first.then_some(behaviour.cut_first_after).flatten()).unwrap_or(usize::MAX);
     let mut sent = 0;
     for piece in payload.chunks(16 * 1024) {
         let piece = &piece[..piece.len().min(limit.saturating_sub(sent))];

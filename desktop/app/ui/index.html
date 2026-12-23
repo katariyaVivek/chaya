@@ -53,9 +53,9 @@
        it equal. main.js brings it to life with the downloads. The row is the window's to drag, as the title bar is -->
   <div class="side__brand" data-tauri-drag-region><svg class="mark" viewBox="0 0 64 64" width="26" height="26" role="img" aria-label="Chaya"><defs><mask id="side-mark-sun"><rect width="64" height="64" fill="#fff"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask><mask id="side-mark-twin"><rect width="64" height="64" fill="#fff"/><circle cx="24" cy="27" r="18.20" fill="#000"/><path class="mark__gap" d="M2.00,33.00 L2.94,33.03 L3.88,33.07 L4.81,33.12 L5.75,33.19 L6.69,33.26 L7.63,33.33 L8.56,33.40 L9.50,33.46 L10.44,33.51 L11.38,33.55 L12.31,33.57 L13.25,33.57 L14.19,33.55 L15.13,33.50 L16.06,33.44 L17.00,33.35 L17.94,33.24 L18.88,33.11 L19.81,32.97 L20.75,32.82 L21.69,32.67 L22.63,32.51 L23.56,32.36 L24.50,32.22 L25.44,32.10 L26.38,31.99 L27.31,31.90 L28.25,31.84 L29.19,31.81 L30.13,31.81 L31.06,31.84 L32.00,31.90 L32.94,31.98 L33.88,32.09 L34.81,32.22 L35.75,32.37 L36.69,32.53 L37.63,32.70 L38.56,32.87 L39.50,33.04 L40.44,33.20 L41.38,33.35 L42.31,33.48 L43.25,33.59 L44.19,33.68 L45.13,33.75 L46.06,33.79 L47.00,33.80 L47.94,33.79 L48.88,33.76 L49.81,33.71 L50.75,33.64 L51.69,33.56 L52.63,33.48 L53.56,33.39 L54.50,33.30 L55.44,33.21 L56.38,33.14 L57.31,33.07 L58.25,33.02 L59.19,32.99 L60.13,32.98 L61.06,32.98 L62.00,33.00" fill="none" stroke="#000" stroke-width="3.6" stroke-linecap="round"/></mask></defs><circle class="mark__twin" cx="41.00" cy="38.00" r="15" mask="url(#side-mark-twin)"/><circle class="mark__sun" cx="24" cy="27" r="16" mask="url(#side-mark-sun)"/></svg><span class="side__name wordmark" aria-hidden="true">Chaya</span></div>
   <ul class="side__places">
-    <li><button class="side__place pressable" type="button" id="place-home" data-place="home" title="Home"><svg><use href="#i-home"/></svg><span>Home</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-browse" data-place="browse" title="Browse: the pages you have open" hidden><svg><use href="#i-page"/></svg><span>Browse</span></button></li>
-    <li><button class="side__place pressable" type="button" id="place-library" data-place="library" title="Library: everything you have saved"><svg><use href="#i-library"/></svg><span>Library</span><span class="side__badge num" hidden></span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-home" data-place="home" title="Home"><svg aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-browse" data-place="browse" title="Browse: the pages you have open" hidden><svg aria-hidden="true"><use href="#i-page"/></svg><span>Browse</span></button></li>
+    <li><button class="side__place pressable" type="button" id="place-library" data-place="library" title="Library: everything you have saved"><svg aria-hidden="true"><use href="#i-library"/></svg><span>Library</span> <span class="side__badge num" hidden></span></button></li>
   </ul>
   <!-- In the Library: where its downloads came from, each one choosing only those (the Library's one site filter) -->
   <div class="side__sources" id="side-sources" hidden>
@@ -68,17 +68,17 @@
 <header class="top" data-tauri-drag-region="deep">
   <nav class="tabstrip" id="tabstrip" aria-label="Tabs" hidden>
     <ul class="tabstrip__tabs"></ul>
-    <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
+    <button class="icon-btn pressable tabstrip__new" type="button" id="tab-new" aria-label="New tab" title="New tab (Ctrl+T)"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
   </nav>
   <div class="settings">
     <button class="icon-btn pressable" type="button" id="settings-button" aria-label="Settings" title="Settings" aria-expanded="false" aria-controls="settings-panel">
-      <svg><use href="#i-settings"/></svg>
+      <svg aria-hidden="true"><use href="#i-settings"/></svg>
     </button>
     <!-- The window's one side sheet (app.css, .sheet), as the ad blocker's and what the page holds are -->
     <div class="sheet" id="settings-panel" role="region" aria-labelledby="settings-title" data-tauri-drag-region="false" hidden>
       <div class="sheet__head">
         <h2 class="sheet__title" id="settings-title">Settings</h2>
-        <button class="icon-btn pressable" type="button" id="settings-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+        <button class="icon-btn pressable" type="button" id="settings-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <!-- Each group in reach as the panel opens: it is long, and the player's setup links go straight to theirs -->
       <nav class="settings__jump" aria-label="Go to">
@@ -203,21 +203,21 @@
   </div>
   <!-- Chaya draws the window's title bar: this row. Its buttons are Windows' own three, drawn as Windows draws them. -->
   <div class="caption" id="caption">
-    <button class="caption__btn" type="button" id="caption-min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></button>
-    <button class="caption__btn" type="button" id="caption-max" aria-label="Maximize"><svg viewBox="0 0 10 10"><rect class="caption__max" x="0.5" y="0.5" width="9" height="9"/><path class="caption__restore" d="M2.5 2.5V0.5h7v7h-2M0.5 2.5h7v7h-7z"/></svg></button>
-    <button class="caption__btn caption__btn--close" type="button" id="caption-close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
+    <button class="caption__btn" type="button" id="caption-min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5.5h10"/></svg></button>
+    <button class="caption__btn" type="button" id="caption-max" aria-label="Maximize"><svg viewBox="0 0 10 10" aria-hidden="true"><rect class="caption__max" x="0.5" y="0.5" width="9" height="9"/><path class="caption__restore" d="M2.5 2.5V0.5h7v7h-2M0.5 2.5h7v7h-7z"/></svg></button>
+    <button class="caption__btn caption__btn--close" type="button" id="caption-close" aria-label="Close" title="Close"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button>
   </div>
 </header>
 
 <main class="main">
   <form class="urlbar" id="address-form" autocomplete="off">
     <div class="page-nav" data-browsing hidden>
-      <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg><use href="#i-back"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg><use href="#i-forward"/></svg></button>
-      <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg><use href="#i-retry"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-back" aria-label="Back" title="Back"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-forward" aria-label="Forward" title="Forward"><svg aria-hidden="true"><use href="#i-forward"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="page-reload" aria-label="Reload" title="Reload"><svg aria-hidden="true"><use href="#i-retry"/></svg></button>
     </div>
     <div class="urlbar__field glass">
-      <svg class="urlbar__icon"><use href="#i-link"/></svg>
+      <svg class="urlbar__icon" aria-hidden="true"><use href="#i-link"/></svg>
       <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <span class="kbd" id="address-hint">Ctrl L</span>
       <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
@@ -226,14 +226,14 @@
     </div>
     <div class="page-nav" data-browsing hidden>
       <div class="media">
-        <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg><use href="#i-video"/></svg><span class="page-media__label"></span></button>
+        <button class="pill glass pressable page-media" type="button" id="page-media" aria-expanded="false" aria-controls="media-panel" hidden><svg aria-hidden="true"><use href="#i-video"/></svg><span class="page-media__label"></span></button>
       </div>
       <div class="shield">
-        <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
+        <button class="icon-btn pressable page-shield" type="button" id="page-shield" aria-label="Ad blocker" title="Ad blocker" aria-expanded="false" aria-controls="shield-panel"><svg aria-hidden="true"><use href="#i-shield"/></svg><span class="page-count num" hidden></span></button>
         <div class="sheet" id="shield-panel" role="region" aria-labelledby="shield-title" hidden>
           <div class="sheet__head">
             <h2 class="sheet__title" id="shield-title">Ad blocker</h2>
-            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+            <button class="icon-btn pressable" type="button" id="shield-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
           </div>
           <p class="shield__status" id="shield-status" role="status"></p>
           <p class="settings__label" id="shield-site-label">On this site</p>
@@ -267,7 +267,7 @@
       <h2 class="hero__title" id="hero-title"></h2>
       <p class="hero__meta" id="hero-meta"></p>
       <div class="hero__actions">
-        <button class="hero__btn hero__btn--play pressable" type="button" id="hero-play"><svg><use href="#i-play"/></svg><span>Play</span></button>
+        <button class="hero__btn hero__btn--play pressable" type="button" id="hero-play"><svg aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button>
         <button class="hero__btn pressable" type="button" id="hero-clip">Make a clip</button>
         <button class="hero__btn pressable" type="button" id="hero-transcript">Transcript</button>
       </div>
@@ -283,7 +283,7 @@
     <aside class="sheet found-panel" id="media-panel" aria-labelledby="found-panel-title" hidden>
       <div class="sheet__head">
         <h2 class="sheet__title" id="found-panel-title">Found on this page</h2>
-        <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+        <button class="icon-btn pressable" type="button" id="found-panel-close" aria-label="Close" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="found-panel__body" id="found-panel-body"></div>
     </aside>
@@ -301,11 +301,11 @@
         <button type="button" data-view="grid" aria-pressed="false">Grid</button>
       </div>
       <label class="find" id="downloads-find-field" hidden>
-        <svg><use href="#i-search"/></svg>
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
         <input class="find__input" id="downloads-find" type="search" spellcheck="false" placeholder="Find in names and subtitles" aria-label="Find in names and subtitles (Ctrl+F)" title="Ctrl+F">
       </label>
       <!-- Your own videos (own.js): picked here, or dropped anywhere on the window -->
-      <button class="pill glass pressable downloads__add" type="button" id="downloads-add" title="Add videos and sounds from this PC. They stay where they are."><svg><use href="#i-plus"/></svg>Add from this PC</button>
+      <button class="pill glass pressable downloads__add" type="button" id="downloads-add" title="Add videos and sounds from this PC. They stay where they are."><svg aria-hidden="true"><use href="#i-plus"/></svg>Add from this PC</button>
     </div>
     <p class="own-note" id="own-note" role="status" hidden><span></span><button class="downloads__all" type="button">OK</button></p>
     <div class="narrow" id="downloads-narrow" role="group" aria-label="Show only" hidden>
@@ -325,7 +325,7 @@
     </section>
     <p class="downloads__none" id="downloads-none" role="status" hidden>Nothing here matches. <button class="downloads__all" type="button" id="narrow-clear">Show everything</button></p>
     <div class="empty" id="downloads-empty">
-      <span class="empty__icon"><svg><use href="#i-download"/></svg></span>
+      <span class="empty__icon"><svg aria-hidden="true"><use href="#i-download"/></svg></span>
       <p>What you download appears here. Paste a link on Home to start, or drop a video from this PC to make subtitles for it, translate it or cut it.</p>
     </div>
   </section>
@@ -374,7 +374,7 @@
 
 <template id="row-template">
   <li class="row glass">
-    <div class="row__thumb"><img alt="" referrerpolicy="no-referrer"><svg><use href=""/></svg></div>
+    <div class="row__thumb"><img alt="" referrerpolicy="no-referrer"><svg aria-hidden="true"><use href=""/></svg></div>
     <div class="row__body">
       <button class="row__title" type="button"></button>
       <div class="row__meta num"></div>
@@ -382,8 +382,8 @@
     </div>
     <span class="row__pct num"></span>
     <div class="row__actions">
-      <button class="icon-btn pressable row__main" type="button"><svg><use href=""/></svg></button>
-      <button class="icon-btn pressable row__close" type="button"><svg><use href="#i-close"/></svg></button>
+      <button class="icon-btn pressable row__main" type="button"><svg aria-hidden="true"><use href=""/></svg></button>
+      <button class="icon-btn pressable row__close" type="button"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
   </li>
 </template>
@@ -397,7 +397,7 @@
 
 <template id="found-template">
   <li class="found__item">
-    <span class="found__icon"><svg><use href=""/></svg></span>
+    <span class="found__icon"><svg aria-hidden="true"><use href=""/></svg></span>
     <div class="found__body">
       <p class="found__name"></p>
       <p class="found__meta num"></p>
@@ -409,7 +409,7 @@
 
 <template id="result-template">
   <article class="card glass">
-    <span class="card__icon"><svg><use href=""/></svg></span>
+    <span class="card__icon"><svg aria-hidden="true"><use href=""/></svg></span>
     <div class="card__body">
       <h2 class="card__title"></h2>
       <p class="card__url num"></p>
@@ -422,13 +422,13 @@
   <div class="viewer__top">
     <p class="viewer__title" id="viewer-title"></p>
     <span class="viewer__count num" id="viewer-count"></span>
-    <button class="icon-btn pressable" type="button" id="viewer-folder" aria-label="Show in folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
-    <button class="icon-btn pressable" type="button" id="viewer-close" aria-label="Close (Esc)" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="viewer-folder" aria-label="Show in folder" title="Show in folder"><svg aria-hidden="true"><use href="#i-folder"/></svg></button>
+    <button class="icon-btn pressable" type="button" id="viewer-close" aria-label="Close (Esc)" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
   <div class="viewer__stage">
-    <button class="icon-btn pressable viewer__step" type="button" id="viewer-prev" aria-label="Previous" title="Previous (←)"><svg><use href="#i-back"/></svg></button>
+    <button class="icon-btn pressable viewer__step" type="button" id="viewer-prev" aria-label="Previous" title="Previous (←)"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
     <figure class="viewer__frame" id="viewer-frame"></figure>
-    <button class="icon-btn pressable viewer__step" type="button" id="viewer-next" aria-label="Next" title="Next (→)"><svg><use href="#i-forward"/></svg></button>
+    <button class="icon-btn pressable viewer__step" type="button" id="viewer-next" aria-label="Next" title="Next (→)"><svg aria-hidden="true"><use href="#i-forward"/></svg></button>
   </div>
 </div>
 <!-- A saved video or sound, played in Chaya. Its own controls over the picture, and under it the clip being trimmed;
@@ -437,12 +437,12 @@
 <div class="player" id="player" role="dialog" aria-modal="true" aria-label="Player" hidden>
   <!-- Stage: back to the place it was opened from, then what is done with the video as a whole -->
   <div class="viewer__top player__top">
-    <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg><use href="#i-back"/></svg><span id="player-back-label">Home</span></button>
+    <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg aria-hidden="true"><use href="#i-back"/></svg><span id="player-back-label">Home</span></button>
     <span class="player__gap"></span>
     <!-- Editing a clip (Stage): which clip, from which video -->
     <p class="player__clip-title" id="player-clip-title" hidden><b id="player-clip-name"></b><span id="player-clip-from"></span></p>
-    <button class="icon-btn pressable player__wide" type="button" id="player-open" aria-label="Open in another app" title="Open in another app"><svg><use href="#i-open"/></svg></button>
-    <button class="icon-btn pressable player__wide" type="button" id="player-folder" aria-label="Show in folder" title="Show in folder"><svg><use href="#i-folder"/></svg></button>
+    <button class="icon-btn pressable player__wide" type="button" id="player-open" aria-label="Open in another app" title="Open in another app"><svg aria-hidden="true"><use href="#i-open"/></svg></button>
+    <button class="icon-btn pressable player__wide" type="button" id="player-folder" aria-label="Show in folder" title="Show in folder"><svg aria-hidden="true"><use href="#i-folder"/></svg></button>
     <button class="player__action player__action--strong pressable" type="button" id="player-export-top" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden>Export</button>
   </div>
   <div class="player__body">
@@ -471,8 +471,8 @@
         <span class="controls__hover num" id="player-hover" hidden></span>
       </div>
       <div class="controls__row">
-        <button class="controls__play" type="button" id="player-play" aria-label="Play (Space)" title="Play (Space)"><svg><use href="#i-play"/></svg></button>
-        <button class="controls__btn" type="button" id="player-mute" aria-label="Mute (M)" title="Mute (M)"><svg><use href="#i-sound"/></svg></button>
+        <button class="controls__play" type="button" id="player-play" aria-label="Play (Space)" title="Play (Space)"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
+        <button class="controls__btn" type="button" id="player-mute" aria-label="Mute (M)" title="Mute (M)"><svg aria-hidden="true"><use href="#i-sound"/></svg></button>
         <span class="controls__time num" id="player-time">0:00 / 0:00</span>
         <span class="controls__chapter" id="player-chapter" title="Ctrl+← and Ctrl+→ go between chapters" hidden></span>
         <span class="controls__gap"></span>
@@ -485,13 +485,13 @@
         </div>
         <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
         <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
-        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg><use href="#i-expand"/></svg></button>
+        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
       </div>
     </div>
     <!-- Editing a clip: its own controls in place of the player's -->
     <div class="clip-transport" id="clip-transport" hidden>
-      <button class="clip-transport__btn pressable" type="button" id="clip-start" aria-label="Back to the clip's start" title="Back to the clip's start"><svg><use href="#i-start"/></svg></button>
-      <button class="clip-transport__play pressable" type="button" id="clip-play" aria-label="Play clip" title="Play clip"><svg><use href="#i-play"/></svg></button>
+      <button class="clip-transport__btn pressable" type="button" id="clip-start" aria-label="Back to the clip's start" title="Back to the clip's start"><svg aria-hidden="true"><use href="#i-start"/></svg></button>
+      <button class="clip-transport__play pressable" type="button" id="clip-play" aria-label="Play clip" title="Play clip"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
       <p class="clip-transport__span"><b id="clip-length"></b><span id="clip-where"></span></p>
       <div class="clip-transport__extras" id="clip-transport-extras"></div>
     </div>
@@ -510,13 +510,13 @@
         </div>
         <p class="cut__title" id="cut-title"><b>Timeline</b><span>Drag across it to make a clip</span></p>
         <span class="cut__gap"></span>
-        <button class="cut__btn" type="button" id="cut-play" title="Play clip"><svg><use href="#i-play"/></svg><span class="cut__play-label">Play clip</span></button>
-        <button class="cut__btn cut__btn--icon" type="button" id="cut-remove" aria-label="Remove clip" title="Remove clip"><svg><use href="#i-trash"/></svg></button>
+        <button class="cut__btn" type="button" id="cut-play" title="Play clip"><svg aria-hidden="true"><use href="#i-play"/></svg><span class="cut__play-label">Play clip</span></button>
+        <button class="cut__btn cut__btn--icon" type="button" id="cut-remove" aria-label="Remove clip" title="Remove clip"><svg aria-hidden="true"><use href="#i-trash"/></svg></button>
         <span class="cut__zoom" role="group" aria-label="Zoom">
-          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl+wheel)"><svg><use href="#i-minus"/></svg></button>
-          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl+wheel)"><svg><use href="#i-plus"/></svg></button>
+          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-out" aria-label="Zoom out" title="Zoom out (Ctrl+wheel)"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+          <button class="cut__btn cut__btn--icon" type="button" id="cut-zoom-in" aria-label="Zoom in" title="Zoom in (Ctrl+wheel)"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
         </span>
-        <button class="cut__btn cut__btn--icon" type="button" id="cut-close" aria-label="Done with this clip" title="Done with this clip"><svg><use href="#i-close"/></svg></button>
+        <button class="cut__btn cut__btn--icon" type="button" id="cut-close" aria-label="Done with this clip" title="Done with this clip"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="cut__editor" id="cut-editor">
         <span class="cut__label cut__label--ruler" aria-hidden="true"></span>
@@ -572,7 +572,7 @@
       <div class="fixed" id="player-fixed" role="status" hidden>
         <span class="fixed__text" id="player-fixed-text"></span>
         <button class="downloads__all" type="button" id="player-fixed-undo">Undo</button>
-        <button class="icon-btn pressable fixed__close" type="button" id="player-fixed-close" aria-label="Done" title="Done"><svg><use href="#i-close"/></svg></button>
+        <button class="icon-btn pressable fixed__close" type="button" id="player-fixed-close" aria-label="Done" title="Done"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
       <div class="making" id="player-translating" role="status" hidden>
         <div class="making__text"><span id="player-translating-text"></span><button class="downloads__all" type="button" id="player-translating-action">Stop</button></div>
@@ -618,7 +618,7 @@
         <div class="tabpanel__headrow clips__top">
           <p class="tabpanel__head num" id="player-clips-head" role="status" hidden></p>
           <button class="downloads__all" type="button" id="player-chapter-clips" hidden>Add chapters to clips</button>
-          <button class="pill glass pressable clips__export" type="button" id="player-export" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden><svg><use href="#i-export"/></svg>Export</button>
+          <button class="pill glass pressable clips__export" type="button" id="player-export" title="Export (Ctrl+E)" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-export"/></svg>Export</button>
         </div>
         <ol class="highlights" id="player-clips"></ol>
         <!-- Clips being exported from this video: each with how far it is, and Stop -->
@@ -645,7 +645,7 @@
         <!-- Timing: lines that come early or late, moved -->
         <div class="tabpanel__part" id="player-timing" hidden>
           <p class="settings__label" id="player-timing-label">Timing</p>
-          <p class="tabpanel__note">Lines early or late? Move them a little at a time, or press <svg class="inline-icon" aria-label="Said now"><use href="#i-sync"/></svg> on a line in the transcript as it is said. Do it on a second line further on to fix lines that drift.</p>
+          <p class="tabpanel__note">Lines early or late? Move them a little at a time, or press <svg class="inline-icon" role="img" aria-label="Said now"><use href="#i-sync"/></svg> on a line in the transcript as it is said. Do it on a second line further on to fix lines that drift.</p>
           <div class="seg seg--wrap" role="group" aria-labelledby="player-timing-label" id="player-timing-nudge">
             <button type="button" data-by="-500" title="Lines 0.5 s earlier">−0.5 s</button>
             <button type="button" data-by="-100" title="Lines 0.1 s earlier">−0.1 s</button>
@@ -694,7 +694,7 @@
   <section class="export__sheet" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="export-title" aria-describedby="export-where">
     <div class="export__head">
       <h2 class="export__title" id="export-title">Export</h2>
-      <button class="icon-btn pressable" type="button" id="export-close" aria-label="Close (Esc)" title="Close (Esc)"><svg><use href="#i-close"/></svg></button>
+      <button class="icon-btn pressable" type="button" id="export-close" aria-label="Close (Esc)" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <div class="export__form">
       <p class="settings__label" id="export-clips-label">Clips</p>

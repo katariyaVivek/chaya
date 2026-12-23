@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,11 +52,19 @@ object ChayaMotion {
 }
 
 /**
+ * Whether the user has enabled reduced motion (e.g. Android's "Remove animations" setting).
+ * Provided by [ChayaTheme]; when true, spatial motion (scale, slide, stagger rise) falls back
+ * to opacity-only transitions or static presentation.
+ */
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+/**
  * Press feedback: subtle scale-down while touched. Works alongside any
  * clickable / Card(onClick) because it observes raw pointer events on its own
  * node instead of an interaction source.
  */
 fun Modifier.pressScale(pressedScale: Float = 0.96f): Modifier = composed {
+    if (LocalReducedMotion.current) return@composed this
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
@@ -87,18 +96,23 @@ fun StaggeredAppear(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val reducedMotion = LocalReducedMotion.current
     val alpha = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(20f) }
+    val offsetY = remember { Animatable(if (reducedMotion) 0f else 20f) }
     LaunchedEffect(Unit) {
-        delay(index * 70L)
+        if (!reducedMotion) {
+            delay(index * 70L)
+        }
         launch {
             alpha.animateTo(1f, ChayaMotion.tweenStandard())
         }
-        offsetY.animateTo(0f, ChayaMotion.tweenStandard())
+        if (!reducedMotion) {
+            offsetY.animateTo(0f, ChayaMotion.tweenStandard())
+        }
     }
     Box(modifier.graphicsLayer {
         this.alpha = alpha.value
-        translationY = offsetY.value
+        translationY = if (reducedMotion) 0f else offsetY.value
     }) {
         content()
     }

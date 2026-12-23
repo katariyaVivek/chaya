@@ -153,17 +153,117 @@ def test_the_engine_pins_are_read_from_the_app_build():
     assert any(pin.startswith('yt-dlp==') for pin in pins)
 
 
+def _write_fake_assemble_ui(root: Path, body: str) -> Path:
+    script = root / 'desktop' / 'app' / 'scripts' / 'assemble-ui.mjs'
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(body, encoding='utf-8')
+    return script
+
+
 def test_the_app_placeholders_go_again_even_when_the_check_fails(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
     monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    monkeypatch.setattr(verify, 'OUT', out)
     (tmp_path / 'desktop' / 'app' / 'src-tauri').mkdir(parents=True)
+    _write_fake_assemble_ui(
+        tmp_path,
+        "import { mkdirSync, writeFileSync } from 'node:fs';\n"
+        "mkdirSync('desktop/app/dist', { recursive: true });\n"
+        "writeFileSync('desktop/app/dist/index.html', '<html>assembled</html>');\n",
+    )
 
     def check():
-        assert (tmp_path / 'desktop' / 'app' / 'dist').is_dir()
+        assert (tmp_path / 'desktop' / 'app' / 'dist' / 'index.html').read_text() == '<html>assembled</html>'
+        assert (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').is_dir()
         raise RuntimeError('the build broke')
 
     with pytest.raises(RuntimeError):
-        verify.with_app_placeholders(check)
+        verify.with_app_placeholders(check, name='desktop-tests')
     assert not (tmp_path / 'desktop' / 'app' / 'dist').exists()
+    assert not (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').exists()
+
+
+def test_with_app_placeholders_propagates_assemble_ui_failure_and_cleans_up(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    monkeypatch.setattr(verify, 'OUT', out)
+    (tmp_path / 'desktop' / 'app' / 'src-tauri').mkdir(parents=True)
+    _write_fake_assemble_ui(
+        tmp_path,
+        "import { mkdirSync } from 'node:fs';\n"
+        "mkdirSync('desktop/app/dist', { recursive: true });\n"
+        "console.error('missing design asset');\n"
+        "process.exit(1);\n",
+    )
+    called = False
+
+    def check():
+        nonlocal called
+        called = True
+        return verify.Result('desktop-tests', 'passed')
+
+    result = verify.with_app_placeholders(check, name='desktop-tests')
+    assert not called
+    assert result.name == 'desktop-tests'
+    assert result.status == 'failed'
+    assert result.log == 'build/verify/desktop-tests.log'
+    assert 'missing design asset' in (out / 'desktop-tests.log').read_text()
+    assert not (tmp_path / 'desktop' / 'app' / 'dist').exists()
+    assert not (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').exists()
+
+
+def test_with_app_placeholders_reports_could_not_run_when_node_is_missing(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    monkeypatch.setattr(verify, 'OUT', out)
+    (tmp_path / 'desktop' / 'app' / 'src-tauri').mkdir(parents=True)
+
+    def missing_node(name, command, cwd=verify.ROOT, env=None):
+        assert command == ['node', 'desktop/app/scripts/assemble-ui.mjs']
+        (out / f'{name}.log').write_text('not found: node')
+        return 127, 'not found: node', 0.0
+
+    monkeypatch.setattr(verify, 'execute', missing_node)
+    called = False
+
+    def check():
+        nonlocal called
+        called = True
+        return verify.Result('desktop-app-compiles', 'passed')
+
+    result = verify.with_app_placeholders(check, name='desktop-app-compiles')
+    assert not called
+    assert result.name == 'desktop-app-compiles'
+    assert result.status == 'could not run'
+    assert 'not found: node' in result.note
+    assert result.log == 'build/verify/desktop-app-compiles.log'
+    assert not (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').exists()
+
+
+def test_with_app_placeholders_preserves_preexisting_dist_directory(tmp_path, monkeypatch):
+    out = tmp_path / 'out'
+    out.mkdir()
+    monkeypatch.setattr(verify, 'ROOT', tmp_path)
+    monkeypatch.setattr(verify, 'OUT', out)
+    (tmp_path / 'desktop' / 'app' / 'src-tauri').mkdir(parents=True)
+    dist = tmp_path / 'desktop' / 'app' / 'dist'
+    dist.mkdir(parents=True)
+    (dist / 'stale.txt').write_text('old')
+    _write_fake_assemble_ui(
+        tmp_path,
+        "import { mkdirSync, rmSync, writeFileSync } from 'node:fs';\n"
+        "rmSync('desktop/app/dist', { recursive: true, force: true });\n"
+        "mkdirSync('desktop/app/dist', { recursive: true });\n"
+        "writeFileSync('desktop/app/dist/fresh.txt', 'new');\n",
+    )
+
+    result = verify.with_app_placeholders(lambda: verify.Result('desktop-tests', 'passed'), name='desktop-tests')
+    assert result.status == 'passed'
+    assert (dist / 'fresh.txt').read_text() == 'new'
+    assert not (dist / 'stale.txt').exists()
     assert not (tmp_path / 'desktop' / 'app' / 'src-tauri' / 'engine').exists()
 
 
@@ -342,6 +442,68 @@ def test_desktop_format_checks_all_workspace_crates(monkeypatch):
     assert 'cargo fmt --all --check' in desktop_workflow
 
 
+@pytest.mark.parametrize('platform, has_linux_libs', [
+    ('linux', True),
+    ('win32', False),
+])
+def test_desktop_tests_runs_workspace_with_ui_assembly_when_app_libraries_exist(
+    monkeypatch, platform, has_linux_libs
+):
+    recorded = {}
+    wrapped = []
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader)
+        return verify.Result(name, 'passed')
+
+    def fake_with_app_placeholders(run, name='desktop-ui-assemble'):
+        wrapped.append(name)
+        return run()
+
+    monkeypatch.setattr(verify.sys, 'platform', platform)
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: has_linux_libs)
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'with_app_placeholders', fake_with_app_placeholders)
+
+    for check in verify.checks_for('desktop', [], False):
+        check()
+
+    assert recorded['desktop-tests'] == (
+        ['cargo', 'test', '--workspace'],
+        verify.ROOT / 'desktop',
+        verify.cargo_counts,
+    )
+    assert 'desktop-tests' in wrapped
+
+
+def test_desktop_tests_falls_back_to_chaya_core_when_linux_libraries_missing(monkeypatch):
+    recorded = {}
+    wrapped = []
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader)
+        return verify.Result(name, 'passed')
+
+    def fake_with_app_placeholders(run, name='desktop-ui-assemble'):
+        wrapped.append(name)
+        return run()
+
+    monkeypatch.setattr(verify.sys, 'platform', 'linux')
+    monkeypatch.setattr(verify, 'linux_app_libraries', lambda: False)
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    monkeypatch.setattr(verify, 'with_app_placeholders', fake_with_app_placeholders)
+
+    for check in verify.checks_for('desktop', [], False):
+        check()
+
+    assert recorded['desktop-tests'] == (
+        ['cargo', 'test', '-p', 'chaya-core'],
+        verify.ROOT / 'desktop',
+        verify.cargo_counts,
+    )
+    assert 'desktop-tests' not in wrapped
+
+
 def test_desktop_packaging_runs_engine_and_tour_tests(monkeypatch):
     recorded = {}
 
@@ -410,11 +572,18 @@ def test_desktop_setup_provisions_python_and_deduplicates_across_areas(tmp_path,
             'desktop': (failing_python, fake_desktop),
         },
     )
-    assert verify.main(['--only', 'desktop', '--setup']) == 0
+    assert verify.main(['--only', 'desktop', '--setup']) == 1
     assert calls == ['python', 'desktop']
     output = capsys.readouterr().out
     assert 'failing_python failed: offline' in output
     assert 'Rust crates fetched' in output
+
+    calls.clear()
+    monkeypatch.setattr(verify, 'checks_for', lambda area, paths, everything: [
+        lambda: verify.Result('desktop-tests', 'passed'),
+    ])
+    assert verify.main(['--only', 'desktop']) == 0
+    assert calls == ['python', 'desktop']
 
 
 @pytest.mark.parametrize('paths, everything, expect_offline', [

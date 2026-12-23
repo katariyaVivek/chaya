@@ -1,7 +1,8 @@
 package com.chaya.app.adblock
 
 import com.chaya.app.adblock.engine.FilterEngine
-import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 
 /**
  * Chaya's own pop-up and redirect blocker, for one browser view, beside the lists (which know ad hosts by name and
@@ -222,11 +223,51 @@ class NavigationGuard(
             if (targetHost.length < 4) return false
             val query = linkLower.substringAfter('?', "")
             if (query.isEmpty()) return false
-            val decoded = runCatching { URLDecoder.decode(query, "UTF-8") }.getOrDefault(query)
+            val decoded = percentDecoded(query)
             return Regex("""(^|[/.=:@])${Regex.escape(targetHost)}([/?#:&]|$)""").containsMatchIn(decoded)
         }
 
         private fun pathOf(url: String): String =
             url.substringAfter("://").substringBefore('#').substringBefore('?').substringAfter('/', "").trimEnd('/')
+
+        /**
+         * `%2F` and `+` read back as `/` and a space, as a form's parameters are written; malformed `%` sequences are
+         * copied literally and bytes that do not make valid UTF-8 fall back to the raw text.
+         */
+        private fun percentDecoded(text: String): String {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val out = ByteArray(bytes.size)
+            var outLen = 0
+            var i = 0
+            while (i < bytes.size) {
+                val b = bytes[i]
+                if (b == '%'.code.toByte() && i + 2 < bytes.size) {
+                    val high = hexDigit(bytes[i + 1])
+                    val low = hexDigit(bytes[i + 2])
+                    if (high >= 0 && low >= 0) {
+                        out[outLen++] = ((high shl 4) or low).toByte()
+                        i += 3
+                        continue
+                    }
+                    out[outLen++] = b
+                } else if (b == '+'.code.toByte()) {
+                    out[outLen++] = ' '.code.toByte()
+                } else {
+                    out[outLen++] = b
+                }
+                i++
+            }
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return runCatching { decoder.decode(ByteBuffer.wrap(out, 0, outLen)).toString() }.getOrDefault(text)
+        }
+
+        private fun hexDigit(b: Byte): Int = when (val c = b.toInt() and 0xFF) {
+            in '0'.code..'9'.code -> c - '0'.code
+            in 'a'.code..'f'.code -> c - 'a'.code + 10
+            in 'A'.code..'F'.code -> c - 'A'.code + 10
+            else -> -1
+        }
     }
 }

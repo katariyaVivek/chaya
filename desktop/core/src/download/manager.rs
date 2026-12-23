@@ -357,8 +357,15 @@ struct Inner {
     #[cfg(test)]
     on_pack_check: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
+    on_pack_sync: Mutex<Option<PackSyncHook>>,
+    #[cfg(test)]
     archive_retry_waits: Mutex<Vec<Duration>>,
+    #[cfg(test)]
+    http_retry_waits: Mutex<Vec<Duration>>,
 }
+
+#[cfg(test)]
+type PackSyncHook = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -403,7 +410,11 @@ impl Manager {
                 #[cfg(test)]
                 on_pack_check: Mutex::new(None),
                 #[cfg(test)]
+                on_pack_sync: Mutex::new(None),
+                #[cfg(test)]
                 archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
+                #[cfg(test)]
+                http_retry_waits: Mutex::new(http::RETRY_WAITS.to_vec()),
             }),
         };
         if found == Found::Known {
@@ -434,6 +445,11 @@ impl Manager {
     #[cfg(test)]
     fn set_archive_retry_waits(&self, waits: Vec<Duration>) {
         *lock(&self.inner.archive_retry_waits) = waits;
+    }
+
+    #[cfg(test)]
+    fn set_http_retry_waits(&self, waits: Vec<Duration>) {
+        *lock(&self.inner.http_retry_waits) = waits;
     }
 
     /// Newest first.
@@ -1057,12 +1073,33 @@ impl Manager {
     ) -> Result<Outcome, DownloadError> {
         let mut meter = Meter::new(task.id);
         let manager = self.clone();
-        http::fetch(&self.inner.client, source, part, stop, &mut |p| {
-            // Halves of unknown size count once they start, rather than leaving no total at all.
-            let total = p.total.map(|this| before + this + after.unwrap_or(0));
-            manager.progress(&mut meter, Progress { done: before + p.done, total })
-        })
-        .await
+        #[cfg(test)]
+        let http_waits = lock(&self.inner.http_retry_waits).clone();
+        #[cfg(test)]
+        {
+            http::fetch_with_waits(
+                &self.inner.client,
+                source,
+                part,
+                stop,
+                &mut |p| {
+                    // Halves of unknown size count once they start, rather than leaving no total at all.
+                    let total = p.total.map(|this| before + this + after.unwrap_or(0));
+                    manager.progress(&mut meter, Progress { done: before + p.done, total })
+                },
+                &http_waits,
+            )
+            .await
+        }
+        #[cfg(not(test))]
+        {
+            http::fetch(&self.inner.client, source, part, stop, &mut |p| {
+                // Halves of unknown size count once they start, rather than leaving no total at all.
+                let total = p.total.map(|this| before + this + after.unwrap_or(0));
+                manager.progress(&mut meter, Progress { done: before + p.done, total })
+            })
+            .await
+        }
     }
 
     /// The picture, then the sound, each into its half once whole, then the two joined into the `.part` file; or
@@ -1151,17 +1188,24 @@ impl Manager {
         let pack_stop = stop.clone();
         #[cfg(test)]
         let on_pack_check = lock(&self.inner.on_pack_check).clone();
+        #[cfg(test)]
+        let on_pack_sync = lock(&self.inner.on_pack_sync).clone();
         let packed = self
             .inner
             .runtime
             .spawn_blocking(move || {
-                archive::pack(&packed_from, &entries, &out, || {
+                let is_stopped = || {
                     #[cfg(test)]
                     if let Some(hook) = &on_pack_check {
                         hook();
                     }
                     *pack_stop.borrow()
-                })
+                };
+                #[cfg(test)]
+                if let Some(hook) = on_pack_sync {
+                    return archive::pack_with_sync(&packed_from, &entries, &out, is_stopped, |file| hook(file));
+                }
+                archive::pack(&packed_from, &entries, &out, is_stopped)
             })
             .await
             .unwrap_or(Err(DownloadError::CantWrite));
@@ -5679,15 +5723,17 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
     async fn archive_entry_exhausted_5xx_fails_and_retry_recovers_without_refetching_done_entries() {
         let ok_bytes = b"already saved".to_vec();
         let flaky_bytes = b"recovered on retry".to_vec();
-        // Initial try + 3 retries = 4 failures with 503; 5th request (after Manager::retry) succeeds.
+        // 4 archive attempts (initial + 3 retries) x 3 http::fetch attempts (initial + 2 retries) = 12 failures
+        // with 503; 13th request (after Manager::retry) succeeds.
         let behaviour =
-            Behaviour { path_status: HashMap::from([("/flaky.jpg".into(), (503, Some(4)))]), ..Behaviour::default() };
+            Behaviour { path_status: HashMap::from([("/flaky.jpg".into(), (503, Some(12)))]), ..Behaviour::default() };
         let server = TestServer::with_files(
             vec![("/ok.jpg".into(), ok_bytes.clone()), ("/flaky.jpg".into(), flaky_bytes.clone())],
             behaviour,
         );
         let s = setup(AT_ONCE);
         s.manager.set_archive_retry_waits(vec![Duration::ZERO; 3]);
+        s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
         let list_calls = Arc::new(Mutex::new(Vec::new()));
         s.manager.set_lister(Some(listing(
             &server,
@@ -5703,7 +5749,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert_eq!(failed.state, State::Failed(DownloadError::Http(503)));
         assert!(TaskView::from(&failed).retryable);
         assert_eq!(path_request_count(&server, "/ok.jpg"), 1);
-        assert_eq!(path_request_count(&server, "/flaky.jpg"), 4, "initial attempt + 3 retries");
+        assert_eq!(path_request_count(&server, "/flaky.jpg"), 12, "4 archive attempts x 3 http::fetch attempts");
         assert!(folder.join("ok.jpg").exists(), "completed entry must stay on disk for retry");
         assert!(
             !folder.join(format!("flaky.jpg{}", zip_archive::LEFT_OUT)).exists(),
@@ -5715,7 +5761,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
 
         assert_eq!(list_calls.lock().unwrap().len(), 1, "retry must reuse list.jsonl");
         assert_eq!(path_request_count(&server, "/ok.jpg"), 1, "retry must not re-fetch ok.jpg");
-        assert_eq!(path_request_count(&server, "/flaky.jpg"), 5, "retry fetches flaky.jpg once and succeeds");
+        assert_eq!(path_request_count(&server, "/flaky.jpg"), 13, "retry fetches flaky.jpg once and succeeds");
         assert_eq!(zip_names(&done.path), ["ok.jpg", "flaky.jpg"]);
         assert!(!folder.exists());
     }
@@ -5878,5 +5924,841 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert_eq!(got_a, a_bytes);
         assert_eq!(got_b, b_bytes);
         assert!(!folder.exists(), "archive folder must be removed once packed");
+    }
+
+    const GOOGLEVIDEO_HOST: &str = "rr1---sn-test.googlevideo.com";
+
+    fn piece_content() -> Vec<u8> {
+        let len = (pieces::PIECE + 4096) as usize;
+        let mut data = vec![0x5au8; len];
+        data[0] = 0x11;
+        data[pieces::PIECE as usize - 1] = 0x22;
+        data[pieces::PIECE as usize..].fill(0xa5);
+        data
+    }
+
+    fn setup_for_googlevideo(server: &TestServer) -> Setup {
+        let folder = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let client = Client::builder()
+            .resolve(GOOGLEVIDEO_HOST, std::net::SocketAddr::from(([127, 0, 0, 1], server.port())))
+            .build()
+            .unwrap();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            client,
+            Handle::current(),
+            Box::new(move |e| seen.lock().unwrap().push(e)),
+            AT_ONCE,
+        );
+        Setup { manager, events, folder }
+    }
+
+    fn googlevideo_download(setup: &Setup, server: &TestServer, name: &str, total: u64) -> NewDownload {
+        let mut new = new_download(setup, server, name);
+        new.source.url = format!("http://{GOOGLEVIDEO_HOST}:{}/videoplayback", server.port());
+        new.source.exact_size = Some(total);
+        new
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_first_start_completes_and_removes_piece_log() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Clip.mp4", total));
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!task.part_path().exists());
+        assert!(!pieces::log_path(&task.part_path()).exists());
+        let mut asked: Vec<String> = server
+            .requests()
+            .iter()
+            .filter_map(|r| r.lines().find(|l| l.starts_with("range:")).map(String::from))
+            .collect();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [format!("range: bytes=0-{}", pieces::PIECE - 1), format!("range: bytes={}-{}", pieces::PIECE, total - 1),]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_resume_with_stale_log_prunes_before_resizing_and_completes() {
+        use crate::download::testserver::PathHook;
+        use std::sync::atomic::AtomicUsize;
+
+        let content = piece_content();
+        let total = content.len() as u64;
+        let (hit0_tx, hit0_rx) = std::sync::mpsc::channel();
+        let (release0_tx, release0_rx) = std::sync::mpsc::channel();
+        let release0_rx = Arc::new(Mutex::new(release0_rx));
+        let (hit1_tx, hit1_rx) = std::sync::mpsc::channel();
+        let (release1_tx, release1_rx) = std::sync::mpsc::channel();
+        let release1_rx = Arc::new(Mutex::new(release1_rx));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let behaviour = Behaviour {
+            // Hold hit 0 (initial start) and hit 1 (first resume after set_len(total)) so we can pause cleanly.
+            on_path: HashMap::from([(
+                "/videoplayback".into(),
+                PathHook::new(move |_| match hits.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        let _ = hit0_tx.send(());
+                        let _ = release0_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                    1 => {
+                        let _ = hit1_tx.send(());
+                        let _ = release1_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                    _ => {}
+                }),
+            )]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::start(content.clone(), behaviour);
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Resume.mp4", total));
+        hit0_rx.recv_timeout(Duration::from_secs(5)).expect("first request reached server");
+        s.manager.pause(task.id);
+        let _ = release0_tx.send(());
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        // Replace .part with only piece 0 while <part>.pieces stales piece 1.
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        std::fs::write(&part, &content[..pieces::PIECE as usize]).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // First resume prunes stale piece 1 and calls set_len(total); pause while piece 1 is in flight.
+        s.manager.resume(task.id);
+        hit1_rx.recv_timeout(Duration::from_secs(5)).expect("resumed request for piece 1 reached server");
+        s.manager.pause(task.id);
+        let _ = release1_tx.send(());
+        wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        assert_eq!(
+            pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap()),
+            std::collections::BTreeSet::from([0]),
+            "stale piece 1 must be pruned from <part>.pieces before set_len(total)"
+        );
+
+        // Second resume fetches piece 1 and completes with exact bytes.
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_retry_with_stale_log_prunes_before_resizing_and_completes() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        // Piece 1 returns 403 on the first two attempts (initial run + first retry), then succeeds on second retry.
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour {
+                range_status: HashMap::from([(pieces::PIECE as usize, (403, Some(2)))]),
+                ..Behaviour::default()
+            },
+        );
+        let s = setup_for_googlevideo(&server);
+
+        let task = s.manager.add(googlevideo_download(&s, &server, "Retry.mp4", total));
+        let failed = wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+        assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
+
+        // Shorten .part to piece 0 and inject a stale piece 1 entry into <part>.pieces.
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        std::fs::write(&part, &content[..pieces::PIECE as usize]).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // First retry (Try again) prunes stale piece 1 before set_len(total), then fails on the second 403.
+        s.manager.retry(task.id);
+        wait_for(&s.manager, task.id, |st| *st == State::Downloading).await;
+        wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        assert_eq!(
+            pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap()),
+            std::collections::BTreeSet::from([0]),
+            "retry must prune stale piece 1 before resizing .part"
+        );
+
+        // Second retry succeeds and produces exact bytes without zero-filled gaps.
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn googlevideo_pieces_restored_after_restart_prunes_stale_log_and_completes() {
+        let content = piece_content();
+        let total = content.len() as u64;
+        // Piece 0 fails with 403 on the first attempt after restart, then succeeds on retry.
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { range_status: HashMap::from([(0usize, (403, Some(1)))]), ..Behaviour::default() },
+        );
+        let s = setup_for_googlevideo(&server);
+        let store = s.folder.path().join("data").join("downloads.json");
+
+        // Add task and immediately wait for initial 403 failure (which persists the task to downloads.json).
+        let task = s.manager.add(googlevideo_download(&s, &server, "Restart.mp4", total));
+        wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        let part = task.part_path();
+        let log = pieces::log_path(&part);
+        // Simulate a restarted app where .part is missing while <part>.pieces still lists stale pieces 0 and 1.
+        let _ = std::fs::remove_file(&part);
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&log, "0\n1\n").unwrap();
+
+        // Start a fresh server that fails piece 0 once after restart so we verify pruning before set_len(total).
+        let server2 = TestServer::start(
+            content.clone(),
+            Behaviour { range_status: HashMap::from([(0usize, (403, Some(1)))]), ..Behaviour::default() },
+        );
+        let saved_json = std::fs::read_to_string(&store).unwrap().replace(
+            &format!("{GOOGLEVIDEO_HOST}:{}", server.port()),
+            &format!("{GOOGLEVIDEO_HOST}:{}", server2.port()),
+        );
+        std::fs::write(&store, saved_json).unwrap();
+        let client2 = Client::builder()
+            .resolve(GOOGLEVIDEO_HOST, std::net::SocketAddr::from(([127, 0, 0, 1], server2.port())))
+            .build()
+            .unwrap();
+        let reopened = Manager::with_limit(store, client2, Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        reopened.retry(task.id);
+        wait_for(&reopened, task.id, |st| *st == State::Downloading).await;
+        wait_for(&reopened, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+        wait_not_running(&reopened, task.id).await;
+
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), total);
+        // Piece 0 failed with 403, so it must NOT be logged; piece 1 may have completed in parallel and if so its bytes are real.
+        let logged = pieces::logged_pieces(&std::fs::read_to_string(&log).unwrap());
+        assert!(!logged.contains(&0), "stale piece 0 must have been pruned before set_len(total)");
+
+        reopened.retry(task.id);
+        let done = wait_for(&reopened, task.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(!log.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_syncs_packed_zip_before_finish_on_all_entry_paths() {
+        use std::sync::atomic::AtomicUsize;
+
+        let install_sync_probe = |manager: &Manager, zip_path: PathBuf| -> Arc<AtomicUsize> {
+            let sync_calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = sync_calls.clone();
+            let part_path = PathBuf::from(format!("{}.part", zip_path.display()));
+            let folder = zip_archive::folder_of(&zip_path);
+            *lock(&manager.inner.on_pack_sync) = Some(Arc::new(move |file| {
+                calls_bg.fetch_add(1, Ordering::SeqCst);
+                assert!(part_path.exists(), "partial ZIP must exist when sync_all() runs");
+                assert!(!zip_path.exists(), "sync_all() must run before finish_file renames .part to .zip");
+                assert!(folder.exists(), "sync_all() must run before delete_leftovers removes .files");
+                // The flushed .part file must already be a readable ZIP before sync_all() runs.
+                let zip = zip::ZipArchive::new(std::fs::File::open(&part_path).unwrap()).unwrap();
+                assert!(!zip.is_empty(), "flushed .part ZIP must contain entries before sync_all()");
+                file.sync_all()
+            }));
+            sync_calls
+        };
+
+        // 1. First start (add_archive).
+        {
+            let server = TestServer::with_files(vec![("/a.jpg".into(), b"first start".to_vec())], Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_lister(Some(listing(&server, &[("a.jpg", "/a.jpg")], Arc::new(Mutex::new(Vec::new())))));
+            let expected_zip = s.folder.path().join("Downloads").join("someone (Instagram).zip");
+            let sync_calls = install_sync_probe(&s.manager, expected_zip);
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 1, "first start must sync packed ZIP once");
+            assert_eq!(zip_names(&done.path), ["a.jpg"]);
+            assert!(!zip_archive::folder_of(&done.path).exists());
+        }
+
+        // 2. Resume after pause (pause during packing, then resume).
+        {
+            let server = TestServer::with_files(vec![("/big.mp4".into(), body(256 * 1024))], Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_lister(Some(listing(&server, &[("big.mp4", "/big.mp4")], Arc::new(Mutex::new(Vec::new())))));
+            let expected_zip = s.folder.path().join("Downloads").join("someone (Instagram).zip");
+            let sync_calls = install_sync_probe(&s.manager, expected_zip);
+
+            let (packing_tx, packing_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            let check_count = Arc::new(AtomicUsize::new(0));
+            *lock(&s.manager.inner.on_pack_check) = Some(Arc::new(move || {
+                if check_count.fetch_add(1, Ordering::SeqCst) == 2 {
+                    let _ = packing_tx.send(());
+                    let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                }
+            }));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            packing_rx.recv_timeout(Duration::from_secs(5)).expect("entered archive::pack");
+            s.manager.pause(task.id);
+            let _ = release_tx.send(());
+            wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_not_running(&s.manager, task.id).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 0, "paused pack must not call sync_all()");
+
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 1, "resume must sync packed ZIP once");
+            assert_eq!(zip_names(&done.path), ["big.mp4"]);
+            assert!(!zip_archive::folder_of(&done.path).exists());
+        }
+
+        // 3. Try again after failure (fetch failure then retry).
+        {
+            let behaviour = Behaviour {
+                path_status: HashMap::from([("/flaky.jpg".into(), (503, Some(12)))]),
+                ..Behaviour::default()
+            };
+            let server = TestServer::with_files(vec![("/flaky.jpg".into(), b"recovered".to_vec())], behaviour);
+            let s = setup(AT_ONCE);
+            s.manager.set_archive_retry_waits(vec![Duration::ZERO; 3]);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+            s.manager.set_lister(Some(listing(
+                &server,
+                &[("flaky.jpg", "/flaky.jpg")],
+                Arc::new(Mutex::new(Vec::new())),
+            )));
+            let expected_zip = s.folder.path().join("Downloads").join("someone (Instagram).zip");
+            let sync_calls = install_sync_probe(&s.manager, expected_zip);
+
+            let task = s.manager.add_archive(new_archive(&s));
+            wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 0);
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 1, "retry must sync packed ZIP once");
+            assert_eq!(zip_names(&done.path), ["flaky.jpg"]);
+            assert!(!zip_archive::folder_of(&done.path).exists());
+        }
+
+        // 4. Restored after restart (Manager::with_limit then resume).
+        {
+            let a_bytes = b"restored from disk".to_vec();
+            let server = TestServer::with_files(vec![("/a.jpg".into(), a_bytes.clone())], Behaviour::default());
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("data").join("downloads.json");
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+            let zip_path = dir.path().join("Downloads").join("someone (Instagram).zip");
+            let folder = zip_archive::folder_of(&zip_path);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join(zip_archive::LIST),
+                serde_json::json!({"name": "a.jpg", "url": server.url("/a.jpg")}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(folder.join("a.jpg"), &a_bytes).unwrap();
+
+            let persisted = Task {
+                id: 77,
+                title: "@someone · Instagram posts".into(),
+                page_url: "https://www.instagram.com/someone/".into(),
+                lookup_from: None,
+                choice: "All posts".into(),
+                kind: Kind::Archive,
+                path: zip_path.clone(),
+                source: Source { url: "https://www.instagram.com/someone/".into(), ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Downloading,
+                done: a_bytes.len() as u64,
+                total: None,
+                added: 1,
+                ended: None,
+                sound: None,
+                step: None,
+                account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: false }),
+                archive: None,
+                subtitles: None,
+            };
+            std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
+
+            let manager = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+            manager.set_lister(Some(listing(&server, &[], Arc::new(Mutex::new(Vec::new())))));
+            let sync_calls = install_sync_probe(&manager, zip_path);
+
+            assert_eq!(manager.get(77).unwrap().state, State::Paused);
+            manager.resume(77);
+            let done = wait_for(&manager, 77, |st| *st == State::Completed).await;
+            assert_eq!(sync_calls.load(Ordering::SeqCst), 1, "restored archive resume must sync packed ZIP once");
+            assert_eq!(zip_names(&done.path), ["a.jpg"]);
+            assert!(!folder.exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_sync_failure_removes_part_keeps_files_and_retry_succeeds_without_refetching() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        let a_bytes = b"picture payload".to_vec();
+        let b_bytes = b"video payload".to_vec();
+        let server = TestServer::with_files(
+            vec![("/a.jpg".into(), a_bytes.clone()), ("/b.mp4".into(), b_bytes.clone())],
+            Behaviour::default(),
+        );
+        let s = setup(AT_ONCE);
+        let list_calls = Arc::new(Mutex::new(Vec::new()));
+        s.manager.set_lister(Some(listing(&server, &[("a.jpg", "/a.jpg"), ("b.mp4", "/b.mp4")], list_calls.clone())));
+
+        let fail_sync = Arc::new(AtomicBool::new(true));
+        let sync_attempts = Arc::new(AtomicUsize::new(0));
+        let fail_bg = fail_sync.clone();
+        let attempts_bg = sync_attempts.clone();
+        let expected_zip = s.folder.path().join("Downloads").join("someone (Instagram).zip");
+        let expected_part = PathBuf::from(format!("{}.part", expected_zip.display()));
+        let expected_folder = zip_archive::folder_of(&expected_zip);
+        *lock(&s.manager.inner.on_pack_sync) = Some(Arc::new(move |file| {
+            attempts_bg.fetch_add(1, Ordering::SeqCst);
+            assert!(expected_part.exists(), ".part file must exist when sync_all() runs");
+            assert!(!expected_zip.exists(), "final ZIP must not exist before sync_all() succeeds");
+            assert!(expected_folder.exists(), "archive folder must still exist when sync_all() runs");
+            if fail_bg.load(Ordering::SeqCst) {
+                return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"));
+            }
+            file.sync_all()
+        }));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let folder = zip_archive::folder_of(&task.path);
+        let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+        wait_not_running(&s.manager, task.id).await;
+
+        assert_eq!(failed.state, State::Failed(DownloadError::StorageFull));
+        assert_eq!(sync_attempts.load(Ordering::SeqCst), 1);
+        assert!(!task.part_path().exists(), "make_archive must remove .part after sync failure");
+        assert!(!task.path.exists(), "final ZIP must not exist after sync failure");
+        assert!(folder.exists(), "archive folder must be preserved after sync failure");
+        assert!(folder.join("a.jpg").exists(), "fetched files must remain intact after sync failure");
+        assert!(folder.join("b.mp4").exists(), "fetched files must remain intact after sync failure");
+        assert_eq!(list_calls.lock().unwrap().len(), 1);
+        let reqs_before_retry = server.requests().len();
+        assert_eq!(reqs_before_retry, 2);
+
+        fail_sync.store(false, Ordering::SeqCst);
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(sync_attempts.load(Ordering::SeqCst), 2, "retry must call sync_all() again");
+        assert_eq!(list_calls.lock().unwrap().len(), 1, "retry after sync failure must not re-list");
+        assert_eq!(server.requests().len(), reqs_before_retry, "retry after sync failure must not re-fetch");
+        assert_eq!(zip_names(&done.path), ["a.jpg", "b.mp4"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut got_a = Vec::new();
+        let mut got_b = Vec::new();
+        zip.by_name("a.jpg").unwrap().read_to_end(&mut got_a).unwrap();
+        zip.by_name("b.mp4").unwrap().read_to_end(&mut got_b).unwrap();
+        assert_eq!(got_a, a_bytes);
+        assert_eq!(got_b, b_bytes);
+        assert!(!folder.exists(), "archive folder must be removed once synced and completed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn http_fetch_retries_5xx_and_multi_drop_progress_across_all_entry_paths() {
+        let content = body(200_000);
+
+        // 1. First start: transient 503s followed by 4 drops with forward progress recover and complete.
+        {
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour {
+                    path_status: HashMap::from([("/file".into(), (503, Some(2)))]),
+                    path_cut_after: HashMap::from([("/file".into(), (40_000, Some(4)))]),
+                    ..Behaviour::default()
+                },
+            );
+            let s = setup(AT_ONCE);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(new_download(&s, &server, "First start.m4a"));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert_eq!(server.requests().len(), 7, "two 503s + four drops with progress + final request");
+        }
+
+        // 2. Pause and resume: resumes through transient 503 and multiple drops with forward progress.
+        {
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour {
+                    chunk_delay: Duration::from_millis(15),
+                    path_status: HashMap::from([("/resume".into(), (503, Some(2)))]),
+                    path_cut_after: HashMap::from([("/resume".into(), (32_000, Some(3)))]),
+                    ..Behaviour::default()
+                },
+            );
+            let s = setup(AT_ONCE);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let mut dl = new_download(&s, &server, "Pause resume.m4a");
+            dl.source.url = server.url("/file");
+            let task = s.manager.add(dl);
+            wait_for(&s.manager, task.id, |st| *st == State::Downloading).await;
+            for _ in 0..200 {
+                if s.manager.get(task.id).is_some_and(|t| t.done > 0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            s.manager.pause(task.id);
+            let paused = wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_not_running(&s.manager, task.id).await;
+            assert!(paused.part_path().exists());
+
+            // Switch the task's URL to the flaky /resume path to exercise 5xx + multi-drop after resume.
+            {
+                let mut tasks = lock(&s.manager.inner.tasks);
+                tasks.iter_mut().find(|t| t.id == task.id).unwrap().source.url = server.url("/resume");
+            }
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert!(path_request_count(&server, "/resume") >= 6, "two 503s + three drops + finish");
+        }
+
+        // 3. Try again after failure: exhausted 503 preserves Http(503) and recovers on retry;
+        //    exhausted Incomplete preserves Incomplete instead of collapsing to Network.
+        {
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour { path_status: HashMap::from([("/flaky".into(), (503, Some(3)))]), ..Behaviour::default() },
+            );
+            let s = setup(AT_ONCE);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let mut dl = new_download(&s, &server, "Retry 503.m4a");
+            dl.source.url = server.url("/flaky");
+            let task = s.manager.add(dl);
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::Http(503)));
+            let view = TaskView::from(&failed);
+            assert!(view.retryable);
+            assert_eq!(view.error.as_deref(), Some("The site had a problem. Try again in a while."));
+            assert_eq!(path_request_count(&server, "/flaky"), 3);
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert_eq!(path_request_count(&server, "/flaky"), 4);
+        }
+        {
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour { cut_first_after: Some(40_000), partial_206_len: Some(0), ..Behaviour::default() },
+            );
+            let s = setup(AT_ONCE);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(new_download(&s, &server, "Incomplete.m4a"));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::Incomplete));
+            let view = TaskView::from(&failed);
+            assert!(view.retryable);
+            assert_eq!(view.error.as_deref(), Some("The download ended before the whole file arrived."));
+            assert_eq!(
+                server.requests().len(),
+                3,
+                "first 200 writes 40k then drops; two 206s with 0 bytes exhaust retries"
+            );
+        }
+
+        // 4. Restored after restart: persisted Downloading task with .part comes back Paused and
+        //    completes on resume through transient 503s and repeated drops with forward progress.
+        {
+            let server = TestServer::start(
+                content.clone(),
+                Behaviour {
+                    path_status: HashMap::from([("/restored".into(), (503, Some(2)))]),
+                    path_cut_after: HashMap::from([("/restored".into(), (32_000, Some(3)))]),
+                    ..Behaviour::default()
+                },
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("data").join("downloads.json");
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+            let downloads = dir.path().join("Downloads");
+            std::fs::create_dir_all(&downloads).unwrap();
+            let target = downloads.join("Restored.m4a");
+            let part = with_suffix(&target, ".part");
+            std::fs::write(&part, &content[..32_000]).unwrap();
+
+            let persisted = Task {
+                id: 91,
+                title: "Restored".into(),
+                page_url: "https://example.com/restored".into(),
+                lookup_from: None,
+                choice: "Audio only".into(),
+                kind: Kind::Audio,
+                path: target.clone(),
+                source: Source { url: server.url("/restored"), ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Downloading,
+                done: 32_000,
+                total: Some(content.len() as u64),
+                added: 1,
+                ended: None,
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
+
+            let manager = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+            manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            assert_eq!(manager.get(91).unwrap().state, State::Paused);
+            manager.resume(91);
+            let done = wait_for(&manager, 91, |st| *st == State::Completed).await;
+
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert_eq!(path_request_count(&server, "/restored"), 6, "two 503s + three drops + final request");
+        }
+    }
+
+    fn stream_server_with(behaviour: Behaviour) -> TestServer {
+        let packets = STREAM.len() / 188;
+        let mut playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n".to_string();
+        let mut files = Vec::new();
+        for i in 0..4 {
+            let (start, end) = (packets * i / 4 * 188, packets * (i + 1) / 4 * 188);
+            playlist.push_str(&format!("#EXTINF:0.25,\nseg-{i}.ts\n"));
+            files.push((format!("/seg-{i}.ts"), STREAM[start..end].to_vec()));
+        }
+        playlist.push_str("#EXT-X-ENDLIST\n");
+        files.push(("/index.m3u8".to_string(), playlist.into_bytes()));
+        TestServer::with_files(files, behaviour)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_retries_5xx_and_incomplete_across_all_entry_paths() {
+        use crate::download::testserver::PathHook;
+
+        // 1. First start (add): transient 5xx on playlist and segment + transient Incomplete on segment recover.
+        {
+            let server = stream_server_with(Behaviour {
+                path_status: HashMap::from([
+                    ("/index.m3u8".into(), (503, Some(2))),
+                    ("/seg-1.ts".into(), (502, Some(2))),
+                ]),
+                unsolicited_206_path: Some("/seg-2.ts".into()),
+                unsolicited_206_limit: Some(2),
+                ..Behaviour::default()
+            });
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(stream_download(&s, &server));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+            assert!(done.leftovers().iter().all(|f| !f.exists()));
+            assert_eq!(path_request_count(&server, "/index.m3u8"), 3);
+            assert_eq!(path_request_count(&server, "/seg-1.ts"), 3);
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 3);
+        }
+
+        // 2. Resume after pause: pause mid-stream, then resume through transient 5xx and Incomplete on remaining pieces.
+        {
+            let paused_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let release_rx = Arc::new(Mutex::new(release_rx));
+            let hit_tx = Arc::new(Mutex::new(Some(hit_tx)));
+            let mut behaviour = Behaviour {
+                path_status: HashMap::from([("/seg-2.ts".into(), (503, Some(2)))]),
+                unsolicited_206_path: Some("/seg-3.ts".into()),
+                unsolicited_206_limit: Some(2),
+                ..Behaviour::default()
+            };
+            behaviour.on_path.insert(
+                "/seg-1.ts".into(),
+                PathHook::new(move |_| {
+                    if !paused_once.swap(true, Ordering::SeqCst) {
+                        if let Some(tx) = hit_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                    }
+                }),
+            );
+            let server = stream_server_with(behaviour);
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(stream_download(&s, &server));
+            hit_rx.recv_timeout(Duration::from_secs(5)).expect("stream reached seg-1");
+            s.manager.pause(task.id);
+            let _ = release_tx.send(());
+            wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+            assert!(done.leftovers().iter().all(|f| !f.exists()));
+            assert!(path_request_count(&server, "/seg-2.ts") >= 3);
+            assert!(path_request_count(&server, "/seg-3.ts") >= 3);
+        }
+
+        // 3. Try again (retry): exhausted 503 preserves Http(503) and recovers on retry;
+        //    exhausted Incomplete preserves Incomplete and recovers on retry without re-fetching completed pieces.
+        {
+            let server = stream_server_with(Behaviour {
+                path_status: HashMap::from([("/seg-2.ts".into(), (503, Some(3)))]),
+                ..Behaviour::default()
+            });
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(stream_download(&s, &server));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::Http(503)));
+            let view = TaskView::from(&failed);
+            assert!(view.retryable);
+            assert_eq!(view.error.as_deref(), Some("The site had a problem. Try again in a while."));
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 3);
+
+            let seg0_before = path_request_count(&server, "/seg-0.ts");
+            let seg1_before = path_request_count(&server, "/seg-1.ts");
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 4);
+            assert_eq!(path_request_count(&server, "/seg-0.ts"), seg0_before, "seg-0 must not be re-fetched on retry");
+            assert_eq!(path_request_count(&server, "/seg-1.ts"), seg1_before, "seg-1 must not be re-fetched on retry");
+        }
+        {
+            let server = stream_server_with(Behaviour {
+                unsolicited_206_path: Some("/seg-2.ts".into()),
+                unsolicited_206_limit: Some(3),
+                ..Behaviour::default()
+            });
+            let s = setup(AT_ONCE);
+            let Some(joiner) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(joiner));
+            s.manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            let task = s.manager.add(stream_download(&s, &server));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::Incomplete));
+            let view = TaskView::from(&failed);
+            assert!(view.retryable);
+            assert_eq!(view.error.as_deref(), Some("The download ended before the whole file arrived."));
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 3);
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 4);
+        }
+
+        // 4. Restored after restart: persisted Downloading stream with .stream.part and .segments log comes back
+        //    Paused and completes on resume through transient 5xx and Incomplete without re-fetching earlier pieces.
+        {
+            let server = stream_server_with(Behaviour {
+                path_status: HashMap::from([("/seg-2.ts".into(), (503, Some(2)))]),
+                unsolicited_206_path: Some("/seg-3.ts".into()),
+                unsolicited_206_limit: Some(2),
+                ..Behaviour::default()
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let Some(joiner) = test_joiner(dir.path()) else { return };
+            let store = dir.path().join("data").join("downloads.json");
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+            let downloads = dir.path().join("Downloads");
+            std::fs::create_dir_all(&downloads).unwrap();
+            let target = downloads.join("Restored Stream.mp4");
+
+            let packets = STREAM.len() / 188;
+            let first_two_end = packets * 2 / 4 * 188;
+            let persisted = Task {
+                id: 92,
+                title: "Restored Stream".into(),
+                page_url: "https://example.com/restored-stream".into(),
+                lookup_from: None,
+                choice: "720p".into(),
+                kind: Kind::Video,
+                path: target.clone(),
+                source: Source { url: server.url("/index.m3u8"), stream: true, ..Source::default() },
+                thumbnail: None,
+                group: None,
+                state: State::Downloading,
+                done: first_two_end as u64,
+                total: Some(STREAM.len() as u64),
+                added: 1,
+                ended: None,
+                sound: None,
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: None,
+            };
+            let stream_part = with_suffix(&persisted.half("stream"), ".part");
+            std::fs::write(&stream_part, &STREAM[..first_two_end]).unwrap();
+            std::fs::write(stream::log_path(&stream_part), format!("2 {first_two_end} 4\n")).unwrap();
+            std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
+
+            let manager = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+            manager.set_joiner(Some(joiner));
+            manager.set_http_retry_waits(vec![Duration::ZERO; 2]);
+
+            assert_eq!(manager.get(92).unwrap().state, State::Paused);
+            manager.resume(92);
+            let done = wait_for(&manager, 92, |st| *st == State::Completed).await;
+
+            assert!(done.path.exists() && std::fs::metadata(&done.path).unwrap().len() > 0);
+            assert_eq!(path_request_count(&server, "/seg-0.ts"), 0, "restored stream must not re-fetch seg-0");
+            assert_eq!(path_request_count(&server, "/seg-1.ts"), 0, "restored stream must not re-fetch seg-1");
+            assert_eq!(path_request_count(&server, "/seg-2.ts"), 3);
+            assert_eq!(path_request_count(&server, "/seg-3.ts"), 3);
+        }
     }
 }

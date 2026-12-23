@@ -68,6 +68,21 @@ class FilterEngineTest {
     }
 
     @Test
+    fun `separators and wildcards handle non-ASCII punctuation and letters consistently`() {
+        val e = engine("||example.com/ad^", "||example.com/ad^1", "||example.com/p*z^", "^ad^", "café^")
+
+        assertTrue("section sign is a separator", e.blocks("https://example.com/ad§1"))
+        assertTrue("euro sign is a separator", e.blocks("https://example.com/ad€1"))
+        assertFalse("accented letter is not a separator", e.blocks("https://example.com/adé1"))
+        assertTrue("wildcard backtracks cleanly across multi-byte characters", e.blocks("https://example.com/p§é€z§"))
+        assertFalse("wildcard does not treat accented letter as trailing separator", e.blocks("https://example.com/p§zée"))
+        assertTrue("leading separator matches non-ASCII punctuation", e.blocks("https://site.example/§ad€"))
+        assertFalse("leading separator does not match non-ASCII letter", e.blocks("https://site.example/éad§"))
+        assertTrue("non-ASCII literal followed by separator", e.blocks("https://site.example/café§1"))
+        assertFalse("non-ASCII literal not followed by separator", e.blocks("https://site.example/caféé"))
+    }
+
+    @Test
     fun `rules match whatever the case of the address, unless they ask not to`() {
         val e = engine("/AdServer/*", "/TrackMe\$match-case")
 
