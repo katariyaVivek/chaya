@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -133,9 +134,19 @@ object ClipExporter {
         val width = fit?.width ?: probe.width
         val height = fit?.height ?: probe.height
         var bitRate = fit?.video ?: ClipExport.bitRate(width, height)
+        // Android raises a varying bit rate it finds too low for the picture, which made clips bigger than asked. A
+        // constant one it leaves alone.
+        var constant = fit != null
         var triesLeft = FIT_TRIES
         while (true) {
-            encode(app, item(), bitRate, fit?.audio ?: 0, job.out, onProgress)
+            try {
+                encode(app, item(), bitRate, constant, fit?.audio ?: 0, job.out, onProgress)
+            } catch (e: ClipExportException) {
+                // A phone whose encoder has no constant rate still gets its clip, if it comes out small enough.
+                if (!constant) throw e
+                constant = false
+                continue
+            }
             if (!job.out.isFile || job.out.length() == 0L) throw ClipExportException("The saved clip is empty.")
             // The encoder decides how closely it keeps to a bit rate, so the size asked for is checked, not assumed.
             val limit = job.sizeMb?.let { it * 1_000_000L } ?: break
@@ -152,10 +163,23 @@ object ClipExporter {
         onProgress(1f)
     }
 
-    /** One encode of [item] into [out], with the picture at [video] bits a second and the sound at [audio] (0: as it comes). */
-    private suspend fun encode(app: Context, item: EditedMediaItem, video: Int, audio: Int, out: File, onProgress: (Float) -> Unit) {
+    /**
+     * One encode of [item] into [out], with the picture at [video] bits a second ([constant], or varying around it) and
+     * the sound at [audio] (0: as it comes).
+     */
+    private suspend fun encode(
+        app: Context,
+        item: EditedMediaItem,
+        video: Int,
+        constant: Boolean,
+        audio: Int,
+        out: File,
+        onProgress: (Float) -> Unit,
+    ) {
+        val picture = VideoEncoderSettings.Builder().setBitrate(video)
+        if (constant) picture.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
         val encoders = DefaultEncoderFactory.Builder(app)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(video).build())
+            .setRequestedVideoEncoderSettings(picture.build())
             .apply { if (audio > 0) setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(audio).build()) }
             .build()
         out.parentFile?.mkdirs()
