@@ -206,6 +206,10 @@ class DownloadManagerArchiveTest {
         ).also { managers += it }
         lister.entries = listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b")
         val dropOnce = AtomicInteger(1)
+        val firstFailureHandled = CompletableDeferred<Unit>()
+        server.onCompleteDelivered = { url, result ->
+            if (url.endsWith("/a") && result.isFailure) firstFailureHandled.complete(Unit)
+        }
         server.answer = { url ->
             when {
                 url.endsWith("/a") && dropOnce.getAndDecrement() > 0 -> Result.failure(SocketTimeoutException("timeout"))
@@ -220,7 +224,7 @@ class DownloadManagerArchiveTest {
 
         manager.startArchive(request)
         val waiting = awaitTask { it.state == DownloadState.DOWNLOADING && server.asked.isNotEmpty() }
-        delay(100) // the failure has been handled and the wait has begun
+        withTimeout(10_000L) { firstFailureHandled.await() }
         manager.pauseDownload(waiting.id)
         manager.resumeDownload(waiting.id)
         awaitTask { it.state == DownloadState.COMPLETED }
@@ -238,7 +242,7 @@ class DownloadManagerArchiveTest {
 
         assertEquals("This account is private, and you don't follow it", failed.error?.userMessage)
         assertFalse(failed.error!!.retryable)
-        delay(200)
+        manager.drainBackgroundWork()
         val stored = DownloadEntity.fromTask(failed).toTask().error
         assertEquals(failed.error.userMessage, stored?.userMessage)
         assertEquals(false, stored?.retryable)
@@ -434,8 +438,8 @@ class DownloadManagerArchiveTest {
 
         startIntoPack(target)
         assertTrue("[$entryPath] packer never entered", pausedAndResumed.await(5, TimeUnit.SECONDS))
-        // Wait briefly so any unguarded second packer coroutine starts and collides before releasing packer 1.
-        delay(120)
+        // Wait until resumeDownload's coroutine acquires lockOf(id), flips state back to DOWNLOADING, and calls packArchive.
+        awaitTask(target) { it.state == DownloadState.DOWNLOADING }
         allowPackFinish.countDown()
 
         val settled = awaitTask(target) { it.state == DownloadState.COMPLETED || it.state == DownloadState.FAILED }
@@ -481,12 +485,15 @@ class DownloadManagerArchiveTest {
         manager.startArchive(request)
         assertTrue(packEntered.await(5, TimeUnit.SECONDS))
         val paused = awaitTask { it.state == DownloadState.PAUSED }
+        val zip = File(paused.filePath!!)
+        val zipping = File("${zip.path}.zipping")
         releasePack.countDown()
-        delay(150)
+        withTimeout(10_000L) {
+            while (zipping.exists()) delay(10)
+        }
 
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
-        val zip = File(paused.filePath!!)
-        assertFalse("paused pack must not leave .zipping behind", File("${zip.path}.zipping").exists())
+        assertFalse("paused pack must not leave .zipping behind", zipping.exists())
         assertFalse("paused pack must not commit output ZIP", zip.exists())
         assertTrue("paused pack must keep .items/ intact", File("${zip.path}.items").isDirectory)
 
@@ -517,7 +524,6 @@ class DownloadManagerArchiveTest {
         manager.startArchive(request)
         assertTrue(packEntered.await(5, TimeUnit.SECONDS))
         releasePack.countDown()
-        delay(150)
         manager.drainBackgroundWork()
 
         assertTrue("deleted archive must stay removed", manager.downloads.value.isEmpty())
@@ -557,13 +563,14 @@ class DownloadManagerArchiveTest {
         // Wait for the second tap to take the task and start fetching entry 1.
         val resumedStart = gated.awaitStarts(2)
         releaseFirst.countDown()
-        delay(120)
 
-        assertEquals("double-tap Resume must only start one transfer", 2, gated.starts.size)
         resumedStart.finish("https://cdn/a".toByteArray())
         val second = gated.awaitStarts(3)
+        assertEquals("double-tap Resume must only start one transfer for entry 1", "https://cdn/b", second.url)
         second.finish("https://cdn/b".toByteArray())
         val done = awaitTask(mgr) { it.state == DownloadState.COMPLETED }
+        mgr.drainBackgroundWork()
+        assertEquals("double-tap Resume must only start one transfer", 3, gated.starts.size)
         assertEquals(mapOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"), contents(File(done.filePath!!)))
     }
 
@@ -596,13 +603,14 @@ class DownloadManagerArchiveTest {
         mgr.resumeDownload(1)
         val resumedStart = gated.awaitStarts(2)
         releaseFirst.countDown()
-        delay(120)
 
-        assertEquals("reconnect and manual resume must only start one transfer", 2, gated.starts.size)
         resumedStart.finish("https://cdn/a".toByteArray())
         val second = gated.awaitStarts(3)
+        assertEquals("reconnect and manual resume must only start one transfer for entry 1", "https://cdn/b", second.url)
         second.finish("https://cdn/b".toByteArray())
         val done = awaitTask(mgr) { it.state == DownloadState.COMPLETED }
+        mgr.drainBackgroundWork()
+        assertEquals("reconnect and manual resume must only start one transfer", 3, gated.starts.size)
         assertEquals(mapOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"), contents(File(done.filePath!!)))
     }
 
@@ -627,7 +635,6 @@ class DownloadManagerArchiveTest {
         staleAttempt.onComplete(Result.failure(IOException("HTTP 500: Internal Server Error")))
         // Late success callback from run 0 must not launch a duplicate runArchive or rename activeAttempt's file.
         staleAttempt.onComplete(Result.success(staleAttempt.saveFile))
-        delay(120)
 
         assertEquals("late callbacks must not start a duplicate transfer", 2, gated.starts.size)
         assertEquals("late callbacks must not overwrite DOWNLOADING state", DownloadState.DOWNLOADING, mgr.downloads.value.single().state)
@@ -636,6 +643,8 @@ class DownloadManagerArchiveTest {
         val second = gated.awaitStarts(3)
         second.finish("https://cdn/b".toByteArray())
         val done = awaitTask(mgr) { it.state == DownloadState.COMPLETED }
+        mgr.drainBackgroundWork()
+        assertEquals("late callbacks must not start a duplicate transfer", 3, gated.starts.size)
         assertEquals(mapOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"), contents(File(done.filePath!!)))
     }
 
@@ -727,6 +736,7 @@ private class FileServer : MediaDownloader {
     val asked = CopyOnWriteArrayList<String>()
     val cookies = CopyOnWriteArrayList<String?>()
     var answer: (String) -> Result<ByteArray> = { Result.success(it.toByteArray()) }
+    var onCompleteDelivered: ((String, Result<File>) -> Unit)? = null
 
     override fun start(
         taskId: Long,
@@ -742,15 +752,17 @@ private class FileServer : MediaDownloader {
     ) {
         asked += url
         this.cookies.add(cookies)
-        answer(url).fold(
+        val result = answer(url).fold(
             onSuccess = { bytes ->
                 saveFile.parentFile?.mkdirs()
                 saveFile.writeBytes(bytes)
                 onProgress(saveFile.length(), saveFile.length())
-                onComplete(Result.success(saveFile))
+                Result.success(saveFile)
             },
-            onFailure = { onComplete(Result.failure(it)) },
+            onFailure = { Result.failure(it) },
         )
+        onComplete(result)
+        onCompleteDelivered?.invoke(url, result)
     }
 
     override fun cancel(taskId: Long) = Unit
