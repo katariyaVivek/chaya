@@ -246,5 +246,45 @@ class NavigationGuardTest {
             "a host only inside a longer one",
             NavigationGuard.leadsTo("https://r.example/go?to=notb.example", "https://b.example/", "b.example"),
         )
+        assertTrue(
+            "a malformed percent before a valid escape still decodes the redirect target",
+            NavigationGuard.leadsTo(
+                "https://r.example/go?q=100%&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+        )
+        assertTrue(
+            "a trailing percent does not abort earlier escapes",
+            NavigationGuard.leadsTo(
+                "https://r.example/go?url=https%3A%2F%2Fdest.example%2Fpage&trail=%",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+        )
+        assertTrue(
+            "double percent preserves the first and decodes the following escape",
+            NavigationGuard.leadsTo(
+                "https://r.example/go?q=%%2F&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+        )
+        assertFalse(
+            "invalid UTF-8 bytes fall back to the raw query",
+            NavigationGuard.leadsTo(
+                "https://r.example/go?bad=%FF%FE&url=https%3A%2F%2Fdest.example%2Fpage",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+        )
+        assertTrue(
+            "invalid UTF-8 bytes still match an unencoded host in the raw query fallback",
+            NavigationGuard.leadsTo(
+                "https://r.example/go?bad=%FF%FE&url=https://dest.example/page",
+                "https://dest.example/page",
+                "dest.example",
+            ),
+        )
     }
 }

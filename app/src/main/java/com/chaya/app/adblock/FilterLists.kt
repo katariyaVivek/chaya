@@ -286,7 +286,9 @@ class FilterLists(
         internal fun looksLikeList(file: File, minRules: Int = MIN_RULES): Boolean {
             val header = file.bufferedReader().use { it.readLine() }.orEmpty().removePrefix("\uFEFF").removePrefix("!")
             if (!header.startsWith("[Adblock Plus") && !header.startsWith(" Title:")) return false
-            return file.bufferedReader().useLines { lines -> lines.take(minRules + 1).count() > minRules }
+            return file.bufferedReader().useLines { lines ->
+                lines.drop(1).filter { it.isNotBlank() }.take(minRules).count() >= minRules
+            }
         }
 
         private fun defaultClient() = OkHttpClient.Builder()

@@ -103,16 +103,15 @@ impl NetworkFilter {
         if let Some(regex) = &self.regex {
             return regex.is_match(url);
         }
-        let url = url.as_bytes();
         if self.host_anchored {
-            let Some(host_start) = find(url, b"://").map(|i| i + 3) else { return false };
+            let Some(host_start) = url.find("://").map(|i| i + 3) else { return false };
             let host_end = host_end_of(url, host_start);
             let mut start = host_start;
             while start < host_end {
                 if self.match_from(url, start) {
                     return true;
                 }
-                match url[start..host_end].iter().position(|&c| c == b'.') {
+                match url[start..host_end].find('.') {
                     Some(dot) => start += dot + 1,
                     None => return false,
                 }
@@ -122,17 +121,21 @@ impl NetworkFilter {
         if self.start_anchored {
             return self.match_from(url, 0);
         }
-        let pattern = self.pattern.as_bytes();
-        let Some(&first) = pattern.first() else { return true };
+        let Some(first) = self.pattern.chars().next() else { return true };
         // Unanchored: try every place the pattern's first plain character appears.
-        if first == b'*' || first == b'^' {
-            return (0..=url.len()).any(|start| self.match_from(url, start));
+        if first == '*' || first == '^' {
+            return url
+                .char_indices()
+                .map(|(start, _)| start)
+                .chain(std::iter::once(url.len()))
+                .any(|start| self.match_from(url, start));
         }
-        (0..url.len()).any(|start| url[start] == first && self.match_from(url, start))
+        url.match_indices(first).any(|(start, _)| self.match_from(url, start))
     }
 
-    fn match_from(&self, url: &[u8], url_index: usize) -> bool {
+    fn match_from(&self, url: &str, url_index: usize) -> bool {
         let pattern = self.pattern.as_bytes();
+        let url_bytes = url.as_bytes();
         let mut i = 0;
         let mut j = url_index;
         let mut star_i: Option<usize> = None;
@@ -158,17 +161,28 @@ impl NetworkFilter {
                             i += 1;
                             continue;
                         }
-                        if is_separator(url[j]) {
-                            i += 1;
-                            j += 1;
-                            continue;
+                        if let Some(ch) = url[j..].chars().next() {
+                            if is_separator(ch) {
+                                i += 1;
+                                j += ch.len_utf8();
+                                continue;
+                            }
                         }
                     }
                     c => {
-                        if j < url.len() && url[j] == c {
-                            i += 1;
-                            j += 1;
-                            continue;
+                        if c < 0x80 {
+                            if j < url_bytes.len() && url_bytes[j] == c {
+                                i += 1;
+                                j += 1;
+                                continue;
+                            }
+                        } else if let (Some(pc), Some(uc)) = (self.pattern[i..].chars().next(), url[j..].chars().next())
+                        {
+                            if pc == uc {
+                                i += pc.len_utf8();
+                                j += uc.len_utf8();
+                                continue;
+                            }
                         }
                     }
                 }
@@ -177,8 +191,8 @@ impl NetworkFilter {
             }
 
             if let Some(si) = star_i {
-                if star_j < url.len() {
-                    star_j += 1;
+                if let Some(ch) = url[star_j..].chars().next() {
+                    star_j += ch.len_utf8();
                     j = star_j;
                     i = si;
                     continue;
@@ -189,18 +203,13 @@ impl NetworkFilter {
     }
 }
 
-pub(crate) fn is_separator(c: u8) -> bool {
-    // A byte of a character beyond ASCII is part of a letter, as far as the lists are concerned.
-    !(c.is_ascii_alphanumeric() || c >= 0x80 || matches!(c, b'_' | b'-' | b'.' | b'%'))
+pub(crate) fn is_separator(c: char) -> bool {
+    !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '%'))
 }
 
 /// Where the host part of an address ends: at its path, query, fragment or port.
-fn host_end_of(url: &[u8], host_start: usize) -> usize {
-    url[host_start..].iter().position(|c| matches!(c, b'/' | b'?' | b'#' | b':')).map_or(url.len(), |i| host_start + i)
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+fn host_end_of(url: &str, host_start: usize) -> usize {
+    url[host_start..].find(['/', '?', '#', ':']).map_or(url.len(), |i| host_start + i)
 }
 
 /// Which pages a rule applies on (`domain=a.com|~b.a.com`). A name ending in `.*` stands for that name under any
