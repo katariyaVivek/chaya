@@ -127,6 +127,7 @@ import com.chaya.app.ui.components.QualitySelectorSheet
 import com.chaya.app.ui.components.TabGrid
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.pressScale
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
@@ -1126,32 +1127,15 @@ fun BrowserScreen(
                 )
 
                 // Opt-in inspection stays separate from ordinary detection to avoid background HEAD traffic.
-                AnimatedVisibility(
+                ThoroughScanFabOverlay(
                     visible = !uiState.homeVisible &&
                             uiState.showThoroughScan &&
                             uiState.detectedMedia.isEmpty(),
+                    onClick = { viewModel.requestThoroughScan() },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 20.dp, bottom = 20.dp),
-                    enter = scaleIn(initialScale = 0.8f, animationSpec = ChayaMotion.springSmooth()) +
-                            fadeIn(ChayaMotion.tweenShort()),
-                    exit = scaleOut(targetScale = 0.8f, animationSpec = ChayaMotion.tweenShort()) +
-                            fadeOut(ChayaMotion.tweenShort())
-                ) {
-                    ExtendedFloatingActionButton(
-                        onClick = { viewModel.requestThoroughScan() },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                            )
-                        },
-                        text = { Text("Scan more thoroughly") },
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.pressScale(0.96f),
-                    )
-                }
+                )
 
                 // The video behind a link on a supported site: found, with the qualities it can be saved at.
                 if (uiState.showLinkSheet && linkState !is LinkState.Idle) {
@@ -1288,11 +1272,7 @@ fun BrowserScreen(
         }
 
         // Every tab as a card, over the whole screen.
-        AnimatedVisibility(
-            visible = showTabGrid,
-            enter = fadeIn(ChayaMotion.tweenShort()) + scaleIn(ChayaMotion.tweenStandard(), initialScale = 1.04f),
-            exit = fadeOut(ChayaMotion.tweenShort()) + scaleOut(ChayaMotion.tweenStandard(), targetScale = 1.04f),
-        ) {
+        TabGridOverlay(visible = showTabGrid) {
             TabGrid(
                 tabs = tabs.all.map { tab ->
                     val page = if (tab.id == tabs.activeId) uiState else tab.saved ?: BrowserUiState()
@@ -1335,6 +1315,56 @@ fun BrowserScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun ThoroughScanFabOverlay(
+    visible: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = if (reducedMotion) fadeIn(ChayaMotion.tweenShort())
+        else scaleIn(initialScale = 0.8f, animationSpec = ChayaMotion.springSmooth()) +
+                fadeIn(ChayaMotion.tweenShort()),
+        exit = if (reducedMotion) fadeOut(ChayaMotion.tweenShort())
+        else scaleOut(targetScale = 0.8f, animationSpec = ChayaMotion.tweenShort()) +
+                fadeOut(ChayaMotion.tweenShort()),
+    ) {
+        ExtendedFloatingActionButton(
+            onClick = onClick,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                )
+            },
+            text = { Text("Scan more thoroughly") },
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.pressScale(0.96f),
+        )
+    }
+}
+
+@Composable
+internal fun TabGridOverlay(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (reducedMotion) fadeIn(ChayaMotion.tweenShort())
+        else fadeIn(ChayaMotion.tweenShort()) + scaleIn(ChayaMotion.tweenStandard(), initialScale = 1.04f),
+        exit = if (reducedMotion) fadeOut(ChayaMotion.tweenShort())
+        else fadeOut(ChayaMotion.tweenShort()) + scaleOut(ChayaMotion.tweenStandard(), targetScale = 1.04f),
+    ) {
+        content()
     }
 }
 
