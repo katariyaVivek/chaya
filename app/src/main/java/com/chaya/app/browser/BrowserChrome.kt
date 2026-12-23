@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.ui.components.TouchTargetBox
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 
@@ -205,10 +206,13 @@ internal fun AddressBar(
                 if (input.isEmpty() && homeVisible) {
                     PasteChip(onClick = onPaste)
                 } else {
+                    val reducedMotion = LocalReducedMotion.current
                     AnimatedVisibility(
                         visible = input.isNotEmpty(),
-                        enter = scaleIn(initialScale = 0.7f) + fadeIn(ChayaMotion.tweenShort()),
-                        exit = scaleOut(targetScale = 0.7f) + fadeOut(ChayaMotion.tweenShort())
+                        enter = if (reducedMotion) fadeIn(ChayaMotion.tweenShort())
+                        else scaleIn(initialScale = 0.7f) + fadeIn(ChayaMotion.tweenShort()),
+                        exit = if (reducedMotion) fadeOut(ChayaMotion.tweenShort())
+                        else scaleOut(targetScale = 0.7f) + fadeOut(ChayaMotion.tweenShort())
                     ) {
                         IconButton(onClick = { onInputChange("") }) {
                             Icon(

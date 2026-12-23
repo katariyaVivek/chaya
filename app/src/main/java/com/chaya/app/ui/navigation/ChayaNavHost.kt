@@ -1,5 +1,6 @@
 package com.chaya.app.ui.navigation
 
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,11 +42,16 @@ import com.chaya.app.library.openTargetOf
 import com.chaya.app.settings.SettingsScreen
 import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PlayerBackdrop
 
 /** Fade-through transitions: soft rise + scale on enter, quick fade on exit. */
 private fun <T> enterTween() = tween<T>(ChayaMotion.DurationMedium, easing = ChayaMotion.EasingStandard)
 private fun exitTween() = tween<Float>(ChayaMotion.DurationShort, easing = ChayaMotion.EasingExit)
+
+internal fun chayaNavEnterTransition(reducedMotion: Boolean): EnterTransition =
+    if (reducedMotion) fadeIn(enterTween())
+    else fadeIn(enterTween()) + scaleIn(initialScale = 0.965f, animationSpec = enterTween())
 
 /** The screen each of Chaya's places is. */
 private val Place.route: String
@@ -111,16 +117,13 @@ fun ChayaNavHost(navController: NavHostController) {
         }
     }
 
+    val reducedMotion = LocalReducedMotion.current
     NavHost(
         navController = navController,
         startDestination = Screen.Home.route,
-        enterTransition = {
-            fadeIn(enterTween()) + scaleIn(initialScale = 0.965f, animationSpec = enterTween())
-        },
+        enterTransition = { chayaNavEnterTransition(reducedMotion) },
         exitTransition = { fadeOut(exitTween()) },
-        popEnterTransition = {
-            fadeIn(enterTween()) + scaleIn(initialScale = 0.965f, animationSpec = enterTween())
-        },
+        popEnterTransition = { chayaNavEnterTransition(reducedMotion) },
         popExitTransition = { fadeOut(exitTween()) }
     ) {
         composable(Screen.Home.route) {

@@ -125,6 +125,7 @@ import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaExtendedColors
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 import kotlinx.coroutines.delay
@@ -943,7 +944,8 @@ internal fun subtitleRowStage(
 
 /** Animated state area: progress while downloading or running subtitles, a status line otherwise. */
 @Composable
-private fun StateArea(task: DownloadTask, subtitleStage: SubtitleRowStage? = null) {
+internal fun StateArea(task: DownloadTask, subtitleStage: SubtitleRowStage? = null) {
+    val reducedMotion = LocalReducedMotion.current
     val key = when {
         task.state == DownloadState.DOWNLOADING -> "downloading"
         subtitleStage?.inFlight == true -> "subtitles-running"
@@ -953,10 +955,14 @@ private fun StateArea(task: DownloadTask, subtitleStage: SubtitleRowStage? = nul
     AnimatedContent(
         targetState = key,
         transitionSpec = {
-            (fadeIn(ChayaMotion.tweenShort()) +
-                    slideInVertically(ChayaMotion.tweenShort()) { it / 2 }) togetherWith
-                    (fadeOut(ChayaMotion.tweenShort()) +
-                    slideOutVertically(ChayaMotion.tweenShort()) { -it / 2 })
+            if (reducedMotion) {
+                fadeIn(ChayaMotion.tweenShort()) togetherWith fadeOut(ChayaMotion.tweenShort())
+            } else {
+                (fadeIn(ChayaMotion.tweenShort()) +
+                        slideInVertically(ChayaMotion.tweenShort()) { it / 2 }) togetherWith
+                        (fadeOut(ChayaMotion.tweenShort()) +
+                        slideOutVertically(ChayaMotion.tweenShort()) { -it / 2 })
+            }
         },
         label = "stateArea"
     ) { mode ->
