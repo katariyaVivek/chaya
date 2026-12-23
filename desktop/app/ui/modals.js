@@ -43,7 +43,7 @@ export function focusableIn(container) {
 }
 
 /** Whether `el` is attached to the document, rendered, enabled, and not inside an inert subtree. */
-function canRestoreFocus(el) {
+export function canRestoreFocus(el) {
   if (!el || typeof el.focus !== 'function') return false;
   if (!el.isConnected) return false;
   if (el.disabled || el.hasAttribute?.('disabled')) return false;

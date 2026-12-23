@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SPEEDS, nextSpeed } from '../ui/shortcuts.js';
+import { rovingIndex, applyRovingTabIndex, moveRovingFocus } from '../ui/player-keys.js';
 
 const read = (name) => readFileSync(new URL(`../ui/${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -863,5 +864,121 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
   assert.doesNotMatch(rule('.tabstrip__tabs') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
   assert.doesNotMatch(rule('.cut__lane') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
   assert.doesNotMatch(rulesBySelector.get('.cut__ruler') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+});
+
+test('player seek bar, timeline chapters, and clip pills meet 24px minimum target sizes including multi-row lanes', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const space3 = Number(tokensCss.match(/--space-3\s*:\s*(\d+)px/)?.[1]);
+  assert.ok(space3 >= 24, `expected --space-3 >= 24px, got ${space3}`);
+
+  // 1. .controls__seek uses var(--space-3) (24px) while keeping its 4px visual track centered
+  const seekRule = rule('.controls__seek') ?? '';
+  assert.match(seekRule, /height:\s*var\(--space-3\)/);
+  const trackRule = rule('.controls__seek::before, .controls__buffered, .controls__played') ?? '';
+  assert.match(trackRule, /top:\s*50%/);
+  assert.match(trackRule, /height:\s*4px/);
+  assert.match(trackRule, /margin-top:\s*-2px/);
+
+  // 2. .cut lane tokens give >= 24px per chapter and per clip row (at 16px root)
+  const cutRule = rule('.cut') ?? '';
+  const chaptersRem = Number(cutRule.match(/--chapters\s*:\s*([\d.]+)rem/)?.[1]);
+  const clipsRem = Number(cutRule.match(/--clips\s*:\s*([\d.]+)rem/)?.[1]);
+  assert.ok(chaptersRem * 16 - 4 >= 24, `expected chapter button height >= 24px, got ${chaptersRem * 16 - 4}px`);
+  assert.ok(clipsRem * 16 - 1 >= 24, `expected clip row height >= 24px, got ${clipsRem * 16 - 1}px`);
+
+  // 3. .cut__clips scales its min-height by var(--rows, 1) so multi-row overlapping clips stay >= 24px tall
+  assert.match(rule('.cut__clips') ?? '', /min-height:\s*calc\(var\(--clips\)\s*\*\s*var\(--rows,\s*1\)\)/);
+
+  // 4. .cut__chapter and .cut__other enforce >= 24px min-width/min-height and visible :focus-visible outlines
+  const chapterRule = rule('.cut__chapter') ?? '';
+  assert.match(chapterRule, /min-width:\s*24px/);
+  assert.match(chapterRule, /min-height:\s*24px/);
+  const chapterFocus = rule('.cut__chapter:focus-visible') ?? '';
+  assert.match(chapterFocus, /outline:\s*2px solid var\(--focus\)/);
+
+  const otherRule = rule('.cut__other') ?? '';
+  assert.match(otherRule, /min-width:\s*24px/);
+  assert.match(otherRule, /min-height:\s*24px/);
+  const otherFocus = rule('.cut__other:focus-visible') ?? '';
+  assert.match(otherFocus, /outline:\s*2px solid var\(--focus\)/);
+});
+
+test('timeline chapters and clips expose roving tabindex and ArrowLeft/ArrowRight/Home/End keyboard navigation', () => {
+  const main = read('main.js');
+
+  // 1. #cut-chapters is not aria-hidden so its buttons are reachable and exposed to assistive technology
+  const chaptersLane = html.match(/<div[^>]*id="cut-chapters"[^>]*>/)?.[0] ?? '';
+  assert.ok(chaptersLane, 'expected #cut-chapters in index.html');
+  assert.doesNotMatch(chaptersLane, /\baria-hidden="true"/);
+
+  // 2. drawChapters() and drawClipsLane() do not hardcode el.tabIndex = -1 and use applyRovingTabIndex
+  const drawChaptersBlock = main.slice(main.indexOf('function drawChapters()'), main.indexOf('function showChapterClips()'));
+  assert.doesNotMatch(drawChaptersBlock, /el\.tabIndex\s*=\s*-1/);
+  assert.match(drawChaptersBlock, /applyRovingTabIndex\(/);
+
+  const drawClipsBlock = main.slice(main.indexOf('function drawClipsLane()'), main.indexOf('function drawRegion()'));
+  assert.doesNotMatch(drawClipsBlock, /el\.tabIndex\s*=\s*-1/);
+  assert.match(drawClipsBlock, /applyRovingTabIndex\(/);
+
+  // 3. Player capture-phase keydown wires moveRovingFocus for both #cut-chapters and #cut-clips
+  assert.match(main, /e\.target\.closest\('#cut-chapters \.cut__chapter'\)[\s\S]*?moveRovingFocus\(/);
+  assert.match(main, /e\.target\.closest\('#cut-clips \.cut__other'\)[\s\S]*?moveRovingFocus\(/);
+
+  // 4. Behavioral check of rovingIndex, applyRovingTabIndex, and moveRovingFocus
+  assert.equal(rovingIndex(3, 0, 'ArrowRight'), 1);
+  assert.equal(rovingIndex(3, 2, 'ArrowRight'), 0);
+  assert.equal(rovingIndex(3, 0, 'ArrowLeft'), 2);
+  assert.equal(rovingIndex(3, 1, 'Home'), 0);
+  assert.equal(rovingIndex(3, 0, 'End'), 2);
+  assert.equal(rovingIndex(3, 0, 'Enter'), null);
+  assert.equal(rovingIndex(0, 0, 'ArrowRight'), null);
+
+  let focused = null;
+  const items = [0, 1, 2].map((i) => ({
+    id: `item-${i}`,
+    tabIndex: -1,
+    focus() {
+      focused = this;
+    },
+  }));
+  assert.equal(applyRovingTabIndex(items, 1), 1);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, 0, -1]);
+
+  assert.equal(moveRovingFocus(items, items[1], 'ArrowRight'), true);
+  assert.equal(focused, items[2]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, -1, 0]);
+
+  assert.equal(moveRovingFocus(items, items[2], 'Home'), true);
+  assert.equal(focused, items[0]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [0, -1, -1]);
+
+  assert.equal(moveRovingFocus(items, items[0], 'End'), true);
+  assert.equal(focused, items[2]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, -1, 0]);
+
+  assert.equal(moveRovingFocus(items, items[2], 'ArrowLeft'), true);
+  assert.equal(focused, items[1]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, 0, -1]);
+});
+
+test('main.js wires shared side-sheet focus lifecycle, passive offerMedia, and speed popover focus restoration', () => {
+  const main = read('main.js');
+
+  // 1. onePanel is configured with panel resolver, modal fallback, and alwaysRestore
+  const panelsBlock = main.slice(main.indexOf('const panels = onePanel('), main.indexOf('const settingsButton ='));
+  assert.match(panelsBlock, /panels:\s*\(name\)\s*=>/);
+  assert.match(panelsBlock, /modals\.focusTop\(\)/);
+  assert.match(panelsBlock, /alwaysRestore:\s*\(\)\s*=>\s*modals\.size\s*>\s*0/);
+
+  // 2. drawSettings no longer duplicates focus restoration with settingsOpener
+  assert.doesNotMatch(main, /\blet settingsOpener\b/);
+
+  // 3. offerMedia() opens #media-panel passively without stealing focus
+  const offerBlock = main.slice(main.indexOf('function offerMedia()'), main.indexOf('function roomForPanel()'));
+  assert.match(offerBlock, /openMedia\(true,\s*\{\s*focus:\s*false\s*\}\)/);
+
+  // 4. openSpeeds(false) delegates focus restoration to restorePopoverFocus
+  const speedBlock = main.slice(main.indexOf('function openSpeeds('), main.indexOf("playerSpeedButton.addEventListener('click'"));
+  assert.match(speedBlock, /restorePopoverFocus\(\{\s*panel:\s*playerSpeedPanel,\s*trigger:\s*playerSpeedButton,\s*wasOpen,\s*active\s*\}\)/);
 });
 
