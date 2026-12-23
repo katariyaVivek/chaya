@@ -425,3 +425,247 @@ def test_scenario_engine_shares_local_fixture_url_and_no_pinterest(monkeypatch):
     shared_url = send_calls[0][-1]
     assert shared_url.startswith(walkthrough.HOST_URL + "/media/")
     assert any(ok and step.startswith("engine:") for step, ok, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# Empty ui_dump() handling in wait_for_gone(), _transition_done(), retap_until()
+# --------------------------------------------------------------------------- #
+
+
+def test_wait_for_gone_ignores_empty_ui_dump_and_waits_for_real_absence(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    dumps = iter([
+        ([], b""),
+        ([_node(desc="More tab actions")], b""),
+        ([_node(text="Launch Event 2026")], b""),
+    ])
+    calls = 0
+
+    def fake_dump():
+        nonlocal calls
+        calls += 1
+        return next(dumps)
+
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    nodes, gone = walkthrough.wait_for_gone("tab grid closes", timeout=20, desc_contains="More tab actions")
+
+    assert gone is True
+    assert calls == 3, "wait_for_gone() must not pass on an initial empty ui_dump()"
+    assert nodes == [_node(text="Launch Event 2026")]
+    assert ("tab grid closes", True, "") in walkthrough.results
+
+
+def test_wait_for_gone_times_out_when_ui_dump_stays_empty(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([], b""))
+
+    nodes, gone = walkthrough.wait_for_gone("tab grid closes", timeout=4, desc_contains="More tab actions")
+
+    assert gone is False
+    assert nodes == []
+    assert any(
+        step == "tab grid closes" and not ok and "empty" in detail.lower()
+        for step, ok, detail in walkthrough.results
+    )
+
+
+def test_transition_done_returns_false_on_empty_nodes():
+    assert walkthrough._transition_done([], expect_gone={"text": "Choose quality"}) is False
+    assert walkthrough._transition_done([], expect={"text": "Choose quality"}) is False
+
+
+def test_retap_until_expect_gone_ignores_empty_dumps_and_still_retaps(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    tapped = []
+    # Try 1: polling loop gets empty dump, post-deadline check gets empty dump -> must NOT abort early.
+    # Try 2: polling loop gets still-open sheet, post-deadline check gets still-open sheet -> retaps!
+    dumps = iter([
+        ([], b""),  # try 1 poll
+        ([], b""),  # try 1 post-deadline check
+        ([_node(text="Choose quality"), _node(text="Save 184p")], b""),  # try 2 poll
+        ([_node(text="Choose quality"), _node(text="Save 184p")], b""),  # try 2 post-deadline check
+    ])
+
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n.get("text")))
+
+    walkthrough.retap_until(
+        {"text_prefix": "Save 184p"},
+        expect_gone={"text": "Choose quality"},
+        tries=2,
+        wait=1,
+    )
+
+    assert tapped == ["Save 184p"]
+
+
+# --------------------------------------------------------------------------- #
+# monitor_download(): ANR dismissal, fail-fast on "Failed", empty-dump safety
+# --------------------------------------------------------------------------- #
+
+
+def test_monitor_download_dismisses_anr_dialog(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+
+    tapped = []
+    dumps = iter([
+        (
+            [
+                _node(text="Chaya isn't responding"),
+                _node(text="Wait", bounds="[10,10][90,90]"),
+            ],
+            b"",
+        ),
+        ([_node(text="Saved · 1.4 MB · 184p · 10.0.2.2")], b""),
+    ])
+
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n.get("text")))
+
+    walkthrough.monitor_download("hls", 120)
+
+    assert "Wait" in tapped
+    assert any("isn't responding" in step and ok for step, ok, _ in walkthrough.results)
+    assert any(step == "hls: download finishes" and ok for step, ok, _ in walkthrough.results)
+
+
+def test_monitor_download_aborts_immediately_on_failed(monkeypatch):
+    now = [0.0]
+    sleeps = []
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+
+    dumps_called = 0
+
+    def fake_dump():
+        nonlocal dumps_called
+        dumps_called += 1
+        return ([_node(text="Launch Event 2026"), _node(text="Failed · Network error")], b"")
+
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    walkthrough.monitor_download("hls", 300)
+
+    assert dumps_called == 1, "monitor_download() must break immediately when 'Failed' appears"
+    assert sleeps == [], "monitor_download() must not keep sleeping after 'Failed' appears"
+    assert any(
+        step == "hls: download finishes" and not ok and "failed" in detail.lower()
+        for step, ok, detail in walkthrough.results
+    )
+
+
+def test_monitor_download_ignores_transient_empty_ui_dumps(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+
+    dumps = iter([
+        ([], b""),
+        ([], b""),
+        ([_node(text="Saved · 1.4 MB · 184p · 10.0.2.2")], b""),
+    ])
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
+
+    walkthrough.monitor_download("hls", 120)
+
+    assert any(step == "hls: download finishes" and ok for step, ok, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# scenario_history(): address bar focus verification before typing
+# --------------------------------------------------------------------------- #
+
+
+def _stub_scenario_history_until_address_bar(monkeypatch, *, focus_dumps, keyboard_states):
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "launch_fresh", lambda: True)
+    monkeypatch.setattr(walkthrough, "open_url", lambda _url: True)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: "")
+    monkeypatch.setattr(walkthrough, "tap_when", lambda *args, **kw: True)
+
+    edit_field = _node(cls="android.widget.EditText", focused="false", bounds="[0,0][500,100]")
+
+    def fake_wait_for(label, timeout=40, **criteria):
+        if label == "history: back on the start screen":
+            walkthrough.record(label, True)
+            return [edit_field], edit_field
+        if label == "history: typing suggests the bookmark":
+            bookmark = _node(desc="Bookmark Launch Event 2026")
+            walkthrough.record(label, True)
+            return [bookmark], bookmark
+        walkthrough.record(label, True)
+        return [_node(text="ok")], _node(text="ok")
+
+    tapped = []
+    typed = []
+    dumps_iter = iter(focus_dumps)
+    kb_iter = iter(keyboard_states)
+
+    monkeypatch.setattr(walkthrough, "wait_for", fake_wait_for)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps_iter))
+    monkeypatch.setattr(walkthrough, "keyboard_shown", lambda: next(kb_iter))
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n))
+    monkeypatch.setattr(walkthrough, "type_text", lambda v: typed.append(v))
+
+    return tapped, typed
+
+
+def test_scenario_history_retries_dropped_address_bar_tap_before_typing(monkeypatch):
+    tapped, typed = _stub_scenario_history_until_address_bar(
+        monkeypatch,
+        focus_dumps=[
+            ([_node(cls="android.widget.EditText", focused="false")], b""),
+            ([_node(cls="android.widget.EditText", focused="true")], b""),
+        ],
+        keyboard_states=[(False, "")],
+    )
+
+    walkthrough.scenario_history()
+
+    assert len(tapped) == 2, "scenario_history() must retry tapping the address bar once when first tap drops"
+    assert typed == ["Launch"]
+    assert any(step == "history: typing suggests the bookmark" and ok for step, ok, _ in walkthrough.results)
+
+
+def test_scenario_history_records_focus_failure_and_skips_typing_when_unfocused(monkeypatch):
+    tapped, typed = _stub_scenario_history_until_address_bar(
+        monkeypatch,
+        focus_dumps=[
+            ([_node(cls="android.widget.EditText", focused="false")], b""),
+            ([_node(cls="android.widget.EditText", focused="false")], b""),
+        ],
+        keyboard_states=[(False, ""), (False, "")],
+    )
+
+    walkthrough.scenario_history()
+
+    assert len(tapped) == 2
+    assert typed == [], "scenario_history() must not type 'Launch' into an unfocused address bar"
+    assert any(
+        not ok and "not focused" in detail.lower()
+        for _step, ok, detail in walkthrough.results
+    )

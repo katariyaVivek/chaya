@@ -80,7 +80,7 @@ class TranslationStore(private val dir: File) {
         val now = load(id)
         val at = now.versions.indexOfFirst { it.sameAs(translation) }
         val versions = if (at >= 0) now.versions.toMutableList().also { it[at] = translation } else now.versions + translation
-        return write(id, VideoTranslations(versions, shown = if (at >= 0) at else versions.lastIndex))
+        return write(id, now.copy(versions = versions, shown = if (at >= 0) at else versions.lastIndex))
     }
 
     /**

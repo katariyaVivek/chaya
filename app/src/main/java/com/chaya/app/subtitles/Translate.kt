@@ -134,6 +134,9 @@ class Translator(private val client: AiClient) {
             return runs
         }
 
+        /** The number of Unicode scalar values in this string (matching Rust's `str::chars().count()`). */
+        private fun String.charCount(): Int = codePointCount(0, length)
+
         /**
          * The lines not yet translated, in runs of consecutive lines no longer than a batch; a batch that is full ends
          * where a sentence does when it can, so a sentence's lines are translated together.
@@ -144,7 +147,7 @@ class Translator(private val client: AiClient) {
             for (n in lines.indices.filter { done[it] == null }) {
                 val last = batches.lastOrNull()
                 val follows = last != null && last.last() == n - 1
-                val fits = last != null && last.size < BATCH_LINES && chars + lines[n].length <= BATCH_CHARS && follows
+                val fits = last != null && last.size < BATCH_LINES && chars + lines[n].charCount() <= BATCH_CHARS && follows
                 if (!fits) {
                     val next = mutableListOf<Int>()
                     // A full batch cut mid-sentence gives the sentence's start to the next batch, if it ends somewhere
@@ -156,9 +159,9 @@ class Translator(private val client: AiClient) {
                         }
                     }
                     batches.add(next)
-                    chars = next.sumOf { lines[it].length }
+                    chars = next.sumOf { lines[it].charCount() }
                 }
-                chars += lines[n].length
+                chars += lines[n].charCount()
                 batches.last().add(n)
             }
             return batches
@@ -172,7 +175,7 @@ class Translator(private val client: AiClient) {
         /** The question for lines [asked]: the title, the transcript (all of it, or the lines around), and the lines. */
         fun question(job: Job, asked: List<Int>): String {
             fun numbered(n: Int) = "${n + 1}: ${job.lines[n].replace('\n', ' ')}"
-            val whole = job.lines.sumOf { it.length + 8 }
+            val whole = job.lines.sumOf { it.charCount() + 8 }
             val first = asked.first()
             val last = asked.last()
             val around = if (whole <= WHOLE) {
@@ -185,10 +188,10 @@ class Translator(private val client: AiClient) {
                 while (room > 0 && (from > 0 || to < job.lines.size)) {
                     if (from > 0) {
                         from--
-                        room = (room - (job.lines[from].length + 8)).coerceAtLeast(0)
+                        room = (room - (job.lines[from].charCount() + 8)).coerceAtLeast(0)
                     }
                     if (to < job.lines.size) {
-                        room = (room - (job.lines[to].length + 8)).coerceAtLeast(0)
+                        room = (room - (job.lines[to].charCount() + 8)).coerceAtLeast(0)
                         to++
                     }
                 }
