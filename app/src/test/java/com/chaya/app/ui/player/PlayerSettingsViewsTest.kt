@@ -8,6 +8,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -62,9 +64,23 @@ class PlayerSettingsViewsTest {
 
     @Test
     fun `loop video turns on`() {
-        showSheet()
-        composeRule.onNodeWithContentDescription("Loop video").performClick()
+        showSheet(loop = false)
+        composeRule.onNodeWithContentDescription("Loop video").assertDoesNotExist()
+        composeRule.onNodeWithText("Loop video")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assertIsOff()
+            .performClick()
         assertEquals(listOf<Any>("loop true"), asked)
+    }
+
+    @Test
+    fun `loop video turns off when already enabled`() {
+        showSheet(loop = true)
+        composeRule.onNodeWithText("Loop video")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assertIsOn()
+            .performClick()
+        assertEquals(listOf<Any>("loop false"), asked)
     }
 
     @Test

@@ -1,8 +1,16 @@
 package com.chaya.app.ui.components
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -16,7 +24,9 @@ import com.chaya.app.platform.PlatformFormatFixtures
 import com.chaya.app.platform.PlatformMatcher
 import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.platform.PostItem
+import com.chaya.app.subtitles.SubtitlePipeline
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -73,6 +83,7 @@ class PlatformSheetTest {
         onRetry: () -> Unit = {},
         onRetryWithSignIn: () -> Unit = {},
         onSavePost: (List<Int>) -> Unit = {},
+        onChooseWithSubtitles: ((PlatformChoice, SubtitlePipeline?) -> Unit)? = null,
     ) {
         composeRule.setContent {
             PlatformSheet(
@@ -82,6 +93,7 @@ class PlatformSheetTest {
                 onRetry = onRetry,
                 onRetryWithSignIn = onRetryWithSignIn,
                 onSavePost = onSavePost,
+                onChooseWithSubtitles = onChooseWithSubtitles,
             )
         }
     }
@@ -170,6 +182,30 @@ class PlatformSheetTest {
         show(state)
 
         composeRule.onNodeWithText("YouTube").assertIsDisplayed()
+    }
+
+    @Test
+    fun `make subtitles row is a single merged switch that toggles on and off`() {
+        val saved = mutableListOf<Pair<PlatformChoice, SubtitlePipeline?>>()
+        show(found(best, medium), onChooseWithSubtitles = { choice, pipeline -> saved += choice to pipeline })
+
+        composeRule.onAllNodes(isToggleable()).assertCountEquals(1)
+        val switchRow = composeRule.onNode(
+            hasText("Make subtitles") and hasText("Runs automatically after download"),
+        )
+        switchRow
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assertIsOff()
+
+        switchRow.performScrollTo().performClick()
+        switchRow.assertIsOn()
+
+        composeRule.onNodeWithText("Save 1080p").performClick()
+        assertEquals(1, saved.size)
+        assertNotNull(saved.single().second)
+
+        switchRow.performClick()
+        switchRow.assertIsOff()
     }
 
     // ---- failed ---- //

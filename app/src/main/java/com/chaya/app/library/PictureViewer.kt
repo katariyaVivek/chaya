@@ -48,12 +48,16 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlin.math.roundToInt
 
 /** One page of the viewer: a picture, or a video shown by its frame with a play button. */
 data class ViewerPage(
@@ -188,8 +192,11 @@ internal const val VIEWER_COUNTER_ALPHA = 0.85f
 private const val MAX_ZOOM = 5f
 private const val DOUBLE_TAP_ZOOM = 2.5f
 
+internal fun zoomStateDescription(scale: Float): String =
+    if (scale <= 1f) "Not zoomed" else "Zoomed ${(scale * 100).roundToInt()}%"
+
 @Composable
-private fun ZoomablePicture(page: ViewerPage, onZoomed: (Boolean) -> Unit) {
+internal fun ZoomablePicture(page: ViewerPage, onZoomed: (Boolean) -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -211,7 +218,28 @@ private fun ZoomablePicture(page: ViewerPage, onZoomed: (Boolean) -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { size = it }
-            .semantics { contentDescription = page.title }
+            .semantics {
+                contentDescription = page.title
+                stateDescription = zoomStateDescription(scale)
+                customActions = buildList {
+                    if (scale < MAX_ZOOM) {
+                        add(
+                            CustomAccessibilityAction("Zoom in") {
+                                zoomTo(if (scale < DOUBLE_TAP_ZOOM) DOUBLE_TAP_ZOOM else MAX_ZOOM)
+                                true
+                            },
+                        )
+                    }
+                    if (scale > 1f) {
+                        add(
+                            CustomAccessibilityAction("Reset zoom") {
+                                zoomTo(1f)
+                                true
+                            },
+                        )
+                    }
+                }
+            }
             .pointerInput(page.key) {
                 detectTapGestures(onDoubleTap = { zoomTo(if (scale > 1f) 1f else DOUBLE_TAP_ZOOM) })
             }

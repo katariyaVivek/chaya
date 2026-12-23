@@ -109,11 +109,18 @@ fun LibraryGrid(
                 )
             }
             items(day.items, key = { it.key }) { item ->
+                val isSelected = item.key in selected
                 SavedCard(
                     item = item,
-                    selected = item.key in selected,
+                    selected = isSelected,
                     files = files,
                     modifier = Modifier.combinedClickable(
+                        onClickLabel = when {
+                            !choosing -> "Open"
+                            isSelected -> "Deselect"
+                            else -> "Select"
+                        },
+                        onLongClickLabel = if (isSelected) "Deselect" else "Select",
                         onClick = { if (choosing) onToggle(item) else onOpen(item) },
                         onLongClick = { onToggle(item) },
                     ),
