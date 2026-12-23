@@ -784,3 +784,84 @@ test('inline-icon carries role="img" and all static and dynamic decorative SVGs 
   const rawSvgLiterals = [...main.matchAll(/<svg\b[^>]*>/g)].map((m) => m[0]);
   assert.deepEqual(rawSvgLiterals, ['<svg aria-hidden="true">'], 'all dynamic SVGs in main.js must come from iconMarkup()');
 });
+
+test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem tracks, and non-clipping vertical overflow', () => {
+  // 1. Body grid rows and titlebar/bar/sheet offsets scale with --control-height
+  const bodyRule = rule('body') ?? '';
+  assert.match(bodyRule, /grid-template-rows:\s*minmax\(var\(--titlebar-height\),\s*auto\)\s+minmax\(0,\s*1fr\)/);
+  assert.match(css, /--titlebar-height:\s*max\(var\(--space-5\),\s*var\(--control-height\)\)/);
+  assert.match(css, /--bar-row:\s*calc\(var\(--control-height\) \+ var\(--space-1\) \* 2\)/);
+  assert.match(rule('body.browsing:not(.showing-downloads)') ?? '', /--sheet-top:\s*calc\(var\(--titlebar-height\) \+ var\(--bar-row\)\)/);
+
+  // 2. Text-bearing chrome, control, tab, and timeline containers use min-height (no fixed height)
+  const rulesBySelector = new Map();
+  for (const [, rawSelectors, body] of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    const key = rawSelectors.replace(/\s+/g, ' ').trim();
+    rulesBySelector.set(key, `${rulesBySelector.get(key) ?? ''}\n${body}`);
+  }
+
+  const scalableContainers = [
+    '.top',
+    '.side__brand',
+    '.side__place',
+    '.side__source',
+    '.side__badge',
+    'body.railed .side__badge',
+    '.hero__btn',
+    '.sheet__head',
+    '.select',
+    '.field',
+    '.seg button',
+    '.find',
+    '.chip',
+    '.viewer__top',
+    '.controls__play, .controls__btn',
+    '.tabs__tab',
+    '.player__back, .player__action',
+    '.player:not(.player--full) :is(.controls__text, .controls__speed)',
+    'body.browsing .urlbar__field',
+    '.page-count',
+    '.notice',
+    '.tab',
+    '.cut__name',
+    '.cut__btn',
+    '.cut__ruler',
+    '.cut__chapters',
+    '.cut__lines',
+    '.cut__clips',
+    '.clips__export',
+    '.look__picture',
+    '.downloads__add',
+    '.clip-transport__extras .controls__btn',
+    '.clip-card .cut__name',
+  ];
+
+  for (const selector of scalableContainers) {
+    const body = rulesBySelector.get(selector);
+    assert.ok(body, `expected CSS rule for ${selector}`);
+    assert.match(body, /(?<![\w-])min-height\s*:/, `${selector} must declare min-height`);
+    assert.doesNotMatch(body, /(?<![\w-])height\s*:/, `${selector} must not lock a fixed height`);
+  }
+
+  // The lanes drawn on a canvas keep a fixed height: with only a min-height, a canvas as wide as the timeline takes
+  // its bitmap's shape and the timeline grows over the window.
+  assert.match(html, /<canvas[^>]*\bclass="cut__lane cut__pictures"/);
+  assert.match(rulesBySelector.get('.cut__pictures') ?? '', /(?<![\w-])height\s*:\s*var\(--picture\)/);
+  assert.match(rulesBySelector.get('.cut__soundlane') ?? '', /(?<![\w-])height\s*:\s*var\(--sound\)/);
+
+  // 3. Timeline text lane height tokens scale in rem
+  const cutRule = rule('.cut') ?? '';
+  for (const laneVar of ['--ruler', '--chapters', '--lines', '--clips']) {
+    const m = cutRule.match(new RegExp(`${laneVar}\\s*:\\s*([^;]+);`));
+    assert.ok(m, `.cut must declare ${laneVar}`);
+    assert.match(m[1].trim(), /rem\b/, `.cut ${laneVar} must use rem units, got "${m[1].trim()}"`);
+  }
+
+  // 4. Text-bearing wrappers relax vertical overflow: hidden clipping
+  assert.doesNotMatch(rule('.side') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+  assert.match(rule('.side') ?? '', /overflow-y\s*:\s*auto\b/);
+  assert.doesNotMatch(rule('.tabstrip__tabs') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+  assert.doesNotMatch(rule('.cut__lane') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+  assert.doesNotMatch(rulesBySelector.get('.cut__ruler') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
+});
+
