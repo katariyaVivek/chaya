@@ -348,10 +348,13 @@ class ClipExportTest {
     }
 
     @Test
-    fun `a clip saved bigger than asked is tried again at a rate lowered by as much and a tenth more`() {
+    fun `a clip saved bigger than asked is made again for less room, with a smaller picture`() {
         // What the emulator's encoder did: 1,476,290 bytes for 1 MB.
-        val lower = ClipExport.lowerBitRate(1_266_666, 1_476_290, 1_000_000)!!
-        assertEquals(772_205.0, lower.toDouble(), 2.0)
-        assertEquals(null, ClipExport.lowerBitRate(200_000, 2_000_000, 1_000_000))
+        val room = ClipExport.lessRoom(1_000_000, 1_476_290, 1_000_000)
+        assertEquals(609_636L, room)
+        val first = ClipExport.fit(1_000_000, 6_000, 1280, 720, sound = false)!!
+        val next = ClipExport.fit(room, 6_000, 1280, 720, sound = false)!!
+        assertTrue("${next.video} < ${first.video}", next.video < first.video)
+        assertTrue("${next.height} < ${first.height}", next.height < first.height)
     }
 }

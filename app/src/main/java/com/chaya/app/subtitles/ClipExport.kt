@@ -45,12 +45,10 @@ object ClipExport {
     }
 
     /**
-     * The picture bit rate to try next when a clip encoded at [video] came out at [saved] bytes, more than the [limit]
-     * asked: an encoder may overshoot the rate it was given. Lowered by as much as it overshot and a tenth more; null
-     * when that is too little for a picture, as in [fit].
+     * The bytes to [fit] a clip in next when, made for [room] bytes, it came out at [saved], more than the [limit] asked:
+     * less by as much as it overshot and a tenth more.
      */
-    fun lowerBitRate(video: Int, saved: Long, limit: Long): Int? =
-        (video * (limit.toDouble() / saved) * 0.9).toInt().takeIf { it >= 150_000 }
+    fun lessRoom(room: Long, saved: Long, limit: Long): Long = (room * (limit.toDouble() / saved) * 0.9).toLong()
 
     /** The bit rate H.264 is asked for at [width] by [height]: 8 Mb/s for 1080p, scaled by pixels, 1.5 to 24. */
     fun bitRate(width: Int, height: Int): Int =

@@ -86,7 +86,9 @@ class ClipExporterTest {
 
         val out = File(workDir, "clips/clip-fit.mp4")
         ClipExporter.export(context, ClipExporter.Job(Uri.fromFile(video), 0, 6_000, emptyList(), sizeMb = 1, out = out)) {}
-        assertEquals(960 to 540, dimensionsOf(out))
+        // 960 by 540 at most: smaller still where the phone's encoder overshoots and the clip is made again.
+        val (width, height) = dimensionsOf(out)
+        assertTrue("$width by $height", width <= 960 && height <= 540)
         assertTrue("${out.length()} bytes", out.length() in 1..1_000_000)
     }
 
