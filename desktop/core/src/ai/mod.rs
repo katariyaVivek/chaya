@@ -240,7 +240,10 @@ fn on_this_network(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
+        Ok(IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
         Err(_) => host == "localhost" || host.ends_with(".local") || host.ends_with(".localhost"),
     }
 }
@@ -356,7 +359,7 @@ pub async fn ask_json(endpoint: &Endpoint, ask: &Ask<'_>, wanted: impl Fn(&Value
 /// The JSON object in a model's answer: all of it, or a ```json block, or from its first `{` to its last `}`.
 pub fn json_in(text: &str) -> Option<Value> {
     let text = text.trim();
-    let fenced = text.split("```").nth(1).map(|block| block.trim_start_matches("json").trim());
+    let fenced = text.split("```").nth(1).map(|block| block.trim().trim_start_matches("json").trim());
     let braced = text.find('{').zip(text.rfind('}')).filter(|(a, b)| a < b).map(|(a, b)| &text[a..=b]);
     [Some(text), fenced, braced]
         .into_iter()
@@ -491,6 +494,12 @@ mod tests {
     fn json_is_found_in_a_fenced_block_or_among_words() {
         assert_eq!(json_in(r#"{"ok": true}"#), Some(json!({"ok": true})));
         assert_eq!(json_in("```json\n{\"ok\": true}\n```"), Some(json!({"ok": true})));
+        assert_eq!(json_in("``` json\n{\"ok\": true}\n```"), Some(json!({"ok": true})));
+        assert_eq!(
+            json_in("Note {1}:\n```  json\n{\"ok\": true}\n```\nDone {2}"),
+            Some(json!({"ok": true})),
+            "leading whitespace before json fence tag with braces in surrounding prose"
+        );
         assert_eq!(json_in("Here you go: {\"ok\": true} Hope that helps!"), Some(json!({"ok": true})));
         assert_eq!(json_in("[1, 2]"), None, "an object, not a list");
         assert_eq!(json_in("no json here"), None);
@@ -545,6 +554,26 @@ mod tests {
         assert_eq!(with("custom", "https://llm.example.com/v1/"), Ok("https://llm.example.com/v1/".into()));
         assert_eq!(with("custom", "http://192.168.1.20:1234/v1"), Ok("http://192.168.1.20:1234/v1/".into()));
         assert_eq!(with("custom", "http://localhost:8080/v1"), Ok("http://localhost:8080/v1/".into()));
+        assert_eq!(
+            with("custom", "http://[fe80::1]:11434/v1"),
+            Ok("http://[fe80::1]:11434/v1/".into()),
+            "IPv6 link-local fe80::/10"
+        );
+        assert_eq!(
+            with("custom", "http://[febf::1]:11434/v1"),
+            Ok("http://[febf::1]:11434/v1/".into()),
+            "IPv6 link-local upper bound febf::"
+        );
+        assert_eq!(
+            with("custom", "http://[fec0::1]:11434/v1").err(),
+            Some(AiError::BadAddress),
+            "IPv6 outside fe80::/10"
+        );
+        assert_eq!(
+            with("custom", "http://[2001:db8::1]:11434/v1").err(),
+            Some(AiError::BadAddress),
+            "global IPv6 over plain http"
+        );
         assert_eq!(
             with("custom", "http://llm.example.com/v1").err(),
             Some(AiError::BadAddress),

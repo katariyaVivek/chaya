@@ -14,6 +14,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -23,6 +24,7 @@ import kotlin.coroutines.resume
  * that needs the model.
  */
 class AiClient(private val client: OkHttpClient = defaultClient()) {
+    private val localClient: OkHttpClient = client.newBuilder().proxy(Proxy.NO_PROXY).build()
 
     /** The models the service offers to chat with, by name, sorted; none when it lists none (the person types one). */
     suspend fun models(endpoint: Endpoint): AiResult<List<String>> =
@@ -81,7 +83,7 @@ class AiClient(private val client: OkHttpClient = defaultClient()) {
             user = """Reply with exactly this JSON object: {"ok": true, "word": "Chaya"}""",
             maxTokens = 64,
         )
-        return when (val answer = askJson(endpoint, question) { it.optBoolean("ok", false) }) {
+        return when (val answer = askJson(endpoint, question) { it.opt("ok") == true }) {
             is AiResult.Done -> AiResult.Done((System.nanoTime() - started) / 1_000_000)
             is AiResult.Failed -> answer
         }
@@ -103,7 +105,7 @@ class AiClient(private val client: OkHttpClient = defaultClient()) {
     }
 
     private suspend fun send(endpoint: Endpoint, request: Request.Builder): AiResult<JSONObject> = withContext(Dispatchers.IO) {
-        val call = client.newCall(signed(endpoint, request))
+        val call = (if (endpoint.local) localClient else client).newCall(signed(endpoint, request))
         val response = try {
             call.await()
         } catch (_: IOException) {

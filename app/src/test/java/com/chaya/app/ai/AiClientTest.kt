@@ -13,6 +13,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
+import java.net.Proxy
 
 /** `core::ai`'s cases, ported: both protocols against a stand-in service, and what each failure means. */
 @RunWith(RobolectricTestRunner::class)
@@ -127,6 +129,52 @@ class AiClientTest {
         assertNull("no key for a program on a PC", server.takeRequest().getHeader("Authorization"))
         server.enqueue(status(404, """{"error": {"message": "model 'x' not found"}}"""))
         assertEquals(AiResult.Failed(AiError.NoSuchModel), client.test(at("ollama", null), "x"))
+        server.enqueue(openAiAnswer("""{"ok": "true", "word": "Chaya"}"""))
+        assertEquals(AiResult.Failed(AiError.NotJson), client.test(at("ollama", null), "llama3.2"))
+    }
+
+    @Test
+    fun `JSON null fields are ignored across models, ask, askJson, and error replies`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"data": [{"id": "gpt-4.1"}, {"id": null}]}"""))
+        assertEquals(AiResult.Done(listOf("gpt-4.1")), client.models(at("openai", "k")))
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"choices": [{"message": {"content": [{"type": "text", "text": "{\"ok\": true}"}, {"type": "text", "text": null}]}}]}""",
+            ),
+        )
+        assertEquals(AiResult.Done("""{"ok": true}"""), client.ask(at("openai", "k"), question))
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"content": [{"type": "text", "text": "{\"ok\": true}"}, {"type": "text", "text": null}]}""",
+            ),
+        )
+        val anthropicJson = client.askJson(at("anthropic", "k"), question) { it.opt("ok") == true }
+        assertEquals("""{"ok":true}""", (anthropicJson as AiResult.Done).value.toString())
+
+        server.enqueue(status(500, """{"error": {"message": null}}"""))
+        assertEquals(AiResult.Failed(AiError.Status(500)), client.ask(at("openai", "k"), question))
+    }
+
+    @Test
+    fun `local endpoints bypass a configured HTTP proxy`() = runTest {
+        val proxyServer = MockWebServer()
+        try {
+            proxyServer.enqueue(MockResponse().setResponseCode(502).setBody("""{"error": "proxy used"}"""))
+            val proxiedOkHttp = AiClient.defaultClient().newBuilder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyServer.hostName, proxyServer.port)))
+                .build()
+            val proxiedClient = AiClient(proxiedOkHttp)
+
+            server.enqueue(MockResponse().setBody("""{"data": [{"id": "llama3.2"}]}"""))
+            val result = proxiedClient.models(at("ollama", null))
+            assertEquals(AiResult.Done(listOf("llama3.2")), result)
+            assertEquals(1, server.requestCount)
+            assertEquals("local request must bypass proxy", 0, proxyServer.requestCount)
+        } finally {
+            proxyServer.shutdown()
+        }
     }
 
     @Test
