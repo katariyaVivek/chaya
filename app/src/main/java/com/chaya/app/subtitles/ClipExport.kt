@@ -44,6 +44,14 @@ object ClipExport {
         return Fit(last.first, last.second, video.toInt(), audio.toInt())
     }
 
+    /**
+     * The picture bit rate to try next when a clip encoded at [video] came out at [saved] bytes, more than the [limit]
+     * asked: an encoder may overshoot the rate it was given. Lowered by as much as it overshot and a tenth more; null
+     * when that is too little for a picture, as in [fit].
+     */
+    fun lowerBitRate(video: Int, saved: Long, limit: Long): Int? =
+        (video * (limit.toDouble() / saved) * 0.9).toInt().takeIf { it >= 150_000 }
+
     /** The bit rate H.264 is asked for at [width] by [height]: 8 Mb/s for 1080p, scaled by pixels, 1.5 to 24. */
     fun bitRate(width: Int, height: Int): Int =
         (width.toLong() * height * 8_000_000 / (1920 * 1080)).coerceIn(1_500_000, 24_000_000).toInt()

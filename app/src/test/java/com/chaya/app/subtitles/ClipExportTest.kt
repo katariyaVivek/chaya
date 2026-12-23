@@ -346,4 +346,12 @@ class ClipExportTest {
         assertEquals(expected, ClipExport.fileFor(dir, video, clip, "mp4").name)
         assertEquals("hello world.mp4", ClipExport.fileFor(dir, "\u00A0\u3000", "\u00A0hello\u3000world\u00A0", "mp4").name)
     }
+
+    @Test
+    fun `a clip saved bigger than asked is tried again at a rate lowered by as much and a tenth more`() {
+        // What the emulator's encoder did: 1,476,290 bytes for 1 MB.
+        val lower = ClipExport.lowerBitRate(1_266_666, 1_476_290, 1_000_000)!!
+        assertEquals(772_205.0, lower.toDouble(), 2.0)
+        assertEquals(null, ClipExport.lowerBitRate(200_000, 2_000_000, 1_000_000))
+    }
 }

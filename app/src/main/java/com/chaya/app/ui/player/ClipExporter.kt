@@ -65,6 +65,9 @@ class ClipExportException(message: String, cause: Throwable? = null) : IOExcepti
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 object ClipExporter {
+    /** How many times a clip is encoded, each at a lower bit rate, before Chaya says it can't fit the size asked. */
+    private const val FIT_TRIES = 3
+
     /** What a clip is made from: the video, the span, the lines to draw (none for a clean cut), a size in MB, and caption style. */
     class Job(
         val video: Uri,
@@ -107,31 +110,56 @@ object ClipExporter {
             ClipExport.fit(mb * 1_000_000L, length, probe.width, probe.height, probe.sound)
                 ?: throw ClipExportException("This clip is too long to fit in $mb MB. Trim it, or choose a larger size.")
         }
-        val videoEffects = buildList {
-            if (fit != null && (fit.width != probe.width || fit.height != probe.height)) {
-                add(Presentation.createForWidthAndHeight(fit.width, fit.height, Presentation.LAYOUT_SCALE_TO_FIT))
+        // Made anew for each encode: the subtitles' overlay keeps what it last drew.
+        fun item(): EditedMediaItem {
+            val videoEffects = buildList {
+                if (fit != null && (fit.width != probe.width || fit.height != probe.height)) {
+                    add(Presentation.createForWidthAndHeight(fit.width, fit.height, Presentation.LAYOUT_SCALE_TO_FIT))
+                }
+                if (job.lines.isNotEmpty()) {
+                    val cues = CaptionLooks.cues(job.lines, job.translated, job.words, job.look, job.start, job.end)
+                    if (cues.isNotEmpty()) add(OverlayEffect(listOf(SubtitleBurn(cues, job.look))))
+                }
             }
-            if (job.lines.isNotEmpty()) {
-                val cues = CaptionLooks.cues(job.lines, job.translated, job.words, job.look, job.start, job.end)
-                if (cues.isNotEmpty()) add(OverlayEffect(listOf(SubtitleBurn(cues, job.look))))
-            }
+            return EditedMediaItem.Builder(
+                MediaItem.Builder()
+                    .setUri(job.video)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(job.start).setEndPositionMs(job.end).build(),
+                    )
+                    .build(),
+            ).setEffects(Effects(emptyList(), videoEffects)).build()
         }
-        val item = EditedMediaItem.Builder(
-            MediaItem.Builder()
-                .setUri(job.video)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(job.start).setEndPositionMs(job.end).build(),
-                )
-                .build(),
-        ).setEffects(Effects(emptyList(), videoEffects)).build()
         val width = fit?.width ?: probe.width
         val height = fit?.height ?: probe.height
+        var bitRate = fit?.video ?: ClipExport.bitRate(width, height)
+        var triesLeft = FIT_TRIES
+        while (true) {
+            encode(app, item(), bitRate, fit?.audio ?: 0, job.out, onProgress)
+            if (!job.out.isFile || job.out.length() == 0L) throw ClipExportException("The saved clip is empty.")
+            // The encoder decides how closely it keeps to a bit rate, so the size asked for is checked, not assumed.
+            val limit = job.sizeMb?.let { it * 1_000_000L } ?: break
+            val saved = job.out.length()
+            if (saved <= limit) break
+            triesLeft--
+            val lower = ClipExport.lowerBitRate(bitRate, saved, limit)
+            if (triesLeft == 0 || lower == null) {
+                job.out.delete()
+                throw ClipExportException("Chaya couldn't fit this clip in ${job.sizeMb} MB. Trim it, or choose a larger size.")
+            }
+            bitRate = lower
+        }
+        onProgress(1f)
+    }
+
+    /** One encode of [item] into [out], with the picture at [video] bits a second and the sound at [audio] (0: as it comes). */
+    private suspend fun encode(app: Context, item: EditedMediaItem, video: Int, audio: Int, out: File, onProgress: (Float) -> Unit) {
         val encoders = DefaultEncoderFactory.Builder(app)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(fit?.video ?: ClipExport.bitRate(width, height)).build())
-            .apply { fit?.takeIf { it.audio > 0 }?.let { setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(it.audio).build()) } }
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(video).build())
+            .apply { if (audio > 0) setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(audio).build()) }
             .build()
-        job.out.parentFile?.mkdirs()
-        job.out.delete()
+        out.parentFile?.mkdirs()
+        out.delete()
         withContext(Dispatchers.Main) {
             coroutineScope {
                 val transformer = Transformer.Builder(app)
@@ -146,14 +174,12 @@ object ClipExporter {
                     }
                 }
                 try {
-                    run(transformer, item, job.out)
+                    run(transformer, item, out)
                 } finally {
                     progress.cancel()
                 }
             }
         }
-        if (!job.out.isFile || job.out.length() == 0L) throw ClipExportException("The saved clip is empty.")
-        onProgress(1f)
     }
 
     private suspend fun run(transformer: Transformer, item: EditedMediaItem, out: File): ExportResult =
