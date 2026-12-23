@@ -405,4 +405,95 @@ class TranslationJobsTest {
             assertEquals(Translating.Idle, translationJobs.state(7L))
             assertEquals(listOf("FRESH 1", "FRESH 2"), store.find(7L, "en", "es", "Groq · llama")?.lines)
         }
+
+    @Test
+    fun `start, batch saves, failure, resume, cancellation, and reload all preserve TranslationPlace INSTEAD`() =
+        runTest(StandardTestDispatcher()) {
+            val dir = folder.newFolder()
+            val store = TranslationStore(dir)
+            // Start with an existing version and user-chosen replacement mode.
+            store.keep(12L, Translation("en", "fr", "Groq · llama", 1L, listOf("Bonjour", "Monde")))
+            assertEquals(TranslationPlace.INSTEAD, store.place(12L, TranslationPlace.INSTEAD).place)
+
+            // 1. First start on a new language: initial save, batch save, and failure must preserve INSTEAD.
+            val batchGate = CompletableDeferred<Unit>()
+            var attempt = 0
+            val jobs = TranslationJobs(
+                scope = backgroundScope,
+                store = store,
+                subtitles = { sampleSubtitles },
+                translator = Translator(AiClient()),
+                settings = { defaultSettings },
+                endpoint = { AiResult.Done(defaultEndpoint) },
+                now = { 100L },
+                translate = { _, _, done, onBatch ->
+                    when (++attempt) {
+                        1 -> {
+                            done[0] = "Hola"
+                            onBatch(done.toList())
+                            batchGate.await()
+                            TranslateError.Incomplete(1)
+                        }
+                        2 -> {
+                            done[1] = "Mundo"
+                            onBatch(done.toList())
+                            null
+                        }
+                        else -> {
+                            done[0] = "Hallo"
+                            batchGate.await()
+                            null
+                        }
+                    }
+                },
+            )
+
+            jobs.start(12L, "Talk", "es")
+            runCurrent()
+            assertEquals("first batch save keeps INSTEAD", TranslationPlace.INSTEAD, store.load(12L).place)
+            assertEquals("reload after batch save keeps INSTEAD", TranslationPlace.INSTEAD, TranslationStore(dir).load(12L).place)
+
+            batchGate.complete(Unit)
+            runCurrent()
+            assertTrue(jobs.state(12L) is Translating.Failed)
+            assertEquals("failure save keeps INSTEAD", TranslationPlace.INSTEAD, store.load(12L).place)
+            assertEquals("reload after failure keeps INSTEAD", TranslationPlace.INSTEAD, TranslationStore(dir).load(12L).place)
+
+            // 2. Resume / Try again after failure: preserves INSTEAD through completion and reload.
+            jobs.start(12L, "Talk", "es")
+            runCurrent()
+            assertEquals(Translating.Idle, jobs.state(12L))
+            assertEquals(listOf("Hola", "Mundo"), store.find(12L, "en", "es", "Groq · llama")?.lines)
+            assertEquals("resume completion keeps INSTEAD", TranslationPlace.INSTEAD, store.load(12L).place)
+            assertEquals("reload after resume keeps INSTEAD", TranslationPlace.INSTEAD, TranslationStore(dir).load(12L).place)
+
+            // 3. Cancellation / stop: persists partial progress and preserves INSTEAD on cancel and reload.
+            val cancelEntered = CompletableDeferred<Unit>()
+            val stopJobs = TranslationJobs(
+                scope = backgroundScope,
+                store = store,
+                subtitles = { sampleSubtitles },
+                translator = Translator(AiClient()),
+                settings = { defaultSettings },
+                endpoint = { AiResult.Done(defaultEndpoint) },
+                now = { 200L },
+                translate = { _, _, done, _ ->
+                    done[0] = "Hallo"
+                    cancelEntered.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                    null
+                },
+            )
+            stopJobs.start(12L, "Talk", "de")
+            runCurrent()
+            assertTrue(cancelEntered.isCompleted)
+            assertEquals("initial save on start keeps INSTEAD", TranslationPlace.INSTEAD, store.load(12L).place)
+
+            stopJobs.stop(12L)
+            runCurrent()
+            assertEquals(Translating.Idle, stopJobs.state(12L))
+            assertEquals(listOf("Hallo", null), store.find(12L, "en", "de", "Groq · llama")?.lines)
+            assertEquals("cancellation save keeps INSTEAD", TranslationPlace.INSTEAD, store.load(12L).place)
+            assertEquals("reload after cancellation keeps INSTEAD", TranslationPlace.INSTEAD, TranslationStore(dir).load(12L).place)
+        }
 }

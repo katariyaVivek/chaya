@@ -97,19 +97,68 @@ pub async fn translate(
     }
 }
 
-/// The lines not yet translated, in runs of consecutive lines no longer than a batch.
+/// The number of Unicode scalar values in `s` (matching Android's `String.codePointCount`).
+fn char_count(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Whether `line` ends a sentence: a stop, a question or an exclamation (in the scripts Chaya's people use).
+fn ends_sentence(line: &str) -> bool {
+    let end = line.trim_end().trim_end_matches(['"', '\'', '”', '’', ')', ']', '»']);
+    end.chars().last().is_none_or(|c| ".?!…。？！؟।♪".contains(c))
+}
+
+/// The runs of lines among `asked` that make one sentence together, as their numbers from 1 ("4–5").
+fn sentences(lines: &[String], asked: &[usize]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let Some(&first) = asked.first() else {
+        return runs;
+    };
+    let mut from = first;
+    for (i, &n) in asked.iter().enumerate() {
+        let next = asked.get(i + 1).copied();
+        if ends_sentence(&lines[n]) || next != Some(n + 1) {
+            if n > from {
+                runs.push((from + 1, n + 1));
+            }
+            match next {
+                Some(next) => from = next,
+                None => break,
+            }
+        }
+    }
+    runs
+}
+
+/// The lines not yet translated, in runs of consecutive lines no longer than a batch; a batch that is full ends
+/// where a sentence does when it can, so a sentence's lines are translated together.
 fn batches(lines: &[String], done: &[Option<String>]) -> Vec<Vec<usize>> {
     let mut batches: Vec<Vec<usize>> = Vec::new();
     let mut chars = 0;
     for n in (0..lines.len()).filter(|&n| done[n].is_none()) {
-        let fits = batches.last().is_some_and(|b| {
-            b.len() < BATCH_LINES && chars + lines[n].len() <= BATCH_CHARS && b.last() == Some(&(n - 1))
-        });
+        let line_chars = char_count(&lines[n]);
+        let follows = batches.last().and_then(|b| b.last()).is_some_and(|&prev| prev + 1 == n);
+        let fits = batches
+            .last()
+            .is_some_and(|b| b.len() < BATCH_LINES && chars + line_chars <= BATCH_CHARS && follows);
         if !fits {
-            batches.push(Vec::new());
-            chars = 0;
+            let mut next = Vec::new();
+            // A full batch cut mid-sentence gives the sentence's start to the next batch, if it ends somewhere.
+            if follows {
+                if let Some(last) = batches.last_mut() {
+                    if let Some(&tail) = last.last() {
+                        if !ends_sentence(&lines[tail]) {
+                            if let Some(cut) = last.iter().rposition(|&i| ends_sentence(&lines[i])) {
+                                next = last.split_off(cut + 1);
+                            }
+                        }
+                    }
+                }
+            }
+            chars = next.iter().map(|&i| char_count(&lines[i])).sum();
+            batches.push(next);
         }
-        chars += lines[n].len();
+        chars += line_chars;
         batches.last_mut().expect("a batch").push(n);
     }
     batches
@@ -124,9 +173,12 @@ fn keep(lines: Vec<(usize, String)>, asked: &[usize], done: &mut [Option<String>
     }
 }
 
-const SYSTEM: &str = "You translate a video's subtitles. Translate each numbered line on its own and keep its \
-number: never merge lines, split one, leave one out or change their order. Use the title and the whole transcript \
-to get names and terms right (put right a name the transcript misheard) and to translate each term the same way \
+const SYSTEM: &str = "You translate a video's subtitles. Keep every line's number: give exactly one \
+non-empty item for each number asked for, never merging two numbers into one or leaving one out. When a \
+sentence runs over several numbered lines, translate that whole sentence so it reads naturally in the \
+target language, in its own word order, then share the translation out over those same lines, in order, \
+each line taking the part that reads well as it is shown. Use the title and the whole transcript to get \
+names and terms right (put right a name the transcript misheard) and to translate each term the same way \
 every time. Write natural, short subtitles. Answer with one JSON object and nothing else.";
 
 /// Asks for lines `asked` (numbered from 0 here, from 1 to the model), waiting out a rate limit; what came back, by
@@ -166,7 +218,7 @@ async fn ask(
 /// The question for lines `asked`: the title, the transcript (all of it, or the lines around), and the lines.
 fn question(job: &Job<'_>, asked: &[usize]) -> String {
     let numbered = |n: usize| format!("{}: {}", n + 1, job.lines[n].replace('\n', " "));
-    let whole: usize = job.lines.iter().map(|l| l.len() + 8).sum();
+    let whole: usize = job.lines.iter().map(|l| char_count(l) + 8).sum();
     let (first, last) = (asked[0], asked[asked.len() - 1]);
     let around = if whole <= WHOLE {
         0..job.lines.len()
@@ -178,10 +230,10 @@ fn question(job: &Job<'_>, asked: &[usize]) -> String {
         while room > 0 && (from > 0 || to < job.lines.len()) {
             if from > 0 {
                 from -= 1;
-                room = room.saturating_sub(job.lines[from].len() + 8);
+                room = room.saturating_sub(char_count(&job.lines[from]) + 8);
             }
             if to < job.lines.len() {
-                room = room.saturating_sub(job.lines[to].len() + 8);
+                room = room.saturating_sub(char_count(&job.lines[to]) + 8);
                 to += 1;
             }
         }
@@ -190,10 +242,20 @@ fn question(job: &Job<'_>, asked: &[usize]) -> String {
     let transcript: Vec<String> = around.map(numbered).collect();
     let lines: Vec<String> = asked.iter().map(|&n| numbered(n)).collect();
     let numbers: Vec<String> = asked.iter().map(|n| (n + 1).to_string()).collect();
+    let runs = sentences(job.lines, asked);
+    let together = if runs.is_empty() {
+        String::new()
+    } else {
+        let ranges: Vec<String> = runs.iter().map(|(from, to)| format!("{from}–{to}")).collect();
+        format!(
+            "\n\nThese lines are one sentence each, translated as a whole and shared out over the same lines: {}.",
+            ranges.join(", "),
+        )
+    };
     format!(
         "Video title: {title}\n\nThe transcript, for context (number: line):\n{transcript}\n\nTranslate these lines \
          into {into}. Answer with {{\"lines\": [{{\"n\": number, \"text\": \"the translation\"}}]}}, one item for each \
-         of the numbers {numbers} and no others:\n{lines}",
+         of the numbers {numbers} and no others:\n{lines}{together}",
         title = job.title,
         transcript = transcript.join("\n"),
         into = job.into,
@@ -209,7 +271,14 @@ fn read(reply: &Value, count: usize) -> Vec<(usize, String)> {
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let n = item["n"].as_u64().or_else(|| item["n"].as_str()?.trim().parse().ok())? as usize;
+            let n = item["n"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| {
+                    let f = item["n"].as_f64()?;
+                    (f.is_finite() && f >= 1.0 && f <= count as f64 && f.fract() == 0.0).then_some(f as usize)
+                })
+                .or_else(|| item["n"].as_str()?.trim().parse::<usize>().ok())?;
             let text = item["text"].as_str()?.trim();
             (n >= 1 && n <= count && !text.is_empty()).then(|| (n - 1, text.to_string()))
         })
@@ -350,14 +419,56 @@ mod tests {
         assert_eq!(run(&stand_in, &lines(3), &mut done).await, Err(TranslateError::Ai(AiError::RefusedKey)));
     }
 
+    #[tokio::test]
+    async fn whole_sentence_prompt_and_batch_boundaries_travel_to_the_model() {
+        let stand_in = model(|_, _| false);
+        let mut source: Vec<String> = (1..=39).map(|n| format!("Line {n}.")).collect();
+        source.extend(["This sentence".into(), "runs over".into(), "three lines.".into()]);
+        source.extend(["More 1.".into(), "More 2.".into()]);
+        let mut done = Vec::new();
+        run(&stand_in, &source, &mut done).await.unwrap();
+        let sent = stand_in.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(asked(&sent[0]), (1..=39).collect::<Vec<_>>());
+        assert_eq!(asked(&sent[1]), (40..=44).collect::<Vec<_>>());
+        let body: Value = serde_json::from_str(&sent[1].body).unwrap();
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        assert!(system.contains("translate that whole sentence so it reads naturally in the target language"));
+        assert!(
+            user.contains(
+                "These lines are one sentence each, translated as a whole and shared out over the same lines: 40–42."
+            ),
+            "unexpected prompt: {user}"
+        );
+    }
+
     #[test]
     fn shared_fixture_cases_match() {
         #[derive(serde::Deserialize)]
         struct Fixture {
+            ends_sentence: Vec<EndsSentenceCase>,
+            sentences: Vec<SentencesCase>,
             batches: Vec<BatchCase>,
             char_limit_batch: CharLimitCase,
+            char_limit_batches: Vec<NamedCharLimitCase>,
             read: Vec<ReadCase>,
             question_long_transcript: QuestionCase,
+            question_cases: Vec<NamedQuestionCase>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct EndsSentenceCase {
+            line: String,
+            expected: bool,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct SentencesCase {
+            name: String,
+            lines: Vec<String>,
+            asked: Vec<usize>,
+            expected: Vec<(usize, usize)>,
         }
 
         #[derive(serde::Deserialize)]
@@ -373,6 +484,16 @@ mod tests {
             count: usize,
             repeat_char: String,
             repeat_count: usize,
+            expected: Vec<Vec<usize>>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct NamedCharLimitCase {
+            name: String,
+            count: usize,
+            repeat_char: String,
+            repeat_count: usize,
+            suffix: String,
             expected: Vec<Vec<usize>>,
         }
 
@@ -399,8 +520,34 @@ mod tests {
             must_not_contain: Vec<String>,
         }
 
+        #[derive(serde::Deserialize)]
+        struct NamedQuestionCase {
+            name: String,
+            title: String,
+            lines: Option<Vec<String>>,
+            repeat_line: Option<String>,
+            repeat_times: Option<usize>,
+            line_count: Option<usize>,
+            into: String,
+            model: String,
+            asked: Option<Vec<usize>>,
+            asked_start: Option<usize>,
+            asked_end: Option<usize>,
+            max_chars_over_around: Option<usize>,
+            must_contain: Vec<String>,
+            must_not_contain: Vec<String>,
+        }
+
         const FIXTURE: &str = include_str!("../tests/fixtures/translate.json");
         let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+
+        for case in &fixture.ends_sentence {
+            assert_eq!(ends_sentence(&case.line), case.expected, "ends_sentence case {:?}", case.line);
+        }
+
+        for case in &fixture.sentences {
+            assert_eq!(sentences(&case.lines, &case.asked), case.expected, "sentences case {}", case.name);
+        }
 
         for case in &fixture.batches {
             assert_eq!(batches(&case.lines, &case.done), case.expected, "batch case {}", case.name);
@@ -412,6 +559,13 @@ mod tests {
         let none = vec![None; char_case.count];
         assert_eq!(batches(&long, &none), char_case.expected, "by characters");
 
+        for case in &fixture.char_limit_batches {
+            let line = format!("{}{}", case.repeat_char.repeat(case.repeat_count), case.suffix);
+            let lines = vec![line; case.count];
+            let done = vec![None; case.count];
+            assert_eq!(batches(&lines, &done), case.expected, "char_limit_batches case {}", case.name);
+        }
+
         for case in &fixture.read {
             assert_eq!(read(&case.reply, case.count), case.expected, "read case {}", case.name);
         }
@@ -422,12 +576,42 @@ mod tests {
         let job = Job { title: &q.title, lines: &source, into: &q.into, model: &q.model };
         let asked: Vec<usize> = (q.asked_start..q.asked_end).collect();
         let text = question(&job, &asked);
-        assert!(text.len() < AROUND + q.max_length_over_around, "{}", text.len());
+        assert!(char_count(&text) < AROUND + q.max_length_over_around, "{}", char_count(&text));
         for needle in &q.must_contain {
             assert!(text.contains(needle), "question missing {needle:?}");
         }
         for needle in &q.must_not_contain {
             assert!(!text.contains(needle), "question should not contain {needle:?}");
+        }
+
+        for case in &fixture.question_cases {
+            let source: Vec<String> = if let Some(lines) = &case.lines {
+                lines.clone()
+            } else {
+                let unit = case.repeat_line.as_deref().unwrap().repeat(case.repeat_times.unwrap());
+                vec![unit; case.line_count.unwrap()]
+            };
+            let asked: Vec<usize> = if let Some(asked) = &case.asked {
+                asked.clone()
+            } else {
+                (case.asked_start.unwrap()..case.asked_end.unwrap()).collect()
+            };
+            let job = Job { title: &case.title, lines: &source, into: &case.into, model: &case.model };
+            let text = question(&job, &asked);
+            if let Some(over) = case.max_chars_over_around {
+                assert!(
+                    char_count(&text) < AROUND + over,
+                    "question case {} too long: {}",
+                    case.name,
+                    char_count(&text)
+                );
+            }
+            for needle in &case.must_contain {
+                assert!(text.contains(needle), "question case {} missing {needle:?}", case.name);
+            }
+            for needle in &case.must_not_contain {
+                assert!(!text.contains(needle), "question case {} should not contain {needle:?}", case.name);
+            }
         }
     }
 }

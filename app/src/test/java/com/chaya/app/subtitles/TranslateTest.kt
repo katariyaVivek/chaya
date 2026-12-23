@@ -1,5 +1,6 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.SharedFixtures
 import com.chaya.app.ai.AiClient
 import com.chaya.app.ai.AiError
 import com.chaya.app.ai.AiResult
@@ -226,6 +227,128 @@ class TranslateTest {
         } finally {
             scope.cancel()
             notSetUpScope.cancel()
+        }
+    }
+
+    @Test
+    fun `keep preserves TranslationPlace INSTEAD on updates, new versions, and reloads from disk`() {
+        val dir = folder.newFolder()
+        val store = TranslationStore(dir)
+        val es = Translation("en", "es", "Groq · llama", 1, listOf("Hola", null))
+        store.keep(12, es)
+        assertEquals(TranslationPlace.INSTEAD, store.place(12, TranslationPlace.INSTEAD).place)
+
+        // Updating an existing version (e.g. batch progress or resume) keeps INSTEAD.
+        val updated = store.keep(12, es.copy(lines = listOf("Hola", "Adiós")))
+        assertEquals(TranslationPlace.INSTEAD, updated.place)
+        assertEquals(TranslationPlace.INSTEAD, TranslationStore(dir).load(12).place)
+
+        // Saving a new version (different language or model) keeps INSTEAD.
+        val added = store.keep(12, Translation("en", "fr", "OpenAI · gpt", 2, listOf("Bonjour", "Au revoir")))
+        assertEquals(TranslationPlace.INSTEAD, added.place)
+        assertEquals(TranslationPlace.INSTEAD, TranslationStore(dir).load(12).place)
+    }
+
+    @Test
+    fun `shared translate fixture cases match across endsSentence, sentences, batches, question, and read`() {
+        val fixture = SharedFixtures.load("translate.json")
+
+        for (case in fixture.objList("ends_sentence")) {
+            val line = case.str("line")
+            assertEquals(line, case.bool("expected"), Translator.endsSentence(line))
+        }
+
+        for (case in fixture.objList("sentences")) {
+            val name = case.str("name")
+            val lines = case.strList("lines")
+            val asked = case.intList("asked")
+            val expected = case.arr("expected").map { pair ->
+                val bounds = pair as List<*>
+                (bounds[0] as Number).toInt()..(bounds[1] as Number).toInt()
+            }
+            assertEquals(name, expected, Translator.sentences(lines, asked))
+        }
+
+        for (case in fixture.objList("batches")) {
+            val name = case.str("name")
+            val lines = case.strList("lines")
+            val done = case.arr("done").map { it as String? }
+            val expected = case.arr("expected").map { batch ->
+                (batch as List<*>).map { (it as Number).toInt() }
+            }
+            assertEquals(name, expected, Translator.batches(lines, done))
+        }
+
+        val charLimit = fixture.obj("char_limit_batch")
+        val count = charLimit.int("count")
+        val text = charLimit.str("repeat_char").repeat(charLimit.int("repeat_count"))
+        val expectedCharLimit = charLimit.arr("expected").map { batch ->
+            (batch as List<*>).map { (it as Number).toInt() }
+        }
+        assertEquals(expectedCharLimit, Translator.batches(List(count) { text }, List(count) { null }))
+
+        for (case in fixture.objList("char_limit_batches")) {
+            val name = case.str("name")
+            val lineCount = case.int("count")
+            val line = case.str("repeat_char").repeat(case.int("repeat_count")) + case.str("suffix")
+            val expected = case.arr("expected").map { batch ->
+                (batch as List<*>).map { (it as Number).toInt() }
+            }
+            assertEquals(name, expected, Translator.batches(List(lineCount) { line }, List(lineCount) { null }))
+        }
+
+        for (case in fixture.objList("read")) {
+            val name = case.str("name")
+            val reply = JSONObject(case.obj("reply").toJsonString())
+            val expected = case.arr("expected").map { entry ->
+                val pair = entry as List<*>
+                (pair[0] as Number).toInt() to (pair[1] as String)
+            }
+            assertEquals(name, expected, Translator.read(reply, case.int("count")))
+        }
+
+        val qCase = fixture.obj("question_long_transcript")
+        val prefix = qCase.str("line_prefix")
+        val suffix = qCase.str("line_suffix")
+        val longLines = (1..qCase.int("line_count")).map { "$prefix$it$suffix" }
+        val longAsked = (qCase.int("asked_start") until qCase.int("asked_end")).toList()
+        val longQuestion = Translator.question(
+            Translator.Job(qCase.str("title"), longLines, qCase.str("into"), qCase.str("model")),
+            longAsked,
+        )
+        assertTrue(longQuestion.codePointCount(0, longQuestion.length) < Translator.AROUND + qCase.int("max_length_over_around"))
+        for (needle in qCase.strList("must_contain")) {
+            assertTrue("question missing: $needle", needle in longQuestion)
+        }
+        for (needle in qCase.strList("must_not_contain")) {
+            assertFalse("question unexpectedly contained: $needle", needle in longQuestion)
+        }
+
+        for (case in fixture.objList("question_cases")) {
+            val name = case.str("name")
+            val source = case.optStrList("lines") ?: run {
+                val unit = case.str("repeat_line").repeat(case.int("repeat_times"))
+                List(case.int("line_count")) { unit }
+            }
+            val asked = if (case.contains("asked")) {
+                case.intList("asked")
+            } else {
+                (case.int("asked_start") until case.int("asked_end")).toList()
+            }
+            val q = Translator.question(
+                Translator.Job(case.str("title"), source, case.str("into"), case.str("model")),
+                asked,
+            )
+            case.optInt("max_chars_over_around")?.let { over ->
+                val chars = q.codePointCount(0, q.length)
+                assertTrue("question case $name too long: $chars", chars < Translator.AROUND + over)
+            }
+            for (needle in case.strList("must_contain")) {
+                assertTrue("question case $name missing: $needle", needle in q)
+            }
+            for (needle in case.strList("must_not_contain")) {
+                assertFalse("question case $name unexpectedly contained: $needle", needle in q)
+            }
         }
     }
 }
