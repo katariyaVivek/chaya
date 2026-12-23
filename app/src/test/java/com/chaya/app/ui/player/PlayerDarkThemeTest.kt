@@ -35,11 +35,13 @@ import com.chaya.app.ui.theme.DarkColorScheme
 import com.chaya.app.ui.theme.DarkExtendedColors
 import com.chaya.app.ui.theme.DayContainerHigh
 import com.chaya.app.ui.theme.DayContainerHighest
+import com.chaya.app.ui.theme.DayContainerLow
 import com.chaya.app.ui.theme.LightColorScheme
 import com.chaya.app.ui.theme.LightExtendedColors
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.NightContainerHigh
 import com.chaya.app.ui.theme.NightContainerHighest
+import com.chaya.app.ui.theme.NightContainerLow
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
@@ -512,10 +514,10 @@ class PlayerDarkThemeTest {
         }
         composeRule.waitForIdle()
         val bitmap = renderLatestDialogBitmap()
-        val dayBg = bitmap.countColor(DayContainerHigh)
-        val nightBg = bitmap.countColor(NightContainerHigh)
+        val dayBg = bitmap.countColor(DayContainerLow)
+        val nightBg = bitmap.countColor(NightContainerLow)
         assertTrue(
-            "SpeechModelsDialog should stay on DayContainerHigh when hosted in Light theme (day=$dayBg, night=$nightBg)",
+            "SpeechModelsDialog should stay on DayContainerLow when hosted in Light theme (day=$dayBg, night=$nightBg)",
             dayBg > 1000 && dayBg > nightBg * 10,
         )
     }
