@@ -381,15 +381,23 @@ def android_unit_tests() -> Result:
     return Result('android-unit-tests', 'failed', seconds + more, str(counts), 'failing: ' + ', '.join(still), log)
 
 
-def with_app_placeholders(run):
-    """The app's build reads its engine/ and dist/ folders, which CI assembles from Windows-only parts. Empty ones
-    stand in while it compiles on Linux, and go again whatever happens."""
+def with_app_placeholders(run, name: str = 'desktop-ui-assemble') -> Result:
+    """Assembles the app's UI into dist/ and provides a temporary engine/ folder while cargo compiles or tests the
+    workspace, removing any folders this helper created afterwards."""
+    engine = ROOT / 'desktop' / 'app' / 'src-tauri' / 'engine'
+    dist = ROOT / 'desktop' / 'app' / 'dist'
     made = []
-    for folder in (ROOT / 'desktop' / 'app' / 'src-tauri' / 'engine', ROOT / 'desktop' / 'app' / 'dist'):
-        if not folder.exists():
-            folder.mkdir(parents=True)
-            made.append(folder)
+    if not engine.exists():
+        engine.mkdir(parents=True)
+        made.append(engine)
+    if not dist.exists():
+        made.append(dist)
     try:
+        code, output, seconds = execute(name, ['node', 'desktop/app/scripts/assemble-ui.mjs'], ROOT)
+        if code == 127:
+            return Result(name, 'could not run', seconds, note=output, log=f'build/verify/{name}.log')
+        if code != 0:
+            return Result(name, 'failed', seconds, note='assemble-ui.mjs failed', log=f'build/verify/{name}.log')
         return run()
     finally:
         for folder in made:
@@ -414,6 +422,14 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
         model_pins = [py, 'desktop/engine/check_models.py']
         if not (everything or checks_model_pins_live(paths)):
             model_pins.append('--offline')
+        def desktop_tests() -> Result:
+            if not sys.platform.startswith('linux') or linux_app_libraries():
+                return with_app_placeholders(
+                    lambda: plain_check('desktop-tests', ['cargo', 'test', '--workspace'], desktop, cargo_counts),
+                    name='desktop-tests',
+                )
+            return plain_check('desktop-tests', ['cargo', 'test', '-p', 'chaya-core'], desktop, cargo_counts)
+
         checks = [
             lambda: plain_check('desktop-packaging', [py, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
                                                       'desktop/engine', 'desktop/app/tour'], reader=pytest_counts),
@@ -421,7 +437,7 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             lambda: plain_check('desktop-format', ['cargo', 'fmt', '--all', '--check'], desktop),
             lambda: plain_check('desktop-lint', ['cargo', 'clippy', '-p', 'chaya-core', '--all-targets', '--',
                                                  '-D', 'warnings'], desktop),
-            lambda: plain_check('desktop-tests', ['cargo', 'test', '-p', 'chaya-core'], desktop, cargo_counts),
+            desktop_tests,
             lambda: plain_check('desktop-window-tests', ['node', '--test', *sorted(
                 str(p) for p in (desktop / 'app/test').glob('*.test.mjs'))], desktop / 'app', node_counts),
             lambda: plain_check('desktop-design-tests', ['node', '--test', *sorted(
@@ -435,9 +451,14 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             if not linux_app_libraries():
                 return Result('desktop-app-compiles', 'could not run',
                               note='the Linux libraries are missing; run with --setup')
-            return with_app_placeholders(lambda: plain_check(
-                'desktop-app-compiles', ['cargo', 'clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
-                desktop))
+            return with_app_placeholders(
+                lambda: plain_check(
+                    'desktop-app-compiles',
+                    ['cargo', 'clippy', '--workspace', '--all-targets', '--', '-D', 'warnings'],
+                    desktop,
+                ),
+                name='desktop-app-compiles',
+            )
         checks.append(app_compiles)
         return checks
     if area == 'site':
@@ -490,15 +511,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     OUT.mkdir(parents=True, exist_ok=True)
+    setup_failed = False
     if not args.no_setup:
         say('Setting up')
         for step in dict.fromkeys(step for a in areas for step in SETUP[a]):
             try:
                 say('  ' + step())
             except Exception as error:  # noqa: BLE001 - a setup that fails is reported, and its checks still try
+                setup_failed = True
                 say(f'  {step.__name__} failed: {error}')
     if args.setup:
-        return 0
+        return 1 if setup_failed else 0
 
     results: list[Result] = []
     for area, why in areas.items():
