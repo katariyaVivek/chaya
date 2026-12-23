@@ -44,6 +44,12 @@ object ClipExport {
         return Fit(last.first, last.second, video.toInt(), audio.toInt())
     }
 
+    /**
+     * The bytes to [fit] a clip in next when, made for [room] bytes, it came out at [saved], more than the [limit] asked:
+     * less by as much as it overshot and a tenth more.
+     */
+    fun lessRoom(room: Long, saved: Long, limit: Long): Long = (room * (limit.toDouble() / saved) * 0.9).toLong()
+
     /** The bit rate H.264 is asked for at [width] by [height]: 8 Mb/s for 1080p, scaled by pixels, 1.5 to 24. */
     fun bitRate(width: Int, height: Int): Int =
         (width.toLong() * height * 8_000_000 / (1920 * 1080)).coerceIn(1_500_000, 24_000_000).toInt()

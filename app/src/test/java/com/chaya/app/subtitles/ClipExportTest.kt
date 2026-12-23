@@ -346,4 +346,15 @@ class ClipExportTest {
         assertEquals(expected, ClipExport.fileFor(dir, video, clip, "mp4").name)
         assertEquals("hello world.mp4", ClipExport.fileFor(dir, "\u00A0\u3000", "\u00A0hello\u3000world\u00A0", "mp4").name)
     }
+
+    @Test
+    fun `a clip saved bigger than asked is made again for less room, with a smaller picture`() {
+        // What the emulator's encoder did: 1,476,290 bytes for 1 MB.
+        val room = ClipExport.lessRoom(1_000_000, 1_476_290, 1_000_000)
+        assertEquals(609_636L, room)
+        val first = ClipExport.fit(1_000_000, 6_000, 1280, 720, sound = false)!!
+        val next = ClipExport.fit(room, 6_000, 1280, 720, sound = false)!!
+        assertTrue("${next.video} < ${first.video}", next.video < first.video)
+        assertTrue("${next.height} < ${first.height}", next.height < first.height)
+    }
 }
