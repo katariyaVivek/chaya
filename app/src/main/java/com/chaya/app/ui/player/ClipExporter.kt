@@ -112,7 +112,7 @@ object ClipExporter {
         } else {
             // Android raises a bit rate it finds too low for the picture, so a clip can come out bigger than asked: the
             // saved size is checked, and a clip over it made again for less room, which lowers its picture size too.
-            var room = limit
+            var room: Long = limit
             var triesLeft = FIT_TRIES
             while (true) {
                 val fit = ClipExport.fit(room, length, probe.width, probe.height, probe.sound)
