@@ -678,3 +678,109 @@ test('subtitle swatches, off-state ad-blocker shield, and unchecked Make subtitl
     assert.ok(checkRatio >= 3, `${name}: .paste-subs__check border on .paste-subs is ${checkRatio.toFixed(2)}:1`);
   }
 });
+
+test('railed sidebar place labels stay in the accessibility tree and #place-library badge adds screen-reader context', () => {
+  const main = read('main.js');
+  const rules = [];
+  for (const [, selectors, body] of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    rules.push({
+      selectors: selectors.split(',').map((s) => s.trim()).filter(Boolean),
+      body: body.trim(),
+    });
+  }
+
+  // 1. body.railed .side__place > span:not(.side__badge) never hides via visibility: hidden or display: none,
+  //    and uses visually-hidden clipping instead.
+  const railedLabelRules = rules.filter((r) => r.selectors.includes('body.railed .side__place > span:not(.side__badge)'));
+  assert.ok(railedLabelRules.length > 0, 'expected a rule for body.railed .side__place > span:not(.side__badge)');
+  const combinedLabelBody = railedLabelRules.map((r) => r.body).join('\n');
+  assert.doesNotMatch(combinedLabelBody, /visibility\s*:\s*hidden/);
+  assert.doesNotMatch(combinedLabelBody, /display\s*:\s*none/);
+  for (const decl of [
+    /position\s*:\s*absolute/,
+    /width\s*:\s*1px/,
+    /height\s*:\s*1px/,
+    /overflow\s*:\s*hidden/,
+    /clip-path\s*:\s*inset\(50%\)/,
+    /white-space\s*:\s*nowrap/,
+  ]) {
+    assert.match(combinedLabelBody, decl, `body.railed .side__place > span:not(.side__badge) must declare ${decl}`);
+  }
+
+  // 2. .side__name, .side__sources, and .side__library continue hiding cleanly under body.railed.
+  for (const selector of ['body.railed .side__name', 'body.railed .side__sources', 'body.railed .side__library']) {
+    const matched = rules.filter((r) => r.selectors.includes(selector)).map((r) => r.body).join('\n');
+    assert.match(matched, /opacity\s*:\s*0/, `${selector} should fade out`);
+    assert.match(matched, /visibility\s*:\s*hidden/, `${selector} should hide with visibility: hidden`);
+  }
+
+  // 3. .sr-only utility class exists and visually clips without removing from the accessibility tree.
+  const srOnly = rule('.sr-only') ?? '';
+  assert.doesNotMatch(srOnly, /visibility\s*:\s*hidden/);
+  assert.doesNotMatch(srOnly, /display\s*:\s*none/);
+  for (const decl of [
+    /position\s*:\s*absolute/,
+    /width\s*:\s*1px/,
+    /height\s*:\s*1px/,
+    /overflow\s*:\s*hidden/,
+    /clip-path\s*:\s*inset\(50%\)/,
+    /white-space\s*:\s*nowrap/,
+  ]) {
+    assert.match(srOnly, decl, `.sr-only must declare ${decl}`);
+  }
+
+  // 4. #place-library separates "Library" from .side__badge and countRunning() appends .sr-only context.
+  assert.match(html, /id="place-library"[^>]*><svg aria-hidden="true"><use href="#i-library"\/><\/svg><span>Library<\/span> <span class="side__badge num" hidden><\/span><\/button>/);
+  const countRunningBlock = main.slice(main.indexOf('function countRunning()'), main.indexOf('function showTitles()'));
+  assert.match(countRunningBlock, /span\('sr-only',\s*runningBadgeSuffix\(running\)\)/);
+});
+
+test('inline-icon carries role="img" and all static and dynamic decorative SVGs carry aria-hidden="true"', () => {
+  const main = read('main.js');
+
+  // 1. Inline sync icon in Player Subtitles Timing instructions has role="img" and aria-label="Said now".
+  const inlineIcons = [...html.matchAll(/<svg\b[^>]*class="[^"]*\binline-icon\b[^"]*"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(inlineIcons.length, 1, 'expected one .inline-icon SVG in index.html');
+  assert.match(inlineIcons[0], /\brole="img"/);
+  assert.match(inlineIcons[0], /\baria-label="Said now"/);
+
+  // 2. Every exposed decorative <svg> in index.html carries aria-hidden="true".
+  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  const stack = [];
+  const exposedMissing = [];
+  for (const match of cleanHtml.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*)>/g)) {
+    const [, closing, rawTag, attrs] = match;
+    const tag = rawTag.toLowerCase();
+    const selfClosing = /\/\s*$/.test(attrs) || voidTags.has(tag);
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const ancestorHidden = stack.some((entry) => entry.hidden);
+    const hasAriaHidden = /\baria-hidden="true"/.test(attrs);
+    if (tag === 'svg') {
+      const isMeaningfulImg = /\brole="img"/.test(attrs) && /\baria-label="[^"]+"/.test(attrs);
+      if (!isMeaningfulImg && !ancestorHidden && !hasAriaHidden) {
+        exposedMissing.push(match[0]);
+      }
+    }
+    if (!selfClosing) {
+      stack.push({ tag, hidden: hasAriaHidden });
+    }
+  }
+  assert.deepEqual(exposedMissing, [], `decorative <svg> elements missing aria-hidden="true": ${exposedMissing.join(', ')}`);
+
+  // 3. main.js routes dynamic decorative icons through iconMarkup(id) with aria-hidden="true".
+  assert.match(main, /function iconMarkup\(id\)\s*\{\s*return `<svg aria-hidden="true"><use href="#\$\{id\}"\/><\/svg>`;\s*\}/);
+  assert.match(main, /remove\.innerHTML = iconMarkup\('i-close'\);/);
+  assert.match(main, /close\.innerHTML = iconMarkup\('i-close'\);/);
+  assert.match(main, /button\.innerHTML = iconMarkup\(icon\);/);
+  const rawSvgLiterals = [...main.matchAll(/<svg\b[^>]*>/g)].map((m) => m[0]);
+  assert.deepEqual(rawSvgLiterals, ['<svg aria-hidden="true">'], 'all dynamic SVGs in main.js must come from iconMarkup()');
+});
