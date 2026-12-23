@@ -1629,8 +1629,18 @@ function showViewerPage() {
   if (!task) return closeViewer();
   document.getElementById('viewer-title').textContent = task.title || task.fileName;
   document.getElementById('viewer-count').textContent = ids.length > 1 ? `${at + 1} of ${ids.length}` : '';
-  viewerPrev.disabled = at === 0;
-  viewerNext.disabled = at === ids.length - 1;
+  const prevDisabled = at === 0;
+  const nextDisabled = at === ids.length - 1;
+  const active = document.activeElement;
+  if (prevDisabled && active === viewerPrev) {
+    viewerNext.disabled = nextDisabled;
+    (nextDisabled ? document.getElementById('viewer-close') : viewerNext)?.focus();
+  } else if (nextDisabled && active === viewerNext) {
+    viewerPrev.disabled = prevDisabled;
+    (prevDisabled ? document.getElementById('viewer-close') : viewerPrev)?.focus();
+  }
+  viewerPrev.disabled = prevDisabled;
+  viewerNext.disabled = nextDisabled;
   if (task.kind === 'picture') {
     const img = image(task, (missing) => missing.replaceWith(named(task)));
     img.loading = 'eager';
@@ -1852,7 +1862,12 @@ function showResumed(at) {
   playerResumed.querySelector('span').textContent = `Playing from ${clock(at)}`;
   playerResumed.hidden = false;
   clearTimeout(showResumed.timer);
-  showResumed.timer = setTimeout(() => (playerResumed.hidden = true), 6000);
+  showResumed.timer = setTimeout(() => {
+    if (playerResumed.contains(document.activeElement)) {
+      (playerVideo && !playerVideo.hidden ? playerVideo : document.getElementById('player-close'))?.focus();
+    }
+    playerResumed.hidden = true;
+  }, 6000);
 }
 
 /** The back button: to the clip's video while a clip is edited, else to the place the player was opened over. */
@@ -2210,11 +2225,24 @@ document.addEventListener('click', (e) => {
 // ── The transcript and the subtitles ──
 
 /** Shows `track`'s subtitles: its lines in the transcript, the line on show over the video; null shows none. */
-function showSubtitles(track) {
+function showSubtitles(track, { inPlace = false } = {}) {
+  const prevTrack = playing.shown;
+  const lines = track?.lines ?? [];
+  const canPatch =
+    inPlace &&
+    Boolean(track) &&
+    Boolean(prevTrack) &&
+    (prevTrack.language ?? null) === (track.language ?? null) &&
+    lines.length > 0 &&
+    playerLines.children.length === lines.length;
   playing.shown = track;
-  // Lines chosen are those of the track shown before.
-  playing.anchor = null;
-  playing.pick = null;
+  if (!canPatch) {
+    // Lines chosen are those of the track shown before.
+    playing.anchor = null;
+    playing.pick = null;
+  } else if (playing.pick) {
+    playing.pick = selection(lines, playing.pick.first, playing.pick.last);
+  }
   // Drawn again from nothing, whatever was on show.
   playing.line = null;
   const { tracks } = playing;
@@ -2241,41 +2269,80 @@ function showSubtitles(track) {
   );
   playerSubtitles.hidden = tracks.length === 0;
   document.getElementById('player-subtitles-label').textContent = tracks.length ? 'Show' : 'No subtitles next to this video yet.';
-  const lines = track?.lines ?? [];
   playerLinesHead.hidden = !track;
   // Subtitles Chaya made name the model that heard them, and where; a site's say nothing more.
   const made = playing?.made?.language === track?.language ? playing.made : null;
   const by = made ? ` · Made by ${made.model}${made.on === 'graphicsCard' ? ', on the graphics card' : ''}` : '';
   playerLinesHead.textContent = track ? `${languageName(track.language)} · ${count(lines.length, 'line')}${by}` : '';
-  playerLines.replaceChildren(
-    ...lines.map((line, i) => {
-      const li = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'player__line';
-      button.dataset.line = String(i);
-      const text = span('', line.text);
-      // The second language's line at the same moment, under it.
-      const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
-      if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
-      button.append(span('num', clock(line.start / 1000)), text);
-      // Shift-click: the lines from the one clicked before to this one, chosen for a clip.
-      button.addEventListener('mousedown', (e) => e.shiftKey && e.preventDefault());
-      button.addEventListener('click', (e) => {
-        if (e.shiftKey && playing.anchor !== null) {
-          pickLines(playing.anchor, i);
-          return;
-        }
-        playing.anchor = i;
-        if (playing.pick) pickLines(null);
-        playing.until = null;
-        playerVideo.currentTime = line.start / 1000;
-        playerVideo.play().catch(() => {});
-      });
-      li.append(button, lineActions(i));
-      return li;
-    }),
-  );
+  if (canPatch) {
+    lines.forEach((line, i) => {
+      const button = playerLines.children[i]?.querySelector('.player__line');
+      if (!button) return;
+      const num = button.querySelector('.num');
+      if (num) num.textContent = clock(line.start / 1000);
+      const text = num?.nextElementSibling;
+      if (text) {
+        text.textContent = line.text;
+        const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
+        if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
+      }
+    });
+  } else {
+    const active = document.activeElement;
+    let focusedLine = null;
+    if (active && playerLines.contains(active)) {
+      const rowLine = active.closest('li')?.querySelector('.player__line');
+      const idx = rowLine?.dataset.line !== undefined ? Number(rowLine.dataset.line) : 0;
+      focusedLine = Number.isInteger(idx) && idx >= 0 ? idx : 0;
+    }
+    playerLines.replaceChildren(
+      ...lines.map((line, i) => {
+        const li = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'player__line';
+        button.dataset.line = String(i);
+        const text = span('', line.text);
+        // The second language's line at the same moment, under it.
+        const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
+        if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
+        button.append(span('num', clock(line.start / 1000)), text);
+        // Shift-click or Shift+Enter / Shift+Space: the lines from the anchor to this one, chosen for a clip.
+        button.addEventListener('mousedown', (e) => e.shiftKey && e.preventDefault());
+        button.addEventListener('keydown', (e) => {
+          if (!e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.stopPropagation();
+          if (playing?.anchor !== null && playing?.anchor !== undefined) {
+            e.preventDefault();
+            pickLines(playing.anchor, i);
+          }
+        });
+        button.addEventListener('click', (e) => {
+          if (e.shiftKey && playing.anchor !== null) {
+            pickLines(playing.anchor, i);
+            return;
+          }
+          playing.anchor = i;
+          if (playing.pick) pickLines(null);
+          playing.until = null;
+          const current = playing?.shown?.lines[i];
+          if (current) playerVideo.currentTime = current.start / 1000;
+          playerVideo.play().catch(() => {});
+        });
+        li.append(button, lineActions(i));
+        return li;
+      }),
+    );
+    if (focusedLine !== null) {
+      if (lines.length > 0) {
+        const targetIdx = Math.min(focusedLine, lines.length - 1);
+        playerLines.querySelector(`[data-line="${targetIdx}"]`)?.focus();
+      } else {
+        document.getElementById('player-close')?.focus();
+      }
+    }
+  }
   showTiming();
   showPick();
   showSecond();
@@ -2676,6 +2743,9 @@ document.getElementById('player-close').addEventListener('click', () => (playing
 document.getElementById('player-full').addEventListener('click', () => fullWindow());
 document.getElementById('player-restart').addEventListener('click', () => {
   playerVideo.currentTime = 0;
+  if (playerResumed.contains(document.activeElement)) {
+    (playerVideo && !playerVideo.hidden ? playerVideo : document.getElementById('player-close'))?.focus();
+  }
   playerResumed.hidden = true;
 });
 for (const open of ['player-open', 'player-problem-open']) {
@@ -2701,6 +2771,17 @@ document.addEventListener(
         e.stopPropagation();
         showSettings(false);
       }
+      return;
+    }
+    if (
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      (e.key === 'Enter' || e.key === ' ') &&
+      e.target instanceof Element &&
+      e.target.closest('.player__line')
+    ) {
       return;
     }
     e.stopPropagation();
@@ -3137,9 +3218,24 @@ findInput.addEventListener('keydown', (e) => {
     narrow({ words: '' });
   }
 });
+function focusLibraryControl() {
+  if (!findField.hidden) {
+    findInput.focus();
+    return;
+  }
+  const library = downloadsNone.closest('.downloads');
+  const first = library ? focusableIn(library).find((el) => !downloadsNone.contains(el)) : null;
+  (first ?? document.getElementById('downloads-add'))?.focus();
+}
+
 document.getElementById('narrow-clear').addEventListener('click', () => {
+  const shouldFocus = downloadsNone.contains(document.activeElement);
   findInput.value = '';
+  if (shouldFocus) focusLibraryControl();
   narrow({ kind: null, site: null, words: '' });
+  if (shouldFocus && (document.activeElement === document.body || (findField.hidden && document.activeElement === findInput))) {
+    focusLibraryControl();
+  }
 });
 
 tauri?.event.listen('download', ({ payload }) => {
@@ -4549,7 +4645,18 @@ function showPick() {
     `${count(pick.count, 'line')} · ${clock(pick.start / 1000)}–${clock(pick.end / 1000)} · ${length}`;
 }
 document.getElementById('player-pick-make').addEventListener('click', () => makeClip());
-document.getElementById('player-pick-clear').addEventListener('click', () => pickLines(null));
+document.getElementById('player-pick-clear').addEventListener('click', () => {
+  const pickBox = document.getElementById('player-pick');
+  if (pickBox.contains(document.activeElement)) {
+    const anchor = playing?.anchor;
+    const target =
+      (anchor !== null && anchor !== undefined ? playerLines.querySelector(`[data-line="${anchor}"]`) : null) ??
+      playerLines.querySelector('.player__line') ??
+      document.getElementById('player-close');
+    target?.focus();
+  }
+  pickLines(null);
+});
 
 /** Ctrl+B: a clip of the lines chosen; with none, of the line on show; in a video without subtitles, ten seconds
  *  from the playhead. It opens on the timeline. */
@@ -5964,11 +6071,13 @@ async function stopEditing(keep) {
   if (!editing) return;
   const { index, field, li } = editing;
   editing = null;
+  const hadFocus = document.activeElement === field;
   const before = playing?.shown?.lines[index]?.text ?? '';
   const text = field.value;
   li.classList.remove('is-editing');
   field.remove();
   li.querySelector('.line__hint')?.remove();
+  if (hadFocus) li.querySelector('.player__line')?.focus();
   if (!keep || !playing || text.trim() === before.trim()) return;
   const taken = text.trim() === '';
   await changeSubtitles('edit_line', { index, text }, taken ? 'Line taken out.' : 'Line corrected.');
@@ -6045,13 +6154,17 @@ async function changeSubtitles(command, args, said) {
 function showChangedTracks(tracks, language) {
   playing.tracks = tracks;
   playing.line = null;
-  showSubtitles(tracks.find((t) => (t.language ?? null) === language) ?? tracks[0] ?? null);
+  showSubtitles(tracks.find((t) => (t.language ?? null) === language) ?? tracks[0] ?? null, { inPlace: true });
 }
 
 function showFixed(text, undo = true) {
+  const undoButton = document.getElementById('player-fixed-undo');
+  if (!undo && document.activeElement === undoButton) {
+    document.getElementById('player-fixed-close')?.focus();
+  }
   playerFixed.hidden = false;
   document.getElementById('player-fixed-text').textContent = text;
-  document.getElementById('player-fixed-undo').hidden = !undo;
+  undoButton.hidden = !undo;
 }
 
 document.getElementById('player-fixed-undo').addEventListener('click', async () => {
@@ -6069,4 +6182,13 @@ document.getElementById('player-fixed-undo').addEventListener('click', async () 
     showFixed(String(message), false);
   }
 });
-document.getElementById('player-fixed-close').addEventListener('click', () => (playerFixed.hidden = true));
+document.getElementById('player-fixed-close').addEventListener('click', () => {
+  if (playerFixed.contains(document.activeElement)) {
+    const transcriptVisible = !document.getElementById('panel-transcript')?.hidden;
+    const target =
+      (transcriptVisible && (playerLines.querySelector('[aria-current="true"]') ?? playerLines.querySelector('.player__line'))) ||
+      document.getElementById('player-close');
+    target?.focus();
+  }
+  playerFixed.hidden = true;
+});
