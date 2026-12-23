@@ -19,6 +19,21 @@ registerHooks({
 const htmlSource = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
 const realSetTimeout = globalThis.setTimeout;
 const tick = (ms = 25) => new Promise((r) => realSetTimeout(r, ms));
+/** Waits until `ready` holds, however slow the machine: a set wait is too short on a busy one. */
+const until = async (ready, what) => {
+  const deadline = performance.now() + 10_000;
+  while (!ready()) {
+    assert.ok(performance.now() < deadline, `waited too long for ${what}`);
+    await tick(5);
+  }
+};
+/** Opens the video on Home's big card and waits for its `lines` transcript lines. */
+const openFromHome = async (app, lines) => {
+  await until(() => !app.doc.getElementById('home-hero').hidden, 'the video on Home');
+  app.doc.getElementById('hero-play').click();
+  const transcript = app.doc.getElementById('player-lines');
+  await until(() => transcript.children.length === lines, `${lines} transcript lines`);
+};
 const describeEl = (el) => {
   if (!el) return String(el);
   const id = el.id ? `#${el.id}` : '';
@@ -895,8 +910,7 @@ test('in-place transcript edit and sayNow() retiming keep DOM nodes, focus, seco
   try {
     app.storage.set('chaya.player.second', 'es');
     // Open player via hero play button
-    app.doc.getElementById('hero-play').click();
-    await tick();
+    await openFromHome(app, 3);
 
     const playerLines = app.doc.getElementById('player-lines');
     assert.equal(playerLines.children.length, 3);
@@ -973,8 +987,7 @@ test('stopEditing restores focus on Escape and unchanged Enter, does not hijack 
   });
 
   try {
-    app.doc.getElementById('hero-play').click();
-    await tick();
+    await openFromHome(app, 2);
 
     const playerLines = app.doc.getElementById('player-lines');
     const line1Btn = playerLines.children[1].querySelector('.player__line');
@@ -1037,9 +1050,9 @@ test('#viewer boundary focus handoff moves focus from disabled prev/next to oppo
     // Open Library in Grid view and click the 2-picture post tile to open #viewer
     app.doc.getElementById('place-library').click();
     app.doc.querySelector('#downloads-view [data-view="grid"]').click();
-    await tick();
-    const tile = app.doc.getElementById('download-grid').querySelector('.tile');
-    assert.ok(tile, 'expected grid tile for 2-picture post');
+    const grid = app.doc.getElementById('download-grid');
+    await until(() => grid.querySelector('.tile'), 'the grid tile for the 2-picture post');
+    const tile = grid.querySelector('.tile');
     tile.click();
 
     const prev = app.doc.getElementById('viewer-prev');
@@ -1091,8 +1104,7 @@ test('all five self-hiding inline buttons transfer focus before hiding', async (
 
   try {
     // Open player (video 1 has watchedSeconds: 20 so #player-resumed appears)
-    app.doc.getElementById('hero-play').click();
-    await tick();
+    await openFromHome(app, 2);
     const video = app.doc.getElementById('player-video');
     video.dispatchEvent(app.makeEvent('loadedmetadata', { bubbles: false }));
 
@@ -1194,8 +1206,7 @@ test('Shift+Enter and Shift+Space on .player__line select transcript clip ranges
   });
 
   try {
-    app.doc.getElementById('hero-play').click();
-    await tick();
+    await openFromHome(app, 4);
 
     const playerLines = app.doc.getElementById('player-lines');
     const lines = [...playerLines.children].map((li) => li.querySelector('.player__line'));

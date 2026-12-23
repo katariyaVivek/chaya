@@ -1,5 +1,7 @@
 package com.chaya.app.adblock.engine
 
+import java.util.Locale
+
 /**
  * Scriptlet rules (`example.com##+js(set-constant, ads.enabled, false)`), the part of uBlock Origin's lists that runs a
  * small script at the start of a page: it turns off an ad's property, stops a pop-under's window.open, or takes the
@@ -65,7 +67,7 @@ internal class ScriptletRules private constructor(
             val at = line.indexOf(separator)
             val body = line.substring(at + separator.length).trim()
             if (!body.startsWith("+js(") || !body.endsWith(")")) return false
-            val sites = line.substring(0, at).split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val sites = line.substring(0, at).split(',').map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
             val include = sites.filter { !it.startsWith("~") }
             val except = sites.filter { it.startsWith("~") }.map { it.substring(1).removeSuffix(">>") }.toTypedArray()
             val args = parseArguments(body.substring(4, body.length - 1))
