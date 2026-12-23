@@ -327,6 +327,90 @@ test('--signal meets 3:1+ non-text contrast across all four theme entry paths an
   assert.match(cleanApp, /\.page-load\s*\{[^}]*var\(--signal\)/, '.page-load uses var(--signal)');
 });
 
+test('desktop controls (.swatch, .page-shield--off, .paste-subs__check) meet 3:1+ non-text contrast across all four theme entry paths', () => {
+  const resolve = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const compositeColor = (raw, ground, opacity = 1) => {
+    const base = raw.startsWith('#') ? { rgb: hex(raw), alpha: 1 } : rgbAlpha(raw);
+    return over({ rgb: base.rgb, alpha: base.alpha * opacity }, ground);
+  };
+  const cleanApp = appCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cssRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = cleanApp.match(new RegExp(`(?:^|[}\\s])${escaped}\\s*\\{([^}]*)\\}`));
+    return m ? m[1] : null;
+  };
+
+  const swatchRule = cssRule('.swatch');
+  assert.ok(swatchRule, 'expected .swatch rule in app.css');
+  const swatchBorderToken = swatchRule.match(/border\s*:\s*[\d.]+px\s+solid\s+var\((--[\w-]+)\)/)?.[1];
+  assert.ok(swatchBorderToken, '.swatch border must use a design token');
+  assert.match(swatchRule, /box-shadow\s*:\s*inset\s+0\s+0\s+0\s+1px\s+var\(--subtitle-outline\)/, '.swatch must include inset --subtitle-outline hairline');
+
+  const shieldOffSvgRule = cssRule('.page-shield--off svg');
+  const shieldSvgOpacity = Number(shieldOffSvgRule?.match(/opacity\s*:\s*([\d.]+)/)?.[1] ?? 1);
+  const shieldOffAfterRule = cssRule('.page-shield--off::after');
+  assert.ok(shieldOffAfterRule, 'expected .page-shield--off::after diagonal slash rule in app.css');
+  const shieldSlashToken = shieldOffAfterRule.match(/background\s*:\s*var\((--[\w-]+)\)/)?.[1];
+  assert.ok(shieldSlashToken, '.page-shield--off::after must use a design token for background');
+  assert.match(shieldOffAfterRule, /content\s*:\s*""/, '.page-shield--off::after must render content');
+  assert.match(shieldOffAfterRule, /rotate\(/, '.page-shield--off::after must draw a diagonal slash');
+  assert.match(shieldOffAfterRule, /pointer-events\s*:\s*none/, '.page-shield--off::after must not intercept clicks');
+
+  const checkRule = cssRule('.paste-subs__check');
+  assert.ok(checkRule, 'expected .paste-subs__check rule in app.css');
+  const checkBorderMatch = checkRule.match(/border\s*:\s*([\d.]+)px\s+solid\s+var\((--[\w-]+)\)/);
+  assert.ok(checkBorderMatch, '.paste-subs__check border must use a design token');
+  assert.ok(Number(checkBorderMatch[1]) >= 1.5, `.paste-subs__check border width should be >= 1.5px, got ${checkBorderMatch[1]}px`);
+  const checkBorderToken = checkBorderMatch[2];
+
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const bg = hex(resolve(theme, '--bg'));
+    const surface = over(rgbAlpha(resolve(theme, '--surface')), bg);
+    const wash = rgbAlpha(resolve(theme, '--wash'));
+    const washOverBg = over(wash, bg);
+    const washOverSurface = over(wash, surface);
+
+    // 1. .swatch border over .styles__lang (--wash over --bg and --surface)
+    const swatchRaw = resolve(theme, swatchBorderToken);
+    for (const [label, ground] of [['--wash over --bg', washOverBg], ['--wash over --surface', washOverSurface]]) {
+      const ratio = contrast(compositeColor(swatchRaw, ground), ground);
+      assert.ok(ratio >= 3, `${name}: .swatch border (${swatchBorderToken}) on ${label} is ${ratio.toFixed(2)}:1`);
+    }
+
+    // 2. .page-shield--off svg (inherits --muted from .icon-btn) and ::after slash over --bg and --surface
+    const shieldIconRaw = resolve(theme, '--muted');
+    const shieldSlashRaw = resolve(theme, shieldSlashToken);
+    for (const [label, ground] of [['--bg', bg], ['--surface', surface]]) {
+      const iconRatio = contrast(compositeColor(shieldIconRaw, ground, shieldSvgOpacity), ground);
+      assert.ok(iconRatio >= 3, `${name}: .page-shield--off svg (opacity ${shieldSvgOpacity}) on ${label} is ${iconRatio.toFixed(2)}:1`);
+      const slashRatio = contrast(compositeColor(shieldSlashRaw, ground), ground);
+      assert.ok(slashRatio >= 3, `${name}: .page-shield--off::after (${shieldSlashToken}) on ${label} is ${slashRatio.toFixed(2)}:1`);
+    }
+
+    // 3. Unchecked .paste-subs__check border over .paste-subs (--wash over --surface) and --bg
+    const checkRaw = resolve(theme, checkBorderToken);
+    for (const [label, ground] of [['.paste-subs (--wash over --surface)', washOverSurface], ['--bg', bg]]) {
+      const ratio = contrast(compositeColor(checkRaw, ground), ground);
+      assert.ok(ratio >= 3, `${name}: .paste-subs__check border (${checkBorderToken}) on ${label} is ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
 test('components use tokens, not literal colors', () => {
   const code = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/linear-gradient\(#000 0 0\)/g, '');
   assert.deepEqual(code.match(/#[0-9a-fA-F]{3,8}\b/g) ?? [], []);
