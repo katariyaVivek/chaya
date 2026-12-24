@@ -76,8 +76,8 @@ fun HeaderButton(icon: ImageVector, description: String, onClick: () -> Unit, mo
 fun SectionLabel(text: String, modifier: Modifier = Modifier, below: Dp = 8.dp) {
     Text(
         text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
         modifier = modifier.padding(top = 20.dp, bottom = below).headingSemantics(),
     )
 }

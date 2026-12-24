@@ -435,15 +435,15 @@ def cache_kb():
 
 
 def saved_line():
-    """The Library's line for the saved download: "Saved · 1.4 MB · 184p · 10.0.2.2", with "re-encoded to fit MP4"
-    after it when the stream could not be copied as it was."""
+    """The Library's line for the saved download as a screen reader is told it, "Saved · 10.0.2.2 · 184p · 1.4 MB",
+    with "re-encoded to fit MP4" after it when the stream could not be copied as it was."""
     nodes, _ = ui_dump()
     return next((text for text in visible_texts(nodes) if text.startswith("Saved · ")), None)
 
 
 def saved_kb():
     if not READS_FILES:
-        match = re.search(r"Saved · ([\d.]+) (KB|MB|GB)", saved_line() or "")
+        match = re.search(r"Saved · .*?([\d.]+) (KB|MB|GB)", saved_line() or "")
         if match:
             return int(float(match.group(1)) * {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[match.group(2)])
         return "no saved size on the screen"

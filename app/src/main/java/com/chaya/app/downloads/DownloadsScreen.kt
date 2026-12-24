@@ -1212,7 +1212,11 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false).then(
-                if (state == DownloadState.FAILED) Modifier.assertiveLiveRegion() else Modifier
+                when (state) {
+                    DownloadState.FAILED -> Modifier.assertiveLiveRegion()
+                    DownloadState.COMPLETED -> Modifier.semantics { contentDescription = spokenLine(task) }
+                    else -> Modifier
+                }
             )
         )
     }
@@ -1328,12 +1332,19 @@ private fun iconForMime(mimeType: String?): ImageVector = when {
 
 /**
  * The line under a finished download. A stream that is still only in the cache says so (it plays in Chaya), with
- * the reason when saving it as a file did not work; a file says how it was saved when there is something to add.
+ * the reason when saving it as a file did not work; a file says where it came from, and how it was saved when there is
+ * something to add. That it is saved is plain to see, and [spokenLine] says it.
  */
 internal fun completedLine(task: DownloadTask): String {
     if (task.canSaveAsFile) {
         return listOfNotNull(task.saveNote ?: "Plays in Chaya", finishedDetails(task).ifEmpty { null }).joinToString(" · ")
     }
     val details = listOfNotNull(finishedDetails(task).ifEmpty { null }, task.saveNote).joinToString(" · ")
-    return if (details.isEmpty()) "Saved" else "Saved · $details"
+    return details.ifEmpty { "Saved" }
+}
+
+/** [completedLine] as a screen reader says it, which has no picture or missing progress bar to go by. */
+internal fun spokenLine(task: DownloadTask): String {
+    val line = completedLine(task)
+    return if (task.canSaveAsFile || line == "Saved") line else "Saved · $line"
 }

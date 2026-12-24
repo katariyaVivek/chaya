@@ -198,7 +198,7 @@ internal fun SavedCard(item: LibraryItem, files: LibraryFiles?, modifier: Modifi
     }
 }
 
-/** A card's picture at 16:10, Stage's frame: the picture itself, a frame of a video, or its kind and name. */
+/** A card's picture at 16:10, Stage's frame: the picture itself, a frame of a video, or its kind's icon. */
 @Composable
 private fun Picture(item: LibraryItem, selected: Boolean, files: LibraryFiles?) {
     val cover = item.cover
@@ -225,7 +225,8 @@ private fun Picture(item: LibraryItem, selected: Boolean, files: LibraryFiles?) 
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            NamedIcon(iconFor(kind), item.title, tint = tintFor(kind))
+            // Its name is under it
+            Icon(iconFor(kind), contentDescription = null, tint = tintFor(kind), modifier = Modifier.align(Alignment.Center).size(28.dp))
         }
 
         if (kind == FileKind.VIDEO) {
