@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -55,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -527,22 +530,37 @@ private fun FoundHeader(state: LinkState.Found) {
     }
 }
 
-/** The qualities as tiles, four to a row, the one picked in ink: one choice, as radio buttons are. */
+/** The qualities as tiles, four to a row (two at large font scales), the one picked in ink: one choice, as radio buttons are. */
 @Composable
 private fun Qualities(choices: List<PlatformChoice>, picked: Int, onPick: (Int) -> Unit) {
+    val tilesPerRow = if (LocalDensity.current.fontScale >= LARGE_FONT_SCALE) {
+        QUALITIES_IN_A_ROW_LARGE_FONT
+    } else {
+        QUALITIES_IN_A_ROW
+    }
     Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        choices.withIndex().chunked(QUALITIES_IN_A_ROW).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        choices.withIndex().chunked(tilesPerRow).forEach { row ->
+            Row(
+                modifier = Modifier.height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 row.forEach { (index, choice) ->
-                    QualityTile(choice, index == picked, onClick = { onPick(index) }, modifier = Modifier.weight(1f))
+                    QualityTile(
+                        choice = choice,
+                        picked = index == picked,
+                        onClick = { onPick(index) },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
                 }
-                repeat(QUALITIES_IN_A_ROW - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(tilesPerRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
 private const val QUALITIES_IN_A_ROW = 4
+private const val QUALITIES_IN_A_ROW_LARGE_FONT = 2
+private const val LARGE_FONT_SCALE = 1.5f
 
 @Composable
 private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> Unit, modifier: Modifier) {
@@ -554,7 +572,8 @@ private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> 
             .clip(shape)
             .background(if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
-            .selectable(selected = picked, role = Role.RadioButton, onClick = onClick),
+            .selectable(selected = picked, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -704,6 +723,7 @@ private fun countOf(items: List<PostItem>): String {
 private fun saveAllLabel(items: List<PostItem>): String =
     if (items.size == 1) "Save ${kindOf(items.single())}" else "Save all ${items.size}"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Failed(
     state: LinkState.Failed,
@@ -738,7 +758,10 @@ private fun Failed(
             }
         }
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
                 onClick = onRetry,
                 shape = CircleShape,

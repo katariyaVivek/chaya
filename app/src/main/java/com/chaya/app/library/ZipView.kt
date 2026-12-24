@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -252,7 +253,7 @@ private fun ZipErrorState(
                 Button(
                     onClick = onRetry,
                     shape = CircleShape,
-                    modifier = Modifier.height(48.dp).pressScale(0.98f),
+                    modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
                 ) {
                     Text("Try again", style = MaterialTheme.typography.labelLarge)
                 }
