@@ -105,10 +105,7 @@ class DownloadManagerArchiveTest {
         )
         assertEquals(zip.length(), done.totalBytes)
         val itemsFolder = File("${zip.path}.items")
-        repeat(100) {
-            if (!itemsFolder.exists()) return@repeat
-            delay(20)
-        }
+        manager.drainBackgroundWork()
         assertFalse("the working folder is removed", itemsFolder.exists())
     }
 
@@ -202,11 +199,13 @@ class DownloadManagerArchiveTest {
     fun `a pause stops the wait before a file is asked for again, so a resume does not fetch twice`() = runBlocking {
         manager = DownloadManager(
             context, dao, server, freeBytes = { Long.MAX_VALUE }, archiveLister = lister,
-            archiveRetryDelaysMillis = listOf(300L),
+            archiveRetryDelaysMillis = listOf(10_000L),
         ).also { managers += it }
         lister.entries = listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b")
         val dropOnce = AtomicInteger(1)
         val firstFailureHandled = CompletableDeferred<Unit>()
+        val bStarted = CountDownLatch(1)
+        val releaseB = CountDownLatch(1)
         server.onCompleteDelivered = { url, result ->
             if (url.endsWith("/a") && result.isFailure) firstFailureHandled.complete(Unit)
         }
@@ -214,7 +213,8 @@ class DownloadManagerArchiveTest {
             when {
                 url.endsWith("/a") && dropOnce.getAndDecrement() > 0 -> Result.failure(SocketTimeoutException("timeout"))
                 url.endsWith("/b") -> {
-                    Thread.sleep(800) // still fetching when the stopped wait would have run out
+                    bStarted.countDown()
+                    assertTrue("timed out waiting to release /b", releaseB.await(10, TimeUnit.SECONDS))
                     Result.success(url.toByteArray())
                 }
                 else -> Result.success(url.toByteArray())
@@ -227,6 +227,8 @@ class DownloadManagerArchiveTest {
         withTimeout(10_000L) { firstFailureHandled.await() }
         manager.pauseDownload(waiting.id)
         manager.resumeDownload(waiting.id)
+        assertTrue("expected /b to start after resume", bStarted.await(10, TimeUnit.SECONDS))
+        releaseB.countDown()
         awaitTask { it.state == DownloadState.COMPLETED }
 
         assertEquals(listOf("https://cdn/a", "https://cdn/a", "https://cdn/b"), server.asked)
@@ -243,9 +245,19 @@ class DownloadManagerArchiveTest {
         assertEquals("This account is private, and you don't follow it", failed.error?.userMessage)
         assertFalse(failed.error!!.retryable)
         manager.drainBackgroundWork()
-        val stored = DownloadEntity.fromTask(failed).toTask().error
+
+        val row = rows.getById(failed.id)
+        assertEquals(DownloadState.FAILED, row?.state)
+        val stored = row?.toTask()?.error
         assertEquals(failed.error.userMessage, stored?.userMessage)
         assertEquals(false, stored?.retryable)
+
+        val restarted = newManager()
+        restarted.restore()
+        val restored = restarted.downloads.value.single { it.id == failed.id }
+        assertEquals(DownloadState.FAILED, restored.state)
+        assertEquals("This account is private, and you don't follow it", restored.error?.userMessage)
+        assertEquals(false, restored.error?.retryable)
     }
 
     @Test
@@ -328,10 +340,7 @@ class DownloadManagerArchiveTest {
         assertEquals("resuming after crash re-downloaded archive files", askedBeforeResume, server.asked.size)
         assertEquals("resuming after crash re-listed the account", listsBeforeResume, lister.sources.size)
         assertEquals(mapOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"), contents(File(done.filePath!!)))
-        repeat(100) {
-            if (!itemsFolder.exists()) return@repeat
-            delay(20)
-        }
+        restarted.drainBackgroundWork()
         assertFalse("working folder should be deleted after COMPLETED is persisted", itemsFolder.exists())
     }
 
@@ -811,9 +820,11 @@ private class FakeLister : ArchiveLister {
 private class HoldingArchiveDao(private val real: DownloadDao) : DownloadDao by real {
     @Volatile
     private var gate: CompletableDeferred<Unit>? = null
-    private val held = CompletableDeferred<Unit>()
+    @Volatile
+    private var held = CompletableDeferred<Unit>()
 
     fun holdCompleted() {
+        held = CompletableDeferred()
         gate = CompletableDeferred()
     }
 
