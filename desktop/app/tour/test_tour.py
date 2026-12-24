@@ -926,3 +926,25 @@ def test_ai_model_hides_popover_and_cleans_up_when_exception_occurs_with_popover
     assert service.server_close_called is True
 
 
+
+
+@pytest.mark.parametrize('note', [
+    '',
+    '\n\nThese lines are one sentence each, translated as a whole and shared out over the same lines: 1–2.',
+])
+def test_stand_in_service_translates_the_lines_asked_for(note):
+    question = (
+        'Video title: Walk\n\nThe transcript, for context (number: line):\n1: This is\n2: a walk: here.\n\n'
+        'Translate these lines into French. Answer with {"lines": []}, one item for each of the numbers 1, 2 '
+        f'and no others:\n1: This is\n2: a walk: here.{note}'
+    )
+    with tour.StandInService() as service:
+        request = tour.urllib.request.Request(
+            f'{service.address}/chat/completions',
+            data=json.dumps({'messages': [{'role': 'user', 'content': question}]}).encode(),
+        )
+        with tour.urllib.request.urlopen(request, timeout=5) as resp:
+            answer = json.loads(resp.read())
+    assert json.loads(answer['choices'][0]['message']['content']) == {
+        'lines': [{'n': 1, 'text': 'FR This is'}, {'n': 2, 'text': 'FR a walk: here.'}],
+    }

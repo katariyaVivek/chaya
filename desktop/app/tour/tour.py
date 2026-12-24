@@ -520,7 +520,8 @@ class StandInService:
                     ]})
                 elif 'Translate these lines' in question:
                     # Each line asked for, by its number: "12: text" becomes {"n": 12, "text": "FR text"}.
-                    wanted = question.split('and no others:\n', 1)[1].splitlines()
+                    # The list ends at a blank line; a note on which lines are one sentence can follow it.
+                    wanted = question.split('and no others:\n', 1)[1].split('\n\n', 1)[0].splitlines()
                     lines = [{'n': int(l.split(':', 1)[0]), 'text': 'FR ' + l.split(':', 1)[1].strip()} for l in wanted if ':' in l]
                     reply = json.dumps({'lines': lines})
                 else:
