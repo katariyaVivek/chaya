@@ -848,4 +848,225 @@ def test_incomplete_instagram_share_paths_fail_fast_without_network(monkeypatch,
 
 # endregion
 
+
+# region X photo tweets with external links
+
+
+class _FakeGalleryExtractor:
+    def __init__(self, category, messages):
+        self.category = category
+        self._messages = messages
+
+    def __iter__(self):
+        return iter(self._messages)
+
+
+def _tweet_photo_extractor(tweet_id='1234567890'):
+    from gallery_dl.extractor.message import Message
+
+    meta = {
+        'category': 'twitter',
+        'tweet_id': int(tweet_id),
+        'content': 'Check out these photos https://t.co/extlink',
+        'author': {'name': 'alice'},
+    }
+    return _FakeGalleryExtractor('twitter', [
+        (Message.Directory, '', dict(meta)),
+        (Message.Url, 'https://pbs.twimg.com/media/photo1.jpg?name=orig', {**meta, 'extension': 'jpg', 'width': 1200, 'height': 900}),
+        (Message.Url, 'https://pbs.twimg.com/media/photo2.jpg?name=orig', {**meta, 'extension': 'jpg', 'width': 1200, 'height': 900}),
+    ])
+
+
+def _block_network(monkeypatch):
+    import socket
+
+    def fail_socket(*args, **kwargs):
+        pytest.fail('offline test must not open a network socket')
+
+    monkeypatch.setattr(socket, 'create_connection', fail_socket)
+    monkeypatch.setattr(socket.socket, 'connect', fail_socket)
+
+
+@pytest.mark.parametrize('url', [
+    'https://x.com/alice/status/123',
+    'https://www.x.com/alice/status/123',
+    'https://mobile.x.com/alice/status/123',
+    'https://twitter.com/alice/status/123',
+    'https://mobile.twitter.com/alice/status/123',
+    'https://t.co/abc123',
+])
+def test_is_x_matches_x_twitter_subdomains_and_tco(url):
+    assert engine._is_x(url) is True
+    assert engine._may_hold_pictures(url, Exception('Unsupported URL: https://example.com/article')) is True
+
+
+@pytest.mark.parametrize('url', [
+    'https://sub.t.co/abc123',
+    'https://notx.com/alice/status/123',
+    'https://x.com.evil.example/alice/status/123',
+    'https://twitter.com.evil.example/alice/status/123',
+    'https://www.instagram.com/p/DPhoto1/',
+])
+def test_is_x_rejects_lookalikes_and_instagram_keeps_unsupported_closed(url):
+    assert engine._is_x(url) is False
+    assert engine._may_hold_pictures(url, Exception('Unsupported URL: https://example.com/article')) is False
+
+
+@pytest.mark.parametrize('extra_status', [
+    {'entities': {'urls': [{'expanded_url': 'https://example.com/article'}]}},
+    {'card': {'name': 'summary', 'binding_values': {'card_url': {'type': 'STRING', 'string_value': 'https://example.com/article'}}}},
+])
+def test_x_photo_tweet_with_external_link_or_summary_card_falls_back_to_gallery_dl(tmp_path, monkeypatch, extra_status):
+    from yt_dlp.extractor.generic import GenericIE
+    from yt_dlp.extractor.twitter import TwitterIE
+    from yt_dlp.utils import UnsupportedError
+
+    _block_network(monkeypatch)
+    status = {
+        'id_str': '1234567890',
+        'full_text': 'Check out these photos https://t.co/extlink',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {
+            'media': [
+                {'type': 'photo', 'media_url_https': 'https://pbs.twimg.com/media/photo1.jpg'},
+                {'type': 'photo', 'media_url_https': 'https://pbs.twimg.com/media/photo2.jpg'},
+            ],
+        },
+        **extra_status,
+    }
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: status)
+    monkeypatch.setattr(GenericIE, '_real_extract', lambda self, url: (_ for _ in ()).throw(UnsupportedError(url)))
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda url: _tweet_photo_extractor('1234567890'))
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/1234567890', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    media = answer['media']
+    assert [item['url'] for item in media['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+    assert media['formats'] == []
+    assert media['uploader'] == 'alice'
+
+
+def test_tco_short_link_to_photo_tweet_falls_back_to_gallery_dl_on_unsupported(tmp_path, monkeypatch):
+    from gallery_dl.extractor.message import Message
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    tweet_url = 'https://x.com/alice/status/1234567890'
+    tco_url = 'https://t.co/phototweet'
+
+    def fail_extract_info(self, url, download=True, **kwargs):
+        raise DownloadError('ERROR: Unsupported URL: https://example.com/article')
+
+    extractors = {
+        tco_url: _FakeGalleryExtractor('tco', [(Message.Queue, tweet_url, {})]),
+        tweet_url: _tweet_photo_extractor('1234567890'),
+    }
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract_info)
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', extractors.get)
+
+    answer = json.loads(engine.extract(tco_url, str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+
+
+def test_text_only_tweet_with_external_link_returns_unsupported(tmp_path, monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+
+    def fail_extract_info(self, url, download=True, **kwargs):
+        raise DownloadError('ERROR: Unsupported URL: https://example.com/article')
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract_info)
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda url: _FakeGalleryExtractor('twitter', []))
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/1234567890', str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unsupported'
+    assert 'media' not in answer
+
+
+def test_tco_link_to_non_x_page_returns_unsupported_without_following(tmp_path, monkeypatch):
+    from gallery_dl.extractor.message import Message
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    asked = []
+    tco_url = 'https://t.co/nonxpage'
+
+    def fail_extract_info(self, url, download=True, **kwargs):
+        raise DownloadError('ERROR: Unsupported URL: https://example.com/article')
+
+    def fake_find(url):
+        asked.append(url)
+        if url == tco_url:
+            return _FakeGalleryExtractor('tco', [(Message.Queue, 'https://example.com/article', {})])
+        pytest.fail(f'non-X target must not be followed: {url}')
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract_info)
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', fake_find)
+
+    answer = json.loads(engine.extract(tco_url, str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unsupported'
+    assert asked == [tco_url]
+
+
+@pytest.mark.parametrize('gdl_error, with_cookies, expected_kind', [
+    (gdl_exception.AuthRequired('cookies', 'login required'), False, 'needs_login'),
+    (RuntimeError("Sign in to confirm you're not a bot"), False, 'bot_check'),
+    (gdl_exception.AuthorizationError('Forbidden'), True, 'private'),
+    (RuntimeError('HTTP Error 429: Too Many Requests'), False, 'rate_limited'),
+    (RuntimeError('Connection timed out'), False, 'network'),
+])
+def test_x_unsupported_fallback_preserves_actionable_gallery_dl_errors(tmp_path, monkeypatch, gdl_error, with_cookies, expected_kind):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    cookie_file = None
+    if with_cookies:
+        cookie_path = tmp_path / 'cookies.txt'
+        cookie_path.write_text('# Netscape HTTP Cookie File\n')
+        cookie_file = str(cookie_path)
+
+    def fail_extract_info(self, url, download=True, **kwargs):
+        raise DownloadError('ERROR: Unsupported URL: https://example.com/article')
+
+    def fail_items(*args, **kwargs):
+        raise gdl_error
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fail_extract_info)
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/1234567890', str(tmp_path), cookie_file=cookie_file))
+
+    assert answer['error']['kind'] == expected_kind
+    assert 'media' not in answer
+
+
+@pytest.mark.parametrize('url', [
+    'https://x.com/alice',
+    'https://x.com/explore',
+])
+def test_non_tweet_x_urls_still_fail_fast_without_ytdlp_or_gallery_dl(tmp_path, monkeypatch, url):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda *a, **k: pytest.fail('yt-dlp should not run'))
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl should not run'))
+
+    answer = json.loads(engine.extract(url, str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unsupported'
+
+# endregion
+
 # endregion
