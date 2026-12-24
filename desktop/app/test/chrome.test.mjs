@@ -1004,4 +1004,109 @@ test('viewer, player, full-window toggle, and download row template expose expec
   assert.match(rowTitleBtn, /\bdisabled\b/);
 });
 
+test('Library header wraps cleanly and lets .find shrink to fit narrow or 200%-scaled columns', () => {
+  const head = rule('.downloads__head') ?? '';
+  assert.match(head, /flex-wrap:\s*wrap\b/, '.downloads__head must wrap controls onto multiple lines');
+  assert.match(head, /gap:\s*var\(--space-/, '.downloads__head must keep consistent spacing when wrapped');
+
+  const find = rule('.find') ?? '';
+  assert.doesNotMatch(find, /width:\s*min\(\s*240px,\s*50%\s*\)/, '.find must not cap width at a rigid 50%');
+
+  const headFind = rule('.downloads__head .find') ?? '';
+  assert.doesNotMatch(headFind, /flex:\s*none\b/, '.downloads__head .find must not lock flex: none');
+  assert.match(headFind, /flex:\s*1\s+1\b/, '.downloads__head .find must flex to fit available space');
+  assert.match(headFind, /min-width:\s*0\b/, '.downloads__head .find must allow shrinking to min-width: 0');
+});
+
+test('narrow rem media query stacks standard and clip-editing player layouts and wraps tabs without ellipsis clipping', () => {
+  const remMediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width:\s*\d+(?:\.\d+)?rem\s*\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  assert.ok(remMediaBlocks.length > 0, 'expected at least one rem-based max-width media query');
+  const combined = remMediaBlocks.join('\n');
+
+  // 1. Standard player body stacks into a single column with vertical scrolling
+  assert.match(
+    combined,
+    /\.player:not\(\.player--full\)\s+\.player__body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    'standard player body must stack to one column at narrow rem breakpoint'
+  );
+  assert.match(
+    combined,
+    /\.player:not\(\.player--full\)\s+\.player__body\s*\{[^}]*overflow-y:\s*auto\b/,
+    'stacked player body must scroll vertically'
+  );
+
+  // 2. Clip-editing player body stacks into a single column and resets explicit two-column placements
+  assert.match(
+    combined,
+    /\.player--editing:not\(\.player--full\)\s+\.player__body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    'clip-editing player body must stack to one column at narrow rem breakpoint'
+  );
+  assert.match(
+    combined,
+    /\.player--editing:not\(\.player--full\)\s+:is\(\.player__stage,\s*\.clip-transport,\s*\.cut,\s*\.player__panel\)\s*\{[^}]*grid-column:\s*auto;[^}]*grid-row:\s*auto;/,
+    'stacked clip editor must reset explicit grid-column and grid-row placements'
+  );
+
+  // 3. Player tabs wrap cleanly, hide horizontal-only .tabs__light, and style selected tab directly
+  assert.match(
+    combined,
+    /\.player\s+\.tabs\s*\{[^}]*flex-wrap:\s*wrap\b/,
+    'player tabs must wrap in narrow/scaled layouts'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__light\s*\{[^}]*display:\s*none\b/,
+    'horizontal-only .tabs__light must be hidden when tabs wrap'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\s*\{[^}]*white-space:\s*normal\b/,
+    'wrapped tabs must allow labels to display without nowrap clipping'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\s*\{[^}]*text-overflow:\s*clip\b/,
+    'wrapped tabs must not clip labels with ellipsis'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--text\)[^}]*color:\s*var\(--bg\)/,
+    'selected wrapped tab must be styled directly with --text background and --bg color'
+  );
+});
+
+test('Export dialog stacks to one column at narrow rem widths and wraps every segmented control without truncation', () => {
+  const remMediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width:\s*\d+(?:\.\d+)?rem\s*\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  const combined = remMediaBlocks.join('\n');
+
+  assert.match(
+    combined,
+    /\.export__form\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    '.export__form must collapse to a single column at narrow rem widths'
+  );
+  assert.match(
+    combined,
+    /\.export\s+\.seg\s+button\s*\{[^}]*white-space:\s*normal\b/,
+    '.export .seg button must allow label text to wrap at narrow rem widths'
+  );
+  assert.match(
+    combined,
+    /\.export\s+\.seg\s+button\s*\{[^}]*text-overflow:\s*clip\b/,
+    '.export .seg button must not truncate labels with ellipsis at narrow rem widths'
+  );
+
+  // Every segmented group inside .export__form carries seg--wrap, including quality, sound, and together
+  const exportForm = html.slice(html.indexOf('<div class="export__form">'), html.indexOf('<p class="export__where"'));
+  const segGroups = [...exportForm.matchAll(/<div\b([^>]*\bclass="[^"]*\bseg\b[^"]*"[^>]*)>/g)].map((m) => m[1]);
+  assert.ok(segGroups.length >= 10, `expected all export segmented groups, found ${segGroups.length}`);
+  for (const attrs of segGroups) {
+    assert.match(attrs, /\bclass="[^"]*\bseg--wrap\b/, `export segmented group must include seg--wrap: ${attrs}`);
+  }
+  for (const id of ['export-quality', 'export-sound', 'export-together']) {
+    const tag = exportForm.match(new RegExp(`<div[^>]*id="${id}"[^>]*>`))?.[0] ?? '';
+    assert.match(tag, /\bclass="[^"]*\bseg--wrap\b/, `#${id} must include seg--wrap`);
+  }
+});
+
+
 
