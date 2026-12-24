@@ -1876,10 +1876,12 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    // Real time, not paused: the stop comes from the test server's own thread after its answer has gone, and a paused
+    // clock jumps over the whole wait before that thread gets its turn.
+    #[tokio::test]
     async fn cancel_or_pause_during_retry_backoff_stops_immediately() {
         use crate::download::testserver::PathHook;
-        use tokio::time::Instant;
+        use std::time::Instant;
 
         let parts: Vec<Vec<u8>> = (0..3).map(|i| body(4_000, i)).collect();
         let long_waits = [Duration::from_secs(10), Duration::from_secs(10)];
