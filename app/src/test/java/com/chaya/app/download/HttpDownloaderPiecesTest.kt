@@ -9,6 +9,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -17,6 +18,7 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -51,14 +53,16 @@ class HttpDownloaderPiecesTest {
     private fun startOf(range: String?) = range?.let { Regex("""bytes=(\d+)-""").find(it) }?.groupValues?.get(1)?.toLong()
 
     /**
-     * Answers ranges after [delayMillis]. [answer] can replace the answer for a piece (by its first byte); [hold]
-     * keeps pieces waiting until [release] counts down.
+     * Answers ranges immediately unless gated. [answer] can replace the answer for a piece (by its first byte);
+     * [hold] keeps pieces waiting until [release] counts down; [onRangeRequest] runs before returning a 206;
+     * [onRequestDone] runs after [inFlight] is decremented.
      */
     private fun serve(
-        delayMillis: Long = 150,
         hold: (Long) -> Boolean = { false },
         release: CountDownLatch = CountDownLatch(0),
         honoursRanges: Boolean = true,
+        onRangeRequest: (start: Long) -> Unit = {},
+        onRequestDone: (remainingInFlight: Int) -> Unit = {},
         answer: (start: Long, ask: Int) -> MockResponse? = { _, _ -> null },
     ) {
         val asked = mutableMapOf<Long, Int>()
@@ -71,21 +75,21 @@ class HttpDownloaderPiecesTest {
                 try {
                     val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
                     if (!honoursRanges || match == null) {
-                        Thread.sleep(delayMillis)
                         return MockResponse().setResponseCode(200).setBody(Buffer().write(body))
                     }
                     val from = match.groupValues[1].toInt()
                     val to = match.groupValues[2].toIntOrNull()?.coerceAtMost(body.size - 1) ?: (body.size - 1)
                     val ask = synchronized(asked) { (asked[from.toLong()] ?: 0).plus(1).also { asked[from.toLong()] = it } }
                     if (hold(from.toLong())) release.await(10, TimeUnit.SECONDS)
-                    Thread.sleep(delayMillis)
+                    onRangeRequest(from.toLong())
                     answer(from.toLong(), ask)?.let { return it }
                     return MockResponse()
                         .setResponseCode(206)
                         .setHeader("Content-Range", "bytes $from-$to/${body.size}")
                         .setBody(Buffer().write(body.copyOfRange(from, to + 1)))
                 } finally {
-                    inFlight.decrementAndGet()
+                    val remaining = inFlight.decrementAndGet()
+                    onRequestDone(remaining)
                 }
             }
         }
@@ -138,7 +142,16 @@ class HttpDownloaderPiecesTest {
 
     @Test
     fun `pieces are fetched three at a time and the file arrives whole, byte for byte`() {
-        serve()
+        val overlap = CountDownLatch(2)
+        serve(
+            onRangeRequest = { start ->
+                // Piece 0 must return 206 before fetchInPieces starts concurrent workers for subsequent pieces.
+                if (start >= piece) {
+                    overlap.countDown()
+                    overlap.await(10, TimeUnit.SECONDS)
+                }
+            },
+        )
         val file = File(tempDir, "video.mp4.part")
 
         val run = start(downloader(), file)
@@ -182,19 +195,38 @@ class HttpDownloaderPiecesTest {
     @Test
     fun `cancel stops every piece on the way and nothing is reported`() {
         val release = CountDownLatch(1)
-        serve(hold = { it >= piece }, release = release)
+        val workersHeld = CountDownLatch(3)
+        val allInFlightDone = CountDownLatch(1)
+        val cancelled = AtomicBoolean(false)
+        serve(
+            hold = { start ->
+                if (start >= piece) {
+                    workersHeld.countDown()
+                    true
+                } else {
+                    false
+                }
+            },
+            release = release,
+            onRequestDone = { remaining ->
+                if (cancelled.get() && remaining == 0) allInFlightDone.countDown()
+            },
+        )
         val file = File(tempDir, "video.mp4.part")
         val downloader = downloader()
         val run = start(downloader, file)
-        waitFor("three pieces asked for") { ranges.size >= 3 }
+        assertTrue("expected three pieces to be held in flight", workersHeld.await(10, TimeUnit.SECONDS))
 
         downloader.cancel(1)
+        cancelled.set(true)
+        val askedAtCancel = ranges.size
         release.countDown()
-        Thread.sleep(500)
-        val askedAfterCancel = ranges.size
+        if (inFlight.get() == 0) allInFlightDone.countDown()
+        assertTrue("in-flight requests did not finish after cancel", allInFlightDone.await(10, TimeUnit.SECONDS))
 
-        assertFalse("a cancelled download does not report", run.done.await(1, TimeUnit.SECONDS))
-        assertEquals("no piece is asked for after cancel", askedAfterCancel, ranges.size)
+        assertEquals("no piece is asked for after cancel", askedAtCancel, ranges.size)
+        assertNull("a cancelled download does not report", run.result)
+        assertFalse("a cancelled download does not report", run.done.await(200, TimeUnit.MILLISECONDS))
         assertTrue("the record stays for a resume", PieceLog.fileFor(file).exists())
     }
 

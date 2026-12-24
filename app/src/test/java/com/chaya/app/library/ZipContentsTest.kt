@@ -67,9 +67,12 @@ class ZipContentsTest {
 
         assertArrayEquals(video, file.readBytes())
         assertEquals(File(out, "2026-10-02 second.mp4"), file)
-        val modified = file.lastModified()
-        Thread.sleep(20)
-        assertEquals(modified, ZipContents.extract(zip, item, out).lastModified())
+        val sentinel = ByteArray(video.size) { 0x5a }
+        file.writeBytes(sentinel)
+        assertEquals(file, ZipContents.extract(zip, item, out))
+        assertArrayEquals(sentinel, file.readBytes())
+        assertTrue(file.delete())
+        assertArrayEquals(video, ZipContents.extract(zip, item, out).readBytes())
         assertEquals(listOf("2026-10-02 second.mp4"), out.list()!!.toList())
     }
 
