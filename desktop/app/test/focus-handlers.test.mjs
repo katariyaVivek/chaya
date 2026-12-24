@@ -296,6 +296,7 @@ function createDom(html) {
 
     get firstElementChild() { return this.children[0] ?? null; }
     get lastElementChild() { return this.children[this.children.length - 1] ?? null; }
+    get lastChild() { return this.children[this.children.length - 1] ?? { textContent: this._text }; }
     get parentNode() { return this.parentElement; }
 
     prepend(...nodes) {
@@ -566,7 +567,7 @@ function createDom(html) {
     getContext() {
       return {
         clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {},
-        drawImage() {}, save() {}, restore() {}, scale() {},
+        drawImage() {}, save() {}, restore() {}, scale() {}, setTransform() {}, fillText() {}, setLineDash() {},
       };
     }
   }
@@ -823,7 +824,11 @@ async function bootApp({ tasks = [], tracks = [], invokeOverrides = {} } = {}) {
     }
   }
 
-  return { doc, makeEvent, invokeCalls, storage, restore };
+  function emit(name, payload) {
+    for (const fn of eventListeners.get(name) ?? []) fn({ payload });
+  }
+
+  return { doc, makeEvent, invokeCalls, storage, emit, restore };
 }
 
 function makeTask(id, overrides = {}) {
@@ -1235,3 +1240,459 @@ test('Shift+Enter and Shift+Space on .player__line select transcript clip ranges
     app.restore();
   }
 });
+
+test('showSecond() preserves keyboard focus on swatch, size, and font toggles without stealing focus', async () => {
+  const tracks = [
+    makeTrack('en', [{ start: 1000, end: 4000, text: 'Hello.' }]),
+    makeTrack('es', [{ start: 1000, end: 4000, text: 'Hola.' }]),
+  ];
+  const app = await bootApp({
+    tasks: [makeTask(1)],
+    tracks,
+    invokeOverrides: { video_subtitles: () => tracks },
+  });
+
+  try {
+    app.storage.set('chaya.player.second', 'es');
+    await openFromHome(app, 1);
+    app.doc.getElementById('tab-subtitles').click();
+
+    const styles = app.doc.getElementById('player-styles');
+    assert.equal(styles.hidden, false);
+
+    // 1. Color swatch toggle
+    const yellowSwatch = [...styles.querySelectorAll('.swatch')].find((b) => b.title === 'yellow');
+    assert.ok(yellowSwatch, 'expected yellow swatch in #player-styles');
+    const swatchKey = yellowSwatch.dataset.styleKey;
+    assert.ok(swatchKey, 'swatch should carry data-style-key');
+    yellowSwatch.focus();
+    yellowSwatch.click();
+    const rebuiltSwatch = styles.querySelector(`[data-style-key="${swatchKey}"]`);
+    assert.ok(rebuiltSwatch && rebuiltSwatch !== yellowSwatch, 'swatch should be rebuilt');
+    assert.equal(rebuiltSwatch.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuiltSwatch, 'focus should remain on rebuilt color swatch');
+
+    // 2. Size button toggle
+    const largeBtn = [...styles.querySelectorAll('button')].find((b) => b.textContent === 'L');
+    assert.ok(largeBtn, 'expected L size button in #player-styles');
+    const sizeKey = largeBtn.dataset.styleKey;
+    assert.ok(sizeKey, 'size button should carry data-style-key');
+    largeBtn.focus();
+    largeBtn.click();
+    const rebuiltSize = styles.querySelector(`[data-style-key="${sizeKey}"]`);
+    assert.equal(rebuiltSize.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuiltSize, 'focus should remain on rebuilt size button');
+
+    // 3. Font button toggle
+    const monoBtn = [...styles.querySelectorAll('button')].find((b) => b.textContent === 'Mono');
+    assert.ok(monoBtn, 'expected Mono font button in #player-styles');
+    const fontKey = monoBtn.dataset.styleKey;
+    assert.ok(fontKey, 'font button should carry data-style-key');
+    monoBtn.focus();
+    monoBtn.click();
+    const rebuiltFont = styles.querySelector(`[data-style-key="${fontKey}"]`);
+    assert.equal(rebuiltFont.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuiltFont, 'focus should remain on rebuilt font button');
+
+    // 4. Re-render while focus is elsewhere must NOT steal focus
+    const closeBtn = app.doc.getElementById('player-close');
+    closeBtn.focus();
+    const smallBtn = [...styles.querySelectorAll('button')].find((b) => b.textContent === 'S');
+    smallBtn.click();
+    assertSameEl(app.doc.activeElement, closeBtn, 'showSecond() must not steal focus from outside #player-styles');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('showVersions() preserves keyboard focus across async translation version switches and never steals focus', async () => {
+  const tracks = [
+    makeTrack('en', [{ start: 1000, end: 4000, text: 'Hello.' }]),
+    makeTrack('es', [{ start: 1000, end: 4000, text: 'Hola.' }]),
+  ];
+  let versions = [
+    { to: 'es', model: 'gpt-4o', made: 1700000000, whole: true, inFile: true },
+    { to: 'es', model: 'claude-3.5', made: 1700001000, whole: true, inFile: false },
+  ];
+  const app = await bootApp({
+    tasks: [makeTask(1)],
+    tracks,
+    invokeOverrides: {
+      video_subtitles: () => tracks,
+      video_translations: () => versions.map((v) => ({ ...v })),
+      use_translation: ({ model }) => {
+        versions = versions.map((v) => ({ ...v, inFile: v.model === model }));
+      },
+    },
+  });
+
+  try {
+    app.storage.set('chaya.player.second', 'es');
+    await openFromHome(app, 1);
+    app.doc.getElementById('tab-subtitles').click();
+
+    const box = app.doc.getElementById('player-versions');
+    await until(() => !box.hidden && box.querySelectorAll('button').length === 2, 'translation version buttons');
+
+    const claudeBtn = [...box.querySelectorAll('button')].find((b) => b.textContent === 'claude-3.5');
+    assert.ok(claudeBtn, 'expected claude-3.5 version button');
+    const versionKey = claudeBtn.dataset.version;
+    assert.ok(versionKey, 'version button should carry data-version');
+
+    claudeBtn.focus();
+    claudeBtn.click();
+    await until(
+      () => box.querySelector(`[data-version="${versionKey}"]`)?.getAttribute('aria-pressed') === 'true',
+      'rebuilt pressed claude-3.5 version button',
+    );
+    const rebuiltClaude = box.querySelector(`[data-version="${versionKey}"]`);
+    assertSameEl(app.doc.activeElement, rebuiltClaude, 'focus should stay on rebuilt translation version button');
+
+    // If the focused version disappears during reload, fall back to [aria-pressed="true"]
+    versions = [
+      { to: 'es', model: 'gpt-4o', made: 1700000000, whole: true, inFile: true },
+      { to: 'es', model: 'gemini-2.5', made: 1700002000, whole: true, inFile: false },
+    ];
+    // Trigger showSecond() -> showVersions() via a style button click without moving focus away from box
+    const styles = app.doc.getElementById('player-styles');
+    styles.querySelector('.swatch').click();
+    await until(
+      () => [...box.querySelectorAll('button')].some((b) => b.textContent === 'gemini-2.5'),
+      'updated version list without claude-3.5',
+    );
+    const pressedBtn = box.querySelector('[aria-pressed="true"]');
+    assertSameEl(app.doc.activeElement, pressedBtn, 'focus should fall back to [aria-pressed="true"] when focused version disappears');
+
+    // Background re-render when focus is outside #player-versions must not steal focus
+    const closeBtn = app.doc.getElementById('player-close');
+    closeBtn.focus();
+    const geminiBtn = [...box.querySelectorAll('button')].find((b) => b.textContent === 'gemini-2.5');
+    geminiBtn.click();
+    await until(
+      () => [...box.querySelectorAll('button')].find((b) => b.textContent === 'gemini-2.5')?.getAttribute('aria-pressed') === 'true',
+      'gemini-2.5 becomes pressed',
+    );
+    assertSameEl(app.doc.activeElement, closeBtn, 'showVersions() must not steal focus from outside #player-versions');
+  } finally {
+    app.restore();
+  }
+});
+
+test('showSpeechSettings() preserves focus on local pick, cloud pick, model deletion, and deletion refusal', async () => {
+  let speechState = {
+    available: true,
+    card: true,
+    used: 500_000_000,
+    ownKey: false,
+    jobs: [],
+    settings: { model: 'small', service: null, language: null, everyDownload: false, graphicsCard: true },
+    models: [
+      { id: 'tiny', name: 'Tiny', size: 75_000_000, fetched: true, arrived: 0, note: 'Fast' },
+      { id: 'small', name: 'Small', size: 425_000_000, fetched: true, arrived: 0, note: 'Balanced' },
+    ],
+    clouds: [
+      { id: 'groq', name: 'Groq', model: 'whisper-large-v3', price: '$0.04/hr', ready: true },
+    ],
+  };
+  let refuseDelete = false;
+
+  const app = await bootApp({
+    invokeOverrides: {
+      speech_status: () => ({
+        ...speechState,
+        settings: { ...speechState.settings },
+        models: speechState.models.map((m) => ({ ...m })),
+        clouds: speechState.clouds.map((c) => ({ ...c })),
+      }),
+      set_speech: ({ settings }) => {
+        speechState.settings = { ...settings };
+      },
+      delete_speech_model: ({ id }) => {
+        if (refuseDelete) return Promise.reject('Model is in use');
+        speechState.models = speechState.models.map((m) => (m.id === id ? { ...m, fetched: false, arrived: 0 } : m));
+        speechState.used = 425_000_000;
+        return null;
+      },
+    },
+  });
+
+  try {
+    app.doc.getElementById('settings-button').click();
+    const list = app.doc.getElementById('speech-models');
+    await until(() => list.querySelectorAll('.model__pick').length === 3, 'speech model buttons');
+
+    // 1. Select local model
+    const tinyPick = list.querySelector('[data-speech-pick="local:tiny"]');
+    assert.ok(tinyPick, 'expected local:tiny pick button');
+    tinyPick.focus();
+    tinyPick.click();
+    const rebuiltTiny = list.querySelector('[data-speech-pick="local:tiny"]');
+    assert.equal(rebuiltTiny.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuiltTiny, 'focus should stay on rebuilt local model pick button');
+
+    // 2. Select cloud service
+    const groqPick = list.querySelector('[data-speech-pick="cloud:groq"]');
+    assert.ok(groqPick, 'expected cloud:groq pick button');
+    groqPick.focus();
+    groqPick.click();
+    const rebuiltGroq = list.querySelector('[data-speech-pick="cloud:groq"]');
+    assert.equal(rebuiltGroq.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuiltGroq, 'focus should stay on rebuilt cloud service pick button');
+
+    // 3. Delete model refused -> focus remains on the delete button
+    refuseDelete = true;
+    const tinyDelete = list.querySelector('[data-speech-delete="tiny"]');
+    assert.ok(tinyDelete, 'expected tiny delete button');
+    tinyDelete.focus();
+    tinyDelete.click();
+    await until(() => app.doc.getElementById('speech-used').textContent === 'Model is in use', 'refusal message');
+    const rebuiltDelete = list.querySelector('[data-speech-delete="tiny"]');
+    assertSameEl(app.doc.activeElement, rebuiltDelete, 'focus should stay on .model__delete when deletion is refused');
+
+    // 4. Delete model succeeds -> .model__delete disappears, focus moves to that model's .model__pick
+    refuseDelete = false;
+    rebuiltDelete.click();
+    await until(() => !list.querySelector('[data-speech-delete="tiny"]'), 'tiny delete button removed');
+    const tinyPickAfterDelete = list.querySelector('[data-speech-pick="local:tiny"]');
+    assertSameEl(app.doc.activeElement, tinyPickAfterDelete, 'focus should move to local:tiny .model__pick after deletion');
+
+    // 5. Re-render when focus is outside #speech-models must not steal focus
+    const settingsClose = app.doc.getElementById('settings-close');
+    settingsClose.focus();
+    list.querySelector('[data-speech-pick="local:small"]').click();
+    assertSameEl(app.doc.activeElement, settingsClose, 'showSpeechSettings() must not steal focus from outside #speech-models');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('showClips() preserves focus across clip selection, closeCut(), Play button, and clip deletion', async () => {
+  const tracks = [
+    makeTrack('en', [
+      { start: 1000, end: 4000, text: 'First line.' },
+      { start: 5000, end: 8000, text: 'Second line.' },
+    ]),
+  ];
+  let clips = [
+    { id: 101, name: 'Opening', start: 1000, end: 4000 },
+    { id: 102, name: 'Finale', start: 5000, end: 8000 },
+  ];
+  const app = await bootApp({
+    tasks: [makeTask(1)],
+    tracks,
+    invokeOverrides: {
+      video_subtitles: () => tracks,
+      video_clips: () => clips.map((c) => ({ ...c })),
+      video_player_state: () => ({ start: 0, chapters: [], made: null, highlights: null, clips: clips.map((c) => ({ ...c })) }),
+      remove_clip: ({ clip }) => {
+        clips = clips.filter((c) => c.id !== clip);
+        return clips.map((c) => ({ ...c }));
+      },
+    },
+  });
+
+  try {
+    await openFromHome(app, 2);
+    app.doc.getElementById('tab-clips').click();
+    const list = app.doc.getElementById('player-clips');
+    await until(() => list.children.length === 2, 'two clip rows');
+
+    // 1. Clicking a clip button calls openCut() -> showClips() and keeps focus on rebuilt clip button
+    const clip101 = list.querySelector('[data-clip="101"]');
+    assert.ok(clip101, 'expected clip 101 button');
+    clip101.focus();
+    clip101.click();
+    const rebuilt101 = list.querySelector('[data-clip="101"]');
+    assert.ok(rebuilt101 && rebuilt101 !== clip101, 'clip 101 button should be rebuilt');
+    assert.equal(rebuilt101.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, rebuilt101, 'focus should remain on rebuilt clip button after openCut()');
+
+    // 2. Pressing Escape while focused on the clip button calls closeCut() -> showClips() and keeps focus
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    const afterClose = list.querySelector('[data-clip="101"]');
+    assert.equal(afterClose.getAttribute('aria-pressed'), 'false');
+    assertSameEl(app.doc.activeElement, afterClose, 'focus should remain on clip button after closeCut()');
+
+    // 3. Focus on clip Play button survives showClips() re-render
+    const play102 = list.querySelector('[data-clip-play="102"]');
+    assert.ok(play102, 'expected clip 102 Play button with data-clip-play');
+    play102.focus();
+    app.doc.getElementById('player-clips').querySelector('[data-clip="101"]').click(); // triggers showClips() without moving focus
+    const rebuiltPlay102 = list.querySelector('[data-clip-play="102"]');
+    assertSameEl(app.doc.activeElement, rebuiltPlay102, 'focus should remain on rebuilt clip Play button');
+
+    // 4. Background showClips() must not steal focus when focus is outside #player-clips
+    const closeBtn = app.doc.getElementById('player-close');
+    closeBtn.focus();
+    list.querySelector('[data-clip="102"]').click();
+    assertSameEl(app.doc.activeElement, closeBtn, 'showClips() must not steal focus from outside #player-clips');
+
+    // 5. Removing the focused last clip clamps focus to the previous sibling
+    const clip102 = list.querySelector('[data-clip="102"]');
+    clip102.focus();
+    app.doc.getElementById('cut-remove').click();
+    await until(() => list.children.length === 1, 'clip 102 removed');
+    const remaining101 = list.querySelector('[data-clip="101"]');
+    assertSameEl(app.doc.activeElement, remaining101, 'removing focused last clip should clamp focus to sibling');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('chips() and showSources() preserve focus on toggle-on, toggle-off, and fallback when group hides', async () => {
+  const tasks = [
+    makeTask(1, { kind: 'video', site: 'youtube', title: 'YT Video' }),
+    makeTask(2, { kind: 'picture', site: 'instagram', title: 'IG Photo' }),
+  ];
+  const app = await bootApp({ tasks });
+
+  try {
+    app.doc.getElementById('place-library').click();
+    const kinds = app.doc.getElementById('narrow-kind');
+    const sources = app.doc.getElementById('side-sources');
+    await until(() => kinds.querySelectorAll('button').length === 2, 'two kind chips');
+    await until(() => sources.querySelectorAll('button').length === 2, 'two source buttons');
+
+    // 1. Kind chip toggle-on and toggle-off
+    const videoChip = kinds.querySelector('[data-value="video"]');
+    assert.ok(videoChip, 'expected video kind chip with data-value');
+    videoChip.focus();
+    videoChip.click();
+    const videoPressed = kinds.querySelector('[data-value="video"]');
+    assert.equal(videoPressed.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, videoPressed, 'focus should stay on video chip when toggled on');
+
+    videoPressed.click();
+    const videoUnpressed = kinds.querySelector('[data-value="video"]');
+    assert.equal(videoUnpressed.getAttribute('aria-pressed'), 'false');
+    assertSameEl(app.doc.activeElement, videoUnpressed, 'focus should stay on video chip when toggled off');
+
+    // 2. Source filter toggle-on and toggle-off
+    const ytBtn = sources.querySelector('[data-site="youtube"]');
+    assert.ok(ytBtn, 'expected youtube source button with data-site');
+    ytBtn.focus();
+    ytBtn.click();
+    const ytPressed = sources.querySelector('[data-site="youtube"]');
+    assert.equal(ytPressed.getAttribute('aria-pressed'), 'true');
+    assertSameEl(app.doc.activeElement, ytPressed, 'focus should stay on youtube source button when toggled on');
+
+    ytPressed.click();
+    const ytUnpressed = sources.querySelector('[data-site="youtube"]');
+    assert.equal(ytUnpressed.getAttribute('aria-pressed'), 'false');
+    assertSameEl(app.doc.activeElement, ytUnpressed, 'focus should stay on youtube source button when toggled off');
+
+    // 3. Re-render when focus is elsewhere must not steal focus
+    const findInput = app.doc.getElementById('downloads-find');
+    findInput.focus();
+    kinds.querySelector('[data-value="picture"]').click();
+    assertSameEl(app.doc.activeElement, findInput, 'chips() must not steal focus from #downloads-find');
+    sources.querySelector('[data-site="instagram"]').click();
+    assertSameEl(app.doc.activeElement, findInput, 'showSources() must not steal focus from #downloads-find');
+
+    // 4. Unpressing a filter whose only item was removed hides the group and falls back predictably
+    app.emit('download', { type: 'removed', id: 2 });
+    await until(() => !kinds.hidden && !sources.hidden, 'selected filters stay shown while pressed');
+    // Unpress kind filter -> only video remains -> #narrow-kind hides -> focus falls back to #downloads-find
+    const picChip = kinds.querySelector('[data-value="picture"]');
+    picChip.focus();
+    picChip.click();
+    assert.equal(kinds.hidden, true, '#narrow-kind should hide when fewer than two kinds remain');
+    assertSameEl(app.doc.activeElement, findInput, 'chips() should fall back to #downloads-find when group hides');
+
+    // Unpress source filter -> only youtube remains -> #side-sources hides -> focus falls back to #place-library
+    const igBtn = sources.querySelector('[data-site="instagram"]');
+    igBtn.focus();
+    igBtn.click();
+    assert.equal(sources.hidden, true, '#side-sources should hide when fewer than two sources remain');
+    assertSameEl(app.doc.activeElement, app.doc.getElementById('place-library'), 'showSources() should fall back to #place-library when group hides');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('showAi() moves focus to #ai-key (or #ai-service when hidden) after Remove it, and never steals focus', async () => {
+  let aiState = {
+    services: [
+      { id: 'openai', name: 'OpenAI', key: true, local: false, keysAt: 'https://platform.openai.com/api-keys' },
+      { id: 'ollama', name: 'Ollama', key: false, local: true, address: 'http://localhost:11434/v1' },
+    ],
+    settings: { service: 'openai', address: null, model: 'gpt-4o' },
+    keys: ['openai'],
+    running: [],
+  };
+  let refuseForget = false;
+  let switchToLocalOnForget = false;
+
+  const app = await bootApp({
+    invokeOverrides: {
+      ai_status: () => ({
+        services: aiState.services.map((s) => ({ ...s })),
+        settings: { ...aiState.settings },
+        keys: [...aiState.keys],
+        running: [...aiState.running],
+      }),
+      forget_ai_key: ({ service }) => {
+        if (refuseForget) return Promise.reject('Could not remove key');
+        aiState.keys = aiState.keys.filter((k) => k !== service);
+        if (switchToLocalOnForget) aiState.settings.service = 'ollama';
+        return null;
+      },
+      ai_models: () => [],
+    },
+  });
+
+  try {
+    app.doc.getElementById('settings-button').click();
+    const aiKeyNote = app.doc.getElementById('ai-key-note');
+    await until(() => aiKeyNote.querySelector('button')?.textContent === 'Remove it', 'Remove it button');
+
+    // 1. Refused removal keeps focus on rebuilt Remove it button
+    refuseForget = true;
+    const removeBtn = aiKeyNote.querySelector('button');
+    removeBtn.focus();
+    removeBtn.click();
+    await tick();
+    const rebuiltRemove = aiKeyNote.querySelector('button');
+    assert.equal(rebuiltRemove?.textContent, 'Remove it');
+    assertSameEl(app.doc.activeElement, rebuiltRemove, 'focus should stay on Remove it when removal fails');
+
+    // 2. Successful removal moves focus to #ai-key when #ai-key-box is visible
+    refuseForget = false;
+    rebuiltRemove.click();
+    await until(() => aiKeyNote.querySelector('button')?.textContent !== 'Remove it', 'Remove it disappears');
+    assertSameEl(app.doc.activeElement, app.doc.getElementById('ai-key'), 'focus should move to #ai-key after Remove it');
+
+    // 3. When #ai-key-box becomes hidden on reload, focus falls back to #ai-service
+    aiState.keys = ['openai'];
+    // Re-open settings to trigger loadAi() with key present
+    app.doc.getElementById('settings-close').click();
+    app.doc.getElementById('settings-button').click();
+    await until(() => aiKeyNote.querySelector('button')?.textContent === 'Remove it', 'Remove it restored');
+    switchToLocalOnForget = true;
+    const removeBtn2 = aiKeyNote.querySelector('button');
+    removeBtn2.focus();
+    assertSameEl(app.doc.activeElement, removeBtn2, 'removeBtn2 should be focused before click');
+    removeBtn2.click();
+    await until(() => app.doc.getElementById('ai-key-box').hidden === true, '#ai-key-box hides for local service');
+    const aiServiceControl = app.doc.getElementById('ai-service-picker') ?? app.doc.getElementById('ai-service');
+    assertSameEl(app.doc.activeElement, aiServiceControl, 'focus should fall back to #ai-service-picker when #ai-key-box hides');
+
+    // 4. Background loadAi() while focus is elsewhere must not steal focus
+    aiState.settings.service = 'openai';
+    aiState.keys = ['openai'];
+    const settingsClose = app.doc.getElementById('settings-close');
+    settingsClose.focus();
+    app.doc.getElementById('settings-close').click();
+    app.doc.getElementById('settings-button').click();
+    await until(() => aiKeyNote.querySelector('button')?.textContent === 'Remove it', 'Remove it re-rendered');
+    assert.notEqual(app.doc.activeElement, app.doc.getElementById('ai-key'), 'showAi() must not steal focus when focus was outside #ai-key-note');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
