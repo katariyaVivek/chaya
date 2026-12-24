@@ -80,6 +80,7 @@ import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 
@@ -511,14 +512,15 @@ internal fun NewTabPage(
 
                 SectionTitle("Quick sites")
                 // Bookmarks first, then the sites Chaya knows; one row, scrolled sideways when long.
-                // Just the four known sites spread across the width, as before any bookmark.
+                // Just the four known sites spread across the width, unless large text needs more of it for their names.
                 val sites = (bookmarks + quickSites).distinctBy { it.url }
+                val scrolls = bookmarks.isNotEmpty() || isLargeText()
                 val sideways = rememberScrollState()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (bookmarks.isEmpty()) Modifier else Modifier.horizontalScroll(sideways)),
-                    horizontalArrangement = if (bookmarks.isEmpty()) Arrangement.SpaceBetween else Arrangement.spacedBy(8.dp)
+                        .then(if (scrolls) Modifier.horizontalScroll(sideways) else Modifier),
+                    horizontalArrangement = if (scrolls) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween
                 ) {
                     sites.forEach { site -> SiteTile(site, onSelectUrl) }
                 }
@@ -583,7 +585,8 @@ private fun SiteTile(site: QuickSite, onClick: (String) -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(72.dp)
+            // With large text, wide enough for "Instagram" and narrow enough that the third shows there are more
+            .width(if (isLargeText()) 120.dp else 72.dp)
             .pressScale()
             .clip(RoundedCornerShape(16.dp))
             .clickable { onClick(site.url) }

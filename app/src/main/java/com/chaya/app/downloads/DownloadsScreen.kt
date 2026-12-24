@@ -143,6 +143,7 @@ import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 import com.chaya.app.ui.theme.tabular
@@ -843,9 +844,12 @@ private fun DownloadCard(
     // Videos play in Chaya, pictures and ZIPs open in Chaya's built-in viewers, anything else opens externally.
     val opening = openingOf(task, onOpen, onPlay, onView)
 
+    // With large text the name keeps the width beside the picture, and how far it is goes under both, right across
+    val stateBelow = isLargeText()
+
     // A row on the page's own ground, its picture on the margin; the ground covers the red while it is swiped away
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier
                 .defaultMinSize(minHeight = MinTouchTarget)
                 .then(
@@ -853,40 +857,47 @@ private fun DownloadCard(
                     else Modifier
                 )
                 .padding(start = PageMargin, top = 8.dp, bottom = 8.dp, end = IconEdge),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            DownloadThumb(task, files)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DownloadThumb(task, files)
 
-            Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = displayTitle(task),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayTitle(task),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = if (stateBelow) 4 else 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!stateBelow) {
+                        Spacer(Modifier.height(4.dp))
+                        StateArea(task, subtitleStage)
+                    }
+                }
+
+                Spacer(Modifier.width(4.dp))
+                ActionsRow(
+                    task = task,
+                    onPause = onPause,
+                    onResume = onResume,
+                    onCancel = onCancel,
+                    onDelete = onDelete,
+                    onOpen = onOpen,
+                    onPlay = onPlay,
+                    onSaveAsFile = onSaveAsFile,
+                    onShare = onShare,
+                    onView = onView,
+                    subtitleStage = subtitleStage,
+                    onStopPipeline = onStopPipeline,
+                    onRetryPipeline = onRetryPipeline,
                 )
-                Spacer(Modifier.height(4.dp))
-                StateArea(task, subtitleStage)
             }
-
-            Spacer(Modifier.width(4.dp))
-            ActionsRow(
-                task = task,
-                onPause = onPause,
-                onResume = onResume,
-                onCancel = onCancel,
-                onDelete = onDelete,
-                onOpen = onOpen,
-                onPlay = onPlay,
-                onSaveAsFile = onSaveAsFile,
-                onShare = onShare,
-                onView = onView,
-                subtitleStage = subtitleStage,
-                onStopPipeline = onStopPipeline,
-                onRetryPipeline = onRetryPipeline,
-            )
+            if (stateBelow) {
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.padding(end = PageMargin - IconEdge)) { StateArea(task, subtitleStage) }
+            }
         }
     }
 }

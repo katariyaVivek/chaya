@@ -57,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -79,6 +78,7 @@ import com.chaya.app.subtitles.pipelineLanguageName
 import com.chaya.app.ui.player.translateTargets
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.pressScale
 import com.chaya.app.ui.theme.rememberHaptics
 
@@ -533,7 +533,7 @@ private fun FoundHeader(state: LinkState.Found) {
 /** The qualities as tiles, four to a row (two at large font scales), the one picked in ink: one choice, as radio buttons are. */
 @Composable
 private fun Qualities(choices: List<PlatformChoice>, picked: Int, onPick: (Int) -> Unit) {
-    val tilesPerRow = if (LocalDensity.current.fontScale >= LARGE_FONT_SCALE) {
+    val tilesPerRow = if (isLargeText()) {
         QUALITIES_IN_A_ROW_LARGE_FONT
     } else {
         QUALITIES_IN_A_ROW
@@ -560,7 +560,6 @@ private fun Qualities(choices: List<PlatformChoice>, picked: Int, onPick: (Int) 
 
 private const val QUALITIES_IN_A_ROW = 4
 private const val QUALITIES_IN_A_ROW_LARGE_FONT = 2
-private const val LARGE_FONT_SCALE = 1.5f
 
 @Composable
 private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> Unit, modifier: Modifier) {

@@ -22,10 +22,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.media3.common.util.UnstableApi
+import com.chaya.app.browser.NewTabPage
 import com.chaya.app.browser.TabSummary
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.downloads.DownloadActions
+import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.home.HomeContent
 import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Welcome
@@ -432,5 +435,58 @@ class FontScalingLayoutTest {
             )
         }
         assertButtonTextFits("Try again", minHeight = 48.dp)
+    }
+
+    /** Every word shown: neither cut at the end of its last line nor taller than its place. */
+    private fun assertWhole(label: String, node: SemanticsNodeInteraction) {
+        val layout = textLayoutOf(node)
+        assertFalse("$label is cut off", (0 until layout.lineCount).any { layout.isLineEllipsized(it) } || layout.didOverflowHeight)
+    }
+
+    private fun saved(id: Long, title: String, state: DownloadState) = DownloadTask(
+        id = id,
+        url = "https://cdn.example/$id.mp4",
+        pageUrl = "https://www.youtube.com/watch?v=$id",
+        fileName = "$title.mp4",
+        title = title,
+        mimeType = "video/mp4",
+        filePath = "/tmp/$id.mp4",
+        state = state,
+        downloadedBytes = 96_000_000,
+        totalBytes = 240_000_000,
+    )
+
+    @Test
+    fun `a download's name and how far it is are whole at 2x font scale`() {
+        setScaledContent {
+            DownloadsContent(
+                tasks = listOf(
+                    saved(1, "How the lighthouse keeper lives", DownloadState.DOWNLOADING),
+                    saved(2, "Walking the ridge at dusk", DownloadState.COMPLETED),
+                ),
+                grid = false,
+                onGridChange = {},
+                files = null,
+                actions = DownloadActions(),
+            )
+        }
+        listOf("How the lighthouse keeper lives", "Walking the ridge at dusk", "40%").forEach { words ->
+            assertWhole(words, composeRule.onNodeWithText(words, useUnmergedTree = true))
+        }
+        assertWhole("the saved line", composeRule.onNodeWithText("YouTube", substring = true, useUnmergedTree = true))
+        // How far it is has the width under the picture too, not only what is left beside it
+        val name = composeRule.onNodeWithText("How the lighthouse keeper lives", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val far = composeRule.onNodeWithText("40%", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("progress starts at ${far.left}, the name at ${name.left}", far.left < name.left)
+    }
+
+    @Test
+    fun `the quick sites' names are whole at 2x font scale`() {
+        setScaledContent {
+            NewTabPage(visible = true, showOnboardingHint = false, onDismissOnboardingHint = {}, onSelectUrl = {})
+        }
+        listOf("YouTube", "Instagram", "TikTok").forEach { name ->
+            assertWhole(name, composeRule.onNodeWithText(name, useUnmergedTree = true))
+        }
     }
 }
