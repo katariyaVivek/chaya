@@ -27,6 +27,60 @@ fn synthetic_transcript(target_bytes: usize) -> Transcript {
 }
 
 #[test]
+fn split_sidecars_and_playback_index_compact_io_ratios() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("videos");
+    let videos = Videos::in_folder(folder.clone());
+
+    let transcript = synthetic_transcript(32 * 1024);
+    let transcript_bytes = serde_json::to_vec(&transcript).unwrap().len() as u64;
+    assert!(transcript_bytes >= 32 * 1024);
+
+    let video_count = 5u64;
+    videos.heard(1, transcript, "tiny", Device::GraphicsCard).unwrap();
+    videos.stopped_on(1, 120.0, Some(3600.0), 1_000).unwrap();
+
+    let meta_seed = std::fs::read(folder.join("1.json")).unwrap();
+    let transcript_seed = std::fs::read(folder.join("1.transcript.json")).unwrap();
+    for id in 2..=video_count {
+        std::fs::write(folder.join(format!("{id}.json")), &meta_seed).unwrap();
+        std::fs::write(folder.join(format!("{id}.transcript.json")), &transcript_seed).unwrap();
+    }
+    let ids: Vec<u64> = (1..=video_count).collect();
+
+    assert!(videos.continue_watching(&ids).is_some());
+
+    let fresh = Videos::in_folder(folder.clone());
+    let watching = fresh.continue_watching(&ids);
+    assert!(watching.is_some());
+    assert_eq!(watching, fresh.continue_watching(&ids));
+
+    let playback_index_bytes = std::fs::metadata(folder.join("playback.json")).unwrap().len();
+
+    fresh.stopped_on(3, 125.0, Some(3600.0), 2_000).unwrap();
+    let meta_bytes = std::fs::metadata(folder.join("3.json")).unwrap().len();
+    let playback_after_bytes = std::fs::metadata(folder.join("playback.json")).unwrap().len();
+    let stopped_written = meta_bytes + playback_after_bytes;
+
+    let meta = fresh.load_metadata(3);
+    assert_eq!(meta.resume_at(), 125.0);
+    assert_eq!(meta.transcript_language.as_deref(), Some("en"));
+    assert_eq!(meta.transcript_model.as_deref(), Some("tiny"));
+    assert!(meta.transcript.is_none());
+
+    let monolithic_per_video = transcript_bytes + meta_bytes;
+    let baseline_cw_read = monolithic_per_video * video_count;
+    let baseline_stopped_write = monolithic_per_video;
+    let baseline_open_read = monolithic_per_video * 5;
+
+    assert!(stopped_written < 2048, "stopped should write < 2 KB, wrote {stopped_written} bytes");
+    assert!(playback_index_bytes * 10 <= baseline_cw_read, "continue_watching read volume must be at least 10x lower");
+    assert!(stopped_written * 10 <= baseline_stopped_write, "stopped write volume must be at least 10x lower");
+    assert!(meta_bytes * 10 <= baseline_open_read, "player_open read volume must be at least 10x lower");
+}
+
+#[test]
+#[ignore = "benchmark: run with cargo test -p chaya-core --release --test video_benchmark -- --ignored --nocapture"]
 fn split_sidecars_and_playback_index_benchmark_50_videos() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("videos");
