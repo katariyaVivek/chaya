@@ -3,13 +3,13 @@ package com.chaya.app.downloads
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadStep
 import com.chaya.app.download.DownloadTask
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.Instant
-import java.time.ZoneOffset
-import java.util.Locale
 
 /** Pins how downloads are split into sections and how each one is titled and described. */
 class DownloadSectionsTest {
@@ -114,8 +114,8 @@ class DownloadSectionsTest {
     fun `finished details list size, quality and site, skipping what is unknown`() {
         val base = task(1, DownloadState.COMPLETED).copy(totalBytes = 50_331_648L, qualityHeight = 720)
 
-        assertEquals("48.0 MB · 720p · example.com", finishedDetails(base))
-        assertEquals("48.0 MB · example.com", finishedDetails(base.copy(qualityHeight = null)))
+        assertEquals("example.com · 720p · 48.0 MB", finishedDetails(base))
+        assertEquals("example.com · 48.0 MB", finishedDetails(base.copy(qualityHeight = null)))
         assertEquals("example.com", finishedDetails(base.copy(totalBytes = null, downloadedBytes = 0, qualityHeight = 0)))
     }
 
@@ -123,7 +123,7 @@ class DownloadSectionsTest {
     fun `finished details fall back to downloaded bytes when no total was reported`() {
         val stream = task(1, DownloadState.COMPLETED).copy(totalBytes = null, downloadedBytes = 2_097_152L, pageUrl = null)
 
-        assertEquals("2.0 MB · cdn.example.com", finishedDetails(stream))
+        assertEquals("cdn.example.com · 2.0 MB", finishedDetails(stream))
     }
 
     // ---- what a running download's card says ---- //

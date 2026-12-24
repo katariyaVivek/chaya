@@ -87,11 +87,11 @@
   --font-display: "Cabinet Grotesk", "Geist", "Segoe UI Variable Display", sans-serif;
   /* For subtitles only, when a language is given a serif */
   --font-serif: Georgia, "Cambria", "Times New Roman", serif;
-  --text-sm: 13px; --leading-sm: 18px;
-  --text-md: 14px; --leading-md: 20px;
-  --text-lg: 16px; --leading-lg: 24px;
-  --title-size: 24px; --title-leading: 32px; /* Cabinet Grotesk 600: page titles */
-  --wordmark-size: 20px;
+  --text-sm: 0.8125rem; --leading-sm: 1.125rem;
+  --text-md: 0.875rem; --leading-md: 1.25rem;
+  --text-lg: 1rem; --leading-lg: 1.5rem;
+  --title-size: 1.5rem; --title-leading: 2rem; /* Cabinet Grotesk 600: page titles */
+  --wordmark-size: 1.25rem;
 
   /* Shape */
   --radius-sm: 10px;
@@ -108,7 +108,7 @@
   --space-5: 40px;
   --space-6: 48px;
   --space-8: 64px;
-  --control-height: 40px;
+  --control-height: max(40px, calc(var(--leading-lg) + var(--space-1) * 2));
 
   /* Motion */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);

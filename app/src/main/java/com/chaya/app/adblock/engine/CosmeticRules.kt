@@ -1,5 +1,7 @@
 package com.chaya.app.adblock.engine
 
+import java.util.Locale
+
 /**
  * Element-hiding rules (`example.com##.ad-box`, `##.ad-banner`, exceptions `example.com#@#.ad-banner`), turned
  * into CSS that sets `display: none` on what they select. uBlock Origin's `:remove()` hides as well, and its
@@ -116,9 +118,9 @@ internal class CosmeticRules private constructor(
             if (!plain && !isProcedural(selector)) return false
             val constraint = if (sites.isBlank()) null else DomainConstraint.parse(sites, ',')
             // `example.com>>` (that site's pages and their frames): the page itself is what Chaya styles.
-            val include = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }
+            val include = sites.split(',').map { it.trim().lowercase(Locale.ROOT).removeSuffix(">>") }
                 .filter { it.isNotEmpty() && !it.startsWith("~") }
-            val except = sites.split(',').map { it.trim().lowercase().removeSuffix(">>") }.filter { it.startsWith("~") }
+            val except = sites.split(',').map { it.trim().lowercase(Locale.ROOT).removeSuffix(">>") }.filter { it.startsWith("~") }
                 .map { it.substring(1) }.toTypedArray()
 
             if (exception) {
@@ -205,7 +207,7 @@ internal class CosmeticRules private constructor(
             if (!rule.endsWith(")")) return false
             val at = rule.lastIndexOf(":style(")
             if (at <= 0) return false
-            val declarations = rule.substring(at + 7, rule.length - 1).lowercase()
+            val declarations = rule.substring(at + 7, rule.length - 1).lowercase(Locale.ROOT)
             if (declarations.isBlank() || UNSAFE_STYLE.any { declarations.contains(it) }) return false
             return isPlainSelector(rule.substring(0, at))
         }
@@ -219,7 +221,7 @@ internal class CosmeticRules private constructor(
             if (selector.any { it == '{' || it == '}' || it == '<' || it == '\n' || it == '\r' }) return false
             if (PROCEDURAL.none { selector.contains(it) }) return false
             if (selector.contains(":shadow(")) return false
-            val lower = selector.lowercase()
+            val lower = selector.lowercase(Locale.ROOT)
             return UNSAFE_STYLE.none { it != "{" && it != "}" && it != "<" && it != "\\" && lower.contains(it) }
         }
 

@@ -1,37 +1,31 @@
 package com.chaya.app.ui.components
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.ProfileMatch
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 
 /**
  * An Instagram or X account: save everything it has posted as one ZIP. Saving with the person's sign-in is
  * offered only when the browser here is signed in to that site ([signedIn]), and only ever on their tap; without
  * one, the site shows a visitor little or nothing, which the sheet says plainly.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSheet(
     profile: ProfileMatch,
@@ -41,41 +35,42 @@ fun ProfileSheet(
     onDismiss: () -> Unit,
 ) {
     val site = profile.platform.displayName
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    val haptics = rememberHaptics()
+    fun save(useSignIn: Boolean) {
+        haptics.saved()
+        onSave(useSignIn)
+    }
+    ChayaSheet(
+        onDismiss = onDismiss,
+        title = "@${profile.username}",
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp, top = 4.dp)) {
-            SheetHeading(text = "@${profile.username}")
-            Text(
-                text = "$site account",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Text(
+            text = "$site account",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Save every photo and video @${profile.username} has posted, as one ZIP in your Downloads.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(20.dp))
+        if (signedIn) {
+            MainButton("Save all posts with my sign-in") { save(useSignIn = true) }
+            Spacer(Modifier.height(8.dp))
+            SecondButton("Try without signing in") { save(useSignIn = false) }
             Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Save every photo and video @${profile.username} has posted, as one ZIP in your Downloads.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+            Note(
+                "Your sign-in lets $site show everything you can see there. Sites can limit accounts that " +
+                    "download a lot, so Chaya goes at the site's own pace; a big account takes a while."
             )
-            Spacer(Modifier.height(20.dp))
-            if (signedIn) {
-                MainButton("Save all posts with my sign-in") { onSave(true) }
-                Spacer(Modifier.height(8.dp))
-                SecondButton("Try without signing in") { onSave(false) }
-                Spacer(Modifier.height(12.dp))
-                Note(
-                    "Your sign-in lets $site show everything you can see there. Sites can limit accounts that " +
-                        "download a lot, so Chaya goes at the site's own pace; a big account takes a while."
-                )
-            } else {
-                MainButton("Try without signing in") { onSave(false) }
-                Spacer(Modifier.height(8.dp))
-                SecondButton("Sign in to $site first", onSignIn)
-                Spacer(Modifier.height(12.dp))
-                Note(visitorNote(profile.platform))
-            }
+        } else {
+            MainButton("Try without signing in") { save(useSignIn = false) }
+            Spacer(Modifier.height(8.dp))
+            SecondButton("Sign in to $site first", onSignIn)
+            Spacer(Modifier.height(12.dp))
+            Note(visitorNote(profile.platform))
         }
     }
 }
@@ -93,9 +88,9 @@ private fun MainButton(label: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(0.98f),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
     ) {
-        Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(20.dp))
+        Icon(ChayaIcons.FolderZip, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)
     }
@@ -106,7 +101,7 @@ private fun SecondButton(label: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(0.98f),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge)
     }

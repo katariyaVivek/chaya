@@ -71,6 +71,7 @@ class HttpDownloader(
          * once that restart has let go of the file.
          */
         fun cancel() {
+            // Before the lock: a restart holds it while it deletes the partial file, and must find this when it goes on
             cancelled = true
             stopCalls()
         }

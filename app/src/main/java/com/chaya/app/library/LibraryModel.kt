@@ -1,7 +1,7 @@
 package com.chaya.app.library
 
-import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.displayTitle
 import com.chaya.app.downloads.sourceHost
@@ -219,12 +219,33 @@ fun unfinishedCount(tasks: List<DownloadTask>): Int =
  * is rather than where it came from.
  */
 fun cardDetails(item: LibraryItem): String {
-    val site = siteOf(item.cover).let { site -> if (site == SourceSite.OTHER) sourceHost(item.cover) else site.label }
     val rest = when (item) {
         is LibraryItem.Post -> "${item.tasks.size} files"
         is LibraryItem.Single -> (item.task.totalBytes?.takeIf { it > 0 } ?: item.task.downloadedBytes)
             .takeIf { it > 0 }
             ?.let(::formatFileSize)
     }
-    return listOfNotNull(site, rest).joinToString(" · ")
+    return listOfNotNull(sourceName(item.cover), rest).joinToString(" · ")
+}
+
+/** Where [task] came from by name: "YouTube", or the site's own address where Chaya has no name for it. */
+fun sourceName(task: DownloadTask): String? =
+    siteOf(task).let { site -> if (site == SourceSite.OTHER) sourceHost(task) else site.label }
+
+/** The kinds and sites worth offering to narrow the Library by, in their own order. */
+data class NarrowChoices(val kinds: List<FileKind>, val sites: List<SourceSite>) {
+    val isEmpty: Boolean get() = kinds.isEmpty() && sites.isEmpty()
+}
+
+/**
+ * What the Library of [tasks] can be narrowed by: the kinds it holds when it holds more than one, the sites likewise,
+ * and always the [kind] and [site] chosen now, so a choice can be let go after its last download is deleted.
+ */
+fun narrowChoices(tasks: List<DownloadTask>, kind: FileKind?, site: SourceSite?): NarrowChoices {
+    val kinds = tasks.mapNotNullTo(mutableSetOf()) { kindOf(it) }.apply { kind?.let(::add) }
+    val sites = tasks.mapTo(mutableSetOf()) { siteOf(it) }.apply { site?.let(::add) }
+    return NarrowChoices(
+        kinds = if (kinds.size > 1 || kind != null) kinds.sorted() else emptyList(),
+        sites = if (sites.size > 1 || site != null) sites.sorted() else emptyList(),
+    )
 }

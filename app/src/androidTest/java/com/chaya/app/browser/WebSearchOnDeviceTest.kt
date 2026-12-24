@@ -24,7 +24,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * *Web search* on a word chosen with a long press opens a new tab in Chaya, on any phone. Where an app takes web
@@ -60,10 +59,7 @@ class WebSearchOnDeviceTest {
                 }
                 it.setContentView(web)
             }
-            assertTrue("the page did not load", loaded.await(30, TimeUnit.SECONDS))
-            assertTrue("the activity never had focus", waitFor { activity.hasWindowFocus() })
-            // Let the page draw once, so the press lands on the word rather than on nothing yet.
-            SystemClock.sleep(1_000)
+            awaitPageReadyForTap(activity, web, loaded, instrumentation)
 
             val at = IntArray(2)
             instrumentation.runOnMainSync { web.getLocationOnScreen(at) }

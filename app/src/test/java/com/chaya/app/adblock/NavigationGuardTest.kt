@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** Chaya's own pop-up and redirect blocker: what the person asked for goes, what a page does on its own is stopped. */
 class NavigationGuardTest {
@@ -286,5 +287,32 @@ class NavigationGuardTest {
                 "dest.example",
             ),
         )
+    }
+
+    @Test
+    fun `siteOfUrl and leadsTo normalize with root locale under Turkish default locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            tap("https://IMAGES.EXAMPLE/item/1?ref=a", frameUrl = "https://INSTAGRAM.COM/feed", top = true)
+            assertEquals(ALLOW, go("https://images.example/item/1?ref=b", from = "https://www.instagram.com/feed"))
+            assertEquals(ALLOW, go("https://m.instagram.com/reel/1", hasGesture = false, from = "https://WWW.INSTAGRAM.COM/"))
+            assertTrue(
+                NavigationGuard.leadsTo(
+                    "https://R.EXAMPLE/out?url=https%3A%2F%2FIMASDK.GOOGLEAPIS.COM%2Fpage",
+                    "https://imasdk.googleapis.com/page",
+                    "imasdk.googleapis.com",
+                ),
+            )
+            assertTrue(
+                NavigationGuard.leadsTo(
+                    "https://IMAGES.EXAMPLE/ITEM/42?a=1",
+                    "https://images.example/item/42?b=2",
+                    "images.example",
+                ),
+            )
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

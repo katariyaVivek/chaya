@@ -1,26 +1,19 @@
 package com.chaya.app.diagnostics
 
-import com.chaya.app.ui.components.headingSemantics
-
-import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.ScreenHeader
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,7 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.chaya.app.platform.EngineSets
+import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
 import kotlinx.coroutines.launch
 
 /**
@@ -78,7 +77,7 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
     Scaffold(
         topBar = {
             ScreenHeader("Diagnostics", onBack = onNavigateBack) {
-                HeaderButton(Icons.Default.Share, "Share log", onClick = {
+                HeaderButton(ChayaIcons.Share, "Share log", onClick = {
                     scope.launch {
                         val text = eventLog.exportText().ifBlank { "No events recorded yet." }
                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -98,81 +97,121 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-        ) {
-            if (crashes.isNotEmpty()) {
+        DiagnosticsContent(
+            crashes = crashes,
+            engineStatus = engineStatus,
+            showInsights = showInsights,
+            insights = insights,
+            lines = lines,
+            onShareCrash = { report ->
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Chaya crash report")
+                    putExtra(Intent.EXTRA_TEXT, report.toText())
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(intent, "Share crash report"))
+                }.onFailure {
+                    scope.launch { snackbarHostState.showSnackbar("No app can share this report") }
+                }
+            },
+            onDeleteCrash = { report ->
+                CrashReporter.deleteReport(context, report.fileName)
+                crashes = CrashReporter.listReports(context)
+            },
+            onUpdatesChange = { on ->
+                app.appScope.launch {
+                    app.engineSets.setUpdatesOn(on)
+                    if (on) runCatching { app.engineUpdater.updateIfDue() }
+                }
+            },
+            onToggleInsights = { showInsights = !showInsights },
+            modifier = Modifier.padding(padding),
+        )
+    }
+}
+
+/**
+ * Stateless diagnostics body rendered as one unified scrollable [LazyColumn] so crash reports,
+ * [EngineSection], expanded [InsightsSection], and event log lines never clip or hide each other.
+ */
+@Composable
+internal fun DiagnosticsContent(
+    crashes: List<CrashReport>,
+    engineStatus: EngineSets.EngineStatus,
+    showInsights: Boolean,
+    insights: Insights?,
+    lines: List<String>,
+    onShareCrash: (CrashReport) -> Unit,
+    onDeleteCrash: (CrashReport) -> Unit,
+    onUpdatesChange: (Boolean) -> Unit,
+    onToggleInsights: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = PageMargin, end = PageMargin, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (crashes.isNotEmpty()) {
+            item(key = "crash-reports-heading") {
                 Text(
                     text = "Crash reports",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.headingSemantics(),
+                    modifier = Modifier.headingSemantics().padding(bottom = 2.dp),
                 )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(crashes, key = { it.fileName }) { report ->
-                        CrashRow(
-                            report = report,
-                            onShare = {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Chaya crash report")
-                                    putExtra(Intent.EXTRA_TEXT, report.toText())
-                                }
-                                runCatching {
-                                    context.startActivity(Intent.createChooser(intent, "Share crash report"))
-                                }.onFailure {
-                                    scope.launch { snackbarHostState.showSnackbar("No app can share this report") }
-                                }
-                            },
-                            onDelete = {
-                                CrashReporter.deleteReport(context, report.fileName)
-                                crashes = CrashReporter.listReports(context)
-                            },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
             }
+            items(crashes, key = { it.fileName }) { report ->
+                CrashRow(
+                    report = report,
+                    onShare = { onShareCrash(report) },
+                    onDelete = { onDeleteCrash(report) },
+                )
+            }
+            item(key = "crash-reports-spacer") {
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        item(key = "engine-section") {
             EngineSection(
                 status = engineStatus,
-                onUpdatesChange = { on ->
-                    app.appScope.launch {
-                        app.engineSets.setUpdatesOn(on)
-                        if (on) runCatching { app.engineUpdater.updateIfDue() }
-                    }
-                },
+                onUpdatesChange = onUpdatesChange,
+                modifier = Modifier.padding(bottom = 12.dp),
             )
-            Spacer(Modifier.height(16.dp))
+        }
+        item(key = "event-log-note") {
             Text(
                 text = "Event log — URLs are scrubbed, nothing leaves the phone unless you share it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
-            Spacer(Modifier.height(12.dp))
+        }
+        item(key = "insights-section") {
             InsightsSection(
                 expanded = showInsights,
                 insights = insights,
-                onToggle = { showInsights = !showInsights },
+                onToggle = onToggleInsights,
+                modifier = Modifier.padding(bottom = 8.dp),
             )
-            Spacer(Modifier.height(12.dp))
-            if (lines.isEmpty()) {
+        }
+        if (lines.isEmpty()) {
+            item(key = "empty-log") {
                 Text(
                     text = "No events yet. Browse a page and download something.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(lines) { line ->
-                        Text(
-                            text = line,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+            }
+        } else {
+            items(lines) { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }
@@ -193,10 +232,10 @@ private fun CrashRow(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconButton(onClick = onShare) {
-                Icon(imageVector = Icons.Default.Share, contentDescription = "Share crash report")
+                Icon(imageVector = ChayaIcons.Share, contentDescription = "Share crash report")
             }
             IconButton(onClick = onDelete) {
-                Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete crash report")
+                Icon(imageVector = ChayaIcons.Delete, contentDescription = "Delete crash report")
             }
         }
     }
@@ -208,8 +247,9 @@ internal fun InsightsSection(
     expanded: Boolean,
     insights: Insights?,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column {
+    Column(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -225,7 +265,7 @@ internal fun InsightsSection(
             )
         }
         if (expanded) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             val data = insights
             if (data == null) {
                 Text(

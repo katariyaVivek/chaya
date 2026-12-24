@@ -9,13 +9,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.chaya.app.subtitles.SubtitleLine
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.Locale
 
 /** The player's transcript: every line with its time, the one being said marked, and a line tapped plays from it. */
 @RunWith(RobolectricTestRunner::class)
@@ -33,7 +33,7 @@ class TranscriptTest {
     fun `every line shows with its time, the one being said marked`() {
         composeRule.setContent { Transcript(lines, language = "en", current = 1, onSeek = {}) }
 
-        composeRule.onNodeWithText("TRANSCRIPT · ENGLISH").assertExists()
+        composeRule.onNodeWithText("Transcript · English").assertExists()
         composeRule.onNodeWithText("0:01").assertExists()
         composeRule.onNodeWithText("1:05").assertExists()
         composeRule.onNodeWithText("Hello there.").assertIsNotSelected()

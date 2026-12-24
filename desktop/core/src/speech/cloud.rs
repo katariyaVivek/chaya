@@ -1075,39 +1075,74 @@ mod tests {
     async fn stop_during_retry_after_sleep_cancels_immediately_and_preserves_prior_chunks() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use std::time::Instant;
+        use tokio::sync::Notify;
 
         let dir = tempfile::tempdir().unwrap();
         let ffmpeg = ffmpeg(dir.path(), (PIECE_SECONDS + 1) * 32_000);
         let (tx, stop) = watch::channel(false);
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
+        let rate_limited = Arc::new(Notify::new());
+        let notify_rate_limited = rate_limited.clone();
         let stop_tx = tx.clone();
+        let stop_task = tokio::spawn(async move {
+            rate_limited.notified().await;
+            tokio::task::yield_now().await;
+            let _ = stop_tx.send(true);
+        });
         let stand_in = StandIn::answering(move |_| {
             let n = counted.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
                 Answer::ok(groq())
             } else {
-                // Trigger stop shortly after returning a 60s Retry-After so transcribe cancels during the sleep.
-                let stop_tx = stop_tx.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(80));
-                    let _ = stop_tx.send(true);
-                });
+                // Trigger stop after returning a 60s Retry-After so transcribe cancels during the sleep.
+                notify_rate_limited.notify_one();
                 Answer { status: 429, headers: vec![("Retry-After".into(), "60".into())], body: "{}".into() }
             }
         });
         let endpoint = at(&stand_in, "openai", "/v1", Some("sk-secret-key"));
         let ask = ask(Cloud::OpenAi, &endpoint, None);
         let work = dir.path().join("work");
-        let started = Instant::now();
         let err = transcribe(&ffmpeg, Path::new("video.mp4"), &work, &ask, &stop, &mut |_| {}).await.unwrap_err();
+        stop_task.await.unwrap();
         assert_eq!(err, SpeechError::Stopped);
-        assert!(started.elapsed() < Duration::from_secs(5), "must cancel immediately during Retry-After sleep");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "must not retry after stop during Retry-After sleep");
         assert!(!work.join("sound.pcm").exists(), "sound.pcm removed on early stop");
         assert!(work.join(PROGRESS_FILE).is_file(), "chunk 1 checkpoint preserved");
         let saved = std::fs::read_to_string(work.join(PROGRESS_FILE)).unwrap();
         assert!(!saved.contains("sk-secret-key"), "API key must never be written to progress.json");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listen_with_retry_cancels_during_retry_after_sleep_in_paused_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+        use tokio::time::Instant;
+
+        let (tx, stop) = watch::channel(false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let rate_limited = Arc::new(Notify::new());
+        let notify_rate_limited = rate_limited.clone();
+        let stop_task = tokio::spawn(async move {
+            rate_limited.notified().await;
+            tokio::task::yield_now().await;
+            let _ = tx.send(true);
+        });
+        let stand_in = StandIn::answering(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            notify_rate_limited.notify_one();
+            Answer { status: 429, headers: vec![("Retry-After".into(), "60".into())], body: "{}".into() }
+        });
+        let endpoint = at(&stand_in, "openai", "/v1", Some("sk-secret-key"));
+        let ask = ask(Cloud::OpenAi, &endpoint, None);
+        let started = Instant::now();
+        let err = listen_with_retry(&reqwest::Client::new(), &ask, &pcm(1.0), &stop).await.unwrap_err();
+        stop_task.await.unwrap();
+        assert_eq!(err, SpeechError::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(60), "must cancel immediately during Retry-After sleep");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "must not issue another request after stop");
     }
 
     #[cfg(unix)]

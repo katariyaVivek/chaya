@@ -3,6 +3,7 @@ package com.chaya.app.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,19 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -36,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -45,13 +37,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -75,19 +65,19 @@ internal fun PlayerSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     PlayerSheet(onDismiss = onDismiss, horizontalPadding = 12.dp, bottomPadding = 16.dp, spacing = 4.dp) {
-        SettingHeading(Icons.Default.Speed, "Playback speed", speedLabel(speed))
+        SettingHeading(ChayaIcons.Speed, "Playback speed", speedLabel(speed))
         ChoiceRow(
             choices = PLAYBACK_SPEEDS.map { it to speedLabel(it) },
             chosen = speed,
             onChoose = onSpeed,
         )
         SettingSwitchRow(
-            icon = Icons.Default.Repeat,
+            icon = ChayaIcons.Repeat,
             title = "Loop video",
             checked = loop,
             onCheckedChange = onLoop,
         )
-        SettingHeading(Icons.Default.Bedtime, "Sleep timer", sleep.label(nowMs))
+        SettingHeading(ChayaIcons.Bedtime, "Sleep timer", sleep.label(nowMs))
         ChoiceRow(
             choices = listOf<Pair<SleepTimer, String>>(SleepTimer.Off to "Off") +
                 SleepTimer.MINUTES.map { m -> SleepTimer.after(m, nowMs) to "$m min" } +
@@ -99,8 +89,8 @@ internal fun PlayerSettingsSheet(
             },
             onChoose = onSleep,
         )
-        SettingRow(Icons.Default.Lock, "Lock screen", onClick = onLock) {
-            Text("Touches do nothing until unlocked", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+        SettingRow(ChayaIcons.Lock, "Lock screen", onClick = onLock) {
+            Text("Touches do nothing until unlocked", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -108,12 +98,12 @@ internal fun PlayerSettingsSheet(
 @Composable
 private fun SettingHeading(icon: ImageVector, title: String, value: String) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f).headingSemantics())
-        Text(value, color = NightMuted, style = TextStyle(fontSize = 14.sp))
+        Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp).weight(1f).headingSemantics())
+        Text(value, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -134,7 +124,7 @@ private fun SettingSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f))
+        Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp).weight(1f))
         Switch(
             checked = checked,
             onCheckedChange = null,
@@ -155,7 +145,7 @@ private fun SettingRow(icon: ImageVector, title: String, onClick: (() -> Unit)? 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-        Text(title, color = NightInk, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(start = 16.dp).weight(1f))
+        Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp).weight(1f))
         end()
     }
 }
@@ -184,8 +174,8 @@ private fun <T> ChoiceRow(
                 Text(
                     label,
                     color = if (on) NightGround else NightInk,
-                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }
@@ -204,17 +194,17 @@ internal fun SeekStreakBubble(streak: SeekStreak, modifier: Modifier = Modifier)
             .fillMaxHeight()
             .width(160.dp)
             .clip(if (back) RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50) else RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50))
-            .background(Color.White.copy(alpha = 0.14f)),
+            .background(PlayerOverlayTokens.gestureOverlayScrim),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                if (back) Icons.Default.FastRewind else Icons.Default.FastForward,
+                if (back) ChayaIcons.FastRewind else ChayaIcons.FastForward,
                 contentDescription = null,
                 tint = NightInk,
                 modifier = Modifier.size(28.dp),
             )
-            Text("${streak.seconds} seconds", color = NightInk, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+            Text("${streak.seconds} seconds", color = NightInk, style = MaterialTheme.typography.titleSmall)
         }
     }
 }
@@ -225,12 +215,12 @@ internal fun HoldPill(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.Black.copy(alpha = 0.55f))
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .background(PlayerOverlayTokens.gestureOverlayScrim)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("${speedLabel(HOLD_SPEED)} ", color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-        Icon(Icons.Default.FastForward, contentDescription = null, tint = NightInk, modifier = Modifier.size(18.dp))
+        Text("${speedLabel(HOLD_SPEED)} ", color = NightInk, style = MaterialTheme.typography.titleSmall)
+        Icon(ChayaIcons.FastForward, contentDescription = null, tint = NightInk, modifier = Modifier.size(18.dp))
     }
 }
 
@@ -272,9 +262,9 @@ internal fun LockLayer(hintShown: Boolean, onTouch: () -> Unit, onUnlock: () -> 
                         .semantics { contentDescription = "Unlock screen" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.LockOpen, contentDescription = null, tint = NightGround, modifier = Modifier.size(28.dp))
+                    Icon(ChayaIcons.LockOpen, contentDescription = null, tint = NightGround, modifier = Modifier.size(28.dp))
                 }
-                Text("Tap to unlock", color = NightInk, style = TextStyle(fontSize = 13.sp), modifier = Modifier.padding(top = 8.dp))
+                Text("Tap to unlock", color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
             }
         }
     }

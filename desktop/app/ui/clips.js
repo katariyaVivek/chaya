@@ -118,7 +118,7 @@ export function nameFrom(text) {
 
 /** The part of the video the timeline shows for `clip`: a little before and after it, inside the video. */
 export function view(clip, duration) {
-  const pad = Math.max(4000, (clip.end - clip.start) * 0.3);
+  const pad = Math.max(5000, Math.floor((clip.end - clip.start) / 3));
   const longest = Number.isFinite(duration) && duration > 0 ? duration : clip.end + pad;
   return { from: Math.max(0, clip.start - pad), to: Math.min(longest, clip.end + pad) };
 }

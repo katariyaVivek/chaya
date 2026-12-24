@@ -1,7 +1,5 @@
 package com.chaya.app.library
 
-import com.chaya.app.ui.components.politeLiveRegion
-
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -20,11 +18,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.chaya.app.ui.components.politeLiveRegion
+import com.chaya.app.ui.theme.ChayaIcons
 import kotlin.math.roundToInt
 
 /** One page of the viewer: a picture, or a video shown by its frame with a play button. */
@@ -131,7 +126,7 @@ fun PictureViewer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                Icon(ChayaIcons.Close, contentDescription = "Close", tint = Color.White)
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text(
@@ -153,11 +148,11 @@ fun PictureViewer(
             }
             if (onSave != null) {
                 IconButton(onClick = { onSave(pager.currentPage) }) {
-                    Icon(Icons.Default.SaveAlt, contentDescription = "Save to phone", tint = Color.White)
+                    Icon(ChayaIcons.Download, contentDescription = "Save to phone", tint = Color.White)
                 }
             }
             IconButton(onClick = { onShare(pager.currentPage) }) {
-                Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White)
+                Icon(ChayaIcons.Share, contentDescription = "Share", tint = Color.White)
             }
         }
     }
@@ -178,7 +173,7 @@ private fun VideoPage(page: ViewerPage, onPlay: () -> Unit) {
                 contentColor = Color.White,
             ),
         ) {
-            Icon(Icons.Default.PlayArrow, contentDescription = "Play ${page.title}", modifier = Modifier.size(40.dp))
+            Icon(ChayaIcons.Play, contentDescription = "Play ${page.title}", modifier = Modifier.size(40.dp))
         }
     }
 }

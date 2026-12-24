@@ -4,13 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -19,10 +15,14 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.test.core.app.ApplicationProvider
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.home.Place
@@ -31,6 +31,11 @@ import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.ZipItem
 import com.chaya.app.subtitles.LineSearch
+import java.io.File
+import java.io.FileNotFoundException
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -40,11 +45,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
-import java.io.FileNotFoundException
-import java.nio.file.Files
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * The Downloads screen as a library: list and grid, kind, site and title, a post's pictures in the viewer,
@@ -155,7 +155,7 @@ class DownloadsLibraryTest {
     fun `scrolling the list moves the filters and navigation with the title`() = checkScrolling(false)
 
     private fun checkScrolling(grid: Boolean) {
-        show(startInGrid = grid, tasks = (1L..80L).map { zoo.copy(id = it, title = "Clip $it") }, onPlace = {})
+        show(startInGrid = grid, tasks = (1L..80L).map { zoo.copy(id = it, title = "Clip $it") } + cat.copy(id = 81), onPlace = {})
         val search = composeRule.onNodeWithContentDescription("Search downloads")
         val videos = composeRule.onNodeWithText("Videos")
         val home = composeRule.onNodeWithContentDescription("Home")
@@ -201,13 +201,33 @@ class DownloadsLibraryTest {
 
         composeRule.onNodeWithText("Library").assertExists()
         composeRule.onNodeWithContentDescription("Back").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("More").assertDoesNotExist()
         // Not "Add a video", which read as a second way to save one beside the bar's Paste a link
         composeRule.onNodeWithContentDescription("Add a video").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("Import from this phone").performClick()
-        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.onNodeWithContentDescription("More in the Library").performClick()
+        composeRule.onNodeWithText("Settings").performClick()
 
         assertEquals(listOf("import", "settings"), events)
+    }
+
+    @Test
+    fun `a Library of one kind from one site has nothing to narrow by, so no row of choices`() {
+        show(tasks = listOf(zoo, zoo.copy(id = 9, title = "Again")))
+
+        listOf("All", "Videos", "Pictures", "YouTube", "Instagram").forEach { composeRule.onNodeWithText(it).assertDoesNotExist() }
+    }
+
+    @Test
+    fun `while something is unfinished the list can show only that, from the same row as the kinds`() {
+        show(startInGrid = false, tasks = listOf(zoo, cat, running))
+
+        composeRule.onNodeWithText("Me at the zoo").assertExists()
+        composeRule.onNodeWithContentDescription("Showing all").performClick()
+        composeRule.onNodeWithText("Active").performClick()
+
+        composeRule.onNodeWithContentDescription("Showing active").assertExists()
+        composeRule.onNodeWithText("Still going").assertExists()
+        composeRule.onNodeWithText("Me at the zoo").assertDoesNotExist()
     }
 
     @Test
@@ -237,7 +257,8 @@ class DownloadsLibraryTest {
         show(startInGrid = false)
         composeRule.onNodeWithText("Still going").assertExists()
 
-        composeRule.onNodeWithContentDescription("Show as grid").performClick()
+        composeRule.onNodeWithContentDescription("More in the Library").performClick()
+        composeRule.onNodeWithText("Show as grid").performClick()
 
         composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
         composeRule.onNodeWithContentDescription("Dog").assertExists()

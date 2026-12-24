@@ -376,7 +376,7 @@
   <li class="row glass">
     <div class="row__thumb"><img alt="" referrerpolicy="no-referrer"><svg aria-hidden="true"><use href=""/></svg></div>
     <div class="row__body">
-      <button class="row__title" type="button"></button>
+      <button class="row__title" type="button" disabled></button>
       <div class="row__meta num"></div>
       <div class="row__bar"><span></span></div>
     </div>
@@ -418,10 +418,10 @@
   </article>
 </template>
 <!-- A saved picture, or a post's files, one at a time over the window -->
-<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Pictures" hidden>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
   <div class="viewer__top">
-    <p class="viewer__title" id="viewer-title"></p>
-    <span class="viewer__count num" id="viewer-count"></span>
+    <p class="viewer__title" id="viewer-title" aria-live="polite" aria-atomic="true"></p>
+    <span class="viewer__count num" id="viewer-count" aria-live="polite" aria-atomic="true"></span>
     <button class="icon-btn pressable" type="button" id="viewer-folder" aria-label="Show in folder" title="Show in folder"><svg aria-hidden="true"><use href="#i-folder"/></svg></button>
     <button class="icon-btn pressable" type="button" id="viewer-close" aria-label="Close (Esc)" title="Close (Esc)"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
   </div>
@@ -434,7 +434,7 @@
 <!-- A saved video or sound, played in Chaya. Its own controls over the picture, and under it the clip being trimmed;
      beside it, tabs: the transcript to read, jump through and choose lines from, highlights, clips, and the subtitles
      to choose or make. -->
-<div class="player" id="player" role="dialog" aria-modal="true" aria-label="Player" hidden>
+<div class="player" id="player" role="dialog" aria-modal="true" aria-labelledby="player-title" hidden>
   <!-- Stage: back to the place it was opened from, then what is done with the video as a whole -->
   <div class="viewer__top player__top">
     <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg aria-hidden="true"><use href="#i-back"/></svg><span id="player-back-label">Home</span></button>
@@ -485,7 +485,7 @@
         </div>
         <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
         <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
-        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
+        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)" aria-pressed="false"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
       </div>
     </div>
     <!-- Editing a clip: its own controls in place of the player's -->
@@ -522,7 +522,7 @@
         <span class="cut__label cut__label--ruler" aria-hidden="true"></span>
         <div class="cut__ruler" id="cut-ruler" aria-hidden="true"></div>
         <span class="cut__label" data-lane="chapters" hidden>Chapters</span>
-        <div class="cut__lane cut__chapters" id="cut-chapters" data-lane="chapters" aria-hidden="true" hidden></div>
+        <div class="cut__lane cut__chapters" id="cut-chapters" data-lane="chapters" hidden></div>
         <span class="cut__label" data-lane="picture">Picture</span>
         <canvas class="cut__lane cut__pictures" id="cut-pictures" data-lane="picture" aria-hidden="true"></canvas>
         <span class="cut__label" id="cut-label-lines">Lines</span>
@@ -628,7 +628,7 @@
         </div>
         <div class="tabpanel__empty" id="player-clips-none">
           <p class="tabpanel__title">No clips yet</p>
-          <p class="tabpanel__note">Drag across the timeline under the picture, or in the transcript click the line a clip starts with and Shift-click the one it ends with, then <b>Make clip</b> (Ctrl+B). Highlights and chapters become clips in one click too.</p>
+          <p class="tabpanel__note">Drag across the timeline under the picture, or in the transcript choose the line a clip starts with and Shift-click (or press Shift+Enter or Shift+Space on) the one it ends with, then <b>Make clip</b> (Ctrl+B). Highlights and chapters become clips in one click too.</p>
         </div>
       </section>
       <section class="tabpanel" role="tabpanel" id="panel-subtitles" aria-labelledby="tab-subtitles" hidden>
@@ -722,7 +722,7 @@
       <p class="settings__label" id="export-look-label" data-for="video">Look</p>
       <div class="looks" role="group" aria-labelledby="export-look-label" id="export-look" data-for="video"></div>
       <p class="settings__label" id="export-quality-label" data-for="video">Quality</p>
-      <div class="seg" role="group" aria-labelledby="export-quality-label" id="export-quality" data-for="video">
+      <div class="seg seg--wrap" role="group" aria-labelledby="export-quality-label" id="export-quality" data-for="video">
         <button type="button" data-quality="p720">720p</button>
         <button type="button" data-quality="p1080">1080p</button>
         <button type="button" data-quality="original">Original</button>
@@ -735,14 +735,14 @@
         <button type="button" data-fit="50" title="The picture is made smaller if it must be">50 MB</button>
       </div>
       <p class="settings__label" id="export-sound-label">Sound</p>
-      <div class="seg" role="group" aria-labelledby="export-sound-label" id="export-sound">
+      <div class="seg seg--wrap" role="group" aria-labelledby="export-sound-label" id="export-sound">
         <button type="button" data-even="no">As it is</button>
         <button type="button" data-even="yes" title="Brought to a steady level, as streaming services and podcasts have it">Even loudness</button>
       </div>
       <p class="settings__label" id="export-srt-label" data-for="srt">Languages</p>
       <div class="seg seg--wrap" role="group" aria-labelledby="export-srt-label" id="export-srt" data-for="srt"></div>
       <p class="settings__label" id="export-together-label">Files</p>
-      <div class="seg" role="group" aria-labelledby="export-together-label" id="export-together">
+      <div class="seg seg--wrap" role="group" aria-labelledby="export-together-label" id="export-together">
         <button type="button" data-together="no">One for each language</button>
         <button type="button" data-together="yes">One with both</button>
       </div>

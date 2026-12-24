@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chapterAt, stepChapter, snapEdges, dividers, BACK_TO_START } from '../ui/chapters.js';
-import { snap } from '../ui/clips.js';
+import { snap, moveEdge, stepEdge } from '../ui/clips.js';
 
 // Three chapters, as the tour's video has them: 0–10 s, 10–20 s, 20–30 s.
 const chapters = [
@@ -41,6 +41,14 @@ test('a clip edge snaps to a chapter edge as to a line', () => {
   assert.equal(snap(edges, 9_200, 'end'), 10_000, 'a chapter ends where the next starts');
   assert.equal(snap(edges, 12_300, 'start'), 12_500, 'the line, nearer than the chapter');
   assert.equal(snapEdges(lines, []), lines, 'without chapters, the lines alone');
+
+  const clip = { id: 1, start: 5_000, end: 18_000 };
+  assert.equal(moveEdge(clip, 'start', 10_800, edges, 30_000).start, 10_000, 'moveEdge snaps start to chapter start');
+  assert.equal(moveEdge(clip, 'end', 19_200, edges, 30_000).end, 20_000, 'moveEdge snaps end to chapter end');
+  assert.equal(stepEdge(clip, 'start', 1, edges, 30_000).start, 10_000, 'stepEdge steps start forward to chapter start');
+  assert.equal(stepEdge(clip, 'start', -1, edges, 30_000).start, 1_000, 'stepEdge steps start backward to line start');
+  assert.equal(stepEdge(clip, 'end', 1, edges, 30_000).end, 20_000, 'stepEdge steps end forward to chapter end');
+  assert.equal(stepEdge(clip, 'end', -1, edges, 30_000).end, 15_000, 'stepEdge steps end backward to line end');
 });
 
 test('the seek bar divides where each chapter after the first begins', () => {
