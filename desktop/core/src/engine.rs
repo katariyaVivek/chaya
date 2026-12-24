@@ -58,6 +58,8 @@ pub struct ProcessRegistry {
 struct ProcessRegistryInner {
     next_id: AtomicU64,
     entries: Mutex<HashMap<u64, CancelFlag>>,
+    /// Set, under `entries`' lock, once Chaya is closing: a run registered after that is cancelled before it starts.
+    closing: AtomicBool,
     idle: Condvar,
 }
 
@@ -87,7 +89,12 @@ impl ProcessRegistry {
 
     fn register(&self, flag: CancelFlag) -> ProcessGuard {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        lock_registry(&self.inner.entries).insert(id, flag);
+        let mut entries = lock_registry(&self.inner.entries);
+        if self.inner.closing.load(Ordering::Acquire) {
+            flag.store(true, Ordering::Release);
+        }
+        entries.insert(id, flag);
+        drop(entries);
         ProcessGuard { registry: self.clone(), id }
     }
 
@@ -105,10 +112,12 @@ impl ProcessRegistry {
     }
 
     /// Signals every active engine run to cancel and waits up to `timeout` for them to exit and reap their children.
+    /// For app shutdown: a run asked for afterwards (a lookup that was waiting its turn) is refused, not started.
     /// Returns `true` if all active runs exited before `timeout`.
     pub fn cancel_all_and_wait(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut entries = lock_registry(&self.inner.entries);
+        self.inner.closing.store(true, Ordering::Release);
         loop {
             for flag in entries.values() {
                 flag.store(true, Ordering::Release);
@@ -796,6 +805,27 @@ time.sleep(30)
 
         assert_eq!(result, Ok(Listed::Stopped));
         assert!(cancelled_at.elapsed() < Duration::from_millis(100), "took {:?}", cancelled_at.elapsed());
+    }
+
+    #[test]
+    fn a_run_asked_for_after_shutdown_never_starts_python() {
+        // A lookup waiting its turn is not registered yet, so closing Chaya must refuse it, not only stop what runs.
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import json, sys
+with open(sys.argv[2], "w") as f:
+    f.write("spawned")
+print(json.dumps({"media": {"title": "OK", "formats": []}}))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+        let marker = dir.path().join("spawned");
+        assert!(engine.registry.cancel_all_and_wait(Duration::from_millis(500)));
+
+        assert!(engine.clone().look_up(&marker.display().to_string()).is_err());
+        assert!(!marker.exists(), "nothing may start once Chaya is closing");
     }
 
     #[test]
