@@ -1696,3 +1696,249 @@ test('showAi() moves focus to #ai-key (or #ai-service when hidden) after Remove 
   }
 });
 
+test('viewer and player dialogs reference active titles via aria-labelledby with Pictures/Player fallbacks', async () => {
+  const app = await bootApp({
+    tasks: [
+      makeTask(1, { kind: 'picture', title: 'Sunset over bay', fileName: 'sunset.jpg', site: 'instagram', group: 'post-1' }),
+      makeTask(2, { kind: 'picture', title: '', fileName: '', site: 'instagram', group: 'post-1' }),
+      makeTask(3, { kind: 'video', title: 'Demo talk', fileName: 'demo.mp4', site: 'youtube' }),
+      makeTask(4, { kind: 'video', title: '', fileName: '', site: 'youtube' }),
+    ],
+    invokeOverrides: {
+      library_tiles: () => [{ title: 'Today', tiles: [{ key: 'post-1', name: 'Post 1', ids: [1, 2] }] }],
+      download_sections: () => [{ title: 'Today', ids: [1, 2, 3, 4] }],
+    },
+  });
+
+  try {
+    assert.equal(app.doc.getElementById('viewer').getAttribute('aria-labelledby'), 'viewer-title');
+    assert.equal(app.doc.getElementById('viewer').getAttribute('aria-label'), null);
+    assert.equal(app.doc.getElementById('player').getAttribute('aria-labelledby'), 'player-title');
+    assert.equal(app.doc.getElementById('player').getAttribute('aria-label'), null);
+
+    // Open Library in Grid view and click the 2-picture post tile to open #viewer
+    app.doc.getElementById('place-library').click();
+    app.doc.querySelector('#downloads-view [data-view="grid"]').click();
+    const grid = app.doc.getElementById('download-grid');
+    await until(() => grid.querySelector('.tile'), 'the grid tile for the 2-picture post');
+    grid.querySelector('.tile').click();
+    assert.equal(app.doc.getElementById('viewer').hidden, false);
+    assert.equal(app.doc.getElementById('viewer-title').textContent, 'Sunset over bay');
+
+    // Step to unnamed picture -> falls back to 'Pictures'
+    app.doc.getElementById('viewer-next').click();
+    assert.equal(app.doc.getElementById('viewer-title').textContent, 'Pictures');
+    app.doc.getElementById('viewer-close').click();
+    assert.equal(app.doc.getElementById('viewer').hidden, true);
+
+    // Switch to List view and open named/unnamed videos in player
+    app.doc.querySelector('#downloads-view [data-view="list"]').click();
+    const list = app.doc.getElementById('download-list');
+    await until(() => list.querySelectorAll('.row').length === 4, 'library rows');
+
+    const row3 = list.querySelector('[data-id="3"] .row__title');
+    row3.click();
+    assert.equal(app.doc.getElementById('player').hidden, false);
+    assert.equal(app.doc.getElementById('player-title').textContent, 'Demo talk');
+    app.doc.getElementById('player-close').click();
+
+    const row4 = list.querySelector('[data-id="4"] .row__title');
+    row4.click();
+    assert.equal(app.doc.getElementById('player').hidden, false);
+    assert.equal(app.doc.getElementById('player-title').textContent, 'Player');
+    app.doc.getElementById('player-close').click();
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('#player-full syncs aria-pressed across click, F key, Escape, export, and closePlayer()', async () => {
+  const app = await bootApp({
+    tasks: [makeTask(1, { title: 'Clip demo', fileName: 'clip.mp4' })],
+    invokeOverrides: {
+      video_player_state: () => ({
+        start: 0,
+        chapters: [],
+        made: null,
+        highlights: null,
+        clips: [{ id: 10, name: 'Intro', start: 0, end: 5000 }],
+      }),
+    },
+  });
+
+  try {
+    await until(() => !app.doc.getElementById('home-hero').hidden, 'home hero');
+    app.doc.getElementById('hero-play').click();
+    await until(() => !app.doc.getElementById('player').hidden, 'player open');
+
+    const fullBtn = app.doc.getElementById('player-full');
+    const playerEl = app.doc.getElementById('player');
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'false');
+
+    // 1. Button click toggles on and off
+    fullBtn.click();
+    assert.equal(playerEl.classList.contains('player--full'), true);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'true');
+    fullBtn.click();
+    assert.equal(playerEl.classList.contains('player--full'), false);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'false');
+
+    // 2. F key toggles on, Escape exits full window
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'f', target: app.doc.getElementById('player-video') }));
+    assert.equal(playerEl.classList.contains('player--full'), true);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'true');
+
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape', target: app.doc.getElementById('player-video') }));
+    assert.equal(playerEl.classList.contains('player--full'), false);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'false');
+
+    // 3. Opening export exits full window and resets aria-pressed
+    fullBtn.click();
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'true');
+    await until(() => !app.doc.getElementById('player-export').hidden, 'export button visible');
+    app.doc.getElementById('player-export').click();
+    assert.equal(playerEl.classList.contains('player--full'), false);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'false');
+    app.doc.getElementById('export-close').click();
+
+    // 4. Closing player while in full window resets aria-pressed to 'false'
+    fullBtn.click();
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'true');
+    app.doc.getElementById('player-close').click();
+    assert.equal(playerEl.hidden, true);
+    assert.equal(playerEl.classList.contains('player--full'), false);
+    assert.equal(fullBtn.getAttribute('aria-pressed'), 'false');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('.player__line exposes aria-pressed across Shift+Click, Shift+Enter, Shift+Space, Clear, and single-line click', async () => {
+  const app = await bootApp({
+    tasks: [makeTask(1, { title: 'Lines demo', fileName: 'lines.mp4' })],
+    tracks: [
+      makeTrack('en', [
+        { start: 0, end: 2000, text: 'First line' },
+        { start: 2000, end: 4000, text: 'Second line' },
+        { start: 4000, end: 6000, text: 'Third line' },
+      ]),
+    ],
+  });
+
+  try {
+    await openFromHome(app, 3);
+    const lines = () => [...app.doc.getElementById('player-lines').querySelectorAll('.player__line')];
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
+
+    // Single click sets anchor (no range picked yet)
+    lines()[0].click();
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
+
+    // Shift+Click picks range 0..2
+    lines()[2].dispatchEvent(app.makeEvent('click', { shiftKey: true }));
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['true', 'true', 'true']);
+
+    // Clear resets all aria-pressed to 'false'
+    app.doc.getElementById('player-pick-clear').click();
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
+
+    // Shift+Enter picks range 0..1
+    lines()[0].click();
+    lines()[1].dispatchEvent(app.makeEvent('keydown', { key: 'Enter', shiftKey: true }));
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['true', 'true', 'false']);
+
+    // Single-line click clears range and resets aria-pressed
+    lines()[2].click();
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
+
+    // Shift+Space picks range 1..2 (anchor is 2)
+    lines()[1].dispatchEvent(app.makeEvent('keydown', { key: ' ', shiftKey: true }));
+    assert.deepEqual(lines().map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'true']);
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('.row__title is disabled for non-completed downloads and stays enabled for completed downloads (including active subtitle generation)', async () => {
+  const app = await bootApp({
+    tasks: [
+      makeTask(1, { state: 'queued', fileName: 'queued.mp4' }),
+      makeTask(2, { state: 'downloading', fileName: 'downloading.mp4' }),
+      makeTask(3, { state: 'paused', fileName: 'paused.mp4' }),
+      makeTask(4, { state: 'failed', fileName: 'failed.mp4' }),
+      makeTask(5, { state: 'completed', fileName: 'completed.mp4' }),
+    ],
+    invokeOverrides: {
+      download_sections: () => [{ title: 'Today', ids: [1, 2, 3, 4, 5] }],
+    },
+  });
+
+  try {
+    const list = app.doc.getElementById('download-list');
+    await until(() => list.querySelectorAll('.row').length === 5, 'five download rows');
+
+    const titleBtn = (id) => list.querySelector(`[data-id="${id}"] .row__title`);
+    assert.equal(titleBtn(1).disabled, true, 'queued row title should be disabled');
+    assert.equal(titleBtn(2).disabled, true, 'downloading row title should be disabled');
+    assert.equal(titleBtn(3).disabled, true, 'paused row title should be disabled');
+    assert.equal(titleBtn(4).disabled, true, 'failed row title should be disabled');
+    assert.equal(titleBtn(5).disabled, false, 'completed row title should be enabled');
+
+    // Completed download running background subtitle generation sets row.dataset.state = 'downloading'
+    // while task.state stays 'completed': .row__title must remain enabled.
+    app.emit('speech', { id: 5, state: 'listening', percent: 40 });
+    await until(() => list.querySelector('[data-id="5"]').dataset.state === 'downloading', 'subtitle stage active');
+    assert.equal(titleBtn(5).disabled, false, 'completed row title must stay enabled during subtitle generation');
+
+    // Transitioning a downloading row to completed enables its title button.
+    app.emit('download', {
+      type: 'changed',
+      task: makeTask(2, { state: 'completed', fileName: 'downloading.mp4' }),
+    });
+    await until(() => list.querySelector('[data-id="2"]').dataset.state === 'completed', 'row 2 completed');
+    assert.equal(titleBtn(2).disabled, false, 'row title should enable when download completes');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('clip Play buttons expose per-clip aria-label for named and unnamed clips', async () => {
+  const app = await bootApp({
+    tasks: [makeTask(1, { title: 'Clips demo', fileName: 'clips.mp4' })],
+    invokeOverrides: {
+      video_player_state: () => ({
+        start: 0,
+        chapters: [],
+        made: null,
+        highlights: null,
+        clips: [
+          { id: 11, name: 'Best moment', start: 5000, end: 15000 },
+          { id: 12, name: '', start: 20000, end: 35000 },
+        ],
+      }),
+    },
+  });
+
+  try {
+    await until(() => !app.doc.getElementById('home-hero').hidden, 'home hero');
+    app.doc.getElementById('hero-clip').click();
+    const clipsList = app.doc.getElementById('player-clips');
+    await until(() => clipsList.children.length === 2, 'two clips rendered');
+
+    const play1 = clipsList.querySelector('[data-clip-play="11"]');
+    const play2 = clipsList.querySelector('[data-clip-play="12"]');
+    assert.equal(play1.textContent, 'Play');
+    assert.equal(play1.getAttribute('aria-label'), 'Play clip “Best moment”');
+    assert.equal(play2.textContent, 'Play');
+    assert.equal(play2.getAttribute('aria-label'), 'Play clip 0:20 to 0:35');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+

@@ -982,3 +982,26 @@ test('main.js wires shared side-sheet focus lifecycle, passive offerMedia, and s
   assert.match(speedBlock, /restorePopoverFocus\(\{\s*panel:\s*playerSpeedPanel,\s*trigger:\s*playerSpeedButton,\s*wasOpen,\s*active\s*\}\)/);
 });
 
+test('viewer, player, full-window toggle, and download row template expose expected ARIA semantics', () => {
+  const viewerTag = html.match(/<div[^>]*id="viewer"[^>]*>/)?.[0] ?? '';
+  assert.ok(viewerTag, 'expected #viewer in index.html');
+  assert.match(viewerTag, /aria-labelledby="viewer-title"/);
+  assert.doesNotMatch(viewerTag, /\baria-label=/);
+
+  const playerTag = html.match(/<div[^>]*id="player"[^>]*>/)?.[0] ?? '';
+  assert.ok(playerTag, 'expected #player in index.html');
+  assert.match(playerTag, /aria-labelledby="player-title"/);
+  assert.doesNotMatch(playerTag, /\baria-label=/);
+
+  const fullBtn = html.match(/<button[^>]*id="player-full"[^>]*>/)?.[0] ?? '';
+  assert.ok(fullBtn, 'expected #player-full in index.html');
+  assert.match(fullBtn, /aria-pressed="false"/);
+  assert.match(fullBtn, /aria-label="Full window \(F\)"/);
+
+  const rowTpl = html.slice(html.indexOf('id="row-template"'), html.indexOf('</template>', html.indexOf('id="row-template"')));
+  const rowTitleBtn = rowTpl.match(/<button[^>]*class="row__title"[^>]*>/)?.[0] ?? '';
+  assert.ok(rowTitleBtn, 'expected .row__title button in #row-template');
+  assert.match(rowTitleBtn, /\bdisabled\b/);
+});
+
+
