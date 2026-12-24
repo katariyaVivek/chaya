@@ -3,6 +3,7 @@ package com.chaya.app.ui.components
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -82,7 +83,7 @@ private fun MainButton(label: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(0.98f),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
     ) {
         Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
@@ -95,7 +96,7 @@ private fun SecondButton(label: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(0.98f),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
     ) {
         Text(label, style = MaterialTheme.typography.labelLarge)
     }
