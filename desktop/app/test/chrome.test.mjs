@@ -1108,5 +1108,79 @@ test('Export dialog stacks to one column at narrow rem widths and wraps every se
   }
 });
 
+test('standalone desktop controls meet 24px minimum target size while inline .ai__link stays unchanged', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const space3 = Number(tokensCss.match(/--space-3\s*:\s*(\d+)px/)?.[1]);
+  assert.ok(space3 >= 24, `expected --space-3 >= 24px, got ${space3}`);
+
+  // 1. Standalone text actions use inline-flex vertical centering and var(--space-3) (24px) min-height
+  for (const selector of ['.shelf__all', '.downloads__all', '.notice__action', '.found__more', '#player-delete']) {
+    const decls = rule(selector) ?? '';
+    assert.ok(decls, `expected ${selector} rule in app.css`);
+    assert.match(decls, /display:\s*inline-flex\b/, `${selector} must use display: inline-flex`);
+    assert.match(decls, /align-items:\s*center\b/, `${selector} must vertically center its label`);
+    assert.match(decls, /min-height:\s*var\(--space-3\)/, `${selector} must enforce min-height: var(--space-3)`);
+  }
+
+  // .downloads__all also enforces 24px min-width for short labels like OK, and .tabpanel__headrow inherits it
+  const downloadsAll = rule('.downloads__all') ?? '';
+  assert.match(downloadsAll, /min-width:\s*var\(--space-3\)/, '.downloads__all must enforce min-width: var(--space-3)');
+  const tabpanelAction = rule('.tabpanel__headrow .downloads__all') ?? '';
+  assert.doesNotMatch(tabpanelAction, /\bmin-height\s*:/, '.tabpanel__headrow .downloads__all must inherit min-height');
+  assert.doesNotMatch(tabpanelAction, /\bmin-width\s*:/, '.tabpanel__headrow .downloads__all must inherit min-width');
+
+  // 2. Inline .ai__link stays untouched so sentence links in Settings remain within line height
+  const aiLink = rule('.ai__link') ?? '';
+  assert.ok(aiLink, 'expected .ai__link rule in app.css');
+  assert.doesNotMatch(aiLink, /\bmin-height\s*:/, '.ai__link must not set a standalone min-height');
+
+  // 3. .row__title meets 24px min-height without flex display so single-line ellipsis truncation keeps working
+  const rowTitle = rule('.row__title') ?? '';
+  assert.ok(rowTitle, 'expected .row__title rule in app.css');
+  assert.match(rowTitle, /min-height:\s*var\(--space-3\)/, '.row__title must enforce min-height: var(--space-3)');
+  assert.doesNotMatch(rowTitle, /display:\s*(?:inline-)?flex\b/, '.row__title must not use flex display');
+  assert.match(rowTitle, /line-height:\s*max\(var\(--space-3\),\s*var\(--leading-md\)\)/, '.row__title must vertically center text at >= 24px');
+
+  // 4. .paste-subs__toggle and .paste-subs__check meet 24px target height while keeping thumb centered and border intact
+  const pasteToggle = rule('.paste-subs__toggle') ?? '';
+  assert.match(pasteToggle, /min-height:\s*var\(--space-3\)/, '.paste-subs__toggle must enforce min-height: var(--space-3)');
+  const pasteCheck = rule('.paste-subs__check') ?? '';
+  assert.match(pasteCheck, /(?<![\w-])height:\s*var\(--space-3\)/, '.paste-subs__check must set height: var(--space-3)');
+  assert.match(pasteCheck, /border:\s*1\.5px solid var\(--muted\)/, '.paste-subs__check must keep its 1.5px solid var(--muted) border');
+  const pasteThumb = rule('.paste-subs__check::after') ?? '';
+  assert.match(pasteThumb, /top:\s*50%/, '.paste-subs__check::after thumb must stay vertically centered');
+
+  // 5. Static HTML placements across Home, Library, browser, and player views
+  assert.match(html, /id="page-notice"[^>]*>.*class="notice__action"/);
+  assert.match(html, /<button class="found__more"[^>]*>/);
+  assert.match(html, /id="own-note"[^>]*>.*<button class="downloads__all"[^>]*>OK<\/button>/);
+  assert.match(html, /id="downloads-none"[^>]*>.*<button class="downloads__all"[^>]*id="narrow-clear"/);
+  assert.match(html, /<button class="shelf__all\b[^"]*"[^>]*id="recent-all"/);
+  assert.match(html, /<button class="row__title"[^>]*>/);
+  for (const id of [
+    'player-restart',
+    'player-making-action',
+    'player-fixed-undo',
+    'player-translating-action',
+    'player-pick-clear',
+    'player-highlights-all',
+    'player-chapter-clips',
+  ]) {
+    assert.match(html, new RegExp(`<button class="downloads__all"[^>]*id="${id}"`), `expected .downloads__all on #${id}`);
+  }
+  assert.match(html, /<button class="ai__link"[^>]*id="player-delete"/);
+
+  // 6. Dynamic standalone placements and preserved inline .ai__link placements in main.js and search.js
+  const main = read('main.js');
+  const search = read('search.js');
+  assert.match(main, /className\s*=\s*'paste-subs__toggle'/);
+  assert.match(main, /className\s*=\s*'paste-subs__check'/);
+  assert.match(main, /className\s*=\s*'downloads__all export-job__stop'/);
+  assert.match(main, /remove\.className\s*=\s*'ai__link'/);
+  assert.match(main, /link\.className\s*=\s*'ai__link'/);
+  assert.match(search, /className\s*=\s*'downloads__all lines__retry'/);
+});
+
+
 
 
