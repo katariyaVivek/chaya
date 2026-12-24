@@ -932,7 +932,9 @@ function renderRow(id) {
     languageName,
   });
   row.dataset.state = subStage?.active ? 'downloading' : subStage?.failed ? 'failed' : task.state;
-  row.querySelector('.row__title').textContent = task.fileName;
+  const titleButton = row.querySelector('.row__title');
+  titleButton.textContent = task.fileName;
+  titleButton.disabled = task.state !== 'completed';
   row.querySelector('.row__meta').textContent = subStage ? subStage.text : metaOf(task);
   const share = shareOf(task);
   const percent = subStage
@@ -1659,7 +1661,7 @@ function showViewerPage() {
   const { ids, at } = viewing;
   const task = tasks.get(ids[at]);
   if (!task) return closeViewer();
-  document.getElementById('viewer-title').textContent = task.title || task.fileName;
+  document.getElementById('viewer-title').textContent = task.title || task.fileName || 'Pictures';
   document.getElementById('viewer-count').textContent = ids.length > 1 ? `${at + 1} of ${ids.length}` : '';
   const prevDisabled = at === 0;
   const nextDisabled = at === ids.length - 1;
@@ -1809,7 +1811,7 @@ async function openPlayer(id, from = null) {
   if (!task) return;
   const inheritedOpener = !viewer.hidden ? closeViewer({ restore: false }) : undefined;
   playing = { id, tracks: [], shown: null, line: null, savedAt: 0, clips: [], anchor: null, pick: null, cut: null, until: null, view: null, peaks: null, synced: null, chapters: [] };
-  document.getElementById('player-title').textContent = task.title || task.fileName;
+  document.getElementById('player-title').textContent = task.title || task.fileName || 'Player';
   // Back to the place it was opened over (the player is a layer, not a place)
   const back = backLabel(placeOf({ browsing, library: document.body.classList.contains('showing-downloads') }));
   playing.back = back;
@@ -1941,6 +1943,7 @@ function closePlayer() {
   sweeping = null;
   dropFrames();
   player.classList.remove('player--full', 'player--idle');
+  document.getElementById('player-full').setAttribute('aria-pressed', 'false');
   openSpeeds(false);
   syncClipControls();
   player.hidden = true;
@@ -2351,6 +2354,7 @@ function showSubtitles(track, { inPlace = false } = {}) {
         button.type = 'button';
         button.className = 'player__line';
         button.dataset.line = String(i);
+        button.setAttribute('aria-pressed', 'false');
         const text = span('', line.text);
         // The second language's line at the same moment, under it.
         const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
@@ -2746,10 +2750,12 @@ playerVideo.addEventListener('dblclick', (e) => {
 });
 
 function fullWindow(on = !player.classList.contains('player--full')) {
-  player.classList.toggle('player--full', on);
+  const active = Boolean(on);
+  player.classList.toggle('player--full', active);
+  document.getElementById('player-full').setAttribute('aria-pressed', String(active));
   openSpeeds(false);
   syncClipControls();
-  if (on && panels.open === 'settings') showSettings(false);
+  if (active && panels.open === 'settings') showSettings(false);
   modals.sync();
   showControls();
   showExports();
@@ -4743,10 +4749,18 @@ function pickLines(a, b = a) {
 
 function showPick() {
   const pick = playing?.pick;
-  for (const el of playerLines.querySelectorAll('.is-picked')) el.classList.remove('is-picked');
+  for (const el of playerLines.querySelectorAll('.is-picked')) {
+    el.classList.remove('is-picked');
+    el.setAttribute('aria-pressed', 'false');
+  }
   document.getElementById('player-pick').hidden = !pick;
   if (!pick) return;
-  for (let i = pick.first; i <= pick.last; i++) playerLines.querySelector(`[data-line="${i}"]`)?.classList.add('is-picked');
+  for (let i = pick.first; i <= pick.last; i++) {
+    const el = playerLines.querySelector(`[data-line="${i}"]`);
+    if (!el) continue;
+    el.classList.add('is-picked');
+    el.setAttribute('aria-pressed', 'true');
+  }
   const length = clock(Math.round((pick.end - pick.start) / 1000));
   document.getElementById('player-pick-text').textContent =
     `${count(pick.count, 'line')} · ${clock(pick.start / 1000)}–${clock(pick.end / 1000)} · ${length}`;
@@ -4880,6 +4894,11 @@ function showClips() {
       play.className = 'card__act';
       play.dataset.clipPlay = String(clip.id);
       play.textContent = 'Play';
+      const clipName = clip.name?.trim();
+      play.setAttribute(
+        'aria-label',
+        clipName ? `Play clip “${clipName}”` : `Play clip ${clock(clip.start / 1000)} to ${clock(clip.end / 1000)}`,
+      );
       play.addEventListener('click', () => playClip(clip));
       li.append(button, play);
       return li;

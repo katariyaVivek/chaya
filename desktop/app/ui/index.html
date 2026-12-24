@@ -376,7 +376,7 @@
   <li class="row glass">
     <div class="row__thumb"><img alt="" referrerpolicy="no-referrer"><svg aria-hidden="true"><use href=""/></svg></div>
     <div class="row__body">
-      <button class="row__title" type="button"></button>
+      <button class="row__title" type="button" disabled></button>
       <div class="row__meta num"></div>
       <div class="row__bar"><span></span></div>
     </div>
@@ -418,7 +418,7 @@
   </article>
 </template>
 <!-- A saved picture, or a post's files, one at a time over the window -->
-<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Pictures" hidden>
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="viewer-title" hidden>
   <div class="viewer__top">
     <p class="viewer__title" id="viewer-title" aria-live="polite" aria-atomic="true"></p>
     <span class="viewer__count num" id="viewer-count" aria-live="polite" aria-atomic="true"></span>
@@ -434,7 +434,7 @@
 <!-- A saved video or sound, played in Chaya. Its own controls over the picture, and under it the clip being trimmed;
      beside it, tabs: the transcript to read, jump through and choose lines from, highlights, clips, and the subtitles
      to choose or make. -->
-<div class="player" id="player" role="dialog" aria-modal="true" aria-label="Player" hidden>
+<div class="player" id="player" role="dialog" aria-modal="true" aria-labelledby="player-title" hidden>
   <!-- Stage: back to the place it was opened from, then what is done with the video as a whole -->
   <div class="viewer__top player__top">
     <button class="player__back pressable" type="button" id="player-close" aria-label="Back to Home (Esc)" title="Back (Esc)"><svg aria-hidden="true"><use href="#i-back"/></svg><span id="player-back-label">Home</span></button>
@@ -485,7 +485,7 @@
         </div>
         <button class="controls__btn controls__text" type="button" id="player-cc" aria-label="CC: Subtitles on the picture (C)" title="Subtitles on the picture (C)" aria-pressed="true" hidden>CC</button>
         <button class="controls__btn controls__text" type="button" id="player-clip-button" title="Make a clip">Clip</button>
-        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
+        <button class="controls__btn" type="button" id="player-full" aria-label="Full window (F)" title="Full window (F)" aria-pressed="false"><svg aria-hidden="true"><use href="#i-expand"/></svg></button>
       </div>
     </div>
     <!-- Editing a clip: its own controls in place of the player's -->
