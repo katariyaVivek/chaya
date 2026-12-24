@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -35,18 +36,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.pressScale
@@ -93,7 +100,48 @@ sealed interface BarAction {
 /** How far above the phone's navigation the bar reaches (62dp tall, 12dp either side), and a little room. */
 val ChayaBarClearance = 92.dp
 
-private val EdgeSlot = 56.dp
+/** The room around the slots inside the pill, the same on every side, so the lit place sits evenly in it. */
+private val PillInset = 4.dp
+private val SlotGap = 1.dp
+private val NarrowestEdgeSlot = 56.dp
+private val WidestEdgeSlot = 80.dp
+
+/** Back, Forward and Tabs share the middle while browsing, and each stays wide enough to tap. */
+private val PageControlsWidth = 48.dp * 3
+
+/** How much of its slot a name may take: the lit place's ends are round, and a wider name would run into the curve. */
+private const val NAME_SHARE = 0.72f
+
+/**
+ * How wide Home and the Library are in a pill of [pillWidth]: as wide as leaves the page's three controls their room,
+ * whatever the middle holds now, so neither place moves when the person starts browsing.
+ */
+internal fun edgeSlotWidth(pillWidth: Dp): Dp =
+    ((pillWidth - PillInset * 2 - SlotGap * 2 - PageControlsWidth) / 2).coerceIn(NarrowestEdgeSlot, WidestEdgeSlot)
+
+/**
+ * The names' style: labelMedium, following the phone's text size until the longest of Home's and the Library's names
+ * fills its share of an [edgeSlot]. One size for every name, so the Library's is never smaller than the ones beside it.
+ */
+@Composable
+private fun placeNameStyle(edgeSlot: Dp): TextStyle {
+    val style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(style, measurer, density, edgeSlot) {
+        val widest = listOf(Place.HOME, Place.LIBRARY).maxOf { measurer.measure(it.label, style, maxLines = 1).size.width }
+        with(density) {
+            val fit = (edgeSlot.toPx() * NAME_SHARE / widest).coerceAtMost(1f)
+            // Through pixels: from Android 14 large text is not scaled in proportion, so a share of the sp is not one of the width
+            fun TextUnit.fitted(): TextUnit = (toPx() * fit).toSp()
+            style.copy(
+                fontSize = style.fontSize.fitted(),
+                lineHeight = style.lineHeight.fitted(),
+                letterSpacing = style.letterSpacing.fitted(),
+            )
+        }
+    }
+}
 
 /**
  * Chaya's one bar, on every screen (DESIGN.md, Bottom bar). Home is always the far-left slot and the Library the
@@ -128,19 +176,37 @@ fun ChayaBar(
             shadowElevation = 2.dp,
             modifier = Modifier.weight(1f).height(62.dp).then(pillModifier),
         ) {
-            Row(modifier = Modifier.padding(horizontal = 3.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                PlaceSlot(Place.HOME, Icons.Default.Home, lit = place == Place.HOME, onPlace = onPlace)
-                when (middle) {
-                    BarMiddle.Browse -> PlaceSlot(
-                        Place.BROWSE,
-                        Icons.Default.Public,
-                        lit = place == Place.BROWSE,
+            BoxWithConstraints {
+                val edgeSlot = edgeSlotWidth(maxWidth)
+                val nameStyle = placeNameStyle(edgeSlot)
+                Row(modifier = Modifier.padding(PillInset), horizontalArrangement = Arrangement.spacedBy(SlotGap)) {
+                    PlaceSlot(
+                        Place.HOME,
+                        Icons.Default.Home,
+                        lit = place == Place.HOME,
                         onPlace = onPlace,
-                        fillsMiddle = true,
+                        nameStyle = nameStyle,
+                        modifier = Modifier.width(edgeSlot),
                     )
-                    is BarMiddle.Page -> PageControls(middle, onBack, onForward, onTabs)
+                    when (middle) {
+                        BarMiddle.Browse -> PlaceSlot(
+                            Place.BROWSE,
+                            Icons.Default.Public,
+                            lit = place == Place.BROWSE,
+                            onPlace = onPlace,
+                            nameStyle = nameStyle,
+                            modifier = Modifier.weight(1f),
+                        )
+                        is BarMiddle.Page -> PageControls(middle, onBack, onForward, onTabs)
+                    }
+                    LibrarySlot(
+                        lit = place == Place.LIBRARY,
+                        progress = progress,
+                        onPlace = onPlace,
+                        nameStyle = nameStyle,
+                        modifier = Modifier.width(edgeSlot),
+                    )
                 }
-                LibrarySlot(lit = place == Place.LIBRARY, progress = progress, onPlace = onPlace)
             }
         }
         ActionCircle(action, onAction)
@@ -148,18 +214,19 @@ fun ChayaBar(
 }
 
 @Composable
-private fun RowScope.PlaceSlot(
+private fun PlaceSlot(
     place: Place,
     icon: ImageVector,
     lit: Boolean,
     onPlace: (Place) -> Unit,
-    /** The middle slot takes the room between the ends; Home and the Library are the same width everywhere. */
-    fillsMiddle: Boolean = false,
+    nameStyle: TextStyle,
+    /** The middle slot takes the room between the ends; Home and the Library are the same width as each other. */
+    modifier: Modifier,
     iconContent: @Composable () -> Unit = { Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
 ) {
     val content = if (lit) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        modifier = (if (fillsMiddle) Modifier.weight(1f) else Modifier.width(EdgeSlot))
+        modifier = modifier
             .fillMaxHeight()
             .pressScale()
             .clip(CircleShape)
@@ -177,7 +244,7 @@ private fun RowScope.PlaceSlot(
             IconBox { iconContent() }
             Text(
                 place.label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = nameStyle,
                 color = content,
                 maxLines = 1,
             )
@@ -193,8 +260,14 @@ private fun IconBox(content: @Composable () -> Unit) {
 
 /** The Library, with an amber ring around its icon while anything is saving: how far, when it is known. */
 @Composable
-private fun RowScope.LibrarySlot(lit: Boolean, progress: HomeShelf.Progress?, onPlace: (Place) -> Unit) {
-    PlaceSlot(Place.LIBRARY, Icons.Default.VideoLibrary, lit = lit, onPlace = onPlace) {
+private fun LibrarySlot(
+    lit: Boolean,
+    progress: HomeShelf.Progress?,
+    onPlace: (Place) -> Unit,
+    nameStyle: TextStyle,
+    modifier: Modifier,
+) {
+    PlaceSlot(Place.LIBRARY, Icons.Default.VideoLibrary, lit = lit, onPlace = onPlace, nameStyle = nameStyle, modifier = modifier) {
         if (progress == null) {
             Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(22.dp))
         } else {
