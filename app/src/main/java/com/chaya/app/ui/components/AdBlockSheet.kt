@@ -1,19 +1,15 @@
 package com.chaya.app.ui.components
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,7 +21,6 @@ import java.util.concurrent.TimeUnit
  * The ad blocker for the page shown: how much it blocked, the switch for all sites, and the switch for this
  * site. A change reloads the page, so it applies at once.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdBlockSheet(
     site: String,
@@ -41,35 +36,31 @@ fun AdBlockSheet(
     onDismiss: () -> Unit,
     now: Long = System.currentTimeMillis(),
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ChayaSheet(
+        onDismiss = onDismiss,
+        title = "Ad blocker",
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp, top = 4.dp)) {
-            SheetHeading(text = "Ad blocker")
-            Text(
-                text = summary(site, blocked, enabled, blocksOnSite),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            SwitchRow("Block ads and trackers", checked = enabled, onChange = onEnabledChange)
-            if (site.isNotEmpty()) {
-                SwitchRow(
-                    "Block them on $site",
-                    checked = enabled && blocksOnSite,
-                    enabled = enabled,
-                    onChange = onBlocksOnSiteChange,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = listsNote(ruleCount, lastUpdated, now),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text(
+            text = summary(site, blocked, enabled, blocksOnSite),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        SwitchRow("Block ads and trackers", checked = enabled, onChange = onEnabledChange)
+        if (site.isNotEmpty()) {
+            SwitchRow(
+                "Block them on $site",
+                checked = enabled && blocksOnSite,
+                enabled = enabled,
+                onChange = onBlocksOnSiteChange,
             )
         }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = listsNote(ruleCount, lastUpdated, now),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
