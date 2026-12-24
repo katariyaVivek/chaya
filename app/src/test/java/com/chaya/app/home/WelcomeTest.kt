@@ -21,7 +21,7 @@ class WelcomeTest {
     @Test
     fun `with nothing saved, Home says to paste a link and has a button that does`() {
         val events = mutableListOf<String>()
-        composeRule.setContent { Welcome(onOpenSettings = { events += "settings" }, onPaste = { events += "paste" }) }
+        composeRule.setContent { Welcome(onPaste = { events += "paste" }) }
 
         composeRule.onNodeWithText("Save what you watch").assertIsDisplayed()
         composeRule.onNodeWithText("Tap +", substring = true).assertDoesNotExist()

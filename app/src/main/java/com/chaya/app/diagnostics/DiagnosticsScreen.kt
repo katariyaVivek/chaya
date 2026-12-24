@@ -1,27 +1,19 @@
 package com.chaya.app.diagnostics
 
-import com.chaya.app.ui.components.headingSemantics
-
-import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.ScreenHeader
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,8 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.platform.EngineSets
+import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
 import kotlinx.coroutines.launch
 
 /**
@@ -80,7 +77,7 @@ fun DiagnosticsScreen(onNavigateBack: () -> Unit) {
     Scaffold(
         topBar = {
             ScreenHeader("Diagnostics", onBack = onNavigateBack) {
-                HeaderButton(Icons.Default.Share, "Share log", onClick = {
+                HeaderButton(ChayaIcons.Share, "Share log", onClick = {
                     scope.launch {
                         val text = eventLog.exportText().ifBlank { "No events recorded yet." }
                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -153,8 +150,8 @@ internal fun DiagnosticsContent(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(start = PageMargin, end = PageMargin, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (crashes.isNotEmpty()) {
             item(key = "crash-reports-heading") {
@@ -173,14 +170,14 @@ internal fun DiagnosticsContent(
                 )
             }
             item(key = "crash-reports-spacer") {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
         item(key = "engine-section") {
             EngineSection(
                 status = engineStatus,
                 onUpdatesChange = onUpdatesChange,
-                modifier = Modifier.padding(bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
             )
         }
         item(key = "event-log-note") {
@@ -188,7 +185,7 @@ internal fun DiagnosticsContent(
                 text = "Event log — URLs are scrubbed, nothing leaves the phone unless you share it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 6.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             )
         }
         item(key = "insights-section") {
@@ -196,7 +193,7 @@ internal fun DiagnosticsContent(
                 expanded = showInsights,
                 insights = insights,
                 onToggle = onToggleInsights,
-                modifier = Modifier.padding(bottom = 6.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             )
         }
         if (lines.isEmpty()) {
@@ -211,8 +208,8 @@ internal fun DiagnosticsContent(
             items(lines) { line ->
                 Text(
                     text = line,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -235,10 +232,10 @@ private fun CrashRow(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconButton(onClick = onShare) {
-                Icon(imageVector = Icons.Default.Share, contentDescription = "Share crash report")
+                Icon(imageVector = ChayaIcons.Share, contentDescription = "Share crash report")
             }
             IconButton(onClick = onDelete) {
-                Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete crash report")
+                Icon(imageVector = ChayaIcons.Delete, contentDescription = "Delete crash report")
             }
         }
     }
@@ -268,7 +265,7 @@ internal fun InsightsSection(
             )
         }
         if (expanded) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             val data = insights
             if (data == null) {
                 Text(

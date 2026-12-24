@@ -1,11 +1,5 @@
 package com.chaya.app.ui.player
 
-import com.chaya.app.ui.components.assertiveLiveRegion
-
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.Icons
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +10,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,13 +26,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.chaya.app.subtitles.TranslationPlace
 import com.chaya.app.subtitles.Translating
+import com.chaya.app.subtitles.TranslationPlace
 import com.chaya.app.subtitles.VideoTranslations
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -78,7 +74,7 @@ fun TranslateSheet(
     val targets = translateTargets(from = from)
     var to by rememberSaveable { mutableStateOf(targets.first()) }
     PlayerSheet(onDismiss = onDismiss) {
-        Heading("TRANSLATE FROM ${languageName(from).uppercase(Locale.getDefault())} INTO")
+        Heading("Translate from ${languageName(from)} into")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             targets.forEach { tag ->
                 val chosen = tag == to
@@ -91,8 +87,8 @@ fun TranslateSheet(
                     Text(
                         languageName(tag),
                         color = if (chosen) NightGround else NightInk,
-                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -102,7 +98,7 @@ fun TranslateSheet(
                 Text(
                     "Translating into ${languageName(state.to)} · ${state.done} of ${state.total} lines",
                     color = NightInk,
-                    style = TextStyle(fontSize = 15.sp),
+                    style = MaterialTheme.typography.bodyLarge,
                 )
                 LinearProgressIndicator(
                     progress = { if (state.total == 0) 0f else state.done / state.total.toFloat() },
@@ -111,19 +107,19 @@ fun TranslateSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(state.model, color = NightMuted, style = TextStyle(fontSize = 13.sp), modifier = Modifier.weight(1f))
-                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                    Text(state.model, color = NightMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
             }
             else -> {
-                if (state is Translating.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
+                if (state is Translating.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(onClick = { onTranslate(to) }, shape = CircleShape, color = NightInk) {
                         Text(
                             "Translate",
                             color = NightGround,
-                            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                     TextButton(onClick = onSetUp) { Text("AI model", color = NightMuted) }
@@ -132,13 +128,13 @@ fun TranslateSheet(
                     "Your own AI model translates it, with the title and the whole transcript for names and terms. " +
                         "What's translated is kept, so a stopped translation carries on.",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 13.sp),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
 
         if (translations.versions.isNotEmpty()) {
-            Heading("SHOWN WITH THE VIDEO")
+            Heading("Shown with the video")
             VersionRow("Original only", "", chosen = translations.shown == null, onClick = { onShow(null) })
             translations.versions.forEachIndexed { index, version ->
                 VersionRow(
@@ -161,12 +157,12 @@ fun TranslateSheet(
                 // Only a whole version, and not while a translation runs: the lines it would replace could change
                 if (shown.whole && state !is Translating.Running) {
                     TextButton(onClick = { onKeepOnly(shownAt) }) {
-                        Text("Keep only $translated", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                        Text("Keep only $translated", color = NightInk, style = MaterialTheme.typography.titleSmall)
                     }
                     Text(
                         "Makes $translated the video's subtitles and deletes the $original ones.",
                         color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
@@ -185,8 +181,8 @@ private fun PlaceChip(label: String, chosen: Boolean, onClick: () -> Unit) {
         Text(
             label,
             color = if (chosen) NightGround else NightInk,
-            style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
@@ -201,13 +197,13 @@ private fun VersionRow(title: String, facts: String, chosen: Boolean, onClick: (
         modifier = Modifier.fillMaxWidth().semantics { selected = chosen },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(title, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
-                if (facts.isNotEmpty()) Text(facts, color = NightMuted, style = TextStyle(fontSize = 13.sp))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 12.dp)) {
+                Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium)
+                if (facts.isNotEmpty()) Text(facts, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
             }
             if (onDelete != null) {
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Close, contentDescription = "Delete the $title translation", tint = NightMuted)
+                    Icon(ChayaIcons.Close, contentDescription = "Delete the $title translation", tint = NightMuted)
                 }
             }
         }

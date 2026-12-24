@@ -3,11 +3,6 @@ package com.chaya.app.ui.components
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.LibraryAdd
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +57,7 @@ import com.chaya.app.ui.player.ChapterSheet
 import com.chaya.app.ui.player.PlayerSettingsSheet
 import com.chaya.app.ui.player.SleepTimer
 import com.chaya.app.ui.player.Transcript
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -85,7 +81,7 @@ class TouchTargetLayoutTest {
         composeRule.setContent {
             ChayaTheme {
                 ScreenHeader(title = "Settings", onBack = {}) {
-                    HeaderButton(Icons.Default.Search, "Search", onClick = {})
+                    HeaderButton(ChayaIcons.Search, "Search", onClick = {})
                 }
             }
         }
@@ -157,10 +153,10 @@ class TouchTargetLayoutTest {
             ChayaTheme {
                 Box(modifier = Modifier.width(360.dp)) {
                     ScreenHeader("Library") {
-                        HeaderButton(Icons.Default.Search, labels[0], onClick = {})
-                        HeaderButton(Icons.Default.GridView, labels[1], onClick = {})
-                        HeaderButton(Icons.Default.LibraryAdd, labels[2], onClick = {})
-                        HeaderButton(Icons.Default.Tune, labels[3], onClick = {})
+                        HeaderButton(ChayaIcons.Search, labels[0], onClick = {})
+                        HeaderButton(ChayaIcons.Grid, labels[1], onClick = {})
+                        HeaderButton(ChayaIcons.Import, labels[2], onClick = {})
+                        HeaderButton(ChayaIcons.Settings, labels[3], onClick = {})
                     }
                 }
             }

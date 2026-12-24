@@ -93,6 +93,29 @@ class LibraryModelTest {
     }
 
     @Test
+    fun `the Library offers to narrow only by what tells its downloads apart`() {
+        val video = task(1, "Me at the zoo")
+
+        assertTrue("One kind from one site", narrowChoices(listOf(video, task(2, "Another")), null, null).isEmpty)
+        assertEquals(
+            NarrowChoices(listOf(FileKind.VIDEO, FileKind.AUDIO), emptyList()),
+            narrowChoices(listOf(video, task(3, "Its sound", "Its sound.m4a", "audio/mp4")), null, null),
+        )
+        assertEquals(
+            NarrowChoices(emptyList(), listOf(SourceSite.YOUTUBE, SourceSite.TIKTOK)),
+            narrowChoices(listOf(video, task(4, "A dance", page = "https://www.tiktok.com/@a/video/4")), null, null),
+        )
+    }
+
+    @Test
+    fun `a choice stays offered after the last download it matched is deleted, so it can be let go`() {
+        val left = listOf(task(1, "Me at the zoo"))
+
+        assertTrue(FileKind.AUDIO in narrowChoices(left, FileKind.AUDIO, null).kinds)
+        assertTrue(SourceSite.X in narrowChoices(left, null, SourceSite.X).sites)
+    }
+
+    @Test
     fun `a post is named without its place, and unfinished work is counted for the grid`() {
         assertEquals("Sunset", postTitle(tasks[1]))
         assertEquals("Me at the zoo", postTitle(tasks[0]))

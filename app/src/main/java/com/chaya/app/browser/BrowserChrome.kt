@@ -1,8 +1,5 @@
 package com.chaya.app.browser
 
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.headingSemantics
-
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -13,40 +10,30 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -86,9 +73,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.detection.MediaUrlClassifier
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.TouchTargetBox
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalReducedMotion
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
 
@@ -101,7 +92,7 @@ import com.chaya.app.ui.theme.pressScale
  * shortcut. On a page it collapses to the site name with a lock; tapping it
  * edits the address.
  */
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun AddressBar(
     url: String,
@@ -195,7 +186,7 @@ internal fun AddressBar(
             shape = RoundedCornerShape(24.dp),
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Default.Search,
+                    imageVector = ChayaIcons.Search,
                     contentDescription = null,
                     tint = if (focused) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -216,7 +207,7 @@ internal fun AddressBar(
                     ) {
                         IconButton(onClick = { onInputChange("") }) {
                             Icon(
-                                imageVector = Icons.Default.Close,
+                                imageVector = ChayaIcons.Close,
                                 contentDescription = "Clear",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
@@ -257,9 +248,9 @@ internal fun AddressBar(
                 leave()
                 go()
             }
-            Row(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HomeChip(Icons.Default.Star, "Bookmarks") { leaveFor(onOpenBookmarks) }
-                HomeChip(Icons.Default.History, "History") { leaveFor(onOpenHistory) }
+            FlowRow(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeChip(ChayaIcons.StarFilled, "Bookmarks") { leaveFor(onOpenBookmarks) }
+                HomeChip(ChayaIcons.History, "History") { leaveFor(onOpenHistory) }
             }
         }
         }
@@ -315,7 +306,7 @@ private fun PasteChip(onClick: () -> Unit) {
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surface)
                 .indication(interactionSource, ripple())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
@@ -326,7 +317,7 @@ private fun SuggestionList(suggestions: List<com.chaya.app.history.Suggestion>, 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp)
+            .padding(top = 8.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(vertical = 4.dp)
@@ -342,7 +333,7 @@ private fun SuggestionList(suggestions: List<com.chaya.app.history.Suggestion>, 
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = if (suggestion.bookmarked) Icons.Default.Star else Icons.Default.History,
+                    imageVector = if (suggestion.bookmarked) ChayaIcons.StarFilled else ChayaIcons.History,
                     contentDescription = if (suggestion.bookmarked) "Bookmark" else "From history",
                     tint = if (suggestion.bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
@@ -398,7 +389,7 @@ private fun UrlPill(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (secure) Icons.Default.Lock else Icons.Default.Public,
+            imageVector = if (secure) ChayaIcons.Lock else ChayaIcons.Globe,
             contentDescription = if (secure) "Secure connection" else "Not secure",
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp)
@@ -415,7 +406,7 @@ private fun UrlPill(
         if (onToggleBookmark != null) {
             IconButton(onClick = onToggleBookmark) {
                 Icon(
-                    imageVector = if (bookmarked) Icons.Default.Star else Icons.Outlined.StarOutline,
+                    imageVector = if (bookmarked) ChayaIcons.StarFilled else ChayaIcons.Star,
                     contentDescription = if (bookmarked) "Remove bookmark" else "Add bookmark",
                     tint = if (bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
@@ -425,7 +416,7 @@ private fun UrlPill(
         if (adBlock != null) ShieldButton(adBlock, onAdBlock)
         IconButton(onClick = onReload) {
             Icon(
-                imageVector = Icons.Default.Refresh,
+                imageVector = ChayaIcons.Refresh,
                 contentDescription = "Refresh",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
@@ -454,7 +445,7 @@ private fun ShieldButton(badge: AdBlockBadge, onClick: () -> Unit) {
             }
         ) {
             Icon(
-                imageVector = if (badge.active) Icons.Filled.Shield else Icons.Outlined.Shield,
+                imageVector = if (badge.active) ChayaIcons.ShieldFilled else ChayaIcons.Shield,
                 contentDescription = null,
                 tint = if (badge.active) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -489,6 +480,7 @@ private val quickSites = listOf(
  * A new tab, before any page is open: only a place to go, the quick sites (bookmarks first) and the way to Bookmarks and
  * History. Chaya's name and what was saved are Home's; the address field above is where a link is pasted.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NewTabPage(
     visible: Boolean,
@@ -513,7 +505,7 @@ internal fun NewTabPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
+                    .padding(horizontal = PageMargin)
             ) {
                 Spacer(Modifier.height(20.dp))
 
@@ -531,9 +523,9 @@ internal fun NewTabPage(
                     sites.forEach { site -> SiteTile(site, onSelectUrl) }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HomeChip(Icons.Default.Star, "Bookmarks", onOpenBookmarks)
-                    HomeChip(Icons.Default.History, "History", onOpenHistory)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeChip(ChayaIcons.StarFilled, "Bookmarks", onOpenBookmarks)
+                    HomeChip(ChayaIcons.History, "History", onOpenHistory)
                 }
 
                 // First-run hint: part of the page itself, no overlay, no carousel.
@@ -565,7 +557,7 @@ private fun HomeChip(icon: ImageVector, label: String, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .indication(interactionSource, ripple())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
@@ -595,7 +587,7 @@ private fun SiteTile(site: QuickSite, onClick: (String) -> Unit) {
             .pressScale()
             .clip(RoundedCornerShape(16.dp))
             .clickable { onClick(site.url) }
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
     ) {
         Box(
             modifier = Modifier
@@ -610,7 +602,7 @@ private fun SiteTile(site: QuickSite, onClick: (String) -> Unit) {
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = site.name,
             style = MaterialTheme.typography.labelMedium,
@@ -632,11 +624,11 @@ private fun OnboardingHint(onDismiss: () -> Unit) {
             .clickable { onDismiss() }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = Icons.Default.FileDownload,
+                imageVector = ChayaIcons.Download,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(22.dp)

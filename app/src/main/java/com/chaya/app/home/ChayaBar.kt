@@ -19,15 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -55,6 +46,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.pressScale
 import kotlin.math.roundToInt
@@ -182,7 +174,7 @@ fun ChayaBar(
                 Row(modifier = Modifier.padding(PillInset), horizontalArrangement = Arrangement.spacedBy(SlotGap)) {
                     PlaceSlot(
                         Place.HOME,
-                        Icons.Default.Home,
+                        if (place == Place.HOME) ChayaIcons.HomeFilled else ChayaIcons.Home,
                         lit = place == Place.HOME,
                         onPlace = onPlace,
                         nameStyle = nameStyle,
@@ -191,7 +183,7 @@ fun ChayaBar(
                     when (middle) {
                         BarMiddle.Browse -> PlaceSlot(
                             Place.BROWSE,
-                            Icons.Default.Public,
+                            ChayaIcons.Globe,
                             lit = place == Place.BROWSE,
                             onPlace = onPlace,
                             nameStyle = nameStyle,
@@ -267,9 +259,10 @@ private fun LibrarySlot(
     nameStyle: TextStyle,
     modifier: Modifier,
 ) {
-    PlaceSlot(Place.LIBRARY, Icons.Default.VideoLibrary, lit = lit, onPlace = onPlace, nameStyle = nameStyle, modifier = modifier) {
+    val icon = if (lit) ChayaIcons.LibraryFilled else ChayaIcons.Library
+    PlaceSlot(Place.LIBRARY, icon, lit = lit, onPlace = onPlace, nameStyle = nameStyle, modifier = modifier) {
         if (progress == null) {
-            Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
         } else {
             val fraction = progress.fraction
             Box(
@@ -292,7 +285,7 @@ private fun LibrarySlot(
                 } else {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp), color = signal, trackColor = track, strokeWidth = 2.5.dp)
                 }
-                Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
             }
         }
     }
@@ -309,8 +302,8 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             .background(MaterialTheme.colorScheme.primaryContainer)
             .semantics { selected = true },
     ) {
-        PageButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", enabled = page.canGoBack && !page.tabsShown, onClick = onBack)
-        PageButton(Icons.AutoMirrored.Filled.ArrowForward, "Forward", enabled = page.canGoForward && !page.tabsShown, onClick = onForward)
+        PageButton(ChayaIcons.ArrowBack, "Back", enabled = page.canGoBack && !page.tabsShown, onClick = onBack)
+        PageButton(ChayaIcons.ArrowForward, "Forward", enabled = page.canGoForward && !page.tabsShown, onClick = onForward)
         PageButton(
             icon = null,
             label = "Tabs",
@@ -384,8 +377,8 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
     ) {
         Box(contentAlignment = Alignment.Center) {
             when (action) {
-                BarAction.Paste -> Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(24.dp))
-                BarAction.NewTab -> Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(26.dp))
+                BarAction.Paste -> Icon(ChayaIcons.Paste, contentDescription = null, modifier = Modifier.size(24.dp))
+                BarAction.NewTab -> Icon(ChayaIcons.Add, contentDescription = null, modifier = Modifier.size(26.dp))
                 is BarAction.Looking -> {
                     CircularProgressIndicator(
                         modifier = Modifier.size(54.dp),
@@ -393,10 +386,10 @@ private fun ActionCircle(action: BarAction, onAction: () -> Unit) {
                         trackColor = Color.Transparent,
                         strokeWidth = 2.5.dp,
                     )
-                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(26.dp).alpha(0.6f))
+                    Icon(ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(26.dp).alpha(0.6f))
                 }
                 is BarAction.Save -> {
-                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(26.dp))
+                    Icon(ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(26.dp))
                     // The signal that something is here: amber on ink (signalOnPrimary deepens in Dark mode for contrast)
                     Box(
                         modifier = Modifier

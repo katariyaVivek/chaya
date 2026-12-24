@@ -731,12 +731,13 @@ def scenario_local():
     if READS_FILES:
         log("saved files: " + sh(f"run-as {PKG} ls -la files/downloads 2>&1").strip())
     # The same downloads as a library grid: the finished video as a tile, its frame taken from the file.
-    if tap_when("local: show the downloads as a grid", 20, expect={"desc_contains": "Show as list"},
-                desc_contains="Show as grid"):
+    # The list or the grid is in the header's menu, which closes once one is chosen.
+    if tap_when("local: open the Library's menu", 20, expect={"text": "Show as grid"}, desc_contains="More in the Library") and \
+            tap_when("local: show the downloads as a grid", 20, expect_gone={"text": "Show as grid"}, text="Show as grid"):
         time.sleep(3)
         snapshot("downloads-grid")
-        tap_when("local: back to the list", 20, expect={"desc_contains": "Show as grid"},
-                 desc_contains="Show as list")
+        tap_when("local: open the Library's menu again", 20, expect={"text": "Show as list"}, desc_contains="More in the Library")
+        tap_when("local: back to the list", 20, expect_gone={"text": "Show as list"}, text="Show as list")
     # Home, opened again: the video just saved across the top with Play and Share (Stage)
     sh(f"am force-stop {PKG}")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)
@@ -756,7 +757,7 @@ def scenario_local():
     snapshot("player")
     tap_when("local: close the player", 20, expect_gone={"desc_contains": "Close player"},
              desc_contains="Close player")
-    wait_for("local: Home offers to continue the video", 30, text_contains="CONTINUE")
+    wait_for("local: Home offers to continue the video", 30, text_contains="Continue · ")
     snapshot("home-continue")
 
 

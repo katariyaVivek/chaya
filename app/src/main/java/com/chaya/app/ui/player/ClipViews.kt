@@ -14,12 +14,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,25 +48,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Clip
 import com.chaya.app.subtitles.Clips
 import com.chaya.app.subtitles.PeakMeter
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
+import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.util.Locale
-import kotlin.math.abs
 
 /** "0:12–0:31 · 19 s". */
 fun clipFacts(start: Long, end: Long): String =
@@ -89,8 +85,8 @@ fun ClipsButton(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) 
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.ContentCut, contentDescription = null, tint = NightMuted, modifier = Modifier.size(16.dp))
-            Text(if (count == 1) "1 clip" else "$count clips", color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+            Icon(ChayaIcons.Cut, contentDescription = null, tint = NightMuted, modifier = Modifier.size(16.dp))
+            Text(if (count == 1) "1 clip" else "$count clips", color = NightInk, style = MaterialTheme.typography.titleSmall)
         }
     }
 }
@@ -110,12 +106,12 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
     ) {
         Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-                Text(clipFacts(start, end), color = NightMuted, style = TextStyle(fontSize = 12.sp))
+                Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
             }
             if (onFix != null) TextButton(onClick = onFix) { Text("Put right", color = NightMuted) }
-            TextButton(onClick = onClip) { Text("Clip", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
-            IconButton(onClick = onCancel) { Icon(Icons.Default.Close, contentDescription = "Stop choosing", tint = NightMuted) }
+            TextButton(onClick = onClip) { Text("Clip", color = NightInk, style = MaterialTheme.typography.titleSmall) }
+            IconButton(onClick = onCancel) { Icon(ChayaIcons.Close, contentDescription = "Stop choosing", tint = NightMuted) }
         }
     }
 }
@@ -124,7 +120,7 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
 @Composable
 fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit) {
     PlayerSheet(onDismiss = onDismiss, spacing = 8.dp) {
-        Heading("CLIPS")
+        Heading("Clips")
         clips.forEach { clip ->
             Surface(
                 onClick = { onOpen(clip) },
@@ -133,16 +129,16 @@ fun ClipsSheet(clips: List<Clip>, onOpen: (Clip) -> Unit, onDismiss: () -> Unit)
                 border = BorderStroke(1.dp, NightOutlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(clip.name, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
-                    Text(clipFacts(clip.start, clip.end), color = NightMuted, style = TextStyle(fontSize = 13.sp))
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                    Text(clip.name, color = NightInk, style = MaterialTheme.typography.titleMedium)
+                    Text(clipFacts(clip.start, clip.end), color = NightMuted, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
         Text(
             "Make one by choosing lines in the transcript (a long press, then tap the last line), or from a highlight.",
             color = NightMuted,
-            style = TextStyle(fontSize = 13.sp),
+            style = MaterialTheme.typography.bodyMedium,
         )
     }
 }
@@ -206,8 +202,8 @@ fun ClipEditor(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Heading("CLIP · ${clipFacts(edited.start, edited.end).uppercase(Locale.getDefault())}")
-            Text("Saved", color = NightMuted, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium))
+            Heading("Clip · ${clipFacts(edited.start, edited.end)}")
+            Text("Saved", color = NightMuted, style = MaterialTheme.typography.labelMedium)
         }
         TextField(
             value = edited.name,
@@ -218,7 +214,7 @@ fun ClipEditor(
                 }
             },
             singleLine = true,
-            textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = NightInk),
             shape = RoundedCornerShape(14.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = NightContainer,
@@ -245,7 +241,7 @@ fun ClipEditor(
             onEdgeDone = ::flush,
             onSeek = onSeek,
         )
-        Text("Drag an edge to trim it; it settles on the nearest line.", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+        Text("Drag an edge to trim it; it settles on the nearest line.", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { flush(); onPlay(edited) }) { Text("Play", color = NightInk) }
             TextButton(onClick = onDelete) { Text("Delete", color = NightMuted) }

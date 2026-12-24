@@ -17,11 +17,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,13 +37,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -52,6 +49,7 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutline
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.PageMargin
 
 /** The space left between two chapters on the seek bar. */
 private val CHAPTER_GAP = 3.dp
@@ -110,17 +108,17 @@ fun ChapterButton(chapters: List<Chapter>, current: Int?, onClick: () -> Unit, m
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = NightMuted, modifier = Modifier.size(18.dp))
+            Icon(ChayaIcons.Toc, contentDescription = null, tint = NightMuted, modifier = Modifier.size(18.dp))
             Text(
                 text = if (index == null) "${chapters.size} chapters" else "${index + 1} of ${chapters.size}",
                 color = NightMuted,
-                style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleSmall,
             )
             if (index != null) {
                 Text(
                     text = chapters[index].title,
                     color = NightInk,
-                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -144,7 +142,7 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
             contentColor = NightInk,
             dragHandle = { BottomSheetDefaults.DragHandle(color = NightOutline) },
         ) {
-            Heading("CHAPTERS", modifier = Modifier.padding(start = 24.dp, bottom = 8.dp))
+            Heading("Chapters", modifier = Modifier.padding(start = PageMargin, bottom = 8.dp))
             LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -166,13 +164,13 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
                         Text(
                             text = clockOf(chapter.start),
                             color = NightMuted,
-                            style = TextStyle(fontSize = 13.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.width(64.dp),
                         )
                         Text(
                             text = chapter.title,
                             color = if (now) NightInk else NightMuted,
-                            style = TextStyle(fontSize = 15.sp, fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal),
+                            style = (if (now) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge),
                         )
                     }
                 }

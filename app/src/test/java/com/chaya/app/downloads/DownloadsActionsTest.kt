@@ -123,7 +123,8 @@ class DownloadsActionsTest {
     @Test
     fun `a completed video plays in Chaya`() {
         val fileFired = render(DownloadState.COMPLETED)
-        composeRule.onNodeWithContentDescription("Play").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Play").performClick()
         assertEquals(listOf("play"), fileFired)
     }
 
@@ -137,9 +138,10 @@ class DownloadsActionsTest {
                 onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
             )
         }
-        composeRule.onNodeWithContentDescription("View").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("View").performClick()
         assertEquals(listOf("view"), fired)
-        assertEquals(0, composeRule.onAllNodesWithContentDescription("Open").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Open").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -157,9 +159,10 @@ class DownloadsActionsTest {
                 onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
             )
         }
-        composeRule.onNodeWithContentDescription("View").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("View").performClick()
         assertEquals(listOf("view"), fired)
-        assertEquals(0, composeRule.onAllNodesWithContentDescription("Open").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Open").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -172,7 +175,8 @@ class DownloadsActionsTest {
                 onOpen = { fired += "open" }, onPlay = { fired += "play" }, onView = { fired += "view" },
             )
         }
-        composeRule.onNodeWithContentDescription("Open").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Open").performClick()
         assertEquals(listOf("open"), fired)
     }
 
@@ -187,7 +191,8 @@ class DownloadsActionsTest {
                 onOpen = {}, onPlay = { streamFired += "play" },
             )
         }
-        composeRule.onNodeWithContentDescription("Play").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Play").performClick()
         assertEquals(listOf("play"), streamFired)
     }
 
@@ -215,7 +220,8 @@ class DownloadsActionsTest {
             )
         }
 
-        composeRule.onNodeWithContentDescription("Play").performClick()
+        composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Play").performClick()
         composeRule.onNodeWithContentDescription("More actions").performClick()
         composeRule.onNodeWithText("Save as MP4").performClick()
         assertEquals(listOf("play", "save"), fired)
@@ -228,8 +234,8 @@ class DownloadsActionsTest {
             ActionsRow(task = saved, onPause = {}, onResume = {}, onCancel = {}, onDelete = {}, onOpen = {}, onPlay = {})
         }
 
-        composeRule.onNodeWithContentDescription("Play").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("More actions").performClick()
+        composeRule.onNodeWithText("Play").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("Save as MP4").fetchSemanticsNodes().size)
     }
 

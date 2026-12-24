@@ -1,18 +1,6 @@
 package com.chaya.app.downloads
 
-import androidx.compose.material.icons.filled.LibraryAdd
-import androidx.compose.material.icons.filled.Tune
-import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.ScrollBars
-import com.chaya.app.ui.components.slidingBar
-import androidx.compose.foundation.layout.systemBarsPadding
-import com.chaya.app.ui.components.trackScrollBars
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.ui.platform.LocalDensity
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.ScreenHeader
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -23,40 +11,33 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-// OpenInNew is directional — the plain Filled variant is deprecated in favor
-// of the AutoMirrored one so LTR/RTL layouts mirror the glyph correctly.
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -77,6 +58,7 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -100,10 +82,14 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -113,49 +99,55 @@ import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.history.SearchField
 import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.ChayaBarClearance
 import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Place
-import com.chaya.app.ui.components.assertiveLiveRegion
-import com.chaya.app.ui.components.headingSemantics
-import com.chaya.app.ui.components.politeLiveRegion
-import com.chaya.app.ui.theme.ChayaExtendedColors
-import com.chaya.app.ui.theme.ChayaMotion
-import com.chaya.app.ui.theme.LocalChayaColors
-import com.chaya.app.ui.theme.LocalReducedMotion
-import com.chaya.app.ui.theme.StaggeredAppear
-import com.chaya.app.ui.theme.pressScale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.automirrored.filled.ViewList
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.TopAppBarDefaults
-import com.chaya.app.history.SearchField
-import com.chaya.app.speech.Making
-import com.chaya.app.subtitles.LineSearch
-import com.chaya.app.subtitles.SubtitlePipelineStage
-import com.chaya.app.subtitles.Translating
-import com.chaya.app.subtitles.pipelineLanguageName
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryFilter
 import com.chaya.app.library.LibraryGrid
 import com.chaya.app.library.LibraryIntents
 import com.chaya.app.library.LibraryItem
+import com.chaya.app.library.NarrowChoices
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.SourceSite
+import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
+import com.chaya.app.library.narrowChoices
 import com.chaya.app.library.openTargetOf
+import com.chaya.app.library.rememberCover
 import com.chaya.app.library.unfinishedCount
+import com.chaya.app.speech.Making
+import com.chaya.app.subtitles.LineSearch
+import com.chaya.app.subtitles.SubtitlePipelineStage
+import com.chaya.app.subtitles.Translating
+import com.chaya.app.subtitles.pipelineLanguageName
+import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.IconEdge
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.ScrollBars
+import com.chaya.app.ui.components.SectionLabel
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
+import com.chaya.app.ui.components.slidingBar
+import com.chaya.app.ui.components.trackScrollBars
+import com.chaya.app.ui.navigation.sharedCover
+import com.chaya.app.ui.theme.ChayaExtendedColors
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.LocalReducedMotion
+import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.StaggeredAppear
+import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.tabular
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun DownloadsScreen(
@@ -388,18 +380,18 @@ internal fun DownloadsContent(
                             title = { Text("${chosen.size} chosen", style = MaterialTheme.typography.titleLarge) },
                             navigationIcon = {
                                 IconButton(onClick = { chosen = emptySet() }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Stop choosing")
+                                    Icon(ChayaIcons.Close, contentDescription = "Stop choosing")
                                 }
                             },
                             actions = {
                                 IconButton(onClick = { actions.share(picked.filter(LibraryIntents::canShare)) }) {
-                                    Icon(Icons.Default.Share, contentDescription = "Share chosen")
+                                    Icon(ChayaIcons.Share, contentDescription = "Share chosen")
                                 }
                                 IconButton(onClick = {
                                     actions.delete(picked)
                                     chosen = emptySet()
                                 }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete chosen")
+                                    Icon(ChayaIcons.Delete, contentDescription = "Delete chosen")
                                 }
                             },
                             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -408,35 +400,39 @@ internal fun DownloadsContent(
                         // The header every screen has. The Library is a place, so no Back: the bar leads elsewhere.
                         ScreenHeader("Library") {
                             HeaderButton(
-                                Icons.Default.Search,
+                                ChayaIcons.Search,
                                 if (searching) "Close search" else "Search downloads",
                                 onClick = {
                                     searching = !searching
                                     if (!searching) query = ""
                                 },
                             )
-                            HeaderButton(
-                                if (grid) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                                if (grid) "Show as list" else "Show as grid",
-                                onClick = { onGridChange(!grid) },
-                            )
                             // Its own videos, from the phone: not "Add a video", which read as a second way to save one
-                            HeaderButton(Icons.Default.LibraryAdd, "Import from this phone", onClick = menu.onAddVideo)
-                            menu.onOpenSettings?.let { HeaderButton(Icons.Default.Tune, "Settings", onClick = it) }
+                            HeaderButton(ChayaIcons.Import, "Import from this phone", onClick = menu.onAddVideo)
+                            LibraryMenu(grid, onGridChange, menu.onOpenSettings)
                         }
                         Text(
                             "${librarySummary(tasks)} · everything stays on this phone",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(horizontal = PageMargin).padding(bottom = 4.dp),
                         )
                     }
                     if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
                     if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
-                    if (!grid) FilterRow(selected = filter, onSelect = { filterIndex = it.ordinal })
-                    NarrowRow(kind = kind, site = site, onKind = { kind = it }, onSite = { site = it })
+                    NarrowRow(
+                        // Which are still going is the list's to follow; the grid holds only what is finished
+                        filter = filter.takeUnless { grid },
+                        choices = remember(tasks, kind, site) { narrowChoices(tasks, kind, site) },
+                        unfinished = unfinishedCount(tasks) > 0,
+                        kind = kind,
+                        site = site,
+                        onFilter = { filterIndex = it.ordinal },
+                        onKind = { kind = it },
+                        onSite = { site = it },
+                    )
                 }
             },
             // Above Chaya's bar floating at the foot, which would cover it ("Deleted …" could not be read)
@@ -488,11 +484,14 @@ internal fun DownloadsContent(
                         contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp)
                     ) {
                         sections.forEach { section ->
-                            item(key = "section:${section.title}") { SectionLabel(section.title) }
+                            item(key = "section:${section.title}") {
+                                SectionLabel(section.title, Modifier.padding(horizontal = PageMargin))
+                            }
                             items(section.items, key = { "task:${it.id}" }) { task ->
                                 val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
                                 SwipeableDownloadCard(
                                     task = task,
+                                    files = files,
                                     subtitleStage = subtitleStage,
                                     modifier = Modifier.animateItem(),
                                     onPause = { actions.pause(task.id) },
@@ -539,48 +538,107 @@ internal fun DownloadsContent(
     }
 }
 
+/** What else the Library does, out of the way: the list or the grid, and Chaya's settings. */
 @Composable
-private fun FilterRow(selected: DownloadFilter, onSelect: (DownloadFilter) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        DownloadFilter.entries.forEach { option ->
-            Chip(label = option.label, selected = option == selected, onClick = { onSelect(option) })
+private fun LibraryMenu(grid: Boolean, onGridChange: (Boolean) -> Unit, onOpenSettings: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HeaderButton(ChayaIcons.More, "More in the Library", onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text(if (grid) "Show as list" else "Show as grid") },
+                leadingIcon = { Icon(if (grid) ChayaIcons.List else ChayaIcons.Grid, contentDescription = null) },
+                onClick = {
+                    open = false
+                    onGridChange(!grid)
+                },
+            )
+            onOpenSettings?.let { settings ->
+                DropdownMenuItem(
+                    text = { Text("Settings") },
+                    leadingIcon = { Icon(ChayaIcons.Settings, contentDescription = null) },
+                    onClick = {
+                        open = false
+                        settings()
+                    },
+                )
+            }
         }
     }
 }
 
-/** Kind and site, each tapped again to let go; one row, scrolled sideways. */
+/**
+ * One row to narrow the Library by, scrolled sideways: which downloads (while some are unfinished), then the kinds and
+ * the sites, each tapped again to let go. Only what would narrow anything is offered ([narrowChoices]): a Library of
+ * YouTube videos has no row at all.
+ */
 @Composable
 private fun NarrowRow(
+    filter: DownloadFilter?,
+    choices: NarrowChoices,
+    unfinished: Boolean,
     kind: FileKind?,
     site: SourceSite?,
+    onFilter: (DownloadFilter) -> Unit,
     onKind: (FileKind?) -> Unit,
     onSite: (SourceSite?) -> Unit,
 ) {
+    val filterShown = filter != null && (unfinished || filter != DownloadFilter.ALL)
+    if (!filterShown && choices.isEmpty) return
     val scroll = rememberScrollState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .fadingEnds(scroll)
             .horizontalScroll(scroll)
-            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+            .padding(horizontal = PageMargin),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FileKind.entries.forEach { option ->
+        filter?.takeIf { filterShown }?.let { FilterMenu(it, onFilter) }
+        choices.kinds.forEach { option ->
             Chip(label = option.label, selected = option == kind, onClick = { onKind(option.takeIf { it != kind }) })
         }
-        Box(
-            modifier = Modifier
-                .size(width = 1.dp, height = 20.dp)
-                .background(MaterialTheme.colorScheme.outlineVariant)
-        )
-        SourceSite.entries.forEach { option ->
+        if (choices.kinds.isNotEmpty() && choices.sites.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(width = 1.dp, height = 20.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+        }
+        choices.sites.forEach { option ->
             Chip(label = option.label, selected = option == site, onClick = { onSite(option.takeIf { it != site }) })
+        }
+    }
+}
+
+/** All, Active or Done: one chip that says which and opens the three. */
+@Composable
+private fun FilterMenu(selected: DownloadFilter, onSelect: (DownloadFilter) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Chip(
+            label = selected.label,
+            selected = selected != DownloadFilter.ALL,
+            onClick = { open = true },
+            description = "Showing ${selected.label.lowercase()}",
+            opensMenu = true,
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DownloadFilter.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    trailingIcon = if (option == selected) {
+                        { Icon(ChayaIcons.Check, contentDescription = "Chosen") }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        open = false
+                        onSelect(option)
+                    },
+                )
+            }
         }
     }
 }
@@ -607,30 +665,35 @@ private fun Modifier.fadingEnds(scroll: ScrollState, width: Dp = 28.dp): Modifie
         )
     }
 
+/** A choice: an outline, filled once it is chosen. */
 @Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun Chip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    description: String? = null,
+    opensMenu: Boolean = false,
+) {
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(label) },
+        trailingIcon = if (opensMenu) {
+            { Icon(ChayaIcons.ChevronDown, contentDescription = null, modifier = Modifier.size(16.dp)) }
+        } else {
+            null
+        },
         shape = RoundedCornerShape(16.dp),
-        border = null,
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            containerColor = Color.Transparent,
             labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-        )
-    )
-}
-
-@Composable
-private fun SectionLabel(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp).headingSemantics()
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        modifier = if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
     )
 }
 
@@ -659,7 +722,7 @@ private fun EmptyDownloads(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.DownloadDone,
+                        imageVector = ChayaIcons.Done,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(30.dp)
@@ -689,6 +752,7 @@ private fun EmptyDownloads(
 @Composable
 private fun SwipeableDownloadCard(
     task: DownloadTask,
+    files: LibraryFiles?,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
@@ -725,6 +789,7 @@ private fun SwipeableDownloadCard(
     ) {
         DownloadCard(
             task = task,
+            files = files,
             subtitleStage = subtitleStage,
             onPause = onPause,
             onResume = onResume,
@@ -746,14 +811,12 @@ private fun DeleteBackdrop() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.errorContainer)
             .padding(end = 24.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
         Icon(
-            imageVector = Icons.Default.Delete,
+            imageVector = ChayaIcons.Delete,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onErrorContainer
         )
@@ -763,6 +826,7 @@ private fun DeleteBackdrop() {
 @Composable
 private fun DownloadCard(
     task: DownloadTask,
+    files: LibraryFiles?,
     subtitleStage: SubtitleRowStage? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -777,31 +841,21 @@ private fun DownloadCard(
     onRetryPipeline: () -> Unit = {},
 ) {
     // Videos play in Chaya, pictures and ZIPs open in Chaya's built-in viewers, anything else opens externally.
-    val openAction = when (openTargetOf(task)) {
-        is SavedOpenTarget.Player -> onPlay
-        is SavedOpenTarget.Pictures, is SavedOpenTarget.Zip -> onView
-        is SavedOpenTarget.External -> onOpen
-    }
+    val opening = openingOf(task, onOpen, onPlay, onView)
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-    ) {
+    // A row on the page's own ground, its picture on the margin; the ground covers the red while it is swiped away
+    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .defaultMinSize(minHeight = MinTouchTarget)
                 .then(
-                    if (task.state == DownloadState.COMPLETED) Modifier.clickable(onClick = openAction)
+                    if (opening != null) Modifier.clickable(onClickLabel = opening.first, onClick = opening.second)
                     else Modifier
                 )
-                .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                .padding(start = PageMargin, top = 8.dp, bottom = 8.dp, end = IconEdge),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            DownloadThumb(task)
+            DownloadThumb(task, files)
 
             Spacer(Modifier.width(12.dp))
 
@@ -837,13 +891,17 @@ private fun DownloadCard(
     }
 }
 
-/** Poster or page image when known; a tonal media-type icon underneath shows through until it loads. */
+/** The download's picture; its kind's icon underneath shows through until it loads, or without one. */
 @Composable
-private fun DownloadThumb(task: DownloadTask) {
+private fun DownloadThumb(task: DownloadTask, files: LibraryFiles?) {
+    val finished = task.state == DownloadState.COMPLETED
+    // Finished, the same picture as in the grid; before that only the site's poster, if it gave one
+    val picture = if (finished) rememberCover(task, files) else task.thumbnailUrl
     Box(
         modifier = Modifier
-            .size(width = 72.dp, height = 46.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .then(if (finished && kindOf(task) == FileKind.VIDEO) Modifier.sharedCover(task.id) else Modifier)
+            .size(width = 88.dp, height = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
@@ -855,9 +913,9 @@ private fun DownloadThumb(task: DownloadTask) {
             else MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(22.dp)
         )
-        task.thumbnailUrl?.let { url ->
+        if (picture != null) {
             AsyncImage(
-                model = url,
+                model = picture,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
@@ -1004,7 +1062,7 @@ private fun SubtitleProgressBlock(stage: SubtitleRowStage) {
                 strokeCap = StrokeCap.Round,
             )
         }
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1037,7 +1095,7 @@ private fun SubtitleFailedLine(stage: SubtitleRowStage) {
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.error)
         )
-        Spacer(Modifier.width(7.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = "${stage.label} · ${stage.detail}",
             style = MaterialTheme.typography.labelMedium,
@@ -1049,6 +1107,7 @@ private fun SubtitleFailedLine(stage: SubtitleRowStage) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProgressBlock(task: DownloadTask) {
     val progress = progressOf(task)
@@ -1080,19 +1139,17 @@ private fun ProgressBlock(task: DownloadTask) {
                 strokeCap = StrokeCap.Round
             )
         }
-        Spacer(Modifier.height(5.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        Spacer(Modifier.height(4.dp))
+        // Two ends of one line, or two lines where large text has no room for both
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
                 text = progress.label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.tabular,
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
                 text = progress.detail,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.bodySmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -1100,7 +1157,7 @@ private fun ProgressBlock(task: DownloadTask) {
             Spacer(Modifier.height(2.dp))
             Text(
                 text = progress.rate,
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.bodySmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1137,16 +1194,19 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Spacer(Modifier.width(7.dp))
+        // Finished is what most are: only what still needs something has a dot
+        if (state != DownloadState.COMPLETED) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = if (state == DownloadState.FAILED) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
@@ -1158,9 +1218,18 @@ private fun StateLine(task: DownloadTask, state: DownloadState) {
     }
 }
 
+/** What opening a finished download is called and does, by where it opens; null for one that is not finished. */
+private fun openingOf(task: DownloadTask, onOpen: () -> Unit, onPlay: () -> Unit, onView: () -> Unit): Pair<String, () -> Unit>? =
+    if (task.state != DownloadState.COMPLETED) null
+    else when (openTargetOf(task)) {
+        is SavedOpenTarget.Player -> "Play" to onPlay
+        is SavedOpenTarget.Pictures, is SavedOpenTarget.Zip -> "View" to onView
+        is SavedOpenTarget.External -> "Open" to onOpen
+    }
+
 /**
- * One tonal action for what the download needs next, plus a menu for the
- * secondary ones (cancel a running download, delete the rest).
+ * One action for what the download needs next, plus a menu for the secondary ones (cancel a running download, delete
+ * the rest). A finished one needs nothing: its row opens it, and so does the menu's first choice.
  */
 @Composable
 internal fun ActionsRow(
@@ -1181,7 +1250,7 @@ internal fun ActionsRow(
     var menuOpen by remember { mutableStateOf(false) }
 
     // Cancel is the only way out of a queued download, so it is the primary action there.
-    val menuItems: List<Pair<String, () -> Unit>> = when {
+    val menuItems: List<Pair<String, () -> Unit>> = listOfNotNull(openingOf(task, onOpen, onPlay, onView)) + when {
         task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
             listOf("Cancel" to onCancel)
         task.state == DownloadState.QUEUED -> emptyList()
@@ -1193,25 +1262,19 @@ internal fun ActionsRow(
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         when {
-            subtitleStage?.inFlight == true -> PrimaryAction(Icons.Default.Close, "Stop", onStopPipeline)
-            subtitleStage?.failed == true -> PrimaryAction(Icons.Default.Refresh, "Try again", onRetryPipeline, highlighted = true)
+            subtitleStage?.inFlight == true -> PrimaryAction(ChayaIcons.Close, "Stop", onStopPipeline)
+            subtitleStage?.failed == true -> PrimaryAction(ChayaIcons.Refresh, "Try again", onRetryPipeline, highlighted = true)
             task.state == DownloadState.DOWNLOADING || task.state == DownloadState.WAITING_FOR_NETWORK ->
-                PrimaryAction(Icons.Default.Pause, "Pause", onPause)
-            task.state == DownloadState.QUEUED -> PrimaryAction(Icons.Default.Close, "Cancel", onCancel)
+                PrimaryAction(ChayaIcons.Pause, "Pause", onPause)
+            task.state == DownloadState.QUEUED -> PrimaryAction(ChayaIcons.Close, "Cancel", onCancel)
             task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED ->
-                PrimaryAction(Icons.Default.PlayArrow, "Resume", onResume, highlighted = true)
+                PrimaryAction(ChayaIcons.Play, "Resume", onResume, highlighted = true)
             task.state == DownloadState.FAILED -> {
                 // Retry only when it could help (pointless for 404s; a denied link is worth trying again
                 // when it was looked up from a link, since a fresh lookup gives a new address).
                 if (task.canTryAgain) {
-                    PrimaryAction(Icons.Default.Refresh, "Try again", onResume, highlighted = true)
+                    PrimaryAction(ChayaIcons.Refresh, "Try again", onResume, highlighted = true)
                 }
-            }
-            task.state == DownloadState.COMPLETED -> when (openTargetOf(task)) {
-                is SavedOpenTarget.Player -> PrimaryAction(Icons.Default.PlayArrow, "Play", onPlay, highlighted = true)
-                is SavedOpenTarget.Pictures -> PrimaryAction(Icons.Default.Collections, "View", onView, highlighted = true)
-                is SavedOpenTarget.Zip -> PrimaryAction(Icons.Default.FolderZip, "View", onView, highlighted = true)
-                is SavedOpenTarget.External -> PrimaryAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onOpen, highlighted = true)
             }
         }
 
@@ -1219,7 +1282,7 @@ internal fun ActionsRow(
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.pressScale(0.88f)) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
+                        imageVector = ChayaIcons.More,
                         contentDescription = "More actions",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1247,35 +1310,20 @@ private fun PrimaryAction(
     onClick: () -> Unit,
     highlighted: Boolean = false
 ) {
-    val containerColor = if (highlighted) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surfaceContainerHigh
-    val contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(MinTouchTarget).pressScale(0.9f),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(containerColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = description,
-                tint = contentColor,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+    IconButton(onClick = onClick, modifier = Modifier.size(MinTouchTarget).pressScale(0.9f)) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = if (highlighted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 
 private fun iconForMime(mimeType: String?): ImageVector = when {
-    mimeType?.startsWith("video/") == true -> Icons.Default.Movie
-    mimeType?.startsWith("audio/") == true -> Icons.Default.MusicNote
-    else -> Icons.Default.Movie
+    mimeType?.startsWith("video/") == true -> ChayaIcons.Movie
+    mimeType?.startsWith("audio/") == true -> ChayaIcons.MusicNote
+    else -> ChayaIcons.Movie
 }
 
 /**

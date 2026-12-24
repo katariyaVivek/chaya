@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.chaya.app.ui.theme.PageMargin
 
 /**
  * Shared app modal bottom sheet: Material 3 surface, expanded immediately, and vertically scrollable
@@ -30,9 +31,9 @@ import androidx.compose.ui.unit.dp
 fun ChayaSheet(
     onDismiss: () -> Unit,
     title: String? = null,
-    horizontalPadding: Dp = 24.dp,
+    horizontalPadding: Dp = PageMargin,
     topPadding: Dp = 4.dp,
-    bottomPadding: Dp = 28.dp,
+    bottomPadding: Dp = 24.dp,
     spacing: Dp = 0.dp,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     content: @Composable ColumnScope.() -> Unit,
