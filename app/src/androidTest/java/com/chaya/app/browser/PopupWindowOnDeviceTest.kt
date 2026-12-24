@@ -4,7 +4,6 @@ import android.os.Message
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -175,7 +174,7 @@ class PopupWindowOnDeviceTest {
                 }
 
                 val targetWeb = checkNotNull(web)
-                awaitPageReadyForTap(activity, targetWeb, loaded)
+                awaitPageReadyForTap(activity, targetWeb, loaded, instrumentation)
                 tapCenter(targetWeb)
 
                 assertTrue("the allowed target=_blank link never opened in a new tab", openedLatch.await(30, TimeUnit.SECONDS))
@@ -244,7 +243,7 @@ class PopupWindowOnDeviceTest {
                 }
 
                 val targetWeb = checkNotNull(web)
-                awaitPageReadyForTap(activity, targetWeb, loaded)
+                awaitPageReadyForTap(activity, targetWeb, loaded, instrumentation)
                 tapCenter(targetWeb)
 
                 assertTrue("the cross-site popup was never blocked and offered", blockedLatch.await(30, TimeUnit.SECONDS))
@@ -310,7 +309,7 @@ class PopupWindowOnDeviceTest {
                 }
 
                 val targetWeb = checkNotNull(web)
-                awaitPageReadyForTap(activity, targetWeb, loaded)
+                awaitPageReadyForTap(activity, targetWeb, loaded, instrumentation)
                 tapCenter(targetWeb)
 
                 assertTrue("the about:blank popup was never opened", popupOpened.await(30, TimeUnit.SECONDS))
@@ -350,49 +349,6 @@ class PopupWindowOnDeviceTest {
         ).apply {
             useEngine(FilterEngine.Builder(PublicSuffixSites).apply { add("||ads.invalid^") }.build())
         }
-    }
-
-    private fun awaitPageReadyForTap(activity: ComponentActivity, web: WebView, loaded: CountDownLatch) {
-        assertTrue("the page never finished loading", loaded.await(30, TimeUnit.SECONDS))
-
-        val focusedAndLaidOut = CountDownLatch(1)
-        instrumentation.runOnMainSync {
-            fun isReady(): Boolean = activity.hasWindowFocus() && web.width > 0 && web.height > 0
-            if (isReady()) {
-                focusedAndLaidOut.countDown()
-                return@runOnMainSync
-            }
-            val observer = web.viewTreeObserver
-            var layoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
-            var focusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
-            fun completeIfReady() {
-                if (!isReady()) return
-                val currentObserver = web.viewTreeObserver
-                if (currentObserver.isAlive) {
-                    layoutListener?.let(currentObserver::removeOnGlobalLayoutListener)
-                    focusListener?.let(currentObserver::removeOnWindowFocusChangeListener)
-                }
-                focusedAndLaidOut.countDown()
-            }
-            layoutListener = ViewTreeObserver.OnGlobalLayoutListener { completeIfReady() }
-            focusListener = ViewTreeObserver.OnWindowFocusChangeListener { completeIfReady() }
-            observer.addOnGlobalLayoutListener(layoutListener)
-            observer.addOnWindowFocusChangeListener(focusListener)
-        }
-        assertTrue("the WebView never gained window focus and layout", focusedAndLaidOut.await(30, TimeUnit.SECONDS))
-
-        val painted = CountDownLatch(1)
-        instrumentation.runOnMainSync {
-            web.postVisualStateCallback(
-                1L,
-                object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        painted.countDown()
-                    }
-                },
-            )
-        }
-        assertTrue("the page never painted before tapping", painted.await(30, TimeUnit.SECONDS))
     }
 
     private fun tapCenter(web: WebView) {
