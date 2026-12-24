@@ -488,5 +488,10 @@ class FontScalingLayoutTest {
         listOf("YouTube", "Instagram", "TikTok").forEach { name ->
             assertWhole(name, composeRule.onNodeWithText(name, useUnmergedTree = true))
         }
+        // One under the other at this size, and not touching
+        val (bookmarks, history) = listOf("Bookmarks", "History").map {
+            composeRule.onNode(hasClickAction() and hasText(it)).getUnclippedBoundsInRoot()
+        }
+        assertTrue("History at $history touches Bookmarks at $bookmarks", history.top >= bookmarks.bottom + 7.5.dp)
     }
 }

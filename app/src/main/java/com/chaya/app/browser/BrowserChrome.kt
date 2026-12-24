@@ -525,7 +525,7 @@ internal fun NewTabPage(
                     sites.forEach { site -> SiteTile(site, onSelectUrl) }
                 }
                 Spacer(Modifier.height(12.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HomeChip(ChayaIcons.StarFilled, "Bookmarks", onOpenBookmarks)
                     HomeChip(ChayaIcons.History, "History", onOpenHistory)
                 }
