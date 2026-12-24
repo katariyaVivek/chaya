@@ -420,10 +420,14 @@ class FakeAiWindow:
 class FakeStandInService:
     """No-socket replacement for StandInService in unit tests."""
 
+    instances = []
+
     def __init__(self):
         self.address = 'http://127.0.0.1:0/v1'
         self.keys = ['Bearer chaya-tour-key-123']
         self.shutdown_called = False
+        self.server_close_called = False
+        FakeStandInService.instances.append(self)
 
         class _Server:
             def __init__(self, outer):
@@ -432,10 +436,25 @@ class FakeStandInService:
             def shutdown(self):
                 self._outer.shutdown_called = True
 
+            def server_close(self):
+                self._outer.server_close_called = True
+
         self.server = _Server(self)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
 
 def _patch_ai_substeps(monkeypatch):
+    FakeStandInService.instances.clear()
     monkeypatch.setattr(tour, 'StandInService', FakeStandInService)
     for name in ('translate', 'find_highlights', 'make_clips', 'export_clips', 'export_options', 'fix_subtitles'):
         monkeypatch.setattr(tour, name, lambda t, clip: None)
@@ -616,4 +635,294 @@ def test_ai_model_records_removed_false_when_credential_manager_persists(fake_cl
     assert t.steps[-1] == {'step': 'ai-key-removed', 'removed': False}
     assert window.remove_polls == 20
     assert window.sleeps_after_remove == [0.5] * 20
+    assert FakeStandInService.instances[-1].shutdown_called is True
+    assert FakeStandInService.instances[-1].server_close_called is True
+
+
+def _valid_local_steps():
+    """A full set of passing mandatory local step records matching tour.py's steps.json schema."""
+    export_ok = {
+        'error': '',
+        'jobs': [{'job': 1, 'name': 'clip', 'state': 'done'}],
+        'files': [{'name': 'clip.mp4', 'next_to_video': True, 'exists': True, 'bytes': 1024}],
+    }
+    return [
+        {'step': 'player', 'playing': True, 'lines': 6, 'error': ''},
+        {'step': 'chapters', 'dividers': ['27%', '68%'], 'lane': ['And so', 'Ask not', 'Ask what you can do']},
+        {'step': 'chapters-to-clips', 'clips': ['c1', 'c2', 'c3'], 'chapters_kept': 3},
+        {'step': 'restored-tab', 'tabs': ['Kept'], 'answers': True},
+        {'step': 'ai-model', 'key_in_ai_json': False, 'key_sent': 2, 'models': ['stand-in-model']},
+        {'step': 'translated', 'file': True, 'subtitles': 'English\nFrench'},
+        {'step': 'highlights', 'found': ['Into the park'], 'marks': 2},
+        {'step': 'clips', 'listed': ['Counting the walk'], 'kept': ['Counting the walk 5000-20000']},
+        {'step': 'exported', **export_ok},
+        {'step': 'exported-srt', **export_ok},
+        {'step': 'exported-project', **export_ok},
+        {'step': 'exported-premiere', **export_ok},
+        {
+            'step': 'export-options',
+            'files': [
+                {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': True},
+                {'state': 'done', 'file': 'clip.mp4', 'bytes': 4096, 'gif': None},
+                {'state': 'done', 'file': 'clip.srt', 'bytes': 512, 'gif': None},
+            ],
+        },
+        {'step': 'subtitles-fixed', 'edited': True},
+        {'step': 'subtitles-undone', 'restored': True},
+        {'step': 'ai-key-removed', 'removed': True},
+        {'step': 'own-video', 'opened': True, 'playing': True},
+        {'step': 'own-video-removed', 'row_gone': True, 'file_kept': True},
+        {'step': 'search-lines', 'found': 3},
+        {'step': 'restored', 'restored': True},
+    ]
+
+
+def test_exit_code_returns_zero_when_all_local_invariants_pass():
+    assert tour.step_failures(_valid_local_steps()) == []
+    assert tour.exit_code(_valid_local_steps()) == 0
+
+
+def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_steps_fail():
+    steps = _valid_local_steps() + [
+        {'step': 'link-looked-up', 'failed': 'youtube blocked'},
+        {'step': 'download', 'failed': 'network error'},
+        {'step': 'pin-looked-up', 'failed': 'blocked'},
+        {'step': 'page', 'failed': 'timeout'},
+        {'step': 'news', 'failed': '503'},
+        {'step': 'reload', 'failed': 'timeout'},
+        {'step': 'shield', 'failed': 'timeout'},
+        {'step': 'tabs', 'failed': 'timeout'},
+        {'step': 'back-from-downloads', 'to the page': False},
+        {'step': 'viewer-closed', 'closed': False},
+    ]
+    assert tour.step_failures(steps) == []
+    assert tour.exit_code(steps) == 0
+
+
+@pytest.mark.parametrize('broken_entry', [
+    # ai-model
+    {'step': 'ai-model', 'key_in_ai_json': True, 'key_sent': 2, 'models': ['stand-in-model']},
+    {'step': 'ai-model', 'key_in_ai_json': False, 'key_sent': 0, 'models': ['stand-in-model']},
+    {'step': 'ai-model', 'key_in_ai_json': False, 'key_sent': 2, 'models': []},
+    # restored-tab
+    {'step': 'restored-tab', 'answers': False},
+    {'step': 'restored-tab', 'answers': None},
+    # translated
+    {'step': 'translated', 'file': False, 'subtitles': 'English\nFrench'},
+    {'step': 'translated', 'file': True, 'subtitles': 'English'},
+    {'step': 'translated', 'file': True, 'subtitles': None},
+    # highlights
+    {'step': 'highlights', 'found': [], 'marks': 2},
+    {'step': 'highlights', 'found': ['Into the park'], 'marks': 0},
+    # clips
+    {'step': 'clips', 'listed': [], 'kept': ['c1 0-1000']},
+    {'step': 'clips', 'listed': ['c1'], 'kept': []},
+    # exported, exported-srt, exported-project, exported-premiere
+    {'step': 'exported', 'error': 'ffmpeg crashed', 'jobs': [{'state': 'done'}], 'files': [{'exists': True}]},
+    {'step': 'exported', 'error': '', 'jobs': [], 'files': [{'exists': True}]},
+    {'step': 'exported', 'error': '', 'jobs': [{'state': 'failed'}], 'files': [{'exists': True}]},
+    {'step': 'exported', 'error': '', 'jobs': [{'state': 'done'}], 'files': []},
+    {'step': 'exported', 'error': '', 'jobs': [{'state': 'done'}], 'files': [{'exists': False}]},
+    {'step': 'exported-srt', 'error': 'bad srt', 'jobs': [{'state': 'done'}], 'files': [{'exists': True}]},
+    {'step': 'exported-srt', 'error': '', 'jobs': [], 'files': []},
+    {'step': 'exported-srt', 'error': '', 'jobs': [{'state': 'stopped'}], 'files': [{'exists': True}]},
+    {'step': 'exported-srt', 'error': '', 'jobs': [{'state': 'done'}], 'files': [{'exists': False}]},
+    {'step': 'exported-project', 'error': 'xml error', 'jobs': [{'state': 'done'}], 'files': [{'exists': True}]},
+    {'step': 'exported-project', 'error': '', 'jobs': [], 'files': []},
+    {'step': 'exported-project', 'error': '', 'jobs': [{'state': 'running'}], 'files': [{'exists': True}]},
+    {'step': 'exported-project', 'error': '', 'jobs': [{'state': 'done'}], 'files': [{'exists': False}]},
+    {'step': 'exported-premiere', 'error': 'xmeml error', 'jobs': [{'state': 'done'}], 'files': [{'exists': True}]},
+    {'step': 'exported-premiere', 'error': '', 'jobs': [], 'files': []},
+    {'step': 'exported-premiere', 'error': '', 'jobs': [{'state': 'failed'}], 'files': [{'exists': True}]},
+    {'step': 'exported-premiere', 'error': '', 'jobs': [{'state': 'done'}], 'files': [{'exists': False}]},
+    # export-options
+    {
+        'step': 'export-options',
+        'files': [
+            {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': True},
+            {'state': 'done', 'file': 'clip.mp4', 'bytes': 4096, 'gif': None},
+        ],
+    },
+    {
+        'step': 'export-options',
+        'files': [
+            {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': True},
+            {'state': 'failed', 'file': 'clip.mp4', 'bytes': 4096, 'gif': None},
+            {'state': 'done', 'file': 'clip.srt', 'bytes': 512, 'gif': None},
+        ],
+    },
+    {
+        'step': 'export-options',
+        'files': [
+            {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': True},
+            {'state': 'done', 'file': 'clip.mp4', 'bytes': 0, 'gif': None},
+            {'state': 'done', 'file': 'clip.srt', 'bytes': 512, 'gif': None},
+        ],
+    },
+    {
+        'step': 'export-options',
+        'files': [
+            {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': False},
+            {'state': 'done', 'file': 'clip.mp4', 'bytes': 4096, 'gif': None},
+            {'state': 'done', 'file': 'clip.srt', 'bytes': 512, 'gif': None},
+        ],
+    },
+    {
+        'step': 'export-options',
+        'files': [
+            {'state': 'done', 'file': 'clip.gif', 'bytes': 2048, 'gif': None},
+            {'state': 'done', 'file': 'clip.mp4', 'bytes': 4096, 'gif': None},
+            {'state': 'done', 'file': 'clip.srt', 'bytes': 512, 'gif': None},
+        ],
+    },
+    # subtitles-fixed & subtitles-undone
+    {'step': 'subtitles-fixed', 'edited': False},
+    {'step': 'subtitles-undone', 'restored': False},
+    # own-video & own-video-removed
+    {'step': 'own-video', 'opened': False, 'playing': True},
+    {'step': 'own-video', 'opened': True, 'playing': False},
+    {'step': 'own-video-removed', 'row_gone': False, 'file_kept': True},
+    {'step': 'own-video-removed', 'row_gone': True, 'file_kept': False},
+    # player
+    {'step': 'player', 'playing': False, 'lines': 6, 'error': ''},
+    {'step': 'player', 'playing': True, 'lines': 0, 'error': ''},
+    {'step': 'player', 'playing': True, 'lines': 6, 'error': 'MEDIA_ERR_DECODE'},
+    # chapters & chapters-to-clips
+    {'step': 'chapters', 'dividers': [], 'lane': ['And so']},
+    {'step': 'chapters', 'dividers': ['27%'], 'lane': []},
+    {'step': 'chapters-to-clips', 'clips': ['c1', 'c2']},
+    # search-lines
+    {'step': 'search-lines', 'found': 0},
+    {'step': 'search-lines', 'found': None},
+])
+def test_exit_code_fails_on_broken_local_step_invariant(broken_entry):
+    failures = tour.step_failures([broken_entry])
+    assert failures, f'Expected invariant failure for {broken_entry}'
+    assert any(f.startswith(f"{broken_entry['step']}:") for f in failures)
+    assert tour.exit_code([broken_entry]) == 1
+
+
+def test_main_prints_failed_invariants_to_stderr_before_returning_one(monkeypatch, tmp_path, capsys):
+    class DummyWindow:
+        def __init__(self, app, driver):
+            pass
+
+        def close(self):
+            pass
+
+    recorded_steps = [
+        {'step': 'ai-model', 'key_in_ai_json': True, 'key_sent': 0, 'models': []},
+        {'step': 'subtitles-undone', 'restored': False},
+    ]
+
+    def fake_run(t, sites, seeded):
+        t.steps.extend(recorded_steps)
+
+    monkeypatch.setattr(tour, 'WebDriverWindow', DummyWindow)
+    monkeypatch.setattr(tour, 'run', fake_run)
+    monkeypatch.setattr(tour.sys, 'argv', ['tour.py', '--app', 'chaya.exe', '--out', str(tmp_path), '--via', 'webdriver'])
+
+    rc = tour.main()
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert 'ai-model:' in err
+    assert 'ai.json' in err
+    assert 'subtitles-undone:' in err
+
+
+def test_stand_in_service_context_manager_shuts_down_and_closes_socket():
+    with tour.StandInService() as service:
+        assert service.server.socket.fileno() != -1
+        with tour.urllib.request.urlopen(f'{service.address}/models', timeout=5) as resp:
+            body = json.loads(resp.read().decode('utf-8'))
+        assert body['data'][0]['id'] == 'stand-in-model'
+    assert service.server.socket.fileno() == -1
+
+    with pytest.raises(RuntimeError, match='boom'):
+        with tour.StandInService() as failing_service:
+            assert failing_service.server.socket.fileno() != -1
+            raise RuntimeError('boom')
+    assert failing_service.server.socket.fileno() == -1
+
+
+def test_ai_model_cleans_up_key_settings_and_server_on_early_exception(fake_clock, tmp_path, monkeypatch):
+    _patch_ai_substeps(monkeypatch)
+
+    class FailingAiWindow(FakeAiWindow):
+        def __init__(self, clock):
+            super().__init__(clock, remove_after_polls=2)
+            self.settings_open = False
+            self.popover_hidden = False
+            self.service_cleared = False
+
+        def run(self, script):
+            click_match = re.search(r"document\.querySelectorAll\((.+?)\)\[(\d+)\].*e\.click\(\)", script)
+            if click_match:
+                selector = json.loads(click_match.group(1))
+                if selector == '#settings-button':
+                    self.settings_open = not self.settings_open
+                    return True
+                if selector == '#ai-test':
+                    raise RuntimeError('test button crashed')
+                return True
+            if "document.querySelector('#ai-key-note .ai__link')?.click()" in script:
+                assert self.settings_open is True, 'Settings panel must remain open to remove key'
+            if "document.getElementById(\"ai-service\"); e.value = \"\"" in script:
+                self.service_cleared = True
+            return super().run(script)
+
+    window = FailingAiWindow(fake_clock)
+    t = tour.Tour(window, tmp_path)
+
+    with pytest.raises(RuntimeError, match='test button crashed'):
+        tour.ai_model(t, '1')
+
+    service = FakeStandInService.instances[-1]
+    assert window.remove_clicked is True
+    assert window.key_saved is False
+    assert window.service_cleared is True
+    assert window.settings_open is False
+    assert t.steps[-1] == {'step': 'ai-key-removed', 'removed': True}
+    assert service.shutdown_called is True
+    assert service.server_close_called is True
+
+
+def test_ai_model_hides_popover_and_cleans_up_when_exception_occurs_with_popover_open(fake_clock, tmp_path, monkeypatch):
+    _patch_ai_substeps(monkeypatch)
+
+    class PopoverFailingAiWindow(FakeAiWindow):
+        def __init__(self, clock):
+            super().__init__(clock, remove_after_polls=1)
+            self.settings_open = False
+            self.popover_hidden = False
+
+        def run(self, script):
+            click_match = re.search(r"document\.querySelectorAll\((.+?)\)\[(\d+)\].*e\.click\(\)", script)
+            if click_match:
+                selector = json.loads(click_match.group(1))
+                if selector == '#settings-button':
+                    self.settings_open = not self.settings_open
+                return True
+            if "document.getElementById('ai-service-list')?.matches(':popover-open')" in script:
+                raise RuntimeError('popover query failed')
+            if "hidePopover()" in script:
+                self.popover_hidden = True
+                return 1
+            return super().run(script)
+
+    window = PopoverFailingAiWindow(fake_clock)
+    t = tour.Tour(window, tmp_path)
+
+    with pytest.raises(RuntimeError, match='popover query failed'):
+        tour.ai_model(t, '1')
+
+    service = FakeStandInService.instances[-1]
+    assert window.popover_hidden is True
+    assert window.remove_clicked is True
+    assert window.settings_open is False
+    assert t.steps[-1] == {'step': 'ai-key-removed', 'removed': True}
+    assert service.shutdown_called is True
+    assert service.server_close_called is True
+
 

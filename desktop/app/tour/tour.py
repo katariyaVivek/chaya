@@ -531,90 +531,120 @@ class StandInService:
         self.address = f'http://127.0.0.1:{self.server.server_address[1]}/v1'
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
 
 def ai_model(tour, clip):
     """Settings › AI model with a service on this machine: its address, a key (kept by Windows Credential Manager),
     a model from its list, and Test. The service must get the key; ai.json must not hold it. The key is removed after."""
-    service = StandInService()
     key = 'chaya-tour-key-123'
-    tour.click('#settings-button')
-    tour.wait(lambda: tour.js("return document.getElementById('ai-service').options.length > 1"), 10)
-    time.sleep(0.8)
     set_field = "const e = document.getElementById({}); e.value = {}; e.dispatchEvent(new Event('change')); return 1"
-    tour.js(set_field.format(json.dumps('ai-service'), json.dumps('custom')))
-    time.sleep(0.8)
-    tour.js(set_field.format(json.dumps('ai-address'), json.dumps(service.address)))
-    time.sleep(0.8)
-    tour.js(f"document.getElementById('ai-key').value = {json.dumps(key)}; document.getElementById('ai-key-save').click(); return 1")
-    tour.wait(lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''), 10)
-    listed = tour.wait(lambda: tour.js("return [...document.getElementById('ai-models').options].map(o => o.value)"), 10)
-    tour.js(set_field.format(json.dumps('ai-model'), json.dumps('stand-in-model')))
-    time.sleep(0.5)
-    tour.click('#ai-test')
-    # Its answer, or why there is none: anything but "Asking…".
-    answered = "const n = document.getElementById('ai-note').textContent; return n.startsWith('Asking') ? '' : n"
-    note = tour.wait(lambda: tour.js(answered), 20)
-    tour.js("document.getElementById('settings-ai').scrollIntoView(); return 1")
-    kept = (Path(os.environ['APPDATA']) / 'com.chaya.desktop' / 'ai.json') if os.name == 'nt' else None
-    in_file = kept.read_text(encoding='utf-8') if kept and kept.exists() else ''
-    tour.shot('ai-model', note=note, models=listed, key_note=tour.js("return document.getElementById('ai-key-note').innerText"),
-              key_sent=service.keys.count(f'Bearer {key}'), asked=len(service.keys),
-              key_in_ai_json=key in in_file, ai_json=in_file.replace('\n', ' '))
-    # The service's drop-down is Chaya's own (chaya-picker.js): its button shows the choice, and its list opens over
-    # the panel, solid and in the theme's colours, the choice checked.
-    tour.click('#ai-service-picker')
-    time.sleep(0.5)
-    tour.shot('ai-service-list', button=tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''"),
-              open=tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"),
-              choices=tour.js("return [...document.querySelectorAll('#ai-service-list .picker__option')].map(o => o.textContent)"),
-              checked=tour.js("return document.querySelector('#ai-service-list [aria-selected=\"true\"]')?.textContent ?? ''"),
-              colours=tour.js("const l = document.getElementById('ai-service-list'); const c = getComputedStyle(l);"
-                              " return c ? [c.backgroundColor, getComputedStyle(l.firstElementChild ?? l).color] : []"))
-    tour.js("document.getElementById('ai-service-list')?.hidePopover(); return 1")
-    tour.click('#settings-button')
-    time.sleep(0.5)
-    try:
-        translate(tour, clip)
-    except Exception as e:
-        tour.failed('translated', e)
-    try:
-        find_highlights(tour, clip)
-    except Exception as e:
-        tour.failed('highlights', e)
-    try:
-        make_clips(tour, clip)
-    except Exception as e:
-        tour.failed('clips', e)
-    try:
-        export_clips(tour, clip)
-    except Exception as e:
-        tour.failed('exported', e)
-        tour.press_in_player('Escape')
-        tour.press_in_player('Escape')
-        tour.press_in_player('Escape')
-    try:
-        export_options(tour, clip)
-    except Exception as e:
-        tour.failed('export-options', e)
-    try:
-        fix_subtitles(tour, clip)
-    except Exception as e:
-        tour.failed('subtitles-fixed', e)
-        tour.press_in_player('Escape')
-        tour.press_in_player('Escape')
-    tour.click('#settings-button')
-    time.sleep(0.8)
-    # The key out of Credential Manager again, and no service chosen.
-    tour.js("document.querySelector('#ai-key-note .ai__link')?.click(); return 1")
-    removed = bool(tour.wait(
-        lambda: 'Credential Manager' not in (tour.js("return document.getElementById('ai-key-note').innerText") or ''),
-        10,
-    ))
-    tour.js(set_field.format(json.dumps('ai-service'), json.dumps('')))
-    tour.steps.append({'step': 'ai-key-removed', 'removed': removed})
-    print(f'ai: key removed {removed}', flush=True)
-    tour.click('#settings-button')
-    service.server.shutdown()
+    settings_open = False
+    popover_open = False
+    with StandInService() as service:
+        try:
+            tour.click('#settings-button')
+            settings_open = True
+            tour.wait(lambda: tour.js("return document.getElementById('ai-service').options.length > 1"), 10)
+            time.sleep(0.8)
+            tour.js(set_field.format(json.dumps('ai-service'), json.dumps('custom')))
+            time.sleep(0.8)
+            tour.js(set_field.format(json.dumps('ai-address'), json.dumps(service.address)))
+            time.sleep(0.8)
+            tour.js(f"document.getElementById('ai-key').value = {json.dumps(key)}; document.getElementById('ai-key-save').click(); return 1")
+            tour.wait(lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''), 10)
+            listed = tour.wait(lambda: tour.js("return [...document.getElementById('ai-models').options].map(o => o.value)"), 10)
+            tour.js(set_field.format(json.dumps('ai-model'), json.dumps('stand-in-model')))
+            time.sleep(0.5)
+            tour.click('#ai-test')
+            # Its answer, or why there is none: anything but "Asking…".
+            answered = "const n = document.getElementById('ai-note').textContent; return n.startsWith('Asking') ? '' : n"
+            note = tour.wait(lambda: tour.js(answered), 20)
+            tour.js("document.getElementById('settings-ai').scrollIntoView(); return 1")
+            kept = (Path(os.environ['APPDATA']) / 'com.chaya.desktop' / 'ai.json') if os.name == 'nt' else None
+            in_file = kept.read_text(encoding='utf-8') if kept and kept.exists() else ''
+            tour.shot('ai-model', note=note, models=listed, key_note=tour.js("return document.getElementById('ai-key-note').innerText"),
+                      key_sent=service.keys.count(f'Bearer {key}'), asked=len(service.keys),
+                      key_in_ai_json=key in in_file, ai_json=in_file.replace('\n', ' '))
+            # The service's drop-down is Chaya's own (chaya-picker.js): its button shows the choice, and its list opens over
+            # the panel, solid and in the theme's colours, the choice checked.
+            tour.click('#ai-service-picker')
+            popover_open = True
+            time.sleep(0.5)
+            tour.shot('ai-service-list', button=tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''"),
+                      open=tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"),
+                      choices=tour.js("return [...document.querySelectorAll('#ai-service-list .picker__option')].map(o => o.textContent)"),
+                      checked=tour.js("return document.querySelector('#ai-service-list [aria-selected=\"true\"]')?.textContent ?? ''"),
+                      colours=tour.js("const l = document.getElementById('ai-service-list'); const c = getComputedStyle(l);"
+                                      " return c ? [c.backgroundColor, getComputedStyle(l.firstElementChild ?? l).color] : []"))
+            tour.js("document.getElementById('ai-service-list')?.hidePopover(); return 1")
+            popover_open = False
+            tour.click('#settings-button')
+            settings_open = False
+            time.sleep(0.5)
+            try:
+                translate(tour, clip)
+            except Exception as e:
+                tour.failed('translated', e)
+            try:
+                find_highlights(tour, clip)
+            except Exception as e:
+                tour.failed('highlights', e)
+            try:
+                make_clips(tour, clip)
+            except Exception as e:
+                tour.failed('clips', e)
+            try:
+                export_clips(tour, clip)
+            except Exception as e:
+                tour.failed('exported', e)
+                tour.press_in_player('Escape')
+                tour.press_in_player('Escape')
+                tour.press_in_player('Escape')
+            try:
+                export_options(tour, clip)
+            except Exception as e:
+                tour.failed('export-options', e)
+            try:
+                fix_subtitles(tour, clip)
+            except Exception as e:
+                tour.failed('subtitles-fixed', e)
+                tour.press_in_player('Escape')
+                tour.press_in_player('Escape')
+        finally:
+            removed = False
+            try:
+                if popover_open:
+                    tour.js("document.getElementById('ai-service-list')?.hidePopover(); return 1")
+                    popover_open = False
+                if not settings_open:
+                    tour.click('#settings-button')
+                    settings_open = True
+                    time.sleep(0.8)
+                # The key out of Credential Manager again, and no service chosen.
+                tour.js("document.querySelector('#ai-key-note .ai__link')?.click(); return 1")
+                removed = bool(tour.wait(
+                    lambda: 'Credential Manager' not in (tour.js("return document.getElementById('ai-key-note').innerText") or ''),
+                    10,
+                ))
+                tour.js(set_field.format(json.dumps('ai-service'), json.dumps('')))
+            finally:
+                tour.steps.append({'step': 'ai-key-removed', 'removed': removed})
+                print(f'ai: key removed {removed}', flush=True)
+                if settings_open:
+                    try:
+                        tour.click('#settings-button')
+                    except Exception:
+                        pass
 
 
 def translate(tour, clip):
@@ -1137,17 +1167,131 @@ def maximize_and_restore(tour):
     return restored
 
 
-def exit_code(steps):
-    """Exit status for a finished tour: 1 if any mandatory local step failed or restore/key removal failed, else 0."""
+def _check_export_step(entry):
+    """Invariants shared by exported, exported-srt, exported-project, and exported-premiere."""
+    problems = []
+    if entry.get('error'):
+        problems.append(f"error={entry['error']!r}")
+    jobs = entry.get('jobs') or []
+    if not jobs:
+        problems.append('no export jobs recorded')
+    else:
+        not_done = [j.get('state') for j in jobs if j.get('state') != 'done']
+        if not_done:
+            problems.append(f'jobs not done: {not_done}')
+    files = entry.get('files') or []
+    if not files or len(files) < len(jobs) or any(not f.get('exists') for f in files):
+        problems.append('missing output file')
+    return problems
+
+
+def _check_export_options(entry):
+    """Invariants for export-options: 3 done non-empty files, with valid GIF header for .gif."""
+    problems = []
+    files = entry.get('files') or []
+    if len(files) < 3:
+        problems.append(f'expected at least 3 files, got {len(files)}')
+    not_done = [f.get('state') for f in files if f.get('state') != 'done']
+    if not_done:
+        problems.append(f'files not done: {not_done}')
+    if any((f.get('bytes') or 0) <= 0 for f in files):
+        problems.append('output file has 0 bytes')
+    if any(str(f.get('file') or '').lower().endswith('.gif') and f.get('gif') is not True for f in files):
+        problems.append('.gif output missing gif=True')
+    return problems
+
+
+# Declarative invariants for mandatory local steps recorded in steps.json.
+# Each entry maps a step name to either a callable(entry) -> list[str] of failure reasons,
+# or a sequence of (predicate, reason) pairs where predicate(entry) returning False records a failure.
+STEP_INVARIANTS = {
+    'restored': (
+        (lambda e: e.get('restored') is not False, 'window did not restore'),
+    ),
+    'ai-key-removed': (
+        (lambda e: e.get('removed') is not False, 'AI key was not removed from Credential Manager'),
+    ),
+    'ai-model': (
+        (lambda e: e.get('key_in_ai_json') is not True, 'AI key leaked into ai.json'),
+        (lambda e: bool(e.get('key_sent')), 'AI key was not sent to stand-in service'),
+        (lambda e: bool(e.get('models')), 'no AI models listed'),
+    ),
+    'restored-tab': (
+        (lambda e: bool(e.get('answers')), 'app did not answer after clicking restored tab'),
+    ),
+    'translated': (
+        (lambda e: bool(e.get('file')), 'translated subtitle file missing'),
+        (lambda e: 'French' in (e.get('subtitles') or ''), "'French' missing from subtitles"),
+    ),
+    'highlights': (
+        (lambda e: bool(e.get('found')), 'no highlights found'),
+        (lambda e: (e.get('marks') or 0) > 0, 'no highlight marks on seek bar'),
+    ),
+    'clips': (
+        (lambda e: bool(e.get('listed')), 'no clips listed'),
+        (lambda e: bool(e.get('kept')), 'no clips kept in video metadata'),
+    ),
+    'exported': _check_export_step,
+    'exported-srt': _check_export_step,
+    'exported-project': _check_export_step,
+    'exported-premiere': _check_export_step,
+    'export-options': _check_export_options,
+    'subtitles-fixed': (
+        (lambda e: bool(e.get('edited')), 'subtitles were not edited'),
+    ),
+    'subtitles-undone': (
+        (lambda e: bool(e.get('restored')), 'subtitles were not restored after undo'),
+    ),
+    'own-video': (
+        (lambda e: bool(e.get('opened')), 'own video did not open'),
+        (lambda e: bool(e.get('playing')), 'own video did not play'),
+    ),
+    'own-video-removed': (
+        (lambda e: bool(e.get('row_gone')), 'own video row was not removed'),
+        (lambda e: bool(e.get('file_kept')), 'own video file was modified or deleted'),
+    ),
+    'player': (
+        (lambda e: bool(e.get('playing')), 'player did not play'),
+        (lambda e: (e.get('lines') or 0) > 0, 'no subtitle lines shown in player'),
+        (lambda e: not e.get('error'), 'player reported a video error'),
+    ),
+    'chapters': (
+        (lambda e: bool(e.get('dividers')), 'no chapter dividers on seek bar'),
+        (lambda e: bool(e.get('lane')), 'no chapter lane on timeline'),
+    ),
+    'chapters-to-clips': (
+        (lambda e: len(e.get('clips') or []) >= 3, 'fewer than 3 clips created from chapters'),
+    ),
+    'search-lines': (
+        (lambda e: bool(e.get('found')), 'no matching transcript lines found'),
+    ),
+}
+
+
+def step_failures(steps):
+    """Returns a concise list of failure strings for every broken mandatory local step invariant."""
+    failures = []
     for entry in steps:
         name = entry.get('step')
         if name in LOCAL_STEPS and 'failed' in entry:
-            return 1
-        if name == 'restored' and entry.get('restored') is False:
-            return 1
-        if name == 'ai-key-removed' and entry.get('removed') is False:
-            return 1
-    return 0
+            failures.append(f"{name}: failed ({entry['failed']})")
+            continue
+        validator = STEP_INVARIANTS.get(name)
+        if validator is None:
+            continue
+        if callable(validator):
+            for reason in validator(entry):
+                failures.append(f'{name}: {reason}')
+        else:
+            for check, reason in validator:
+                if not check(entry):
+                    failures.append(f'{name}: {reason}')
+    return failures
+
+
+def exit_code(steps):
+    """Exit status for a finished tour: 1 if any mandatory local step failed or broke an invariant, else 0."""
+    return 1 if step_failures(steps) else 0
 
 
 def looked_up(tour):
@@ -1472,6 +1616,10 @@ def main():
             window.close()
         except Exception:
             pass
+    failures = step_failures(tour.steps)
+    if failures:
+        for failure in failures:
+            print(f'tour invariant failed: {failure}', file=sys.stderr)
     return exit_code(tour.steps)
 
 
