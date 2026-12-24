@@ -54,10 +54,15 @@ class TwoFileDownloadOnDeviceTest {
 
     @After
     fun tearDown() {
-        runBlocking { manager.drainBackgroundWork() }
-        db.close()
-        server.shutdown()
-        dir.deleteRecursively()
+        if (::manager.isInitialized) {
+            manager.downloads.value.forEach { task ->
+                runCatching { manager.deleteTask(task.id) }
+            }
+            runCatching { runBlocking { manager.drainBackgroundWork() } }
+        }
+        if (::db.isInitialized) runCatching { db.close() }
+        if (::server.isInitialized) runCatching { server.shutdown() }
+        if (::dir.isInitialized) runCatching { dir.deleteRecursively() }
     }
 
     @Test

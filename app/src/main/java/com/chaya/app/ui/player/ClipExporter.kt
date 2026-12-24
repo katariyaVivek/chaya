@@ -65,6 +65,9 @@ class ClipExportException(message: String, cause: Throwable? = null) : IOExcepti
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 object ClipExporter {
+    /** How many times a clip is encoded, each smaller, before Chaya says it can't fit the size asked. */
+    private const val FIT_TRIES = 4
+
     /** What a clip is made from: the video, the span, the lines to draw (none for a clean cut), a size in MB, and caption style. */
     class Job(
         val video: Uri,
@@ -103,10 +106,32 @@ object ClipExporter {
         val app = context.applicationContext
         val probe = withContext(Dispatchers.IO) { probe(app, job.video) }
         val length = (job.end - job.start).coerceAtLeast(1)
-        val fit = job.sizeMb?.let { mb ->
-            ClipExport.fit(mb * 1_000_000L, length, probe.width, probe.height, probe.sound)
-                ?: throw ClipExportException("This clip is too long to fit in $mb MB. Trim it, or choose a larger size.")
+        val limit = job.sizeMb?.let { it * 1_000_000L }
+        if (limit == null) {
+            encode(app, job, probe, null, onProgress)
+        } else {
+            // Android raises a bit rate it finds too low for the picture, so a clip can come out bigger than asked: the
+            // saved size is checked, and a clip over it made again for less room, which lowers its picture size too.
+            var room: Long = limit
+            var triesLeft = FIT_TRIES
+            while (true) {
+                val fit = ClipExport.fit(room, length, probe.width, probe.height, probe.sound)
+                if (fit == null || triesLeft == 0) {
+                    job.out.delete()
+                    throw ClipExportException("This clip is too long to fit in ${job.sizeMb} MB. Trim it, or choose a larger size.")
+                }
+                encode(app, job, probe, fit, onProgress)
+                val saved = job.out.length()
+                if (saved <= limit) break
+                triesLeft--
+                room = ClipExport.lessRoom(room, saved, limit)
+            }
         }
+        onProgress(1f)
+    }
+
+    /** One encode of [job] into its file: at [fit]'s size and bit rates, or, with none, at the video's own size. */
+    private suspend fun encode(app: Context, job: Job, probe: Probe, fit: ClipExport.Fit?, onProgress: (Float) -> Unit) {
         val videoEffects = buildList {
             if (fit != null && (fit.width != probe.width || fit.height != probe.height)) {
                 add(Presentation.createForWidthAndHeight(fit.width, fit.height, Presentation.LAYOUT_SCALE_TO_FIT))
@@ -153,7 +178,6 @@ object ClipExporter {
             }
         }
         if (!job.out.isFile || job.out.length() == 0L) throw ClipExportException("The saved clip is empty.")
-        onProgress(1f)
     }
 
     private suspend fun run(transformer: Transformer, item: EditedMediaItem, out: File): ExportResult =

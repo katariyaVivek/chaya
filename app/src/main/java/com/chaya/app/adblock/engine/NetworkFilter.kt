@@ -1,5 +1,7 @@
 package com.chaya.app.adblock.engine
 
+import java.util.Locale
+
 /**
  * One network rule from an ad list, such as `||ads.example.com/banner^$script,third-party`, past parsing.
  *
@@ -192,7 +194,7 @@ internal class DomainConstraint(
             val include = ArrayList<String>()
             val exclude = ArrayList<String>()
             for (raw in value.split(separator)) {
-                val name = raw.trim().lowercase()
+                val name = raw.trim().lowercase(Locale.ROOT)
                 if (name.isEmpty()) continue
                 if (name.startsWith("~")) exclude += name.substring(1) else include += name
             }

@@ -32,7 +32,7 @@ import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
 import { secondsLeft, listeningWords } from './pace.js';
-import { onePanel } from './panels.js';
+import { onePanel, restorePopoverFocus } from './panels.js';
 import { deleteWords } from './subtitle-files.js';
 import { modalStack, focusableIn } from './modals.js';
 import { noticeSlot, afterUndo } from './notices.js';
@@ -41,7 +41,7 @@ import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
 import { firstPick, offerFound } from './found.js';
 import { DEFAULT_APPEARANCE, SPEEDS, nextSpeed, normalizeShortcuts, parseAppearance, allowSingleKeyShortcut, playerShortcutLabels } from './shortcuts.js';
-import { seekKey, tabKey as playerTabKey } from './player-keys.js';
+import { seekKey, tabKey as playerTabKey, applyRovingTabIndex, moveRovingFocus } from './player-keys.js';
 
 // Every drop-down drawn as Chaya's own, not Windows' list (unreadable in Night, in Windows' font). The <select>s stay
 // underneath, so what follows reads and sets them as before.
@@ -187,11 +187,20 @@ for (const [attr, key] of [['themeChoice', 'theme'], ['motionChoice', 'motion'],
 
 // Settings, the ad blocker's shield and what the page holds: one panel open at a time (panels.js). Each panel's
 // open function asks for it here; its draw function only draws it.
-const panels = onePanel((name, open) => {
-  if (name === 'settings') drawSettings(open);
-  else if (name === 'shield') drawShield(open);
-  else drawMedia(open);
-});
+const panels = onePanel(
+  (name, open) => {
+    if (name === 'settings') drawSettings(open);
+    else if (name === 'shield') drawShield(open);
+    else drawMedia(open);
+  },
+  {
+    panels: (name) => ({ settings: settingsPanel, shield: shieldPanel, media: mediaPanel }[name] ?? null),
+    fallback: () => {
+      if (modals.size > 0) modals.focusTop();
+    },
+    alwaysRestore: () => modals.size > 0,
+  },
+);
 
 const settingsButton = document.getElementById('settings-button');
 const settingsPanel = document.getElementById('settings-panel');
@@ -212,14 +221,10 @@ const modals = modalStack({
 });
 document.addEventListener('keydown', (e) => modals.handleKeydown(e), true);
 
-let settingsOpener = null;
-function showSettings(open) {
-  panels.set('settings', open);
+function showSettings(open, options) {
+  panels.set('settings', open, options);
 }
 function drawSettings(open) {
-  if (open) {
-    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  }
   drawPanel(settingsPanel, open);
   drawJumps();
   settingsButton.setAttribute('aria-expanded', String(open));
@@ -227,13 +232,6 @@ function drawSettings(open) {
   if (open) {
     loadAi();
     loadSpeech();
-  } else if (settingsOpener) {
-    const back = settingsOpener;
-    settingsOpener = null;
-    if (settingsPanel.contains(document.activeElement) || document.activeElement === document.body || modals.size > 0) {
-      if (back.isConnected && back.offsetParent !== null && !back.closest?.('[inert]')) back.focus();
-      else modals.focusTop();
-    }
   }
   // The page's webview is drawn over the window's content, so it makes way for the panel.
   showPageView({ glide: true });
@@ -822,10 +820,18 @@ function showTitles() {
 /** The Library's sources in the sidebar: where its downloads came from; one chosen narrows it to those. */
 function showSources() {
   const box = document.getElementById('side-sources');
+  const activeEl = box.contains(document.activeElement) ? document.activeElement : null;
+  const activeSite = activeEl?.dataset.site ?? null;
   const list = sourcesOf(tasks.values(), SITES, narrowing.site);
   box.hidden = !inLibrary() || list.length < 2;
   const key = list.map((s) => `${s.site}:${s.count}${s.chosen ? '*' : ''}`).join(' ');
-  if (box.dataset.key === key) return;
+  if (box.dataset.key === key) {
+    if (activeEl && box.hidden) {
+      const libraryPlace = document.getElementById('place-library');
+      if (libraryPlace && libraryPlace.offsetParent !== null) libraryPlace.focus();
+    }
+    return;
+  }
   box.dataset.key = key;
   box.querySelector('ul').replaceChildren(
     ...list.map(({ site, name, count: n, chosen }) => {
@@ -833,6 +839,7 @@ function showSources() {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'side__place side__source pressable';
+      button.dataset.site = site;
       button.setAttribute('aria-pressed', String(chosen));
       button.append(span('', name), span('side__count num', String(n)));
       // Pressed again, it lets go
@@ -841,6 +848,12 @@ function showSources() {
       return li;
     }),
   );
+  if (activeEl) {
+    const again = activeSite != null ? box.querySelector(`[data-site="${CSS.escape(activeSite)}"]`) : null;
+    const first = !box.hidden ? [...box.querySelectorAll('button')].find((b) => b.offsetParent !== null) : null;
+    const target = [again, first, document.getElementById('place-library')].find((el) => el && el.offsetParent !== null);
+    target?.focus();
+  }
 }
 
 /** The sidebar's foot: how many downloads are saved, and the room they take. */
@@ -919,7 +932,9 @@ function renderRow(id) {
     languageName,
   });
   row.dataset.state = subStage?.active ? 'downloading' : subStage?.failed ? 'failed' : task.state;
-  row.querySelector('.row__title').textContent = task.fileName;
+  const titleButton = row.querySelector('.row__title');
+  titleButton.textContent = task.fileName;
+  titleButton.disabled = task.state !== 'completed';
   row.querySelector('.row__meta').textContent = subStage ? subStage.text : metaOf(task);
   const share = shareOf(task);
   const percent = subStage
@@ -1113,17 +1128,28 @@ function keeps(task) {
 
 /** One group of chips: only the values the downloads have (and the one chosen), and only when that is two or more. */
 function chips(group, field, options) {
+  const activeEl = group.contains(document.activeElement) ? document.activeElement : null;
+  const activeValue = activeEl?.dataset.value ?? null;
   const present = new Set([...tasks.values()].map((t) => t[field]));
   const shown = options.filter(([value]) => present.has(value) || narrowing[field] === value);
   group.hidden = shown.length < 2;
   const key = shown.map(([value]) => value + (narrowing[field] === value ? '*' : '')).join(' ');
-  if (group.dataset.key === key) return;
+  if (group.dataset.key === key) {
+    if (activeEl && group.hidden) {
+      const target = [document.getElementById('downloads-find'), document.getElementById('place-library')].find(
+        (el) => el && el.offsetParent !== null,
+      );
+      target?.focus();
+    }
+    return;
+  }
   group.dataset.key = key;
   group.replaceChildren(
     ...shown.map(([value, label]) => {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'chip pressable';
+      chip.dataset.value = value;
       chip.textContent = label;
       chip.setAttribute('aria-pressed', String(narrowing[field] === value));
       // Pressed again, it lets go.
@@ -1131,6 +1157,14 @@ function chips(group, field, options) {
       return chip;
     }),
   );
+  if (activeEl) {
+    const again = activeValue != null ? group.querySelector(`[data-value="${CSS.escape(activeValue)}"]`) : null;
+    const first = !group.hidden ? [...group.querySelectorAll('button')].find((b) => b.offsetParent !== null) : null;
+    const target = [again, first, document.getElementById('downloads-find'), document.getElementById('place-library')].find(
+      (el) => el && el.offsetParent !== null,
+    );
+    target?.focus();
+  }
 }
 
 function showNarrowing() {
@@ -1627,10 +1661,20 @@ function showViewerPage() {
   const { ids, at } = viewing;
   const task = tasks.get(ids[at]);
   if (!task) return closeViewer();
-  document.getElementById('viewer-title').textContent = task.title || task.fileName;
+  document.getElementById('viewer-title').textContent = task.title || task.fileName || 'Pictures';
   document.getElementById('viewer-count').textContent = ids.length > 1 ? `${at + 1} of ${ids.length}` : '';
-  viewerPrev.disabled = at === 0;
-  viewerNext.disabled = at === ids.length - 1;
+  const prevDisabled = at === 0;
+  const nextDisabled = at === ids.length - 1;
+  const active = document.activeElement;
+  if (prevDisabled && active === viewerPrev) {
+    viewerNext.disabled = nextDisabled;
+    (nextDisabled ? document.getElementById('viewer-close') : viewerNext)?.focus();
+  } else if (nextDisabled && active === viewerNext) {
+    viewerPrev.disabled = prevDisabled;
+    (prevDisabled ? document.getElementById('viewer-close') : viewerPrev)?.focus();
+  }
+  viewerPrev.disabled = prevDisabled;
+  viewerNext.disabled = nextDisabled;
   if (task.kind === 'picture') {
     const img = image(task, (missing) => missing.replaceWith(named(task)));
     img.loading = 'eager';
@@ -1767,7 +1811,7 @@ async function openPlayer(id, from = null) {
   if (!task) return;
   const inheritedOpener = !viewer.hidden ? closeViewer({ restore: false }) : undefined;
   playing = { id, tracks: [], shown: null, line: null, savedAt: 0, clips: [], anchor: null, pick: null, cut: null, until: null, view: null, peaks: null, synced: null, chapters: [] };
-  document.getElementById('player-title').textContent = task.title || task.fileName;
+  document.getElementById('player-title').textContent = task.title || task.fileName || 'Player';
   // Back to the place it was opened over (the player is a layer, not a place)
   const back = backLabel(placeOf({ browsing, library: document.body.classList.contains('showing-downloads') }));
   playing.back = back;
@@ -1852,7 +1896,12 @@ function showResumed(at) {
   playerResumed.querySelector('span').textContent = `Playing from ${clock(at)}`;
   playerResumed.hidden = false;
   clearTimeout(showResumed.timer);
-  showResumed.timer = setTimeout(() => (playerResumed.hidden = true), 6000);
+  showResumed.timer = setTimeout(() => {
+    if (playerResumed.contains(document.activeElement)) {
+      (playerVideo && !playerVideo.hidden ? playerVideo : document.getElementById('player-close'))?.focus();
+    }
+    playerResumed.hidden = true;
+  }, 6000);
 }
 
 /** The back button: to the clip's video while a clip is edited, else to the place the player was opened over. */
@@ -1894,6 +1943,7 @@ function closePlayer() {
   sweeping = null;
   dropFrames();
   player.classList.remove('player--full', 'player--idle');
+  document.getElementById('player-full').setAttribute('aria-pressed', 'false');
   openSpeeds(false);
   syncClipControls();
   player.hidden = true;
@@ -2017,8 +2067,14 @@ function showChapter(ms) {
   playerChapter.hidden = index < 0;
   playerChapter.textContent = index < 0 ? '' : chapters[index].title;
   showFacts();
-  for (const el of document.querySelectorAll('#cut-chapters .cut__chapter')) {
+  const chapterLane = document.getElementById('cut-chapters');
+  const chapterButtons = [...chapterLane.querySelectorAll('.cut__chapter')];
+  for (const el of chapterButtons) {
     el.setAttribute('aria-current', String(el.dataset.chapter === String(index)));
+  }
+  if (chapterButtons.length && !chapterLane.contains(document.activeElement)) {
+    const activeIndex = chapterButtons.findIndex((el) => el.dataset.chapter === String(index));
+    applyRovingTabIndex(chapterButtons, activeIndex);
   }
 }
 
@@ -2040,29 +2096,34 @@ function drawChapters() {
     lane.replaceChildren();
     return;
   }
+  const focusedChapter = lane.contains(document.activeElement) ? document.activeElement.dataset.chapter : null;
   const { from, to, at } = scale();
   const playingNow = chapterAt(chapters, (playerVideo.currentTime || 0) * 1000);
-  lane.replaceChildren(
-    ...chapters.flatMap((c, i) => {
-      if (c.end <= from || c.start >= to) return [];
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'cut__chapter';
-      el.tabIndex = -1;
-      el.dataset.chapter = String(i);
-      el.textContent = c.title;
-      el.title = `${c.title} · ${clock(c.start / 1000)} – ${clock(c.end / 1000)}`;
-      el.setAttribute('aria-current', String(i === playingNow));
-      el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
-      el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
-      el.addEventListener('pointerdown', (e) => e.stopPropagation());
-      el.addEventListener('click', () => {
-        playing.until = null;
-        playerVideo.currentTime = c.start / 1000;
-      });
-      return [el];
-    }),
-  );
+  const buttons = chapters.flatMap((c, i) => {
+    if (c.end <= from || c.start >= to) return [];
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'cut__chapter';
+    el.dataset.chapter = String(i);
+    el.textContent = c.title;
+    el.title = `${c.title} · ${clock(c.start / 1000)} – ${clock(c.end / 1000)}`;
+    el.setAttribute('aria-current', String(i === playingNow));
+    el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
+    el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', () => {
+      const currentButtons = [...lane.querySelectorAll('.cut__chapter')];
+      applyRovingTabIndex(currentButtons, currentButtons.indexOf(el));
+      playing.until = null;
+      playerVideo.currentTime = c.start / 1000;
+    });
+    return [el];
+  });
+  const focusedIdx = focusedChapter != null ? buttons.findIndex((el) => el.dataset.chapter === focusedChapter) : -1;
+  const currentIdx = buttons.findIndex((el) => el.dataset.chapter === String(playingNow));
+  const activeIdx = applyRovingTabIndex(buttons, focusedIdx !== -1 ? focusedIdx : currentIdx);
+  lane.replaceChildren(...buttons);
+  if (focusedIdx !== -1 && activeIdx !== -1) buttons[activeIdx]?.focus();
 }
 
 /** The Clips tab's Add chapters to clips, while some chapter is not a clip yet. */
@@ -2196,10 +2257,16 @@ function refill(group, buttons) {
 
 /** The speeds, in a small panel over the speed button. */
 function openSpeeds(open) {
+  const wasOpen = !playerSpeedPanel.hidden;
+  const active = document.activeElement;
   playerSpeedPanel.hidden = !open;
   playerSpeedButton.setAttribute('aria-expanded', String(open));
-  if (open) playerSpeed.querySelector('[aria-pressed="true"]')?.focus();
-  else showControls();
+  if (open) {
+    playerSpeed.querySelector('[aria-pressed="true"]')?.focus();
+  } else {
+    restorePopoverFocus({ panel: playerSpeedPanel, trigger: playerSpeedButton, wasOpen, active });
+    showControls();
+  }
 }
 
 playerSpeedButton.addEventListener('click', () => openSpeeds(playerSpeedPanel.hidden));
@@ -2210,11 +2277,24 @@ document.addEventListener('click', (e) => {
 // ── The transcript and the subtitles ──
 
 /** Shows `track`'s subtitles: its lines in the transcript, the line on show over the video; null shows none. */
-function showSubtitles(track) {
+function showSubtitles(track, { inPlace = false } = {}) {
+  const prevTrack = playing.shown;
+  const lines = track?.lines ?? [];
+  const canPatch =
+    inPlace &&
+    Boolean(track) &&
+    Boolean(prevTrack) &&
+    (prevTrack.language ?? null) === (track.language ?? null) &&
+    lines.length > 0 &&
+    playerLines.children.length === lines.length;
   playing.shown = track;
-  // Lines chosen are those of the track shown before.
-  playing.anchor = null;
-  playing.pick = null;
+  if (!canPatch) {
+    // Lines chosen are those of the track shown before.
+    playing.anchor = null;
+    playing.pick = null;
+  } else if (playing.pick) {
+    playing.pick = selection(lines, playing.pick.first, playing.pick.last);
+  }
   // Drawn again from nothing, whatever was on show.
   playing.line = null;
   const { tracks } = playing;
@@ -2241,41 +2321,81 @@ function showSubtitles(track) {
   );
   playerSubtitles.hidden = tracks.length === 0;
   document.getElementById('player-subtitles-label').textContent = tracks.length ? 'Show' : 'No subtitles next to this video yet.';
-  const lines = track?.lines ?? [];
   playerLinesHead.hidden = !track;
   // Subtitles Chaya made name the model that heard them, and where; a site's say nothing more.
   const made = playing?.made?.language === track?.language ? playing.made : null;
   const by = made ? ` · Made by ${made.model}${made.on === 'graphicsCard' ? ', on the graphics card' : ''}` : '';
   playerLinesHead.textContent = track ? `${languageName(track.language)} · ${count(lines.length, 'line')}${by}` : '';
-  playerLines.replaceChildren(
-    ...lines.map((line, i) => {
-      const li = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'player__line';
-      button.dataset.line = String(i);
-      const text = span('', line.text);
-      // The second language's line at the same moment, under it.
-      const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
-      if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
-      button.append(span('num', clock(line.start / 1000)), text);
-      // Shift-click: the lines from the one clicked before to this one, chosen for a clip.
-      button.addEventListener('mousedown', (e) => e.shiftKey && e.preventDefault());
-      button.addEventListener('click', (e) => {
-        if (e.shiftKey && playing.anchor !== null) {
-          pickLines(playing.anchor, i);
-          return;
-        }
-        playing.anchor = i;
-        if (playing.pick) pickLines(null);
-        playing.until = null;
-        playerVideo.currentTime = line.start / 1000;
-        playerVideo.play().catch(() => {});
-      });
-      li.append(button, lineActions(i));
-      return li;
-    }),
-  );
+  if (canPatch) {
+    lines.forEach((line, i) => {
+      const button = playerLines.children[i]?.querySelector('.player__line');
+      if (!button) return;
+      const num = button.querySelector('.num');
+      if (num) num.textContent = clock(line.start / 1000);
+      const text = num?.nextElementSibling;
+      if (text) {
+        text.textContent = line.text;
+        const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
+        if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
+      }
+    });
+  } else {
+    const active = document.activeElement;
+    let focusedLine = null;
+    if (active && playerLines.contains(active)) {
+      const rowLine = active.closest('li')?.querySelector('.player__line');
+      const idx = rowLine?.dataset.line !== undefined ? Number(rowLine.dataset.line) : 0;
+      focusedLine = Number.isInteger(idx) && idx >= 0 ? idx : 0;
+    }
+    playerLines.replaceChildren(
+      ...lines.map((line, i) => {
+        const li = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'player__line';
+        button.dataset.line = String(i);
+        button.setAttribute('aria-pressed', 'false');
+        const text = span('', line.text);
+        // The second language's line at the same moment, under it.
+        const second = playing.second ? lineAt(playing.second.spans, line.start + 1) : -1;
+        if (second >= 0) text.append(span('player__second', playing.second.lines[second].text));
+        button.append(span('num', clock(line.start / 1000)), text);
+        // Shift-click or Shift+Enter / Shift+Space: the lines from the anchor to this one, chosen for a clip.
+        button.addEventListener('mousedown', (e) => e.shiftKey && e.preventDefault());
+        button.addEventListener('keydown', (e) => {
+          if (!e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.stopPropagation();
+          if (playing?.anchor !== null && playing?.anchor !== undefined) {
+            e.preventDefault();
+            pickLines(playing.anchor, i);
+          }
+        });
+        button.addEventListener('click', (e) => {
+          if (e.shiftKey && playing.anchor !== null) {
+            pickLines(playing.anchor, i);
+            return;
+          }
+          playing.anchor = i;
+          if (playing.pick) pickLines(null);
+          playing.until = null;
+          const current = playing?.shown?.lines[i];
+          if (current) playerVideo.currentTime = current.start / 1000;
+          playerVideo.play().catch(() => {});
+        });
+        li.append(button, lineActions(i));
+        return li;
+      }),
+    );
+    if (focusedLine !== null) {
+      if (lines.length > 0) {
+        const targetIdx = Math.min(focusedLine, lines.length - 1);
+        playerLines.querySelector(`[data-line="${targetIdx}"]`)?.focus();
+      } else {
+        document.getElementById('player-close')?.focus();
+      }
+    }
+  }
   showTiming();
   showPick();
   showSecond();
@@ -2429,11 +2549,13 @@ function showSecond() {
   }
 
   const styles = document.getElementById('player-styles');
+  const activeStyle = styles.contains(document.activeElement) ? document.activeElement.dataset.styleKey ?? null : null;
   const languages = [shown, second].filter(Boolean);
   styles.hidden = languages.length === 0;
   styles.replaceChildren(
     ...(languages.length ? [span('settings__label', 'Style')] : []),
     ...languages.map((t) => {
+      const langKey = t.language ?? 'und';
       const style = styleOf(t.language);
       const box = document.createElement('div');
       box.className = 'styles__lang';
@@ -2444,6 +2566,7 @@ function showSecond() {
           const swatch = document.createElement('button');
           swatch.type = 'button';
           swatch.className = 'swatch';
+          swatch.dataset.styleKey = `${langKey}:color:${name}`;
           swatch.style.setProperty('--swatch', `var(${token})`);
           swatch.setAttribute('aria-label', `${languageName(t.language)} in ${name}`);
           swatch.title = name;
@@ -2462,6 +2585,7 @@ function showSecond() {
           ...options.map((option) => {
             const button = document.createElement('button');
             button.type = 'button';
+            button.dataset.styleKey = `${langKey}:${key}:${option}`;
             button.textContent = option;
             button.setAttribute('aria-pressed', String(style[key] === option));
             button.addEventListener('click', () => setStyle(t.language, { [key]: option }));
@@ -2479,6 +2603,13 @@ function showSecond() {
       return box;
     }),
   );
+  if (activeStyle != null && !styles.hidden) {
+    const again = styles.querySelector(`[data-style-key="${CSS.escape(activeStyle)}"]`);
+    const target =
+      (again && again.offsetParent !== null ? again : null) ||
+      [...styles.querySelectorAll('button')].find((b) => b.offsetParent !== null);
+    target?.focus();
+  }
   showVersions();
 }
 
@@ -2492,6 +2623,8 @@ async function showVersions() {
   const groups = shownLanguages
     .map((language) => [language, versions.filter((v) => v.to === language && v.whole)])
     .filter(([, list]) => list.length > 1);
+  const hadFocus = box.contains(document.activeElement);
+  const activeVersion = hadFocus ? document.activeElement.dataset.version ?? null : null;
   box.hidden = groups.length === 0;
   box.replaceChildren(
     ...groups.flatMap(([language, list]) => {
@@ -2503,6 +2636,7 @@ async function showVersions() {
         ...list.map((v) => {
           const button = document.createElement('button');
           button.type = 'button';
+          button.dataset.version = `${language ?? 'und'}:${v.model}`;
           button.textContent = v.model;
           button.title = `Translated ${new Date(v.made * 1000).toLocaleDateString()}`;
           button.setAttribute('aria-pressed', String(v.inFile));
@@ -2517,6 +2651,12 @@ async function showVersions() {
       return [span('settings__label', `${languageName(language)} translated by`), seg];
     }),
   );
+  if (hadFocus && !box.hidden) {
+    const again = activeVersion != null ? box.querySelector(`[data-version="${CSS.escape(activeVersion)}"]`) : null;
+    const pressed = box.querySelector('[aria-pressed="true"]');
+    const target = [again, pressed, box.querySelector('button')].find((el) => el && el.offsetParent !== null);
+    target?.focus();
+  }
 }
 
 /** The line shown at `ms`, from the track's timeline (`core::subtitles::timeline`), or -1. */
@@ -2610,10 +2750,12 @@ playerVideo.addEventListener('dblclick', (e) => {
 });
 
 function fullWindow(on = !player.classList.contains('player--full')) {
-  player.classList.toggle('player--full', on);
+  const active = Boolean(on);
+  player.classList.toggle('player--full', active);
+  document.getElementById('player-full').setAttribute('aria-pressed', String(active));
   openSpeeds(false);
   syncClipControls();
-  if (on && panels.open === 'settings') showSettings(false);
+  if (active && panels.open === 'settings') showSettings(false);
   modals.sync();
   showControls();
   showExports();
@@ -2676,6 +2818,9 @@ document.getElementById('player-close').addEventListener('click', () => (playing
 document.getElementById('player-full').addEventListener('click', () => fullWindow());
 document.getElementById('player-restart').addEventListener('click', () => {
   playerVideo.currentTime = 0;
+  if (playerResumed.contains(document.activeElement)) {
+    (playerVideo && !playerVideo.hidden ? playerVideo : document.getElementById('player-close'))?.focus();
+  }
   playerResumed.hidden = true;
 });
 for (const open of ['player-open', 'player-problem-open']) {
@@ -2701,6 +2846,17 @@ document.addEventListener(
         e.stopPropagation();
         showSettings(false);
       }
+      return;
+    }
+    if (
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      (e.key === 'Enter' || e.key === ' ') &&
+      e.target instanceof Element &&
+      e.target.closest('.player__line')
+    ) {
       return;
     }
     e.stopPropagation();
@@ -2761,6 +2917,12 @@ document.addEventListener(
       togglePlay();
     } else if (e.target instanceof Element && e.target.closest('#player-tabs [role="tab"]')) {
       if (moveTab(e.key)) e.preventDefault();
+    } else if (e.target instanceof Element && e.target.closest('#cut-chapters .cut__chapter')) {
+      const lane = document.getElementById('cut-chapters');
+      if (moveRovingFocus(lane.querySelectorAll('.cut__chapter'), e.target.closest('.cut__chapter'), e.key)) e.preventDefault();
+    } else if (e.target instanceof Element && e.target.closest('#cut-clips .cut__other')) {
+      const lane = document.getElementById('cut-clips');
+      if (moveRovingFocus(lane.querySelectorAll('.cut__other'), e.target.closest('.cut__other'), e.key)) e.preventDefault();
     } else if (e.target instanceof Element && e.target.closest('#player-seek')) {
       const next = seekKey(playerVideo.currentTime, playerVideo.duration, e.key);
       if (next !== null) {
@@ -2857,6 +3019,9 @@ function speechText(job) {
 }
 
 function showSpeechSettings() {
+  const activeEl = speechModels.contains(document.activeElement) ? document.activeElement : null;
+  const activePick = activeEl?.dataset.speechPick ?? null;
+  const activeDelete = activeEl?.dataset.speechDelete ?? null;
   speechBox.hidden = !speech.available;
   drawJumps();
   if (!speech.available) return;
@@ -2869,6 +3034,7 @@ function showSpeechSettings() {
       const pick = document.createElement('button');
       pick.type = 'button';
       pick.className = 'model__pick';
+      pick.dataset.speechPick = `local:${model.id}`;
       const inUse = model.id === settings.model && !serviceInUse();
       pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
@@ -2891,6 +3057,7 @@ function showSpeechSettings() {
           if (refused) speechUsed.textContent = refused;
         });
         remove.classList.add('model__delete');
+        remove.dataset.speechDelete = model.id;
         remove.setAttribute('aria-label', `Delete ${model.name} from this PC, freeing ${room}`);
         remove.title = `Free ${room}; it is downloaded again when next used`;
         li.append(remove);
@@ -2907,6 +3074,7 @@ function showSpeechSettings() {
       const pick = document.createElement('button');
       pick.type = 'button';
       pick.className = 'model__pick';
+      pick.dataset.speechPick = `cloud:${cloud.id}`;
       const inUse = cloud.id === serviceInUse()?.id;
       pick.setAttribute('aria-pressed', String(inUse));
       const name = span('model__name', '');
@@ -2921,6 +3089,20 @@ function showSpeechSettings() {
       return li;
     }),
   );
+  if (activeEl) {
+    let target = null;
+    if (activePick != null) {
+      target = speechModels.querySelector(`[data-speech-pick="${CSS.escape(activePick)}"]`);
+    } else if (activeDelete != null) {
+      target =
+        speechModels.querySelector(`[data-speech-delete="${CSS.escape(activeDelete)}"]`) ||
+        speechModels.querySelector(`[data-speech-pick="${CSS.escape(`local:${activeDelete}`)}"]`);
+    }
+    if (!target || target.offsetParent === null) {
+      target = [...speechModels.querySelectorAll('.model__pick')].find((el) => el.offsetParent !== null) ?? null;
+    }
+    if (target && target.offsetParent !== null) target.focus();
+  }
   const chosen = serviceInUse();
   speechSent.textContent = chosen
     ? `The video’s sound is sent to ${chosen.id === 'own' ? ownHost() ?? 'your service' : chosen.name}${chosen.id === 'own' ? '' : ' with your key'} (${[chosen.model, chosen.price].filter(Boolean).join(', ')}).`
@@ -3137,9 +3319,24 @@ findInput.addEventListener('keydown', (e) => {
     narrow({ words: '' });
   }
 });
+function focusLibraryControl() {
+  if (!findField.hidden) {
+    findInput.focus();
+    return;
+  }
+  const library = downloadsNone.closest('.downloads');
+  const first = library ? focusableIn(library).find((el) => !downloadsNone.contains(el)) : null;
+  (first ?? document.getElementById('downloads-add'))?.focus();
+}
+
 document.getElementById('narrow-clear').addEventListener('click', () => {
+  const shouldFocus = downloadsNone.contains(document.activeElement);
   findInput.value = '';
+  if (shouldFocus) focusLibraryControl();
   narrow({ kind: null, site: null, words: '' });
+  if (shouldFocus && (document.activeElement === document.body || (findField.hidden && document.activeElement === findInput))) {
+    focusLibraryControl();
+  }
 });
 
 tauri?.event.listen('download', ({ payload }) => {
@@ -3808,8 +4005,8 @@ let mediaCount = 0;
 /** What the card on show is a lookup of ("video", "post"), for the pill to name it. */
 let resultNoun = '';
 
-function openMedia(open) {
-  panels.set('media', open);
+function openMedia(open, options) {
+  panels.set('media', open, options);
 }
 function drawMedia(open) {
   drawPanel(mediaPanel, open);
@@ -3848,7 +4045,7 @@ function offerMedia() {
   const something = !!result.querySelector('.card:not(.card--failed)') || !!foundBox.querySelector('.found__item--main');
   const offer = offerFound({ address: pageLookedAt, offeredFor: foundOfferedFor, something, open: panels.open, fits: roomForPanel() });
   foundOfferedFor = offer.offeredFor;
-  if (offer.open) openMedia(true);
+  if (offer.open) openMedia(true, { focus: false });
 }
 
 /** Whether the page keeps NARROWEST_PAGE beside the panel, as pageBounds would place it. */
@@ -3883,8 +4080,8 @@ for (const panel of [settingsPanel, shieldPanel, mediaPanel]) new ResizeObserver
 /** The ad blocker as last heard, for the panel's buttons. */
 let ads = null;
 
-function openShield(open) {
-  panels.set('shield', open);
+function openShield(open, options) {
+  panels.set('shield', open, options);
 }
 function drawShield(open) {
   drawPanel(shieldPanel, open);
@@ -3972,7 +4169,7 @@ shieldPanel.querySelectorAll('[data-all-ads]').forEach((button) =>
   button.addEventListener('click', () => chooseAds('block_ads', { on: button.dataset.allAds === 'block' })),
 );
 document.addEventListener('click', (e) => {
-  if (panels.open === 'shield' && !e.target.closest('.shield')) openShield(false);
+  if (panels.open === 'shield' && e.target.isConnected && !e.target.closest('.shield')) openShield(false);
 });
 document.getElementById('shield-close').addEventListener('click', () => openShield(false));
 
@@ -4101,7 +4298,10 @@ function showAi() {
   aiAddress.placeholder = service?.address || 'https://…/v1';
   if (document.activeElement !== aiAddress) aiAddress.value = ai.settings.address ?? '';
 
-  document.getElementById('ai-key-box').hidden = !service?.key;
+  const aiKeyBox = document.getElementById('ai-key-box');
+  const activeNoteEl = aiKeyNote.contains(document.activeElement) ? document.activeElement : null;
+  const activeNoteAction = activeNoteEl?.dataset.aiNote ?? null;
+  aiKeyBox.hidden = !service?.key;
   const saved = !!service && ai.keys.includes(service.id);
   aiKey.value = '';
   aiKey.placeholder = saved ? 'Saved · paste a new one to replace it' : 'Paste your key';
@@ -4110,6 +4310,7 @@ function showAi() {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'ai__link';
+    remove.dataset.aiNote = 'remove';
     remove.textContent = 'Remove it';
     remove.addEventListener('click', forgetAiKey);
     aiKeyNote.append('Kept in Windows Credential Manager. ', remove);
@@ -4117,12 +4318,20 @@ function showAi() {
     const link = document.createElement('button');
     link.type = 'button';
     link.className = 'ai__link';
+    link.dataset.aiNote = 'keys';
     link.textContent = new URL(service.keysAt).host;
     link.addEventListener('click', () => {
       showSettings(false);
       openPage(service.keysAt);
     });
     aiKeyNote.append(`Make one at `, link, '.');
+  }
+  if (activeNoteEl) {
+    const again = activeNoteAction ? aiKeyNote.querySelector(`[data-ai-note="${CSS.escape(activeNoteAction)}"]`) : null;
+    const serviceControl = document.getElementById('ai-service-picker') ?? aiService;
+    const fallback = !aiKeyBox.hidden && aiKey.offsetParent !== null ? aiKey : serviceControl;
+    const target = again && again.offsetParent !== null ? again : fallback;
+    if (target && target.offsetParent !== null) target.focus();
   }
 
   document.getElementById('ai-model-box').hidden = !service;
@@ -4540,16 +4749,35 @@ function pickLines(a, b = a) {
 
 function showPick() {
   const pick = playing?.pick;
-  for (const el of playerLines.querySelectorAll('.is-picked')) el.classList.remove('is-picked');
+  for (const el of playerLines.querySelectorAll('.is-picked')) {
+    el.classList.remove('is-picked');
+    el.setAttribute('aria-pressed', 'false');
+  }
   document.getElementById('player-pick').hidden = !pick;
   if (!pick) return;
-  for (let i = pick.first; i <= pick.last; i++) playerLines.querySelector(`[data-line="${i}"]`)?.classList.add('is-picked');
+  for (let i = pick.first; i <= pick.last; i++) {
+    const el = playerLines.querySelector(`[data-line="${i}"]`);
+    if (!el) continue;
+    el.classList.add('is-picked');
+    el.setAttribute('aria-pressed', 'true');
+  }
   const length = clock(Math.round((pick.end - pick.start) / 1000));
   document.getElementById('player-pick-text').textContent =
     `${count(pick.count, 'line')} · ${clock(pick.start / 1000)}–${clock(pick.end / 1000)} · ${length}`;
 }
 document.getElementById('player-pick-make').addEventListener('click', () => makeClip());
-document.getElementById('player-pick-clear').addEventListener('click', () => pickLines(null));
+document.getElementById('player-pick-clear').addEventListener('click', () => {
+  const pickBox = document.getElementById('player-pick');
+  if (pickBox.contains(document.activeElement)) {
+    const anchor = playing?.anchor;
+    const target =
+      (anchor !== null && anchor !== undefined ? playerLines.querySelector(`[data-line="${anchor}"]`) : null) ??
+      playerLines.querySelector('.player__line') ??
+      document.getElementById('player-close');
+    target?.focus();
+  }
+  pickLines(null);
+});
 
 /** Ctrl+B: a clip of the lines chosen; with none, of the line on show; in a video without subtitles, ten seconds
  *  from the playhead. It opens on the timeline. */
@@ -4639,6 +4867,14 @@ function showClips() {
     if (clips.length) showExport();
     else closeExport();
   }
+  const activeClipEl = playerClips.contains(document.activeElement) ? document.activeElement : null;
+  const activeClip = activeClipEl
+    ? {
+        id: activeClipEl.dataset.clip ?? activeClipEl.dataset.clipPlay ?? null,
+        isPlay: activeClipEl.dataset.clipPlay !== undefined,
+        index: [...playerClips.children].indexOf(activeClipEl.closest('li')),
+      }
+    : null;
   playerClips.replaceChildren(
     ...clips.map((clip) => {
       const li = document.createElement('li');
@@ -4656,12 +4892,31 @@ function showClips() {
       const play = document.createElement('button');
       play.type = 'button';
       play.className = 'card__act';
+      play.dataset.clipPlay = String(clip.id);
       play.textContent = 'Play';
+      const clipName = clip.name?.trim();
+      play.setAttribute(
+        'aria-label',
+        clipName ? `Play clip “${clipName}”` : `Play clip ${clock(clip.start / 1000)} to ${clock(clip.end / 1000)}`,
+      );
       play.addEventListener('click', () => playClip(clip));
       li.append(button, play);
       return li;
     }),
   );
+  if (activeClip) {
+    let target = null;
+    if (activeClip.id != null) {
+      const attr = activeClip.isPlay ? 'data-clip-play' : 'data-clip';
+      target = playerClips.querySelector(`[${attr}="${CSS.escape(activeClip.id)}"]`);
+    }
+    if (!target && clips.length > 0) {
+      const clamped = Math.min(Math.max(0, activeClip.index), clips.length - 1);
+      const row = playerClips.children[clamped];
+      target = row?.querySelector(activeClip.isPlay ? '[data-clip-play]' : '[data-clip]') ?? row?.querySelector('button');
+    }
+    if (target && target.offsetParent !== null) target.focus();
+  }
   markHighlightClips();
   showChapterClips();
   showCut();
@@ -4919,24 +5174,28 @@ function drawClipsLane() {
   const placed = rows(playing.clips);
   const shown = playing.clips.filter((c) => c.end > from && c.start < to);
   const lane = document.getElementById('cut-clips');
+  const focusedClip = lane.contains(document.activeElement) ? document.activeElement.dataset.clip : null;
   lane.style.setProperty('--rows', String(Math.max(1, ...[...placed.values()].map((r) => r + 1))));
-  lane.replaceChildren(
-    ...shown.map((c) => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.className = 'cut__other';
-      el.tabIndex = -1;
-      el.title = `${c.name} · ${exact(c.start)} – ${exact(c.end)}`;
-      el.textContent = c.name;
-      el.setAttribute('aria-pressed', String(c.id === chosen));
-      el.style.setProperty('--row', String(placed.get(c.id)));
-      el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
-      el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
-      el.addEventListener('pointerdown', (e) => e.stopPropagation());
-      el.addEventListener('click', () => openCut(c.id, false));
-      return el;
-    }),
-  );
+  const buttons = shown.map((c) => {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'cut__other';
+    el.dataset.clip = String(c.id);
+    el.title = `${c.name} · ${exact(c.start)} – ${exact(c.end)}`;
+    el.textContent = c.name;
+    el.setAttribute('aria-pressed', String(c.id === chosen));
+    el.style.setProperty('--row', String(placed.get(c.id)));
+    el.style.left = `${at(Math.max(c.start, from)) * 100}%`;
+    el.style.width = `${(at(Math.min(c.end, to)) - at(Math.max(c.start, from))) * 100}%`;
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', () => openCut(c.id, false));
+    return el;
+  });
+  const focusedIdx = focusedClip != null ? buttons.findIndex((el) => el.dataset.clip === focusedClip) : -1;
+  const chosenIdx = chosen != null ? buttons.findIndex((el) => el.dataset.clip === String(chosen)) : -1;
+  const activeIdx = applyRovingTabIndex(buttons, focusedIdx !== -1 ? focusedIdx : chosenIdx);
+  lane.replaceChildren(...buttons);
+  if (focusedIdx !== -1 && activeIdx !== -1) buttons[activeIdx]?.focus();
 }
 
 /** The clip chosen, or the one being swept, between its handles; its times; and the sound, lit inside it. */
@@ -5964,11 +6223,13 @@ async function stopEditing(keep) {
   if (!editing) return;
   const { index, field, li } = editing;
   editing = null;
+  const hadFocus = document.activeElement === field;
   const before = playing?.shown?.lines[index]?.text ?? '';
   const text = field.value;
   li.classList.remove('is-editing');
   field.remove();
   li.querySelector('.line__hint')?.remove();
+  if (hadFocus) li.querySelector('.player__line')?.focus();
   if (!keep || !playing || text.trim() === before.trim()) return;
   const taken = text.trim() === '';
   await changeSubtitles('edit_line', { index, text }, taken ? 'Line taken out.' : 'Line corrected.');
@@ -6045,13 +6306,17 @@ async function changeSubtitles(command, args, said) {
 function showChangedTracks(tracks, language) {
   playing.tracks = tracks;
   playing.line = null;
-  showSubtitles(tracks.find((t) => (t.language ?? null) === language) ?? tracks[0] ?? null);
+  showSubtitles(tracks.find((t) => (t.language ?? null) === language) ?? tracks[0] ?? null, { inPlace: true });
 }
 
 function showFixed(text, undo = true) {
+  const undoButton = document.getElementById('player-fixed-undo');
+  if (!undo && document.activeElement === undoButton) {
+    document.getElementById('player-fixed-close')?.focus();
+  }
   playerFixed.hidden = false;
   document.getElementById('player-fixed-text').textContent = text;
-  document.getElementById('player-fixed-undo').hidden = !undo;
+  undoButton.hidden = !undo;
 }
 
 document.getElementById('player-fixed-undo').addEventListener('click', async () => {
@@ -6069,4 +6334,13 @@ document.getElementById('player-fixed-undo').addEventListener('click', async () 
     showFixed(String(message), false);
   }
 });
-document.getElementById('player-fixed-close').addEventListener('click', () => (playerFixed.hidden = true));
+document.getElementById('player-fixed-close').addEventListener('click', () => {
+  if (playerFixed.contains(document.activeElement)) {
+    const transcriptVisible = !document.getElementById('panel-transcript')?.hidden;
+    const target =
+      (transcriptVisible && (playerLines.querySelector('[aria-current="true"]') ?? playerLines.querySelector('.player__line'))) ||
+      document.getElementById('player-close');
+    target?.focus();
+  }
+  playerFixed.hidden = true;
+});

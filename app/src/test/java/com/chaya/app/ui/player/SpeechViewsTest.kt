@@ -1,5 +1,11 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -12,9 +18,11 @@ import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.SpeechModel
+import com.chaya.app.ui.theme.ChayaTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -22,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -143,5 +152,74 @@ class SpeechViewsTest {
             val chip = right(composeRule.onNodeWithText(name).fetchSemanticsNode())
             assertTrue("$name ends at $chip, past the card's $card", chip <= card)
         }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `speech models sheet lists fetched models with 48dp Delete actions and updates when deleted`() {
+        var fetched by androidx.compose.runtime.mutableStateOf(listOf(SpeechModel.PARAKEET, SpeechModel.TINY))
+        val deleted = mutableListOf<SpeechModel>()
+        composeRule.setContent {
+            ChayaTheme {
+                SpeechModelsDialog(
+                    fetched = fetched,
+                    onDelete = { model ->
+                        deleted += model
+                        fetched = fetched - model
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Speech models")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        composeRule.onNodeWithText("Done").assertDoesNotExist()
+        composeRule.onNodeWithText("Parakeet").assertIsDisplayed()
+        composeRule.onNodeWithText("Tiny").assertIsDisplayed()
+
+        val deleteButtons = composeRule.onAllNodes(androidx.compose.ui.test.hasText("Delete"))
+        deleteButtons[0]
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+
+        assertEquals(listOf(SpeechModel.PARAKEET), deleted)
+        composeRule.onNodeWithText("Parakeet").assertDoesNotExist()
+        composeRule.onNodeWithText("Tiny").assertIsDisplayed()
+    }
+
+    @Test
+    fun `speech models sheet shows empty state and back dismisses without deleting`() {
+        var dismissed = 0
+        val deleted = mutableListOf<SpeechModel>()
+        composeRule.setContent {
+            ChayaTheme {
+                SpeechModelsDialog(
+                    fetched = emptyList(),
+                    onDelete = { deleted += it },
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Speech models")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        composeRule.onNodeWithText(
+            "No speech model is on this phone. One is fetched the first time you make subtitles with it.",
+        ).assertIsDisplayed()
+
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull("Expected an active speech models sheet dialog", dialog)
+        @Suppress("DEPRECATION")
+        dialog.onBackPressed()
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList<SpeechModel>(), deleted)
+        assertEquals(1, dismissed)
     }
 }

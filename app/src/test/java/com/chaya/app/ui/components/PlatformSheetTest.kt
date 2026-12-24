@@ -5,18 +5,23 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PlatformException
@@ -25,6 +30,7 @@ import com.chaya.app.platform.PlatformMatcher
 import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.platform.PostItem
 import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -33,6 +39,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * The sheet for a link on a supported site, with real Compose semantics: a note while the video is found,
@@ -292,5 +300,78 @@ class PlatformSheetTest {
 
         composeRule.onNodeWithText("Save picture").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Save picture 1 of 1").assertDoesNotExist()
+    }
+
+    // ---- language picker sheet ---- //
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `tapping More opens a language picker bottom sheet with 48dp rows and selecting updates target`() {
+        val saved = mutableListOf<Pair<PlatformChoice, SubtitlePipeline?>>()
+        var sheetDismissed = 0
+        composeRule.setContent {
+            ChayaTheme {
+                PlatformSheet(
+                    state = found(best, medium),
+                    onDismiss = { sheetDismissed++ },
+                    onRetry = {},
+                    onRetryWithSignIn = {},
+                    onChooseWithSubtitles = { choice, pipeline -> saved += choice to pipeline },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("More").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText("Translate into") and isHeading()).assertIsDisplayed()
+        composeRule.onNodeWithText("Close").assertDoesNotExist()
+
+        composeRule.onAllNodesWithText("Off")[1]
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText("French")
+            .assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText("Translate into") and isHeading()).assertDoesNotExist()
+        composeRule.onNodeWithText("French").assertIsSelected()
+        assertEquals(0, sheetDismissed)
+
+        composeRule.onNodeWithText("Save 1080p").performClick()
+        assertEquals(1, saved.size)
+        assertEquals("fr", saved.single().second?.targetLanguage)
+    }
+
+    @Test
+    fun `back dismisses only the language picker sheet while PlatformSheet stays open`() {
+        var sheetDismissed = 0
+        composeRule.setContent {
+            ChayaTheme {
+                PlatformSheet(
+                    state = found(best, medium),
+                    onDismiss = { sheetDismissed++ },
+                    onRetry = {},
+                    onRetryWithSignIn = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("More").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText("Translate into") and isHeading()).assertIsDisplayed()
+
+        val pickerDialog = ShadowDialog.getLatestDialog()
+        assertNotNull("Expected active language picker sheet dialog", pickerDialog)
+        @Suppress("DEPRECATION")
+        pickerDialog.onBackPressed()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText("Translate into") and isHeading()).assertDoesNotExist()
+        composeRule.onNodeWithText("Save 1080p").assertIsDisplayed()
+        composeRule.onNodeWithText("Never Gonna Give You Up").performScrollTo().assertIsDisplayed()
+        assertEquals(0, sheetDismissed)
     }
 }

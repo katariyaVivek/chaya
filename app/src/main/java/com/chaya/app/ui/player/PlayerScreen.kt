@@ -32,7 +32,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -804,7 +807,7 @@ private fun PlayerScreenContent(
                         modifier = Modifier.weight(1f),
                     )
                 } else if (source.cached == null && Whisper.available) {
-                    Column(Modifier.weight(1f)) {
+                    UprightMakeSubtitlesContainer(Modifier.weight(1f)) {
                         MakeSubtitlesCard(
                             state = making,
                             fetched = app.speechModels::isFetched,
@@ -1370,8 +1373,8 @@ internal fun FullScreenTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.fullScreenTopBarScrimStops))
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1499,9 +1502,9 @@ internal fun SeekSlider(
     val colors = SliderDefaults.colors(
         thumbColor = NightInk,
         activeTrackColor = NightInk,
-        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+        inactiveTrackColor = PlayerOverlayTokens.seekTrackUnplayed,
         disabledThumbColor = NightMuted,
-        disabledInactiveTrackColor = Color.White.copy(alpha = 0.12f),
+        disabledInactiveTrackColor = PlayerOverlayTokens.seekTrackDisabled,
     )
     Box(
         modifier = modifier
@@ -1633,11 +1636,12 @@ internal fun SlimControls(
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
 ) {
+    val topFade = if (stacked) 24.dp else 20.dp
     val shade = Modifier
         .fillMaxWidth()
-        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+        .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.slimControlsScrimStops))
         .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .padding(start = 16.dp, end = 16.dp, top = topFade, bottom = 8.dp)
     if (stacked) {
         Column(modifier = modifier.then(shade)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1742,6 +1746,24 @@ private fun share(app: ChayaApplication, task: DownloadTask) {
         listOf(com.chaya.app.library.LibraryIntents.mimeOf(task.fileName, task.mimeType)),
     ) ?: return
     runCatching { app.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/**
+ * Scrollable container for [MakeSubtitlesCard] in [PlayerLayout.UPRIGHT], with bottom clearance
+ * matching [LiveTranscript] (`150.dp`) so the primary action clears the floating controls bar.
+ */
+@Composable
+internal fun UprightMakeSubtitlesContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 150.dp),
+        content = content,
+    )
 }
 
 /** The activity a composable's context belongs to, through any wrappers. */
