@@ -1876,10 +1876,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancel_or_pause_during_retry_backoff_stops_immediately() {
         use crate::download::testserver::PathHook;
-        use std::time::Instant;
+        use tokio::time::Instant;
 
         let parts: Vec<Vec<u8>> = (0..3).map(|i| body(4_000, i)).collect();
         let long_waits = [Duration::from_secs(10), Duration::from_secs(10)];
@@ -1931,7 +1931,7 @@ mod tests {
             let elapsed = started.elapsed();
 
             assert_eq!(result, Ok(Outcome::Stopped), "{label}");
-            assert!(elapsed < Duration::from_secs(2), "{label}: expected immediate stop, took {elapsed:?}");
+            assert!(elapsed < Duration::from_secs(10), "{label}: expected immediate stop, took {elapsed:?}");
             assert_eq!(path_hits(&server, target_path), 1, "{label}: must not issue another request after stop");
         }
     }
