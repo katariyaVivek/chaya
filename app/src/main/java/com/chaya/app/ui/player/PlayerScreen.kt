@@ -32,7 +32,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -804,7 +807,7 @@ private fun PlayerScreenContent(
                         modifier = Modifier.weight(1f),
                     )
                 } else if (source.cached == null && Whisper.available) {
-                    Column(Modifier.weight(1f)) {
+                    UprightMakeSubtitlesContainer(Modifier.weight(1f)) {
                         MakeSubtitlesCard(
                             state = making,
                             fetched = app.speechModels::isFetched,
@@ -1743,6 +1746,24 @@ private fun share(app: ChayaApplication, task: DownloadTask) {
         listOf(com.chaya.app.library.LibraryIntents.mimeOf(task.fileName, task.mimeType)),
     ) ?: return
     runCatching { app.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/**
+ * Scrollable container for [MakeSubtitlesCard] in [PlayerLayout.UPRIGHT], with bottom clearance
+ * matching [LiveTranscript] (`150.dp`) so the primary action clears the floating controls bar.
+ */
+@Composable
+internal fun UprightMakeSubtitlesContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 150.dp),
+        content = content,
+    )
 }
 
 /** The activity a composable's context belongs to, through any wrappers. */

@@ -1,24 +1,18 @@
 package com.chaya.app.ui.components
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,7 +25,6 @@ import com.chaya.app.ui.theme.pressScale
  * offered only when the browser here is signed in to that site ([signedIn]), and only ever on their tap; without
  * one, the site shows a visitor little or nothing, which the sheet says plainly.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSheet(
     profile: ProfileMatch,
@@ -41,41 +34,37 @@ fun ProfileSheet(
     onDismiss: () -> Unit,
 ) {
     val site = profile.platform.displayName
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ChayaSheet(
+        onDismiss = onDismiss,
+        title = "@${profile.username}",
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 28.dp, top = 4.dp)) {
-            SheetHeading(text = "@${profile.username}")
-            Text(
-                text = "$site account",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Text(
+            text = "$site account",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Save every photo and video @${profile.username} has posted, as one ZIP in your Downloads.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(20.dp))
+        if (signedIn) {
+            MainButton("Save all posts with my sign-in") { onSave(true) }
+            Spacer(Modifier.height(8.dp))
+            SecondButton("Try without signing in") { onSave(false) }
             Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Save every photo and video @${profile.username} has posted, as one ZIP in your Downloads.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+            Note(
+                "Your sign-in lets $site show everything you can see there. Sites can limit accounts that " +
+                    "download a lot, so Chaya goes at the site's own pace; a big account takes a while."
             )
-            Spacer(Modifier.height(20.dp))
-            if (signedIn) {
-                MainButton("Save all posts with my sign-in") { onSave(true) }
-                Spacer(Modifier.height(8.dp))
-                SecondButton("Try without signing in") { onSave(false) }
-                Spacer(Modifier.height(12.dp))
-                Note(
-                    "Your sign-in lets $site show everything you can see there. Sites can limit accounts that " +
-                        "download a lot, so Chaya goes at the site's own pace; a big account takes a while."
-                )
-            } else {
-                MainButton("Try without signing in") { onSave(false) }
-                Spacer(Modifier.height(8.dp))
-                SecondButton("Sign in to $site first", onSignIn)
-                Spacer(Modifier.height(12.dp))
-                Note(visitorNote(profile.platform))
-            }
+        } else {
+            MainButton("Try without signing in") { onSave(false) }
+            Spacer(Modifier.height(8.dp))
+            SecondButton("Sign in to $site first", onSignIn)
+            Spacer(Modifier.height(12.dp))
+            Note(visitorNote(profile.platform))
         }
     }
 }
