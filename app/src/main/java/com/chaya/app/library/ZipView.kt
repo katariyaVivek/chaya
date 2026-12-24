@@ -25,9 +25,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -53,9 +50,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.StaggeredAppear
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -116,7 +116,7 @@ fun ZipView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+                modifier = Modifier.padding(start = PageMargin, end = PageMargin, bottom = 8.dp),
             )
             when (state) {
                 ZipLoadState.Loading -> ZipLoadingState(modifier = Modifier.weight(1f))
@@ -132,7 +132,7 @@ fun ZipView(
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 112.dp),
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp + navBarBottom),
+                        contentPadding = PaddingValues(start = PageMargin, end = PageMargin, bottom = 24.dp + navBarBottom),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -184,7 +184,7 @@ private fun ZipEmptyState(modifier: Modifier = Modifier) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.FolderZip,
+                        imageVector = ChayaIcons.FolderZip,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(30.dp),
@@ -229,7 +229,7 @@ private fun ZipErrorState(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ErrorOutline,
+                        imageVector = ChayaIcons.Error,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(30.dp),
@@ -271,6 +271,7 @@ private fun ZipTile(
     onShare: (ZipItem) -> Unit,
     onSave: (ZipItem) -> Unit,
 ) {
+    val haptics = rememberHaptics()
     var menuOpen by remember { mutableStateOf(false) }
     // Only pictures are taken out to be shown; a video's frame would mean unpacking the whole video.
     val picture by produceState<File?>(initialValue = null, item.path) {
@@ -285,7 +286,10 @@ private fun ZipTile(
                 onClickLabel = "Open",
                 onLongClickLabel = "More actions",
                 onClick = { onView(item) },
-                onLongClick = { menuOpen = true },
+                onLongClick = {
+                    haptics.held()
+                    menuOpen = true
+                },
             )
             .semantics(mergeDescendants = true) { contentDescription = item.name },
     ) {

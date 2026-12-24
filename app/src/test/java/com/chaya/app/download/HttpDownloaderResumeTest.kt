@@ -1,5 +1,16 @@
 package com.chaya.app.download
 
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -12,14 +23,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What a download does with the bytes it already has when the server answers a resume: "416, the file is whole" counts
@@ -338,17 +341,31 @@ class HttpDownloaderResumeTest {
         }
 
         val deleteEntered = CountDownLatch(1)
+        lateinit var downloader: HttpDownloader
+        val canceller = Thread { downloader.cancel(2L) }
         val file = object : File(tempDir, "p.bin") {
             override fun delete(): Boolean {
                 deleteEntered.countDown()
-                // Hold the delete window open so the concurrent cancel lands before restart runs.
-                Thread.sleep(100)
+                // Until the cancel has been asked for: it then waits for this restart to let go of the transfer, or is done
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (canceller.state != Thread.State.BLOCKED && canceller.state != Thread.State.TERMINATED && System.nanoTime() < until) {
+                    Thread.sleep(5)
+                }
                 return super.delete()
             }
         }
         file.writeBytes(body.copyOf(400))
 
-        val downloader = HttpDownloader(chunkBytesFor = { null })
+        // Counted as they start: one that starts and is cancelled on its way may or may not reach the server
+        val started = AtomicInteger(0)
+        val client = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun callStart(call: Call) {
+                    started.incrementAndGet()
+                }
+            })
+            .build()
+        downloader = HttpDownloader(client, chunkBytesFor = { null })
         val completed = CountDownLatch(1)
         val progressAfterCancel = AtomicBoolean(false)
         val cancelled = AtomicBoolean(false)
@@ -367,11 +384,13 @@ class HttpDownloaderResumeTest {
 
         assertTrue("mismatched 206 never reached delete", deleteEntered.await(5, TimeUnit.SECONDS))
         cancelled.set(true)
-        downloader.cancel(2L)
+        canceller.start()
+        canceller.join(TimeUnit.SECONDS.toMillis(5))
 
         assertFalse("cancelled 206 restart must not resurrect and complete", completed.await(1, TimeUnit.SECONDS))
         assertFalse("onProgress must not fire after cancel", progressAfterCancel.get())
-        assertEquals("no retry request should complete after cancel", 0, retryRequests.get())
+        assertEquals("the restart must not start its request after cancel", 1, started.get())
+        assertEquals("no retry request should reach the server after cancel", 0, retryRequests.get())
     }
 
     @Test

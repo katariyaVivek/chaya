@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,10 +22,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,8 +46,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chaya.app.streaming.StreamTrack
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -94,6 +93,11 @@ fun QualitySelectorSheet(
     onDismiss: () -> Unit,
     onDownload: (List<StreamTrack>) -> Unit
 ) {
+    val haptics = rememberHaptics()
+    fun save(tracks: List<StreamTrack>) {
+        haptics.saved()
+        onDownload(tracks)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -105,7 +109,7 @@ fun QualitySelectorSheet(
             Text(
                 text = "Choose quality",
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp).headingSemantics()
+                modifier = Modifier.padding(horizontal = PageMargin, vertical = 8.dp).headingSemantics()
             )
 
             when (state) {
@@ -122,7 +126,7 @@ fun QualitySelectorSheet(
                             strokeWidth = 2.5.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Spacer(Modifier.width(14.dp))
+                        Spacer(Modifier.width(12.dp))
                         Text(
                             "Analyzing stream…",
                             style = MaterialTheme.typography.bodyLarge,
@@ -145,9 +149,9 @@ fun QualitySelectorSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.assertiveLiveRegion()
                         )
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(16.dp))
                         FilledTonalButton(
-                            onClick = { onDownload(emptyList()) },
+                            onClick = { save(emptyList()) },
                             shape = CircleShape,
                             modifier = Modifier.pressScale()
                         ) {
@@ -222,7 +226,7 @@ fun QualitySelectorSheet(
                     val chosenVideo = state.tracks.getOrNull(selectedVideo)
                     Button(
                         onClick = {
-                            onDownload(state.tracks.filterIndexed { i, _ -> i == selectedVideo || i in selectedAudio })
+                            save(state.tracks.filterIndexed { i, _ -> i == selectedVideo || i in selectedAudio })
                         },
                         enabled = chosenVideo != null || selectedAudio.isNotEmpty(),
                         shape = CircleShape,
@@ -231,7 +235,7 @@ fun QualitySelectorSheet(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp)
+                            .padding(horizontal = PageMargin)
                             .heightIn(min = 48.dp)
                             .pressScale(0.98f)
                     ) {
@@ -264,15 +268,15 @@ private enum class TrackKind { VIDEO, AUDIO }
 private fun TrackSectionHeader(kind: TrackKind) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp)
+        modifier = Modifier.padding(start = PageMargin, top = 12.dp, bottom = 4.dp)
     ) {
         Icon(
-            imageVector = if (kind == TrackKind.VIDEO) Icons.Default.Movie else Icons.Default.MusicNote,
+            imageVector = if (kind == TrackKind.VIDEO) ChayaIcons.Movie else ChayaIcons.MusicNote,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(14.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(8.dp))
         Text(
             text = if (kind == TrackKind.VIDEO) "Video" else "Audio",
             style = MaterialTheme.typography.labelMedium,
@@ -311,7 +315,7 @@ private fun TrackRow(
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
             .then(selectionModifier)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (exclusive) RadioMark(selected) else CheckMark(selected)
@@ -377,7 +381,7 @@ private fun CheckMark(selected: Boolean) {
     ) {
         if (selected) {
             Icon(
-                imageVector = Icons.Default.Check,
+                imageVector = ChayaIcons.Check,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(14.dp)

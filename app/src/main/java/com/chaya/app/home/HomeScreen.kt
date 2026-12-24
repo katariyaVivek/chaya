@@ -1,10 +1,5 @@
 package com.chaya.app.home
 
-import com.chaya.app.library.SavedCard
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ContentPaste
-import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.ScreenHeader
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,17 +15,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -43,21 +38,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.chaya.app.ChayaApplication
@@ -68,17 +67,26 @@ import com.chaya.app.downloads.displayTitle
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryItem
+import com.chaya.app.library.SavedCard
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCover
+import com.chaya.app.ui.components.ChayaName
+import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.IconEdge
 import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.navigation.sharedCover
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.player.clockOf
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.tabular
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 
 /**
- * Home (Stage): the newest saved video filling the top with Play and Share, the newest saved things in a row
+ * Home: the newest saved video's picture with its name, Play and Share, the newest saved things in a row
  * under it, and how the downloads still going are getting on. Saved things open as the Library opens them.
  * At its foot, Chaya's places and "+" to paste a link or search.
  */
@@ -140,30 +148,37 @@ internal fun HomeContent(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            val hero = shelf.hero
-            if (hero != null) {
-                Hero(
-                    task = hero,
-                    watched = shelf.heroWatched,
-                    files = files,
-                    onPlay = { openTarget(openTargetOf(hero)) },
-                    onShare = { onShare(hero) },
-                    onOpenSettings = onOpenSettings,
-                )
-            } else {
-                Welcome(onOpenSettings, onPaste = PagesToOpen::paste)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // On the page's own ground, never over the picture
+            TopRow(onOpenSettings, named = !shelf.isEmpty)
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                // With nothing saved at all, the first step stands in the middle of the page
+                verticalArrangement = if (shelf.isEmpty) Arrangement.Center else Arrangement.Top,
+            ) {
+                val hero = shelf.hero
+                if (hero != null) {
+                    Hero(
+                        task = hero,
+                        watched = shelf.heroWatched,
+                        files = files,
+                        onPlay = { openTarget(openTargetOf(hero)) },
+                        onShare = { onShare(hero) },
+                    )
+                } else {
+                    Welcome(onPaste = PagesToOpen::paste)
+                }
+                if (shelf.recent.isNotEmpty()) {
+                    Recent(
+                        items = shelf.recent,
+                        files = files,
+                        onSeeAll = { onPlace(Place.LIBRARY) },
+                        onItem = { item -> openTarget(openTargetOf(item)) },
+                    )
+                }
+                // Room for Chaya's bar over the foot of the page
+                Spacer(Modifier.navigationBarsPadding().height(ChayaBarClearance + 16.dp))
             }
-            if (shelf.recent.isNotEmpty()) {
-                Recent(
-                    items = shelf.recent,
-                    files = files,
-                    onSeeAll = { onPlace(Place.LIBRARY) },
-                    onItem = { item -> openTarget(openTargetOf(item)) },
-                )
-            }
-            // Room for Chaya's bar over the foot of the page
-            Spacer(Modifier.height(120.dp))
         }
 
         // Above Chaya's bar and the phone's own navigation, so a message is never under them
@@ -182,7 +197,7 @@ internal fun HomeContent(
     }
 }
 
-/** The video left part-way, else the newest saved one: its picture across the top, fading into the page, its name, Play and Share. */
+/** The video left part-way, else the newest saved one: its picture, its name, Play and Share. */
 @Composable
 private fun Hero(
     task: DownloadTask,
@@ -190,181 +205,170 @@ private fun Hero(
     files: LibraryFiles?,
     onPlay: () -> Unit,
     onShare: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
-    val ground = MaterialTheme.colorScheme.background
-    // A frame as wide as the screen: a tile's small one, stretched across 500dp, was a blur
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin).padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        HeroPicture(task, files, onPlay)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = watched?.let { w ->
+                    "Continue · ${clockOf(w.resumeAtMs)}" + if (w.lengthMs > 0) " of ${clockOf(w.lengthMs)}" else ""
+                } ?: "Newest in your Library",
+                style = MaterialTheme.typography.bodyMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = displayTitle(task),
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            InkButton(ChayaIcons.Play, "Play", onPlay, Modifier.weight(1f))
+            IconButton(
+                onClick = onShare,
+                modifier = Modifier.size(HomeButtonHeight).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+            ) {
+                Icon(ChayaIcons.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+/**
+ * The video's own picture, whole and with nothing over it: at its own shape between 16:9 and square (a Reel is shown as
+ * its middle), and never taller than half the screen, so its name and Play are on the screen with it.
+ */
+@Composable
+private fun HeroPicture(task: DownloadTask, files: LibraryFiles?, onPlay: () -> Unit) {
+    // A frame as wide as the screen: a tile's small one, stretched, was a blur
     val picture = rememberCover(task, files, large = true)
-    Box(modifier = Modifier.fillMaxWidth().height(500.dp)) {
+    var shape by rememberSaveable(task.id) { mutableFloatStateOf(WIDEST_HERO) }
+    val tallest = (LocalConfiguration.current.screenHeightDp / 2).dp
+    Box(
+        modifier = Modifier
+            .sharedCover(task.id)
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val height = minOf(constraints.maxWidth / shape, tallest.toPx()).roundToInt()
+                val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onPlay)
+            // Play, under it, says it once
+            .clearAndSetSemantics {},
+    ) {
         if (picture != null) {
             AsyncImage(
                 model = picture,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onSuccess = { shape = heroShape(it.result.image.width, it.result.image.height) },
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHigh))
-        }
-        // The page's own ground over the top (for Chaya's name) and the foot (for the video's), clear between
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(*HeroShade.map { (at, alpha) -> at to ground.copy(alpha = alpha) }.toTypedArray()),
-            ),
-        )
-        TopRow(onOpenSettings)
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = watched?.let { w ->
-                    "CONTINUE · ${clockOf(w.resumeAtMs)}" + if (w.lengthMs > 0) " OF ${clockOf(w.lengthMs)}" else ""
-                }
-                    ?: "NEWEST IN YOUR LIBRARY",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = displayTitle(task),
-                style = MaterialTheme.typography.displaySmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 36.sp,
-                    lineHeight = 38.sp,
-                    letterSpacing = (-1).sp,
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(top = 6.dp),
-            ) {
-                Button(
-                    onClick = onPlay,
-                    modifier = Modifier.weight(1f).heightIn(min = 50.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Play", style = MaterialTheme.typography.titleMedium)
-                }
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = "Share", tint = MaterialTheme.colorScheme.onSurface)
-                }
-            }
         }
     }
 }
 
-/**
- * How much of the page's ground lies over Home's picture, from its top (0) to its foot (1). The header (Chaya and
- * Settings, the top ~13%) sits on at least 75% of it: at 55% fading out by a quarter of the way down, a bright frame
- * such as colour bars showed through the words. Clear in the middle, then the ground again well before the foot, so
- * the picture has no edge where it ends.
- */
-internal val HeroShade = listOf(
-    0f to 0.9f,
-    0.14f to 0.75f,
-    0.3f to 0f,
-    0.48f to 0.25f,
-    0.78f to 0.92f,
-    0.8f to 1f,
-    1f to 1f,
-)
+private const val WIDEST_HERO = 16f / 9f
 
-/**
- * With nothing saved yet: what Chaya is for, and Paste a link, named in words: the bar's circle does the same, but an
- * icon alone left people without a first step.
- */
-@Composable
-internal fun Welcome(onOpenSettings: () -> Unit, onPaste: () -> Unit) {
-    Box(modifier = Modifier.fillMaxWidth().height(420.dp)) {
-        TopRow(onOpenSettings)
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Save what you watch",
-                style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 38.sp),
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "Copy a link from YouTube, Instagram, TikTok, X or Pinterest and paste it here, or browse to " +
-                    "any page with a video on it.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = onPaste,
-                modifier = Modifier.heightIn(min = 50.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
-            ) {
-                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Paste a link", style = MaterialTheme.typography.titleMedium)
-            }
-        }
-    }
-}
+/** The shape, width over height, that Home shows a [width] by [height] picture at. */
+internal fun heroShape(width: Int, height: Int): Float =
+    if (width <= 0 || height <= 0) WIDEST_HERO else (width.toFloat() / height).coerceIn(1f, WIDEST_HERO)
 
-/**
- * The header every screen has, Home's with Chaya's mark before the name and Settings as its one action. How far the
- * downloads are is the bar's Library slot's, on every screen.
- */
+private val HomeButtonHeight = 52.dp
+
+/** The one strong control of a page, in ink. */
 @Composable
-private fun TopRow(onOpenSettings: () -> Unit) {
-    ScreenHeader(
-        title = "Chaya",
-        leading = {
-            // The two suns at rest (res/drawable/chaya_mark.xml, written from the mark's constants); the name says it
-            Image(painter = painterResource(R.drawable.chaya_mark), contentDescription = null, modifier = Modifier.size(32.dp))
-        },
+private fun InkButton(icon: ImageVector, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = HomeButtonHeight),
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
     ) {
-        HeaderButton(Icons.Default.Tune, "Settings", onClick = onOpenSettings)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/**
+ * With nothing saved yet: Chaya's mark, what Chaya is for, and Paste a link, named in words: the bar's circle does the
+ * same, but an icon alone left people without a first step.
+ */
+@Composable
+internal fun Welcome(onPaste: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp)) {
+        // Its drawing starts an eighth of its width in: moved out by that, the sun stands on the words' own edge
+        Image(
+            painterResource(R.drawable.chaya_mark),
+            contentDescription = "Chaya",
+            modifier = Modifier.offset(x = (-6).dp).size(64.dp),
+        )
+        Spacer(Modifier.height(24.dp))
+        Text(
+            text = "Save what you watch",
+            style = MaterialTheme.typography.displaySmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.headingSemantics(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Copy a link from YouTube, Instagram, TikTok, X or Pinterest and paste it here, or browse to " +
+                "any page with a video on it.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(24.dp))
+        InkButton(ChayaIcons.Paste, "Paste a link", onPaste)
+    }
+}
+
+/**
+ * Home's header: Chaya's name in the middle of the screen, as a masthead, and Settings at the end. With nothing saved
+ * the mark stands large on the page instead, so the name is left out here. How far the downloads are is the bar's
+ * Library slot's, on every screen.
+ */
+@Composable
+private fun TopRow(onOpenSettings: () -> Unit, named: Boolean = true) {
+    Box(modifier = Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 56.dp).padding(horizontal = IconEdge)) {
+        if (named) ChayaName(Modifier.align(Alignment.Center).headingSemantics())
+        HeaderButton(ChayaIcons.Settings, "Settings", onClick = onOpenSettings, modifier = Modifier.align(Alignment.CenterEnd))
     }
 }
 
 /** "Recently saved": the Library's newest, in a row, with "See all" for the rest. */
 @Composable
 private fun Recent(items: List<LibraryItem>, files: LibraryFiles?, onSeeAll: () -> Unit, onItem: (LibraryItem) -> Unit) {
-    Column(modifier = Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.padding(top = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().padding(start = PageMargin, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "Recently saved",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.headingSemantics(),
+                // "See all" keeps its line; with large text it is this that wraps
+                modifier = Modifier.weight(1f).headingSemantics(),
             )
             TextButton(onClick = onSeeAll) {
-                Text("See all", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("See all", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = PageMargin),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // The Library's own card, so a saved thing looks the same on Home as where it is kept
             items(items, key = { it.key }) { item ->

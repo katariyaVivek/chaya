@@ -50,6 +50,24 @@ python -m pytest app/src/test/python          # the yt-dlp engine; needs the pin
 gradle connectedDebugAndroidTest              # on a connected device or emulator
 ```
 
+### Pictures of the screens
+
+A change to how the Android app looks can be looked at without a phone. This draws Home, the Library, the save sheets,
+Settings, History and a new tab to PNGs, by day, by night, and at 360dp wide with text at twice its size:
+
+```sh
+CHAYA_SCREENS=/tmp/screens gradle testDebugUnitTest --tests '*ScreenPicturesTest'
+```
+
+They are for looking at, not a check: nothing compares them, and the test is skipped without `CHAYA_SCREENS`. The
+player, the browser's pages and anything that moves still need a phone or CI's emulator (`ui-check`).
+
+### Baseline profile
+
+`app/src/main/baseline-prof.txt` names the code of Chaya's first screens for Android to compile when the app is
+installed, beside what Compose and Media3 bring of their own. It is written by hand with wildcards; a package added to
+the first screens is added there.
+
 What each suite covers is in [`ARCHITECTURE.md`](ARCHITECTURE.md#tests).
 
 The ad lists shipped in the app (`app/src/main/assets/adblock/`) are refreshed by hand now and then;

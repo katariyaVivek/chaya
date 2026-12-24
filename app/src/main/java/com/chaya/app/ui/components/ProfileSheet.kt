@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -19,7 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.ProfileMatch
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 
 /**
  * An Instagram or X account: save everything it has posted as one ZIP. Saving with the person's sign-in is
@@ -35,6 +35,11 @@ fun ProfileSheet(
     onDismiss: () -> Unit,
 ) {
     val site = profile.platform.displayName
+    val haptics = rememberHaptics()
+    fun save(useSignIn: Boolean) {
+        haptics.saved()
+        onSave(useSignIn)
+    }
     ChayaSheet(
         onDismiss = onDismiss,
         title = "@${profile.username}",
@@ -52,16 +57,16 @@ fun ProfileSheet(
         )
         Spacer(Modifier.height(20.dp))
         if (signedIn) {
-            MainButton("Save all posts with my sign-in") { onSave(true) }
+            MainButton("Save all posts with my sign-in") { save(useSignIn = true) }
             Spacer(Modifier.height(8.dp))
-            SecondButton("Try without signing in") { onSave(false) }
+            SecondButton("Try without signing in") { save(useSignIn = false) }
             Spacer(Modifier.height(12.dp))
             Note(
                 "Your sign-in lets $site show everything you can see there. Sites can limit accounts that " +
                     "download a lot, so Chaya goes at the site's own pace; a big account takes a while."
             )
         } else {
-            MainButton("Try without signing in") { onSave(false) }
+            MainButton("Try without signing in") { save(useSignIn = false) }
             Spacer(Modifier.height(8.dp))
             SecondButton("Sign in to $site first", onSignIn)
             Spacer(Modifier.height(12.dp))
@@ -85,7 +90,7 @@ private fun MainButton(label: String, onClick: () -> Unit) {
         shape = CircleShape,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
     ) {
-        Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(20.dp))
+        Icon(ChayaIcons.FolderZip, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)
     }

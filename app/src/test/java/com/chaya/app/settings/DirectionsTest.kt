@@ -39,7 +39,7 @@ class DirectionsTest {
     fun `Settings is Chaya's one place of that name, reached from Home and the Library alike`() {
         val library = File("src/main/java/com/chaya/app/downloads/DownloadsScreen.kt").readText()
         val player = File("src/main/java/com/chaya/app/ui/player/PlayerScreen.kt").readText()
-        assertTrue("the Library has a Settings button", Regex("""HeaderButton\([^)]*"Settings"""").containsMatchIn(library))
+        assertTrue("the Library's menu has Settings", Regex("""text = \{ Text\("Settings"\) \}""").containsMatchIn(library))
         // The player's speed, loop and lock are its own, named for what they are rather than for Chaya's Settings
         assertTrue("the player has a button called Settings", !Regex("""label = "Settings"""").containsMatchIn(player))
     }
