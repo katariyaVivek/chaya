@@ -64,9 +64,20 @@ object ClipExport {
         Subtitles.toSrt(inside(together(lines, translated), start, end))
 
     /** Each line with its translation under it, one block, so neither covers the other. */
-    fun together(lines: List<SubtitleLine>, translated: List<String?>?): List<SubtitleLine> =
-        if (translated == null || translated.size != lines.size) lines
-        else lines.mapIndexed { i, line -> translated[i]?.let { line.copy(text = "${line.text}\n$it") } ?: line }
+    fun together(lines: List<SubtitleLine>, translated: List<String?>?): List<SubtitleLine> {
+        if (translated == null || translated.size != lines.size) return lines
+        return lines.mapIndexedNotNull { i, line ->
+            val primary = line.text.trim()
+            val secondary = translated[i]?.trim().orEmpty()
+            val text = when {
+                primary.isNotEmpty() && secondary.isNotEmpty() -> "$primary\n$secondary"
+                primary.isNotEmpty() -> primary
+                secondary.isNotEmpty() -> secondary
+                else -> return@mapIndexedNotNull null
+            }
+            line.copy(text = text)
+        }
+    }
 
     /** "A walk in the park - The best bit.mp4": no character a file name can't take, and "(2)" when it is taken. */
     fun fileFor(folder: File, video: String, clip: String, extension: String): File {

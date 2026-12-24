@@ -97,8 +97,14 @@ test('a clip is named by the first words of its first line', () => {
 });
 
 test('the timeline shows a little around the clip, and times to a tenth', () => {
-  assert.deepEqual(view({ start: 9000, end: 16000 }, 30000), { from: 5000, to: 20000 }, 'at least 4 s each side');
+  assert.deepEqual(view({ start: 9000, end: 16000 }, 30000), { from: 4000, to: 21000 }, 'at least 5 s each side');
+  assert.deepEqual(
+    view({ start: 20000, end: 40002 }, 100000),
+    { from: 13333, to: 46669 },
+    'one-third of clip length floored to integer ms when over 5 s',
+  );
   assert.deepEqual(view({ start: 1000, end: 29000 }, 30000), { from: 0, to: 30000 });
+  assert.deepEqual(view({ start: 2000, end: 10000 }, Number.NaN), { from: 0, to: 15000 }, 'unknown duration pads past end');
   assert.equal(exact(106_440), '1:46.4');
   assert.equal(exact(3_725_300), '1:02:05.3');
   assert.equal(exact(59_960), '1:00.0');

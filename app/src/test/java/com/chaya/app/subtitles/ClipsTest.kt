@@ -98,6 +98,33 @@ class ClipsTest {
     }
 
     @Test
+    fun `start handles snap to chapter starts and end handles snap to chapter ends`() {
+        val lines = listOf(SubtitleLine(1_000, 4_000, "One."), SubtitleLine(12_500, 15_000, "Two."))
+        val chapters = listOf(Chapter(0, 10_000, "First"), Chapter(20_000, 30_000, "Second"))
+
+        val starts = Clips.edges(lines, chapters, start = true)
+        val ends = Clips.edges(lines, chapters, start = false)
+
+        assertEquals(listOf(1_000L, 12_500L, 0L, 20_000L), starts)
+        assertEquals(listOf(4_000L, 15_000L, 10_000L, 30_000L), ends)
+
+        // Start handle snaps to chapter.start (20_000), not chapter.end (10_000 or 30_000)
+        assertEquals(20_000L, Clips.snap(starts, 19_200))
+        assertEquals(9_200L, Clips.snap(starts, 9_200))
+
+        // End handle snaps to chapter.end (10_000 and 30_000), not chapter.start (20_000)
+        assertEquals(10_000L, Clips.snap(ends, 9_200))
+        assertEquals(30_000L, Clips.snap(ends, 29_100))
+        assertEquals(19_200L, Clips.snap(ends, 19_200))
+
+        // moveEdge applies start/end chapter snapping through Clips.edges
+        val clip = Clip(1, "A", 5_000, 25_000)
+        assertEquals(20_000L, Clips.moveEdge(clip, start = true, ms = 19_200, edges = starts, duration = 40_000).start)
+        assertEquals(10_000L, Clips.moveEdge(clip, start = false, ms = 9_200, edges = ends, duration = 40_000).end)
+        assertEquals(30_000L, Clips.moveEdge(clip, start = false, ms = 29_100, edges = ends, duration = 40_000).end)
+    }
+
+    @Test
     fun `lines chosen either way round, and a clip named from its first line`() {
         assertEquals(2..5, Clips.chosen(10, 5, 2))
         assertEquals(8..9, Clips.chosen(10, 8, 40))
