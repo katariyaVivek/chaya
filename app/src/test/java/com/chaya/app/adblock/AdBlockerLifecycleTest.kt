@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.adblock.engine.RequestType
+import com.chaya.app.download.LocalHttpsTestHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,8 @@ class AdBlockerLifecycleTest {
 
     @Before
     fun setUp() {
+        // HTTPS, as the real lists are: an updater that refuses a plain address must still pass here.
+        server.useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
         server.start()
         val context = RuntimeEnvironment.getApplication()
         dir = File(context.cacheDir, "adblock-lifecycle").apply { deleteRecursively() }
@@ -95,6 +98,7 @@ class AdBlockerLifecycleTest {
         dir = dir,
         openBundled = openBundled,
         prefs = prefs,
+        client = LocalHttpsTestHelper.clientBuilder().build(),
         clock = clock,
         sources = sources,
     )
