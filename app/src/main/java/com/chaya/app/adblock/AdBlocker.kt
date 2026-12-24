@@ -11,6 +11,7 @@ import com.chaya.app.adblock.engine.DomainResolver
 import com.chaya.app.adblock.engine.FilterEngine
 import com.chaya.app.adblock.engine.PageContext
 import com.chaya.app.adblock.engine.RequestType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,7 @@ class AdBlocker(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** Milliseconds that only go forward, for how long ago the person tapped. */
     internal val clock: () -> Long = SystemClock::elapsedRealtime,
+    internal val registerServiceWorker: ((WebResourceRequest) -> WebResourceResponse?) -> Unit = ::registerDefaultServiceWorker,
 ) {
     private val _engine = MutableStateFlow<FilterEngine?>(null)
     /** The rules in use; null until the lists have been read. */
@@ -50,7 +52,10 @@ class AdBlocker(
         if (!started.compareAndSet(false, true)) return
         scope.launch {
             runCatching { lists.buildEngine(resolver) }.getOrNull()?.let { _engine.value = it }
-            if (lists.updateIfDue()) {
+            val updated = runCatching { lists.updateIfDue() }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(false)
+            if (updated) {
                 runCatching { lists.buildEngine(resolver) }.getOrNull()?.let { _engine.value = it }
             }
         }
@@ -70,13 +75,8 @@ class AdBlocker(
         if (!watchingWorkers.compareAndSet(false, true)) return
         // A WebView being updated can refuse to start; the browser then works as before, without this.
         runCatching {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
-                WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
-            ) {
-                ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(object : ServiceWorkerClientCompat() {
-                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
-                        runCatching { interceptForWorker(request) }.getOrNull()
-                })
+            registerServiceWorker { request ->
+                runCatching { interceptForWorker(request) }.getOrNull()
             }
         }
     }
@@ -101,6 +101,17 @@ class AdBlocker(
 
     internal fun useEngine(engine: FilterEngine) {
         _engine.value = engine
+    }
+}
+
+private fun registerDefaultServiceWorker(intercept: (WebResourceRequest) -> WebResourceResponse?) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+    ) {
+        ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(object : ServiceWorkerClientCompat() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                intercept(request)
+        })
     }
 }
 
