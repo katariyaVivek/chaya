@@ -251,7 +251,7 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
 .shelf { display: grid; gap: var(--space-2); }
 .shelf__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
 .shelf__title { margin: 0; font: 700 var(--text-lg) / var(--leading-lg) var(--font-ui); letter-spacing: -0.01em; }
-.shelf__all { border: 0; background: none; padding: var(--space-half) 0; color: var(--muted); font: 500 var(--text-md) / 1 var(--font-ui); cursor: pointer; }
+.shelf__all { display: inline-flex; align-items: center; min-height: var(--space-3); border: 0; background: none; padding: var(--space-half) 0; color: var(--muted); font: 500 var(--text-md) / 1 var(--font-ui); cursor: pointer; }
 .shelf__all:hover { color: var(--text); }
 /* One row: main.js shows only as many cards as fit (shelfColumns); the rest are the Library's */
 .grid.shelf__cards { grid-template-columns: repeat(auto-fill, minmax(var(--shelf-card), 1fr)); grid-auto-rows: auto; --shelf-card: 180px; }
@@ -429,6 +429,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 #ai-note:empty { display: none; }
 #ai-note { color: var(--text); }
 .ai__link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; cursor: pointer; }
+#player-delete { display: inline-flex; align-items: center; min-height: var(--space-3); }
 
 .seg { display: flex; gap: 2px; padding: var(--space-half); border-radius: var(--radius-pill); background: var(--wash); }
 .seg button {
@@ -584,6 +585,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__toggle {
   display: inline-flex;
   align-items: center;
+  min-height: var(--space-3);
   gap: var(--space-1);
   cursor: pointer;
   font-weight: 500;
@@ -592,8 +594,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__check {
   appearance: none;
   position: relative;
-  width: 34px;
-  height: 20px;
+  width: 40px;
+  height: var(--space-3);
   margin: 0;
   border: 1.5px solid var(--muted);
   border-radius: var(--radius-pill);
@@ -604,12 +606,13 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__check::after {
   content: "";
   position: absolute;
-  top: 1.5px;
+  top: 50%;
   left: 1.5px;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--text);
+  transform: translateY(-50%);
   transition: transform var(--dur-motion-fast) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
 }
 .paste-subs__check:checked {
@@ -617,7 +620,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   border-color: var(--text);
 }
 .paste-subs__check:checked::after {
-  transform: translateX(14px);
+  transform: translate(16px, -50%);
   background: var(--bg);
 }
 .paste-subs__check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -1307,6 +1310,11 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player__line[aria-current="true"]:hover { background: var(--wash); }
 .player__line .num { letter-spacing: 0; }
 .downloads__all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-3);
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
@@ -1322,11 +1330,13 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .row__thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .row__thumb img:not([src]) { display: none; }
 .row__title {
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
+  line-height: max(var(--space-3), var(--leading-md));
   text-align: left;
   cursor: default;
 }
@@ -1485,6 +1495,9 @@ body.browsing .urlbar__field .kbd { display: none; }
 .notice__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice__action {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
@@ -1548,6 +1561,9 @@ body.browsing .urlbar__field .kbd { display: none; }
 .found__action:empty { display: none; }
 .found__more {
   justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
