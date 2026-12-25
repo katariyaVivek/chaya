@@ -676,3 +676,30 @@ def test_saved_size_is_read_past_the_address_it_came_from(monkeypatch):
     monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(desc="Saved · 10.0.2.2 · 184p · 1.5 MB")], b""))
 
     assert walkthrough.saved_kb() == 1536
+
+
+def test_launch_fresh_waits_out_androids_kill_of_the_cleared_task(monkeypatch):
+    """Android kills the processes of a task `pm clear` took away a second later, a Chaya just started among them."""
+    clock = SimpleNamespace(now=0.0, cleared=None, started=None)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    def sh(command, **_kw):
+        if command.startswith("pm clear"):
+            clock.cleared = clock.now
+        return ""
+
+    def adb(*args, **_kw):
+        if args[:3] == ("shell", "am", "start"):
+            clock.started = clock.now
+        return ""
+
+    monkeypatch.setattr(walkthrough.time, "sleep", sleep)
+    monkeypatch.setattr(walkthrough, "sh", sh)
+    monkeypatch.setattr(walkthrough, "adb", adb)
+    monkeypatch.setattr(walkthrough, "wait_for", lambda *_a, **_kw: ([], None))
+
+    walkthrough.launch_fresh()
+
+    assert clock.started - clock.cleared > 2
