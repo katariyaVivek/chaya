@@ -18,17 +18,18 @@ mod update;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chaya_core::chapters::Chapter;
-use chaya_core::download::archive::{Account, ListRequest, Lister};
+use chaya_core::download::archive::{Account, ListRequest, Listed, Lister};
 use chaya_core::download::error::DownloadError;
 use chaya_core::download::join::Joiner;
 use chaya_core::download::manager::{Event, Fresh, Kind, Manager as DownloadManager, NewArchive, Task, TaskView};
 use chaya_core::download::names;
 use chaya_core::download::plan::{fresh, plan};
-use chaya_core::engine::{AnswerCache, Engine};
+use chaya_core::engine::{cancel_flag, AnswerCache, CancelFlag, CancelOnDrop, Engine};
 use chaya_core::library;
 use chaya_core::links::{self, Link};
 use chaya_core::lookup::{Lookup, SignIn};
@@ -69,7 +70,7 @@ impl Lookups {
     /// What the engine found at `url`: a kept answer when there is one and `fresh` is false.
     async fn media(&self, url: String, fresh: bool) -> Result<Media, Failure> {
         let answer = if fresh { Answer::Replace } else { Answer::Reuse };
-        self.answer(url.clone(), answer, move |engine| engine.look_up(&url)).await
+        self.answer(url.clone(), answer, move |engine, cancel| engine.look_up_with_cancel(&url, cancel)).await
     }
 
     /// What the engine found at `url` with the person's sign-in for its site, which they chose; the cookie file is
@@ -79,8 +80,8 @@ impl Lookups {
     }
 
     async fn signed_in_answer(&self, url: String, cookies: CookieFile, answer: Answer) -> Result<Media, Failure> {
-        self.answer(url.clone(), answer, move |engine| {
-            let media = engine.look_up_signed_in(&url, cookies.path()).map(|mut media| {
+        self.answer(url.clone(), answer, move |engine, cancel| {
+            let media = engine.look_up_signed_in_with_cancel(&url, cookies.path(), cancel).map(|mut media| {
                 media.lookup_from = Some(LookupFrom::Link { sign_in: true });
                 media
             });
@@ -104,8 +105,9 @@ impl Lookups {
     ) -> Result<Media, Failure> {
         // The same playlist can be opened on different pages, or with and without the browser's cookies.
         let key = format!("stream {} {url} {referer}", cookies.is_some());
-        self.answer(key, answer, move |engine| {
-            let mut media = engine.look_up_stream(&url, &referer, cookies.as_ref().map(CookieFile::path))?;
+        self.answer(key, answer, move |engine, cancel| {
+            let mut media =
+                engine.look_up_stream_with_cancel(&url, &referer, cookies.as_ref().map(CookieFile::path), cancel)?;
             media.lookup_from = Some(LookupFrom::Stream { url, referer, sign_in: cookies.is_some() });
             Ok(media)
         })
@@ -116,19 +118,27 @@ impl Lookups {
         &self,
         url: String,
         answer: Answer,
-        look: impl FnOnce(&Engine) -> Result<Media, Failure> + Send + 'static,
+        look: impl FnOnce(&Engine, &CancelFlag) -> Result<Media, Failure> + Send + 'static,
     ) -> Result<Media, Failure> {
+        let cancel = cancel_flag();
+        let _cancel_on_drop = CancelOnDrop::new(cancel.clone());
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Failure::new(FailureKind::Network, "The lookup was cancelled."));
+            }
             let _turn = lock(&turn);
+            if cancel.load(Ordering::Acquire) {
+                return Err(Failure::new(FailureKind::Network, "The lookup was cancelled."));
+            }
             // Inside the turn, so asking twice for one link waits for the first answer instead of looking twice.
             if matches!(answer, Answer::Reuse) {
                 if let Some(media) = lock(&answers).get(&url, Instant::now()) {
                     return Ok(media);
                 }
             }
-            let media = look(&engine)?;
+            let media = look(&engine, &cancel)?;
             if !matches!(answer, Answer::Refresh) {
                 lock(&answers).put(&url, media.clone(), Instant::now());
             }
@@ -284,10 +294,16 @@ fn save_account(url: String, use_sign_in: bool, downloads: State<'_, Downloads>)
 /// browser as it is now and written to a cookie file that is deleted as soon as the listing ends.
 fn account_lister(app: AppHandle, engine: Engine) -> Lister {
     Arc::new(move |request: &ListRequest| {
+        if request.cancel.load(Ordering::Acquire) {
+            return Ok(Listed::Stopped);
+        }
         let cookies = if request.account.sign_in {
             let platform = request.account.platform;
             // Called off the runtime's threads, so it may wait for the browser here.
             let cookies = tauri::async_runtime::block_on(browser::site_sign_in(&app, platform));
+            if request.cancel.load(Ordering::Acquire) {
+                return Ok(Listed::Stopped);
+            }
             if !session::is_signed_in(platform, &cookies) {
                 return Err(DownloadError::SignInAgain(platform));
             }
@@ -535,7 +551,11 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
                 lookups.signed_in_answer(link.url, file, Answer::Refresh).await
             } else {
                 // The new answer belongs to this download. The card still has the answer it showed.
-                lookups.answer(link.url.clone(), Answer::Refresh, move |engine| engine.look_up(&link.url)).await
+                lookups
+                    .answer(link.url.clone(), Answer::Refresh, move |engine, cancel| {
+                        engine.look_up_with_cancel(&link.url, cancel)
+                    })
+                    .await
             }
         }
         LookupFrom::Stream { url, referer, sign_in } => {
@@ -808,6 +828,51 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("chaya-desktop-test-{label}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_python() -> Option<PathBuf> {
+        ["python3", "python"].into_iter().map(PathBuf::from).find(|p| {
+            chaya_core::program::program_blocking(p).arg("--version").output().is_ok_and(|o| o.status.success())
+        })
+    }
+
+    fn fake_lookups(script_body: &str, timeout: Duration) -> Option<(Lookups, TestDir)> {
+        let python = test_python()?;
+        let dir = TestDir::new("lookups");
+        let script = dir.0.join("run.py");
+        std::fs::write(&script, script_body).unwrap();
+        let engine = Engine {
+            python,
+            script,
+            js_runtime: None,
+            cache_dir: dir.0.join("cache"),
+            timeout,
+            registry: chaya_core::engine::ProcessRegistry::new(),
+        };
+        Some((
+            Lookups { engine, turn: Arc::new(Mutex::new(())), answers: Arc::new(Mutex::new(AnswerCache::default())) },
+            dir,
+        ))
+    }
 
     #[test]
     fn lock_acquires_unpoisoned_mutex() {
@@ -828,5 +893,131 @@ mod tests {
         .join();
         assert!(mutex.is_poisoned());
         assert_eq!(*lock(&mutex), 42);
+    }
+
+    #[test]
+    fn dropping_lookups_future_kills_python_releases_turn_and_deletes_cookie_file() {
+        let Some((lookups, dir)) = fake_lookups(
+            r#"
+import json, sys, time
+url = sys.argv[2]
+if url.startswith("sleep:"):
+    marker = url[len("sleep:"):]
+    with open(marker, "w") as f:
+        f.write("started")
+    time.sleep(30)
+print(json.dumps({"media": {"title": "Second", "formats": []}}))
+"#,
+            Duration::from_secs(20),
+        ) else {
+            return;
+        };
+
+        let marker = dir.0.join("started");
+        let cookies = CookieFile::write(
+            &dir.0.join("sign-in"),
+            &[SessionCookie {
+                domain: Some(".youtube.com".into()),
+                name: "SID".into(),
+                value: "secret".into(),
+                ..SessionCookie::default()
+            }],
+            "",
+        )
+        .unwrap()
+        .unwrap();
+        let cookie_path = cookies.path().to_path_buf();
+        assert!(cookie_path.exists());
+
+        tauri::async_runtime::block_on(async {
+            let first = lookups.signed_in_answer(format!("sleep:{}", marker.display()), cookies, Answer::Refresh);
+            let marker_wait = marker.clone();
+            tokio::select! {
+                _ = first => panic!("sleeping lookup should not finish before cancellation"),
+                _ = async move {
+                    for _ in 0..200 {
+                        if marker_wait.is_file() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    panic!("sleeping lookup never started");
+                } => {}
+            }
+            // `first` has been dropped here. A second lookup must unblock promptly and `cookie_path` must be gone.
+            let dropped_at = Instant::now();
+            let second = lookups.media("https://youtu.be/second".into(), true).await.unwrap();
+            let elapsed = dropped_at.elapsed();
+
+            assert_eq!(second.title, "Second");
+            assert!(
+                elapsed < Duration::from_secs(5),
+                "second Lookups call was blocked by dropped refresh for {elapsed:?}"
+            );
+            assert!(!cookie_path.exists(), "CookieFile must be deleted once dropped refresh stops");
+        });
+    }
+
+    #[test]
+    fn queued_cancelled_lookup_exits_without_spawning_python() {
+        let Some((lookups, dir)) = fake_lookups(
+            r#"
+import json, sys
+marker = sys.argv[2]
+with open(marker, "w") as f:
+    f.write("spawned")
+print(json.dumps({"media": {"title": "OK", "formats": []}}))
+"#,
+            Duration::from_secs(2),
+        ) else {
+            return;
+        };
+
+        let marker = dir.0.join("should-not-exist");
+        let cookies = CookieFile::write(
+            &dir.0.join("sign-in"),
+            &[SessionCookie {
+                domain: Some(".youtube.com".into()),
+                name: "SID".into(),
+                value: "secret".into(),
+                ..SessionCookie::default()
+            }],
+            "",
+        )
+        .unwrap()
+        .unwrap();
+        let cookie_path = cookies.path().to_path_buf();
+
+        // Hold `turn` on a dedicated OS thread so no MutexGuard is held across an `.await` point.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let turn_holder = lookups.turn.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = lock(&turn_holder);
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().unwrap();
+
+        tauri::async_runtime::block_on(async {
+            let queued = lookups.signed_in_answer(marker.display().to_string(), cookies, Answer::Refresh);
+            tokio::select! {
+                _ = queued => panic!("queued lookup cannot complete while turn is held"),
+                _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+            }
+            // `queued` is dropped while waiting for `turn`. Release `turn` and let its blocking thread wake up.
+            let _ = release_tx.send(());
+            holder.join().unwrap();
+            // The cookie file goes when the queued lookup's thread ends, so nothing can start Python after that.
+            for _ in 0..500 {
+                if !cookie_path.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+
+            assert!(!marker.exists(), "cancelled queued lookup must exit without spawning Python");
+            assert!(!cookie_path.exists(), "cancelled queued lookup must drop CookieFile");
+        });
     }
 }

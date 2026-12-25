@@ -6,9 +6,10 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chaya_core::placement::{self, Bounds, Placement};
-use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri::{Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 
 /// Places `window` as it was left (kept at `path`), shows it, and keeps how it is left at `path` when it closes.
 pub fn place(window: &WebviewWindow, path: PathBuf) {
@@ -47,6 +48,13 @@ pub fn place(window: &WebviewWindow, path: PathBuf) {
                 if let Err(e) = placement::write(&path, &Placement { bounds, maximized }) {
                     eprintln!("Chaya: where the window was left could not be kept: {e}");
                 }
+            }
+            let app = watched.app_handle();
+            if let Some(downloads) = app.try_state::<crate::Downloads>() {
+                downloads.manager.pause_all();
+            }
+            if let Some(lookups) = app.try_state::<crate::Lookups>() {
+                lookups.engine.registry.cancel_all_and_wait(Duration::from_secs(2));
             }
         }
         _ => {}

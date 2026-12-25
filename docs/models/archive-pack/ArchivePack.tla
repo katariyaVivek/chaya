@@ -54,7 +54,8 @@ Shown == starting = "over"
    Adopts an existing listing or pack by updating askedBy = r instead of launching a second coroutine. *)
 RunArchive(r, isListed, isFetched) ==
   IF ~isListed THEN
-    /\ listing' = IF listing = {} THEN {[askedBy |-> r]} ELSE {[l EXCEPT !.askedBy = r] : l \in listing}
+    /\ listing' = IF listing = {} THEN {[askedBy |-> r, stopFile |-> FALSE, cancelFlag |-> FALSE]}
+                  ELSE {[l EXCEPT !.askedBy = r] : l \in listing}
     /\ UNCHANGED <<xfers, packs>>
   ELSE IF ~isFetched THEN
     /\ xfers' = {[run |-> r]}
@@ -78,7 +79,23 @@ StartFirst ==
   /\ UNCHANGED <<state, run, dbState, listed, fetched, done, cbs, retries,
                  zipping, output, completing, resumers, writes, removed, crashes>>
 
-(* ---- listArchive ---- *)
+(* ---- listArchive & stop-file -> CancelFlag escalation ---- *)
+EscalateListingCancel(l) == \* After 2 s grace on folder/stop, Manager::list_account flips CancelFlag
+  /\ l \in listing /\ l.stopFile /\ ~l.cancelFlag
+  /\ listing' = (listing \ {l}) \cup {[l EXCEPT !.cancelFlag = TRUE]}
+  /\ UNCHANGED <<state, run, dbState, starting, listed, fetched, xfers, done, cbs, retries, packs,
+                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+
+ListCancelled(l) == \* wait_at_most observes CancelFlag, kills Python, returns Ok(Listed::Stopped)
+  /\ l \in listing /\ l.cancelFlag
+  /\ listing' = {}
+  /\ IF StillRunning(l.askedBy)
+     THEN /\ listed' = listed /\ items' = items
+          /\ RunArchive(l.askedBy, listed, fetched)
+     ELSE /\ UNCHANGED <<listed, items, xfers, packs>>
+  /\ UNCHANGED <<state, run, dbState, starting, fetched, done, cbs, retries,
+                 zipping, output, completing, resumers, writes, removed, crashes>>
+
 ListFinish(l, stopped) ==
   /\ l \in listing
   /\ listing' = {}
@@ -183,15 +200,27 @@ CompletePersist == \* awaited persist(id) after commitCompletedLocked, then fold
 Pause ==
   /\ Shown /\ state \in Underway /\ run < MaxRun
   /\ run' = run + 1 /\ state' = "paused" /\ xfers' = {} /\ retries' = {}
+  /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
   /\ writes' = writes \cup {Now}
-  /\ UNCHANGED <<dbState, starting, listed, listing, fetched, done, cbs, packs,
+  /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
+                 zipping, items, output, completing, resumers, removed, crashes>>
+
+CancelAll == \* WindowEvent::CloseRequested: pause_all() + ProcessRegistry::cancel_all()
+  /\ Shown /\ run < MaxRun
+  /\ (state \in Underway \/ \E l \in listing : ~l.cancelFlag)
+  /\ IF state \in Underway
+     THEN /\ run' = run + 1 /\ state' = "paused" /\ xfers' = {} /\ retries' = {} /\ writes' = writes \cup {Now}
+     ELSE UNCHANGED <<run, state, xfers, retries, writes>>
+  /\ listing' = {[l EXCEPT !.cancelFlag = TRUE] : l \in listing}
+  /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
                  zipping, items, output, completing, resumers, removed, crashes>>
 
 Cancel ==
   /\ Shown /\ state \in Underway /\ run < MaxRun
   /\ run' = run + 1 /\ state' = "cancelled" /\ xfers' = {} /\ retries' = {}
+  /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
   /\ writes' = writes \cup {Now}
-  /\ UNCHANGED <<dbState, starting, listed, listing, fetched, done, cbs, packs,
+  /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
                  zipping, items, output, completing, resumers, removed, crashes>>
 
 DeleteTask ==
@@ -199,8 +228,9 @@ DeleteTask ==
   /\ run' = run + 1 /\ state' = "removed" /\ removed' = TRUE
   /\ xfers' = {} /\ retries' = {} /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
   /\ output' = "none" /\ zipping' = "none"
+  /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
   /\ writes' = writes \cup {Delete}
-  /\ UNCHANGED <<dbState, starting, listing, done, cbs, packs,
+  /\ UNCHANGED <<dbState, starting, done, cbs, packs,
                  completing, resumers, crashes>>
 
 TapResume(k) == \* manual Resume / Try again OR reconnect resumeWaitingTasks (up to 2 racing)
@@ -250,14 +280,14 @@ Crash == \* Process kill + restore(): DOWNLOADING -> PAUSED, cleans leftover .it
   /\ UNCHANGED <<output>>
 
 Step == \/ Insert \/ StartFirst
-        \/ \E l \in listing : (\E s \in BOOLEAN : ListFinish(l, s)) \/ ListFail(l)
+        \/ \E l \in listing : EscalateListingCancel(l) \/ ListCancelled(l) \/ (\E s \in BOOLEAN : ListFinish(l, s)) \/ ListFail(l)
         \/ \E t \in xfers : XferSuccess(t) \/ XferFail(t)
         \/ \E c \in done : EntryDone(c)
         \/ \E c \in cbs : EntryFail(c)
         \/ \E r \in retries : RetryFire(r)
         \/ \E p \in packs : (\E ok \in BOOLEAN : PackWrite(p, ok)) \/ PackFinalize(p)
         \/ CompletePersist
-        \/ Pause \/ Cancel \/ DeleteTask
+        \/ Pause \/ CancelAll \/ Cancel \/ DeleteTask
         \/ \E k \in 1..2 : TapResume(k)
         \/ \E x \in resumers : ResumeTake(x)
         \/ \E w \in writes : Snap(w) \/ DbWrite(w)
@@ -275,6 +305,7 @@ RemovedStaysGone        == (removed /\ writes = {} /\ starting = "over") => dbSt
 CompletedHasValidZip    == (state = "done" /\ (output # "none" \/ crashes = 0)) => output = "valid"
 NeverStuck              == (state = "downloading" /\ starting = "over") =>
                              (listing # {} \/ xfers # {} \/ done # {} \/ cbs # {} \/ run \in retries \/ packs # {})
+StoppedListingSignaled  == (state # "downloading") => \A l \in listing : (l.stopFile \/ l.cancelFlag)
 
 RunBound == run <= MaxRun
 =============================================================================
