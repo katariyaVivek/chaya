@@ -10,8 +10,14 @@ import com.chaya.app.model.DetectionSource
 import com.chaya.app.streaming.StreamExport
 import com.chaya.app.streaming.StreamExporter
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,7 +57,7 @@ class DownloadManagerFileNameReservationTest {
     private val lister = RecordingArchiveLister()
     private val exporter = RecordingExporter()
     private val managers = mutableListOf<DownloadManager>()
-    private var freeSpace = Long.MAX_VALUE
+    @Volatile private var freeSpace = Long.MAX_VALUE
     private lateinit var manager: DownloadManager
 
     @Before
@@ -421,6 +427,81 @@ class DownloadManagerFileNameReservationTest {
         assertEquals("Podcast.mp4", newVideo.fileName)
     }
 
+    @Test
+    fun `a download started the moment a failed Save as MP4 shows gets the plain name`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Recital.mp4")
+        manager.restore()
+        exporter.failWith = IOException("muxer failed")
+
+        val next = startTheMoment({ it.saveNote != null }, videoRequest("Recital")) { manager.streamCompleted(1) }
+
+        assertEquals("Recital.mp4", next.fileName)
+    }
+
+    @Test
+    fun `a download started the moment a Save as MP4 could not be renamed gets the plain name`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Matinee.mp4")
+        manager.restore()
+        manager.beforeSaveFinalize = { File(saveDir, "Matinee.mp4.saving").delete() }
+
+        val next = startTheMoment({ it.saveNote != null }, videoRequest("Matinee")) { manager.streamCompleted(1) }
+
+        assertEquals("Matinee.mp4", next.fileName)
+    }
+
+    @Test
+    fun `a download started the moment a stopped Save as MP4 shows gets the plain name`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Encore.mp4")
+        manager.restore()
+        val exportStarted = CountDownLatch(1)
+        exporter.onExportEntered = { exportStarted.countDown() }
+        exporter.gate = CompletableDeferred()
+        manager.streamCompleted(1)
+        assertTrue("stream export must start", exportStarted.await(5, TimeUnit.SECONDS))
+
+        val next = startTheMoment({ it.saveNote != null }, videoRequest("Encore")) { manager.pauseDownload(1) }
+
+        assertEquals("Encore.mp4", next.fileName)
+    }
+
+    @Test
+    fun `a video started the moment a sound-only save shows gets the MP4 name it did not use`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Podcast.mp4")
+        manager.restore()
+        exporter.result = StreamExport(hasVideo = false, reencoded = false)
+
+        val next = startTheMoment({ it.filePath != null }, videoRequest("Podcast")) { manager.streamCompleted(1) }
+
+        assertEquals("Podcast.m4a", manager.downloads.value.first { it.id == 1L }.fileName)
+        assertEquals("Podcast.mp4", next.fileName)
+    }
+
+    @Test
+    fun `a save that gave its MP4 name back does not take it from the download that has it now`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Podcast.mp4")
+        manager.restore()
+        exporter.result = StreamExport(hasVideo = false, reencoded = false)
+        // Neither new download is stored, so only its reservation keeps its name.
+        dao.holdInserts(expectedCount = 2)
+
+        val watching = atTheMoment({ it.filePath != null }) {
+            manager.startDownload(videoRequest("Podcast"))
+            waitFor { dao.allArrived.count == 1L }
+        }
+        manager.streamCompleted(1)
+        assertTrue("the save must finish", awaitUntil { exporter.removed.isNotEmpty() })
+        watching.cancel()
+        manager.startDownload(videoRequest("Podcast"))
+        assertTrue(awaitUntil { dao.allArrived.count == 0L })
+        dao.releaseAll()
+
+        assertTrue(awaitUntil { manager.downloads.value.size == 3 })
+        assertEquals(
+            setOf("Podcast.mp4", "Podcast (2).mp4"),
+            manager.downloads.value.filter { it.id != 1L }.map { it.fileName }.toSet(),
+        )
+    }
+
     // ---- 5. Resume via ensureFileFor ---- //
 
     @Test
@@ -631,7 +712,61 @@ class DownloadManagerFileNameReservationTest {
         assertEquals("BigVideo.mp4", second.fileName)
     }
 
+    @Test
+    fun `a download started the moment one that does not fit shows gets the plain name`() = runBlocking {
+        manager.restore()
+        freeSpace = 1024L // Below MIN_FREE_BYTES_TO_START
+
+        val next = startTheMoment({ it.state == DownloadState.FAILED }, videoRequest("BigVideo")) {
+            manager.startDownload(videoRequest("BigVideo"))
+        }
+
+        assertEquals("BigVideo.mp4", next.fileName)
+    }
+
     // ---- Helpers & Fakes ---- //
+
+    private fun videoRequest(title: String) = DownloadRequest(
+        url = "https://cdn.example/$title.mp4",
+        fileName = "$title.mp4",
+        mimeType = "video/mp4",
+        title = title,
+    )
+
+    /**
+     * Runs [action] once, on the very thread that publishes a download for which [condition] holds, and so before that
+     * thread does anything more: whatever the manager leaves until after it publishes has not happened yet.
+     */
+    private fun CoroutineScope.atTheMoment(condition: (DownloadTask) -> Boolean, action: () -> Unit): Job =
+        launch(Dispatchers.Unconfined) {
+            manager.downloads.first { it.any(condition) }
+            action()
+        }
+
+    /** Does [trigger], starts [request] [atTheMoment] [condition] holds, and returns the download that made. */
+    private suspend fun CoroutineScope.startTheMoment(
+        condition: (DownloadTask) -> Boolean,
+        request: DownloadRequest,
+        trigger: () -> Unit,
+    ): DownloadTask {
+        var before = emptySet<Long>()
+        fun started() = manager.downloads.value.firstOrNull { it.id !in before }
+        val watching = atTheMoment(condition) {
+            before = manager.downloads.value.map { it.id }.toSet()
+            freeSpace = Long.MAX_VALUE
+            manager.startDownload(request)
+            waitFor { started() != null }
+        }
+        trigger()
+        withTimeout(10_000) { watching.join() }
+        return checkNotNull(started()) { "the download was never listed" }
+    }
+
+    /** [awaitUntil] for a thread that must not move on meanwhile. */
+    private fun waitFor(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(5)
+    }
 
     private suspend fun insertCompletedStream(id: Long, fileName: String) {
         rawDao.insert(
@@ -767,6 +902,10 @@ class DownloadManagerFileNameReservationTest {
             return result
         }
 
-        override fun removeCached(taskId: Long) {}
+        val removed = CopyOnWriteArrayList<Long>()
+
+        override fun removeCached(taskId: Long) {
+            removed += taskId
+        }
     }
 }

@@ -450,7 +450,9 @@ class DownloadManager(
         scope.launch {
             val id = nextId()
             val saveFile = reserveFileName(sanitizeKeepingExtension(request.fileName))
-            try {
+            // One that does not fit takes no file, so it is listed only after its name is given back: a start on seeing
+            // it then gets the plain name.
+            val failed = try {
                 val task = DownloadTask(
                     id = id,
                     url = request.url,
@@ -474,22 +476,18 @@ class DownloadManager(
                 val copies = if (request.audioUrl != null) 2 else 1
                 val needed = (request.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
                 if (freeBytes(saveDir) < needed) {
-                    val failed = task.copy(
-                        state = DownloadState.FAILED,
-                        error = DownloadError.StorageFull,
-                        filePath = null,
-                    )
-                    dao.insert(DownloadEntity.fromTask(failed))
-                    append(failed)
-                    return@launch
+                    task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull, filePath = null)
+                } else {
+                    storeThenStart(task) { transfer(task) }
+                    keepSubtitles(id, request.subtitles)
+                    keepChapters(id, request.chapters)
+                    null
                 }
-
-                storeThenStart(task) { transfer(task) }
-                keepSubtitles(id, request.subtitles)
-                keepChapters(id, request.chapters)
             } finally {
                 releaseReservedPath(saveFile)
-            }
+            } ?: return@launch
+            dao.insert(DownloadEntity.fromTask(failed))
+            append(failed)
         }
     }
 
@@ -1927,9 +1925,45 @@ class DownloadManager(
             keepInCache(id, "Plays in Chaya · not enough space to save it as MP4")
             return
         }
+        when (val outcome = writeStreamFile(id, t, cached, activeExporter)) {
+            // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
+            SaveOutcome.Saved -> withContext(NonCancellable) {
+                persist(id)
+                runCatching { activeExporter.removeCached(id) }
+                launchGalleryExport(id)
+            }
+            is SaveOutcome.StaysInCache -> keepInCache(id, outcome.note)
+            SaveOutcome.Stopped -> Unit
+        }
+    }
+
+    /** How [writeStreamFile] ended. */
+    private sealed interface SaveOutcome {
+        /** The task is committed with its file. */
+        data object Saved : SaveOutcome
+
+        /** It could not be saved; [note] says why on the card. */
+        data class StaysInCache(val note: String) : SaveOutcome
+
+        /** Stopped or deleted meanwhile: whoever did that says what happens to the task. */
+        data object Stopped : SaveOutcome
+    }
+
+    /**
+     * Exports the stream and commits the task with its file. A save that fails is only reported to the caller, which
+     * publishes it once this has deleted the partial file and given the name back: published any earlier, a download
+     * started on seeing it found the name still taken and became "Clip (2).mp4".
+     */
+    private suspend fun writeStreamFile(
+        id: Long,
+        t: DownloadTask,
+        cached: Long,
+        activeExporter: StreamExporter,
+    ): SaveOutcome {
         val currentJob = coroutineContext[Job]
         val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        var audioTarget: File? = null
+        // Each name is given back once: a second release could take it from a download that has reserved it since.
+        val held = mutableSetOf(output)
         try {
             val partial = File("${output.path}$SAVING_SUFFIX")
             apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
@@ -1954,8 +1988,7 @@ class DownloadManager(
                         ).take(600),
                     ),
                 )
-                keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
-                return
+                return SaveOutcome.StaysInCache("Plays in Chaya · couldn't save it as MP4")
             }
             beforeSaveFinalize(id)
             var renameFailed = false
@@ -1973,13 +2006,15 @@ class DownloadManager(
                 val target = if (result.hasVideo) {
                     output
                 } else {
-                    reserveFileName(output.nameWithoutExtension + ".m4a").also { audioTarget = it }
+                    reserveFileName(output.nameWithoutExtension + ".m4a").also { held += it }
                 }
                 if (!partial.renameTo(target)) {
                     partial.delete()
                     renameFailed = true
                     return@synchronized false
                 }
+                // The MP4 name was not needed, and nothing is left under it.
+                if (target != output && held.remove(output)) releaseReservedPath(output)
                 val length = target.length()
                 val ok = commitCompletedLocked(id) {
                     it.copy(
@@ -1994,19 +2029,13 @@ class DownloadManager(
                 savingAsFile.remove(id, currentJob)
                 ok
             }
-            if (!committed) {
-                if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
-                return
+            return when {
+                committed -> SaveOutcome.Saved
+                renameFailed -> SaveOutcome.StaysInCache("Plays in Chaya · couldn't keep the MP4")
+                else -> SaveOutcome.Stopped
             }
         } finally {
-            releaseReservedPath(output)
-            audioTarget?.let(::releaseReservedPath)
-        }
-        // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
-        withContext(NonCancellable) {
-            persist(id)
-            runCatching { activeExporter.removeCached(id) }
-            launchGalleryExport(id)
+            held.forEach(::releaseReservedPath)
         }
     }
 
