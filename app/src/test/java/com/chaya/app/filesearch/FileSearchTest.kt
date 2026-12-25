@@ -17,6 +17,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
 
 /** The file search: what the engine answers, read; and each source's answer kept with the search it was for. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,7 +59,7 @@ class FileSearchTest {
                 "kind": "video", "host": "youtube.com", "mime": null, "size": null, "duration": 634.0, "title": "Blender"}]}""",
         ).single()
 
-        assertTrue(found.isLink)
+        assertEquals(FoundAs.VIDEO_PAGE, found.foundAs)
         assertNull(found.sizeBytes)
         assertEquals("10:34 · Blender · YouTube", found.detail)
     }
@@ -83,32 +86,74 @@ class FileSearchTest {
         assertEquals(SearchProblem.UNAVAILABLE, problem("{}"))
     }
 
+    @Test
+    fun `a page and a torrent are told from a file, and only a safe picture is taken`() {
+        val page = FoundFile.parse(
+            FileSource.MINE,
+            """{"results": [{"name": "A story", "url": "https://x.example/a", "link": true, "page": true, "host": "x.example",
+                "date": 1798192800, "thumbnail": "https://x.example/p.jpg"},
+                {"name": "B", "url": "https://x.example/b", "link": true, "page": true, "thumbnail": "http://x.example/p.jpg"}]}""",
+        )
+        assertEquals(listOf(FoundAs.PAGE, FoundAs.PAGE), page.map { it.foundAs })
+        assertEquals(listOf("https://x.example/p.jpg", null), page.map { it.thumbnailUrl })
+        assertTrue(page[0].detail, page[0].detail.endsWith("2026 · x.example · Your sites") || "Dec · x.example" in page[0].detail)
+
+        val torrents = FoundFile.parse(
+            FileSource.TORRENTS,
+            """{"results": [{"name": "Ubuntu", "url": "magnet:?xt=urn:btih:aa", "link": true, "size": 2048, "seeds": 1},
+                {"name": "Papers", "url": "magnet:?xt=urn:btih:bb", "link": true, "seeds": null},
+                {"name": "C", "url": "https://x.example/c.torrent", "link": true}]}""",
+        )
+        assertEquals(listOf(FoundAs.TORRENT, FoundAs.TORRENT), torrents.map { it.foundAs })
+        assertEquals(listOf("2.0 KB · 1 seed · Torrents", "Torrents"), torrents.map { it.detail })
+        val elsewhere = """{"results": [{"name": "a", "url": "magnet:?xt=urn:btih:aa"}]}"""
+        assertEquals(emptyList<FoundFile>(), FoundFile.parse(FileSource.EYEDEX, elsewhere))
+        assertEquals("a search plugin's", FoundAs.TORRENT, FoundFile.parse(FileSource.MINE, elsewhere).single().foundAs)
+    }
+
+    @Test
+    fun `a date is a day while it is recent, then a month`() {
+        val now = Instant.parse("2026-12-25T10:00:00Z")
+        fun label(day: String) = dateLabel(Instant.parse("${day}T10:00:00Z").epochSecond, now, ZoneOffset.UTC, Locale.UK)
+        assertEquals("24 Dec", label("2026-12-24"))
+        assertEquals("3 Mar", label("2026-03-03"))
+        assertEquals("Jan 2026", label("2026-01-03"))
+        assertEquals("Dec 2020", label("2020-12-25"))
+    }
+
     // ---- searching ---- //
 
     /** Sources that answer when told to, and, as Python does, go on after their search was left. */
     private class Sources : FileFinder {
-        val asked = mutableListOf<Triple<FileSource, String, SearchKind?>>()
+        val asked = mutableListOf<Pair<FileSource, FileQuery>>()
         private val answers = mutableMapOf<Pair<FileSource, String>, CompletableDeferred<List<FoundFile>>>()
 
         fun answer(source: FileSource, words: String) = answers.getOrPut(source to words) { CompletableDeferred() }
         fun forget(source: FileSource, words: String) = answers.remove(source to words)
 
-        override suspend fun find(source: FileSource, words: String, kind: SearchKind?): List<FoundFile> {
-            asked += Triple(source, words, kind)
-            return withContext(NonCancellable) { answer(source, words).await() }
+        override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> {
+            asked += source to query
+            return withContext(NonCancellable) { answer(source, query.words).await() }
         }
     }
 
     private val sources = Sources()
-    private fun TestScope.search() = FileSearch(backgroundScope, sources)
+    private var time = 1_000L
+    private fun TestScope.search() = FileSearch(backgroundScope, sources) { time }
+    private val everywhere = FileQuery("bunny").sources
+
+    /** What every source but [but] finds: nothing. */
+    private fun nothingFound(words: String, vararg but: FileSource) =
+        (FileSource.entries - but.toSet()).forEach { sources.answer(it, words).complete(emptyList()) }
 
     @Test
     fun `each source's files show as they come, the closest names first`() = runTest {
         val search = search()
-        search.search("  bunny ", SearchKind.VIDEO)
+        nothingFound("bunny", FileSource.ODCRAWLER, FileSource.ARCHIVE, FileSource.EYEDEX, FileSource.SITES)
+        search.search(FileQuery("  bunny ", SearchKind.VIDEO))
+        assertEquals(FileQuery("bunny", SearchKind.VIDEO).sources, search.run.value!!.looking)
         runCurrent()
-        assertEquals(FileSource.entries.map { Triple(it, "bunny", SearchKind.VIDEO) }, sources.asked)
-        assertEquals(FileSource.entries, search.run.value!!.looking)
+        assertEquals(setOf(FileQuery("bunny", SearchKind.VIDEO)), sources.asked.map { it.second }.toSet())
 
         sources.answer(FileSource.ARCHIVE, "bunny").complete(listOf(file("b", FileSource.ARCHIVE, 90), file("c", FileSource.ARCHIVE, 70)))
         runCurrent()
@@ -124,7 +169,7 @@ class FileSearchTest {
     @Test
     fun `a file two sources list is shown once`() = runTest {
         val search = search()
-        search.search("bunny", null)
+        search.search(FileQuery("bunny"))
         listOf(FileSource.ODCRAWLER, FileSource.EYEDEX).forEach {
             sources.answer(it, "bunny").complete(listOf(file("a", it, 90, url = "https://same.example/a")))
         }
@@ -135,28 +180,28 @@ class FileSearchTest {
     @Test
     fun `an answer to a search already left is dropped`() = runTest {
         val search = search()
-        search.search("old", null)
+        search.search(FileQuery("old"))
         runCurrent()
-        search.search("new", null)
+        search.search(FileQuery("new"))
         runCurrent()
 
         sources.answer(FileSource.ODCRAWLER, "old").complete(listOf(file("old", FileSource.ODCRAWLER, 90)))
         runCurrent()
 
         val run = search.run.value!!
-        assertEquals("new", run.words)
+        assertEquals("new", run.query.words)
         assertEquals(emptyList<FoundFile>(), run.files)
-        assertEquals(FileSource.entries, run.looking)
+        assertEquals(everywhere, run.looking)
     }
 
     @Test
     fun `Try again asks only what failed and keeps the rest`() = runTest {
         val search = search()
-        search.search("bunny", null)
+        search.search(FileQuery("bunny"))
         sources.answer(FileSource.ODCRAWLER, "bunny").completeExceptionally(FileSearchException(SearchProblem.NETWORK))
         sources.answer(FileSource.SITES, "bunny").completeExceptionally(IllegalStateException("a bug"))
         sources.answer(FileSource.ARCHIVE, "bunny").complete(listOf(file("a", FileSource.ARCHIVE, 90)))
-        sources.answer(FileSource.EYEDEX, "bunny").complete(emptyList())
+        nothingFound("bunny", FileSource.ODCRAWLER, FileSource.SITES, FileSource.ARCHIVE)
         runCurrent()
         assertEquals(
             mapOf(FileSource.ODCRAWLER to SearchProblem.NETWORK, FileSource.SITES to SearchProblem.UNAVAILABLE),
@@ -174,9 +219,80 @@ class FileSearchTest {
     }
 
     @Test
+    fun `only the sources that hold a kind are asked, and the person's sites when there are any`() {
+        assertEquals(FileSource.entries - FileSource.MINE, FileQuery("a").sources)
+        assertEquals(FileSource.entries, FileQuery("a", sites = listOf("https://a.example/")).sources)
+        assertEquals(listOf(FileSource.MINE), FileQuery("a", onlyMine = true, sites = listOf("https://a.example/")).sources)
+        assertTrue(FileSource.ARXIV in FileQuery("a", SearchKind.DOCUMENT).sources)
+        assertTrue(FileSource.ARXIV !in FileQuery("a", SearchKind.VIDEO).sources && FileSource.SITES !in FileQuery("a", SearchKind.PICTURE).sources)
+    }
+
+    @Test
+    fun `the newest come first, and those of no known date last`() {
+        val files = listOf("undated" to null, "old" to 100L, "new" to 900L).map { (name, date) ->
+            file(name, FileSource.ARCHIVE, 90).copy(dateSeconds = date)
+        } + file("close", FileSource.ARCHIVE, 99).copy(dateSeconds = 100)
+        val answers = mapOf(FileSource.ARCHIVE to SourceAnswer.Found(files))
+        assertEquals(listOf("new", "close", "old", "undated"), FileSearchRun(1, FileQuery("a", newest = true), answers).files.map { it.name })
+        assertEquals("close", FileSearchRun(1, FileQuery("a"), answers).files.first().name)
+    }
+
+    @Test
+    fun `a torrent two sources list is shown once, as the one more people share`() {
+        fun torrent(source: FileSource, query: String, seeds: Int?) =
+            file("moon", source, 90).copy(url = "magnet:?$query", foundAs = FoundAs.TORRENT, seeds = seeds)
+        val answers = mapOf(
+            FileSource.MINE to SourceAnswer.Found(listOf(torrent(FileSource.MINE, "dn=x&xt=urn:btih:AB12", 3), torrent(FileSource.MINE, "xt=urn:btih:cd", 1))),
+            FileSource.TORRENTS to SourceAnswer.Found(listOf(torrent(FileSource.TORRENTS, "xt=urn:btih:ab12&dn=moon", 9), torrent(FileSource.TORRENTS, "xt=urn:btih:cd&dn=y", null))),
+        )
+        assertEquals(listOf(FileSource.TORRENTS to 9, FileSource.MINE to 1), FileSearchRun(1, FileQuery("moon"), answers).files.map { it.source to it.seeds })
+    }
+
+    @Test
+    fun `the same search within five minutes asks nobody again but the person's own sites`() = runTest {
+        val search = search()
+        val query = FileQuery("bunny", sites = listOf("https://a.example/"))
+        nothingFound("bunny", FileSource.ARCHIVE, FileSource.EYEDEX)
+        sources.answer(FileSource.ARCHIVE, "bunny").complete(listOf(file("a", FileSource.ARCHIVE, 90)))
+        sources.answer(FileSource.EYEDEX, "bunny").completeExceptionally(FileSearchException(SearchProblem.NETWORK))
+        search.search(query)
+        runCurrent()
+
+        sources.asked.clear()
+        search.search(query)
+        assertEquals(listOf("a"), search.run.value!!.files.map { it.name })
+        runCurrent()
+        assertEquals("what failed is asked again", listOf(FileSource.MINE, FileSource.EYEDEX), sources.asked.map { it.first })
+
+        sources.asked.clear()
+        search.search(query.copy(newest = true))
+        runCurrent()
+        assertEquals("another question", query.sources, sources.asked.map { it.first })
+
+        time += 5 * 60_000
+        sources.asked.clear()
+        search.search(query)
+        runCurrent()
+        assertEquals("too long ago", query.sources, sources.asked.map { it.first })
+    }
+
+    @Test
+    fun `sources are named while they are few, and counted when they are many`() {
+        fun run(vararg answers: Pair<FileSource, SourceAnswer>) = FileSearchRun(1, FileQuery("a"), mapOf(*answers))
+        val away = SourceAnswer.Failed(SearchProblem.NETWORK)
+        assertNull(run(FileSource.NASA to SourceAnswer.Found(emptyList())).lookingWords)
+        assertEquals("Looking in NASA…", run(FileSource.NASA to SourceAnswer.Looking).lookingWords)
+        assertEquals("Looking in 11 places…", run(*everywhere.map { it to SourceAnswer.Looking }.toTypedArray()).lookingWords)
+        assertEquals(
+            listOf("Eyedex and NASA could not be reached.", "arXiv is busy, try again in a few minutes."),
+            run(FileSource.EYEDEX to away, FileSource.NASA to away, FileSource.ARXIV to SourceAnswer.Failed(SearchProblem.RATE_LIMITED)).failedWords,
+        )
+    }
+
+    @Test
     fun `nothing is asked without words`() = runTest {
         val search = search()
-        search.search("  ", null)
+        search.search(FileQuery("  "))
         runCurrent()
         assertNull(search.run.value)
         assertTrue(sources.asked.isEmpty())

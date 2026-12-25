@@ -266,11 +266,21 @@
   <section class="files" id="files" aria-labelledby="files-title" hidden>
     <div class="files__head">
       <h2 class="shelf__title files__title" id="files-title"></h2>
+      <button class="pill glass pressable files__manage" type="button" aria-expanded="false" aria-controls="files-sites">Your sites</button>
       <button class="icon-btn pressable files__close" type="button" aria-label="Close the search" title="Close the search"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
-    <div class="files__kinds" role="group" aria-label="Show only"></div>
-    <p class="files__says" role="status"></p>
-    <ul class="files__list" aria-labelledby="files-title"></ul>
+    <div class="files__sites" id="files-sites" hidden>
+      <p class="files__says" id="files-sites-hint">Every search goes through these too: a whole site, a folder of files, a YouTube channel, or a qBittorrent search plugin's .py file on GitHub. Chaya reads them from this PC and remembers what is on them here, a little more at every search.</p>
+      <form class="files__site-add">
+        <input class="field" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="example.org/films" aria-label="A site's address" aria-describedby="files-sites-hint files-site-wrong">
+        <button class="pill pill--primary glass pressable" type="submit">Add</button>
+      </form>
+      <p class="files__says files__site-wrong" id="files-site-wrong" role="status"></p>
+      <ul class="files__list" aria-label="Your sites"></ul>
+    </div>
+    <div class="files__kinds" role="group" aria-label="Order and kind"></div>
+    <p class="files__says files__summary" role="status"></p>
+    <ul class="files__list files__found" aria-labelledby="files-title"></ul>
     <div class="files__looking"></div>
     <p class="files__failed" role="status" hidden><span></span></p>
   </section>

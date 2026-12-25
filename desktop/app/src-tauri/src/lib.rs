@@ -756,6 +756,8 @@ pub fn run() {
             files::find_files,
             files::stop_finding_files,
             files::save_found_file,
+            files::read_sites,
+            files::open_torrent,
             video_subtitles,
             video_player_state,
             playback_start,

@@ -1,0 +1,233 @@
+"""The person's own sites, read from a local server: what is found on them, what is remembered, and what is left alone."""
+import importlib
+import json
+import time
+
+import pytest
+
+from test_search import Web, fake_yt_dlp, names
+
+HTML = {'Content-Type': 'text/html; charset=utf-8'}
+
+
+@pytest.fixture
+def web(monkeypatch, tmp_path):
+    web = Web()
+    web.search = importlib.import_module('chaya_engine.search')
+    web.own = importlib.import_module('chaya_engine.own_sites')
+    web.cache = str(tmp_path)
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: True)
+    for name in ('NO_PROXY', 'no_proxy'):
+        monkeypatch.setenv(name, '127.0.0.1,films.example')
+    yield web
+    web.server.shutdown()
+    web.server.server_close()
+
+
+def page(web, path, body, title='A page', head=''):
+    web.pages[path] = (200, HTML, f'<html><head><title>{title}</title>{head}</head><body>{body}</body></html>'.encode())
+
+
+def ask(web, words, kind=None, newest=False, site=None):
+    return json.loads(web.search.search('mine', words, kind, web.cache, newest, [site or web.address]))
+
+
+def found(web, *args, **more):
+    answer = ask(web, *args, **more)
+    assert 'error' not in answer, answer
+    return answer['results']
+
+
+def status(web, *sites):
+    return json.loads(web.own.status(list(sites) or [web.address], web.cache))['sites']
+
+
+def later(web, monkeypatch, seconds):
+    now = time.time() + seconds
+    monkeypatch.setattr(web.own.time, 'time', lambda: now)
+
+
+def test_a_sites_pages_and_files_are_found_misspelled_with_their_pictures(web):
+    page(web, '/', '''<a href="/posts/raspberry-pi-cluster"><img src="/small.jpg" alt=""><h2>A Raspberry Pi cluster</h2> 3 min read</a>
+        <a href="/files/moon.mp4">Get it</a> <a href="https://elsewhere.example/raspberry">Raspberry elsewhere</a>
+        <a href="/login">Raspberry login</a>''')
+    page(web, '/posts/raspberry-pi-cluster', '<a href="https://cdn.example/raspberry-notes.pdf">Notes</a>', 'Raspberry Pi cluster, built',
+         '<meta property="og:image" content="https://i.example/big.jpg"><meta property="article:published_time" content="2023-05-01T10:00:00Z">')
+    web.file('/files/moon.mp4', size=55)
+
+    post, = found(web, 'raspbery pi')
+    assert (post['name'], post['link'], post['page'], post['thumbnail'], post['date']) == \
+        ('Raspberry Pi cluster, built', True, True, 'https://i.example/big.jpg', 1682935200)
+    film, = found(web, 'moon')
+    assert (film['name'], film['link'], film['page'], film['kind'], film['size'], film['folder']) == \
+        ('moon.mp4', False, False, 'video', 55, web.address + '/')
+    assert names(found(web, 'raspberry notes', 'document')) == []  # its server is not there
+    assert not web.asked_for('/login')
+
+
+def test_a_folder_of_files_is_read_with_its_sizes_and_dates_and_nothing_above_it(web):
+    listing = '''<h1>Index of /pub/films</h1><pre><a href="../">../</a>
+<a href="?C=M;O=A">Last modified</a>
+<a href="old/">old/</a>                    01-Jan-2020 10:00       -
+<a href="Big%20Buck%20Bunny.mkv">Big Buck Bu..&gt;</a>  22-Jul-2023 17:36    220617636
+<a href="Bunny.mp4">Bunny.mp4</a>  2024-07-22 17:36  1.5M
+</pre>'''
+    page(web, '/pub/films/', listing, 'Index of /pub/films')
+    page(web, '/pub/films/old/', '<a href="bunny.avi">bunny.avi</a>  01-Jan-2019 10:00  7', 'Index of /pub/films/old')
+    page(web, '/pub/', '<a href="secret-bunny.mp4">x</a>', 'Index of /pub')
+    index = web.own._read(web.address + '/pub/films/', web.cache, 5)
+    assert {entry['name']: (entry['size'], entry['date']) for entry in index['entries'].values()} == {
+        'Big Buck Bunny.mkv': (220617636, 1689984000), 'Bunny.mp4': (1572864, 1721606400), 'bunny.avi': (7, 1546300800)}
+    assert not web.asked_for('/pub/')
+    assert not [asked for asked in web.asked if asked['query']]
+
+
+def test_the_newest_come_first(web):
+    page(web, '/', '<a href="/2021/05/06/moon-one/">Moon one</a> <a href="/2023/01/02/moon-two/">The moon two again</a>'
+                   '<a href="/moon">Moon</a>')
+    assert names(found(web, 'moon', newest=True)) == ['The moon two again', 'Moon one', 'Moon']
+    assert names(found(web, 'moon'))[0] == 'Moon'
+
+
+def test_sitemaps_and_feeds_tell_of_pages_no_link_leads_to(web):
+    page(web, '/', '', head='<link rel="alternate" type="application/rss+xml" href="/feed.xml">')
+    web.pages['/robots.txt'] = (200, {'Content-Type': 'text/plain'}, f'Sitemap: {web.address}/maps.xml'.encode())
+    web.pages['/maps.xml'] = (200, {'Content-Type': 'application/xml'}, f'''<?xml version="1.0"?><sitemapindex>
+        <sitemap><loc>{web.address}/posts.xml</loc></sitemap></sitemapindex>'''.encode())
+    web.pages['/posts.xml'] = (200, {'Content-Type': 'application/xml'}, f'''<?xml version="1.0"?><urlset><url>
+        <loc>{web.address}/how-to-prune-roses.html</loc><lastmod>2023-02-03</lastmod>
+        <image:image><image:loc>https://i.example/rose.jpg</image:loc></image:image></url></urlset>'''.encode())
+    web.pages['/feed.xml'] = (200, {'Content-Type': 'application/rss+xml'}, f'''<?xml version="1.0"?><rss><channel><item>
+        <title><![CDATA[Gardens & sheds, part 4]]></title><link>{web.address}/ep4</link><pubDate>Mon, 06 Feb 2023 10:00:00 GMT</pubDate>
+        <enclosure url="{web.address}/audio/0412-final.mp3" type="audio/mpeg"/></item></channel></rss>'''.encode())
+    web.file('/audio/0412-final.mp3', mime='audio/mpeg')
+
+    rose, = found(web, 'prune roses')
+    assert (rose['name'], rose['date'], rose['thumbnail']) == ('How to prune roses', 1675382400, 'https://i.example/rose.jpg')
+    episode, = found(web, 'gardens sheds', 'audio')
+    assert (episode['name'], episode['date'], episode['folder']) == ('Gardens & sheds, part 4.mp3', 1675677600, web.address + '/ep4')
+
+
+def test_the_sites_own_search_is_asked_too(web):
+    page(web, '/', '<form action="/find"><input type="hidden" name="in" value="all"><input type="search" name="s"></form>')
+    web.pages['/find'] = lambda request: (200, HTML, b'<a href="/deep/rare-orchid">A rare orchid</a>')
+    for _ in range(2):  # the first look at a site, and any after
+        assert names(found(web, 'rare orchid')) == ['A rare orchid']
+    assert web.asked_for('/find')[0]['query'] == {'s': ['rare orchid'], 'in': ['all']}
+
+
+def test_what_robots_txt_keeps_from_everyone_is_not_read(web):
+    web.pages['/robots.txt'] = (200, {'Content-Type': 'text/plain'}, b'User-agent: *\nDisallow: /private/')
+    page(web, '/', '<a href="/private/diary">My diary</a><a href="/open/letter">Open letter</a>')
+    page(web, '/private/diary', '', 'The whole diary')
+    page(web, '/open/letter', '', 'An open letter')
+    status(web)
+    assert web.asked_for('/open/letter') and not web.asked_for('/private/diary')
+
+
+def test_a_big_site_is_read_on_from_where_it_was_left(web):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(12)))
+    for n in range(12):
+        page(web, f'/p{n}', f'<a href="/file{n}.pdf">x</a>', f'Page number {n}')
+    first = web.own._read(web.address + '/', web.cache, 0)
+    assert first['queue'] and first['entries']
+    while web.own._read(web.address + '/', web.cache, 0)['queue']:
+        pass
+    assert all(len(web.asked_for(f'/p{n}')) == 1 for n in range(12)), 'each page once'
+    assert len(web.own._load(web.address + '/', web.cache)['entries']) == 24
+
+
+def test_a_site_that_asks_to_wait_is_read_on_later_without_losing_a_page(web, monkeypatch):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(4)))
+    for n in range(4):
+        page(web, f'/p{n}', '', f'Whole title {n}')
+    web.pages['/p0'] = (429, {}, b'')
+    assert status(web)[0]['whole'] is False
+    page(web, '/p0', '', 'Whole title 0')
+    later(web, monkeypatch, 60)
+    assert status(web)[0]['whole'] is True
+    assert len(web.asked_for('/p0')) == 2
+    assert sorted(names(found(web, 'whole title'))) == [f'Whole title {n}' for n in range(4)]
+
+
+def test_what_is_new_is_seen_soon_and_what_is_gone_is_forgotten_at_the_next_reading(web, monkeypatch):
+    page(web, '/', '<a href="/old-story">The old story</a>')
+    assert status(web) == [{'address': web.address + '/', 'count': 1, 'whole': True, 'plugin': False, 'problem': None}]
+    page(web, '/', '<a href="/new-story">The new story</a>')
+    assert names(found(web, 'new story')) == [], 'read a moment ago'
+    later(web, monkeypatch, 20 * 60)
+    assert names(found(web, 'new story')) == ['The new story']
+    assert names(found(web, 'old story')) == ['The old story']
+    later(web, monkeypatch, 4 * 86400)
+    assert names(found(web, 'old story')) == []
+
+
+def test_a_site_that_is_away_answers_from_what_is_remembered(web, monkeypatch):
+    page(web, '/', '<a href="/old-story">The old story</a>')
+    status(web)
+    web.pages['/'] = (503, {}, b'')
+    later(web, monkeypatch, 4 * 86400)
+    assert names(found(web, 'old story')) == ['The old story']
+
+
+@pytest.mark.parametrize('answer, problem, kind', [
+    ((429, {}, b''), 'rate_limited', 'rate_limited'), ((403, {}, b''), 'unavailable', 'unavailable')])
+def test_a_site_that_cannot_be_read_says_why(web, answer, problem, kind):
+    web.pages['/'] = answer
+    assert status(web)[0]['problem'] == problem
+    assert ask(web, 'story')['error']['kind'] == kind
+
+
+def test_a_site_not_there_and_one_that_shows_nothing_are_told_apart(web):
+    page(web, '/', '<script>draw()</script>')
+    empty, gone = status(web, web.address, 'http://127.0.0.1:9/')
+    assert (empty['problem'], gone['problem']) == ('empty', 'network')
+    assert ask(web, 'story', site='http://127.0.0.1:9/')['error']['kind'] == 'network'
+    assert found(web, 'story') == []
+
+
+def test_a_site_never_leads_onto_the_persons_own_network(web, monkeypatch):
+    port = web.server.server_port
+    addresses = web.search._addresses
+    monkeypatch.setattr(web.search, '_addresses', lambda host: addresses('93.184.216.34' if host == 'films.example' else host))
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: str(address) != '127.0.0.1')
+    page(web, '/', '<a href="/a">A router page</a>')
+    assert web.own._fetch(f'http://127.0.0.1:{port}/') is None
+    assert web.asked == []
+
+
+def test_only_sites_still_listed_are_remembered(web):
+    page(web, '/', '<a href="/a-story">A story</a>')
+    page(web, '/b/', '<a href="/b/c-story">C story</a>')
+    status(web, web.address, web.address + '/b/')
+    folder = web.own._place('', web.cache).parent
+    assert len(list(folder.iterdir())) == 2
+    status(web, web.address)
+    assert len(list(folder.iterdir())) == 1
+    assert json.loads(web.own.status('', web.cache)) == {'sites': []}
+    assert list(folder.iterdir()) == []
+
+
+def test_an_address_is_taken_as_it_is_typed(web):
+    typed = 'example.org/films\n  https://a.example/#top\n\nftp://a.example\nnot a site\nexample.org/films'
+    assert web.own.addresses(typed) == ['https://example.org/films', 'https://a.example/']
+
+
+def test_a_channel_is_listed_and_searched_through_yt_dlp(web, monkeypatch):
+    def video(n, title):
+        return {'url': f'https://www.youtube.com/watch?v={n}', 'title': title, 'timestamp': 1700000000 + n}
+
+    channel = 'https://www.youtube.com/@NASA'
+    fake_yt_dlp(monkeypatch, {f'{channel}/videos': [video(1, 'Artemis launch'), video(2, 'Mars')],
+                              f'{channel}/search?query=artemis': [video(3, 'Artemis splashdown')]})
+    results = found(web, 'artemis', site='www.youtube.com/@NASA', newest=True)
+    assert names(results) == ['Artemis splashdown', 'Artemis launch']
+    assert all(result['link'] and not result['page'] for result in results)
+    assert web.asked == []
+
+
+def test_the_program_reads_the_sites_it_is_given(web, capsys):
+    cli = importlib.import_module('chaya_engine.cli')
+    page(web, '/', '<a href="/a-story">A story</a>')
+    assert cli.main(['sites', '--cache', web.cache, '--site', web.address]) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])['sites'][0]['count'] == 1

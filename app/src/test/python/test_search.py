@@ -44,7 +44,7 @@ class Web:
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.address = f'http://127.0.0.1:{self.server.server_port}'
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
 
     def json(self, path, value):
         self.pages[path] = (200, {'Content-Type': 'application/json'}, json.dumps(value).encode())
@@ -119,6 +119,63 @@ def test_the_closest_name_comes_first():
     points = [search.score(words, name) for name in ranked]
     assert points == sorted(points, reverse=True)
     assert len(set(points)) == 3
+
+
+@pytest.mark.parametrize('typed, name', [('newpipe', 'NewPipe'), ('linuxmint', 'Linux Mint 22.iso'), ('big buckbunny', 'Big Buck Bunny')])
+def test_two_words_typed_as_one_are_found_apart(typed, name):
+    assert search.score(search.words_of(typed), name) >= 85
+
+
+# --- The newest, and pictures ---
+
+
+@pytest.mark.parametrize('said, seconds', [
+    ('2026-12-25T10:00:00Z', 1798192800), ('2026-12-25T10:00:00.123456Z', 1798192800), ('2026-12-25', 1798156800),
+    ('Fri, 25 Dec 2026 10:00:00 GMT', 1798192800), (1798192800, 1798192800), ('yesterday', None), (None, None), ('', None),
+    ('2099-01-01', None), ('1969-07-20', None)])
+def test_a_date_is_read_however_a_source_writes_it(said, seconds, monkeypatch):
+    monkeypatch.setattr(search.time, 'time', lambda: 1798200000)
+    assert search.date_of(said) == seconds
+
+
+def test_the_newest_files_come_first_and_undated_ones_last(web):
+    index_of(web, '/a/moon.mp4', '/b/moon.old.mp4', '/c/moon.new.mp4')
+    for path, day in (('/a/moon.mp4', None), ('/b/moon.old.mp4', 'Tue, 05 Mar 2019 10:00:00 GMT'),
+                      ('/c/moon.new.mp4', 'Wed, 01 Jul 2026 10:00:00 GMT')):
+        web.file(path)
+        if day:
+            web.pages[path][1]['Last-Modified'] = day
+    newest = json.loads(search.search('odcrawler', 'moon', newest=True))['results']
+    assert names(newest) == ['moon.new.mp4', 'moon.old.mp4', 'moon.mp4']
+    assert names(found('odcrawler', 'moon'))[0] == 'moon.mp4'
+
+
+def test_the_archive_is_asked_for_its_latest_items_when_the_newest_are_wanted(web):
+    web.json('/ia/advancedsearch.php', {'response': {'docs': [
+        {'identifier': 'old', 'title': 'Moon', 'publicdate': '2010-01-01T00:00:00Z'},
+        {'identifier': 'new', 'title': 'Moon again', 'publicdate': '2026-01-01T00:00:00Z'}]}})
+    for item in ('old', 'new'):
+        web.json(f'/ia/metadata/{item}/files', {'result': [{'name': f'{item}.mp4', 'source': 'original', 'size': '9'}]})
+    assert names(json.loads(search.search('archive', 'moon', newest=True))['results']) == ['new.mp4', 'old.mp4']
+    assert names(found('archive', 'moon')) == ['old.mp4', 'new.mp4']
+    assert [asked['query']['sort[]'] for asked in web.asked_for('/ia/advancedsearch.php')] == [['publicdate desc'], ['downloads desc']]
+
+
+def test_a_number_alone_must_be_in_an_items_name(web):
+    web.json('/ia/advancedsearch.php', {'response': {'docs': []}})
+    found('archive', '2026')
+    assert '(title:(2026) OR identifier:(2026))' in web.asked[-1]['query']['q'][0]
+
+
+def test_a_small_picture_stands_for_itself_and_only_https_is_shown(monkeypatch):
+    def result(url, size):
+        return search._result('a.jpg', url, 'eyedex', 90, size=size)
+
+    assert search._is_small_picture(result('https://x.example/a.jpg', 5000))
+    assert not search._is_small_picture(result('https://x.example/a.jpg', 50_000_000))
+    assert not search._is_small_picture(result('https://x.example/a.jpg', None))
+    assert not search._is_small_picture(result('http://x.example/a.jpg', 5000))
+    assert search._result('a', 'https://x.example/', 'mine', 1, thumbnail='http://x.example/p.jpg')['thumbnail'] is None
 
 
 @pytest.mark.parametrize('a, b, typos', [('night', 'nigth', 1), ('bunny', 'buny', 1), ('cat', 'cat', 0),
@@ -311,7 +368,7 @@ def fake_yt_dlp(monkeypatch, answers):
 
         def extract_info(self, asked, download):
             assert download is False
-            answer = answers[asked.partition(':')[0]]
+            answer = answers.get(asked, answers.get(asked.partition(':')[0], []))
             if isinstance(answer, Exception):
                 raise answer
             return {'entries': answer}
@@ -322,15 +379,16 @@ def fake_yt_dlp(monkeypatch, answers):
 def test_videos_are_offered_as_links_to_look_up_and_live_ones_left_out(monkeypatch):
     fake_yt_dlp(monkeypatch, {'ytsearch20': [
         {'url': 'https://www.youtube.com/watch?v=1', 'title': 'Big Buck Bunny', 'channel': 'Blender', 'duration': 634.0,
-         'thumbnails': [{'url': 'small'}, {'url': 'large'}]},
+         'thumbnails': [{'url': 'https://i.example/small'}, {'url': 'https://i.example/large'}], 'timestamp': 1212537600},
         {'url': 'https://www.youtube.com/watch?v=2', 'title': 'Big Buck Bunny now', 'live_status': 'is_live'}]})
 
     results = found('sites', 'big buck buny', 'video')
 
     assert len(results) == 1
     assert results[0]['link'] is True
-    assert (results[0]['host'], results[0]['duration'], results[0]['title'], results[0]['thumbnail']) == \
-        ('youtube.com', 634.0, 'Blender', 'large')
+    assert (results[0]['host'], results[0]['duration'], results[0]['title'], results[0]['thumbnail'],
+            results[0]['date'], results[0]['page']) == \
+        ('youtube.com', 634.0, 'Blender', 'https://i.example/large', 1212537600, False)
 
 
 def test_soundcloud_failing_leaves_youtubes_songs(monkeypatch):
@@ -338,6 +396,27 @@ def test_soundcloud_failing_leaves_youtubes_songs(monkeypatch):
     song = [{'url': 'https://www.youtube.com/watch?v=1', 'title': 'Fur Elise'}]
     fake_yt_dlp(monkeypatch, {'ytsearch10': song, 'scsearch10': DownloadError('no client id')})
     assert names(found('sites', 'fur elise', 'audio')) == ['Fur Elise']
+
+
+def test_the_newest_videos_are_this_months_or_when_those_are_few_this_years(monkeypatch):
+    def video(n, title, day):
+        return {'url': f'https://www.youtube.com/watch?v={n}', 'title': title, 'timestamp': 1790000000 + day * 86400}
+
+    month, year = (f'https://www.youtube.com/results?search_query=moon+landing&sp={within}' for within in ('EgQIBBAB', 'EgQIBRAB'))
+    few = [video(1, 'Moon landing', 3), video(2, 'Moon landing again', 5)]
+    fake_yt_dlp(monkeypatch, {month: few, year: [few[0], video(3, 'The moon landing', 1)], 'ytsearch15': [video(9, 'Moon landing', 9)]})
+    monkeypatch.setattr(search.time, 'time', lambda: 1800000000)
+    results = json.loads(search.search('sites', 'moon landing', newest=True))['results']
+    assert names(results) == ['Moon landing again', 'Moon landing', 'The moon landing']
+
+    # What the site itself put low and is not named so would come first by its date
+    fake_yt_dlp(monkeypatch, {month: [video(n, 'Moon landing', 1) for n in range(12)] + [video(20, 'Cooking', 9)]})
+    assert 'Cooking' not in names(json.loads(search.search('sites', 'moon landing', newest=True))['results'])
+
+
+def test_an_extractor_that_breaks_is_a_source_without_an_answer(monkeypatch):
+    fake_yt_dlp(monkeypatch, {'ytsearch15': ValueError('opening tag not found')})
+    assert json.loads(search.search('sites', 'moon'))['error']['kind'] == 'network'
 
 
 def test_no_video_site_is_asked_for_documents(monkeypatch):
@@ -372,7 +451,8 @@ def test_the_program_searches_one_source_and_takes_words_that_look_like_options(
     seen = []
     # The module as the program will import it: another test loads the package again
     monkeypatch.setattr(importlib.import_module('chaya_engine.search'), 'search',
-                        lambda source, words, kind, cache: seen.append((source, words, kind, cache)) or '{"results": []}')
+                        lambda *asked: seen.append(asked) or '{"results": []}')
     assert cli.main(['search', 'archive', '--cache', '/c', '--kind', 'video', '--', '--big buck']) == 0
-    assert seen == [('archive', '--big buck', 'video', '/c')]
+    assert cli.main(['search', 'mine', '--cache', '/c', '--newest', '--site', 'a.example', '--site', 'b.example', '--', 'x']) == 0
+    assert seen == [('archive', '--big buck', 'video', '/c', False, []), ('mine', 'x', None, '/c', True, ['a.example', 'b.example'])]
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {'results': []}

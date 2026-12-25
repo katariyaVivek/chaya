@@ -1,0 +1,282 @@
+"""Search plugins the person adds: qBittorrent's kind, one Python file on GitHub that searches one site.
+
+A plugin is listed among the person's own sites by its file's address (`own_sites`), and asked with them. It is fetched
+once, checked to be what it says (`_checked`), and kept in the engine's cache folder, so its author changing the file
+changes nothing here: removing the plugin and adding it again is how the person takes a newer one.
+
+A plugin is a program, not a list of rules: it runs inside the engine and can reach what the engine can. The apps say so
+before one is added; the check only tells a plugin from something else. It finds the two modules qBittorrent gives it,
+`helpers` and `novaprinter`, as `_modules` makes them, one pair a search, so searches at the same time stay apart.
+"""
+import ast
+import builtins
+import gzip
+import hashlib
+import html
+import http.cookiejar
+import os
+import re
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import ModuleType
+from urllib.parse import quote, urlsplit
+
+import requests
+
+from . import search as s
+from . import torrents
+
+# A plugin often reads several pages, one after the other
+SECONDS = 20
+MOST_ROWS = 500
+_REQUEST_SECONDS = 10
+_RAW = 'https://raw.githubusercontent.com'
+_MOST_BYTES = 1_000_000
+_FILE_NAME = re.compile(r'([A-Za-z0-9_]+)\.py')
+_SIZE = re.compile(r'\s*(\d+(?:[.,]\d+)*)\s*([KMGT]?)', re.I)
+
+
+class NotAPlugin(ValueError):
+    """The file at the address is not a search plugin."""
+
+
+class _Over(BaseException):
+    """The search has its answer: a plugin still going is stopped where it next asks for or tells something."""
+
+
+def is_plugin(address):
+    """Whether [address] is a Python file on GitHub, the only place plugins are taken from."""
+    return _raw(address) is not None
+
+
+def find(address, query, kind, cache_dir):
+    """What the plugin at [address] finds, as `search` lists results. Raises when it finds nothing for a reason."""
+    name, source = load(address, cache_dir)
+    run = _Run(name, source, query)
+    run.wait()
+    words = s.words_of(query)
+    found = []
+    for row in list(run.rows):
+        result = _result(row, words)
+        if result and (not kind or result['kind'] == kind):
+            found.append(result if result['link'] else {**result, 'kind': 'other'})  # a .torrent is no video
+    if not found and run.failure:
+        raise run.failure
+    return found
+
+
+def load(address, cache_dir):
+    """The plugin's name and source: the one kept, or fetched and kept when there is none."""
+    raw = _raw(address)
+    name = _FILE_NAME.fullmatch(raw.rsplit('/', 1)[-1])
+    if not name or name[1] == '__init__':
+        raise NotAPlugin('Not the name of a plugin')
+    kept = place(address, cache_dir)
+    try:
+        return name[1], _checked(name[1], kept.read_bytes())
+    except (OSError, NotAPlugin):
+        pass
+    source = _fetch(raw)
+    checked = _checked(name[1], source)
+    try:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        written, part = tempfile.mkstemp(dir=kept.parent, suffix='.part')
+        with os.fdopen(written, 'wb') as file:
+            file.write(source)
+        os.replace(part, kept)
+    except OSError:
+        pass  # a full disk: it is fetched again the next time
+    return name[1], checked
+
+
+def place(address, cache_dir):
+    """Where the plugin at [address] is kept: with what is remembered of the person's sites."""
+    return Path(cache_dir or tempfile.gettempdir()) / 'sites' / f'{hashlib.sha256(address.encode()).hexdigest()[:32]}.py'
+
+
+def _raw(address):
+    """The file itself, for its page on GitHub or its own address; None for any other address."""
+    parts = urlsplit(address)
+    steps = parts.path.strip('/').split('/')
+    if parts.scheme != 'https' or not parts.path.endswith('.py'):
+        return None
+    host = parts.netloc.lower()
+    if host == 'raw.githubusercontent.com' and len(steps) >= 4:
+        return f'{_RAW}/{"/".join(steps)}'
+    if host in ('github.com', 'www.github.com') and len(steps) >= 5 and steps[2] in ('blob', 'raw'):
+        return f'{_RAW}/{"/".join(steps[:2] + steps[3:])}'
+    return None
+
+
+def _fetch(address):
+    with requests.get(address, headers=s._HEADERS, timeout=(5, 15), stream=True, allow_redirects=False) as answer:
+        if answer.status_code == 404:
+            raise NotAPlugin('There is no such file')
+        if answer.status_code != 200:
+            raise s._Refused(answer.status_code)
+        source = b''
+        for piece in answer.iter_content(65536):
+            source += piece
+            if len(source) > _MOST_BYTES:
+                raise NotAPlugin('Too long for a plugin')
+    return source
+
+
+def _checked(name, source):
+    """[source] ready to run, if it is Python with a class called [name] that can `search`. Nothing of it is run."""
+    try:
+        tree = ast.parse(source)
+        fits = any(isinstance(part, ast.ClassDef) and part.name == name
+                   and any(isinstance(does, ast.FunctionDef) and does.name == 'search' for does in part.body)
+                   for part in tree.body)
+        if fits:
+            return compile(tree, f'{name}.py', 'exec')
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
+        raise NotAPlugin('Not Python this engine can run') from error
+    raise NotAPlugin(f'No class {name} with a search')
+
+
+# --- Running one -----------------------------------------------------------------------------------------------------
+
+
+class _Run:
+    """One search by one plugin, on a thread of its own: whatever it does or raises, the engine goes on."""
+
+    def __init__(self, name, source, query):
+        self.rows = []
+        self.failure = None
+        self.until = time.monotonic() + SECONDS
+        self._over = False
+        self._thread = threading.Thread(target=self._search, args=(name, source, query), daemon=True)
+        self._thread.start()
+
+    def wait(self):
+        self._thread.join(max(0, self.until - time.monotonic()))
+        self._over = True
+        if self._thread.is_alive() and not self.rows:
+            self.failure = self.failure or requests.Timeout('The plugin took too long')
+
+    def _search(self, name, source, query):
+        try:
+            modules = _modules(self)
+
+            def find_module(wanted, *rest, **more):
+                return modules.get(wanted) or builtins.__import__(wanted, *rest, **more)
+
+            # What it prints would end up among the program's own answer
+            known = {**vars(builtins), '__import__': find_module, 'print': lambda *said, **how: None}
+            space = {'__name__': name, '__builtins__': known, '__file__': f'{name}.py'}
+            exec(source, space)
+            engine = space[name]()
+            # As qBittorrent calls it: the words escaped, and a category only for one that has them
+            if hasattr(engine, 'supported_categories'):
+                engine.search(quote(query), 'all')
+            else:
+                engine.search(quote(query))
+        except _Over:
+            pass
+        except BaseException as error:  # a stranger's program: even its exit() must not be the engine's
+            self.failure = self.failure or ValueError(f'{type(error).__name__} in the plugin')
+
+    def going(self):
+        if self._over:
+            raise _Over
+
+    def tell(self, row):
+        self.going()
+        if len(self.rows) >= MOST_ROWS:
+            raise _Over
+        self.rows.append(dict(row))
+
+    def retrieve(self, url, custom_headers=None, request_data=None, ssl_context=None, unescape_html_entities=True):
+        """`helpers.retrieve_url`: the page as text, or "" when it cannot be had, which is kept as the reason."""
+        self.going()
+        request = urllib.request.Request(url, request_data, {**s._HEADERS, **(custom_headers or {})})
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+                                             urllib.request.HTTPSHandler(context=ssl_context))
+        try:
+            with opener.open(request, timeout=_REQUEST_SECONDS) as answer:
+                body, charset = answer.read(), answer.headers.get_content_charset() or 'utf-8'
+            if body[:2] == b'\x1f\x8b':
+                body = gzip.decompress(body)
+        except urllib.error.HTTPError as error:
+            self.failure = s._Refused(error.code)
+            return ''
+        except OSError as error:
+            self.failure = requests.ConnectionError(str(error))
+            return ''
+        self.going()
+        try:
+            text = body.decode(charset, 'replace')
+        except LookupError:
+            text = body.decode('utf-8', 'replace')
+        return html.unescape(text) if unescape_html_entities else text
+
+
+def _modules(run):
+    """The modules qBittorrent's plugins expect beside them, for [run] alone."""
+    helpers, printer = ModuleType('helpers'), ModuleType('novaprinter')
+    helpers.retrieve_url = run.retrieve
+    helpers.htmlentitydecode = html.unescape
+    helpers.headers = dict(s._HEADERS)
+    helpers.download_file = _downloads_nothing
+    printer.prettyPrinter = run.tell
+    printer.anySizeToBytes = _size
+    return {'helpers': helpers, 'novaprinter': printer}
+
+
+def _downloads_nothing(*_):
+    raise NotImplementedError('Chaya downloads no torrents')
+
+
+# --- What it found ---------------------------------------------------------------------------------------------------
+
+
+def _result(row, words):
+    """[row], as a plugin tells it, as a result; None when it is not like [words] or leads nowhere."""
+    name = ' '.join(html.unescape(str(row.get('name') or '')).split())
+    link, about = str(row.get('link') or '').strip(), str(row.get('desc_link') or '').strip()
+    points = s.score(words, name)
+    if points < s.LOWEST_SCORE:
+        return None
+    kind = torrents._kind_of(name)
+    facts = {'size': _size(row.get('size')), 'date': s.date_of(_count(row.get('pub_date')) or row.get('pub_date'))}
+    if link.startswith('magnet:?'):
+        result = s._result(name, link, 'mine', points, kind=kind, link=True, folder=about if _is_web(about) else None, **facts)
+    elif _is_web(link) and urlsplit(link).path.endswith('.torrent'):
+        # The small file a torrent app opens, which Chaya can save; its size is not the torrent's
+        result = s._result(f'{name}.torrent', link, 'mine', points, kind=kind, folder=about if _is_web(about) else None,
+                           date=facts['date'])
+    else:
+        page = next((address for address in (about, link) if _is_web(address)), None)
+        if not page:
+            return None
+        result = s._result(name, page, 'mine', points, kind=kind, link=True, page=True, **facts)
+    site = urlsplit(str(row.get('engine_url') or '')).hostname or urlsplit(about).hostname or ''
+    return {**result, 'host': site.removeprefix('www.') or result['host'], 'seeds': _count(row.get('seeds')),
+            'leeches': _count(row.get('leech'))}
+
+
+def _is_web(address):
+    return address.startswith(('https://', 'http://'))
+
+
+def _size(said):
+    """`novaprinter.anySizeToBytes`: "1.5 GB" as bytes; None when it is not known."""
+    if isinstance(said, (int, float)):
+        return round(said) if said > 0 else None
+    fits = _SIZE.match(str(said or ''))
+    if not fits:
+        return None
+    return round(float(fits[1].replace(',', '')) * 1024 ** ' KMGT'.index(fits[2].upper() or ' ')) or None
+
+
+def _count(said):
+    try:
+        return max(0, int(said)) if int(said) >= 0 else None
+    except (TypeError, ValueError):
+        return None

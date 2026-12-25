@@ -7,16 +7,19 @@ Python with this module instead, and reads one line of JSON from what it prints:
                                  [--referer PAGE]
     python -I run.py selftest [--js-runtime QJS]
     python -I run.py profile SITE USERNAME --cache DIR --out LIST --stop FILE [--cookies FILE]
-    python -I run.py search SOURCE --cache DIR [--kind KIND] -- WORDS
+    python -I run.py search SOURCE --cache DIR [--kind KIND] [--newest] [--site ADDRESS]... -- WORDS
+    python -I run.py sites --cache DIR [--site ADDRESS]...
 
 `extract` prints what `extract.extract` returns. `profile` lists an account's pictures and videos into LIST for a ZIP
 (`profiles.list_profile`, one JSON object a line) and prints its summary; creating FILE stops it. `search` asks one
-source for files named like WORDS (`search.search`). `selftest` prints `selftest.status`, plus what yt-dlp makes
+source for files named like WORDS (`search.search`); `--site` names the person's own, for `mine`. `sites` reads those and
+says how much of each is known (`own_sites.status`). `selftest` prints `selftest.status`, plus what yt-dlp makes
 of the QuickJS program when one is given. All exit 0 with an answer; any other exit, or a last line that is
 not JSON, means the engine itself is broken.
 """
 import argparse
 import json
+import os
 import sys
 
 
@@ -48,10 +51,18 @@ def main(argv=None):
     profile_command.add_argument('--cookies', help='a Netscape cookie file, only when the person chose a sign-in')
 
     search_command = commands.add_parser('search', help='Find files on the internet by name.')
-    search_command.add_argument('source', choices=('odcrawler', 'archive', 'eyedex', 'sites'))
+    search_command.add_argument('source', choices=(
+        'odcrawler', 'archive', 'eyedex', 'sites', 'dailymotion', 'peertube', 'audius', 'nasa', 'fdroid', 'arxiv', 'torrents',
+        'mine'))
     search_command.add_argument('words')
     search_command.add_argument('--cache', required=True, help="yt-dlp's cache folder")
     search_command.add_argument('--kind', choices=('video', 'audio', 'picture', 'document', 'archive'))
+    search_command.add_argument('--newest', action='store_true', help='the latest first, not the closest names')
+    search_command.add_argument('--site', action='append', default=[], help="one of the person's own sites, for mine")
+
+    sites_command = commands.add_parser('sites', help="Read the person's own sites and remember what is on them.")
+    sites_command.add_argument('--cache', required=True, help="yt-dlp's cache folder")
+    sites_command.add_argument('--site', action='append', default=[])
 
     selftest_command = commands.add_parser('selftest', help='Check the engine without using the network.')
     selftest_command.add_argument('--js-runtime', help='a QuickJS program to check as well')
@@ -69,7 +80,11 @@ def main(argv=None):
     elif args.command == 'search':
         from .search import search
 
-        print(search(args.source, args.words, args.kind, args.cache))
+        print(search(args.source, args.words, args.kind, args.cache, args.newest, args.site))
+    elif args.command == 'sites':
+        from .own_sites import status
+
+        print(status(args.site, args.cache))
     else:
         print(selftest(args.js_runtime))
     sys.stdout.flush()
@@ -96,4 +111,8 @@ def _js_runtime_info(path):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    code = main()
+    if sys.argv[1] == 'search':
+        # The answer is out; a search plugin's own threads must not keep the app waiting for the program to end
+        os._exit(code)
+    sys.exit(code)

@@ -104,10 +104,21 @@ Chaya talks only to the sites involved in what you do:
   again, for those subtitles, at the address yt-dlp found for them and with the video's own headers (your
   sign-in cookie only when the subtitles are on the same site as the video);
 - for *Find files*, only when you search there: the words you typed go to search.odcrawler.xyz, archive.org,
-  www.eyedex.org and www.youtube.com (and soundcloud.com for *Audio*), with no cookies and nothing else about you. To
-  leave out files that are gone, Chaya then asks the server of each file found in ODCrawler's and Eyedex's lists for
+  www.eyedex.org, www.youtube.com (and soundcloud.com for *Audio*), api.dailymotion.com, sepiasearch.org (PeerTube),
+  api.audius.co, images-api.nasa.gov, search.f-droid.org, export.arxiv.org and torrents-csv.com, with no cookies and
+  nothing else about you. Academic Torrents' list (academictorrents.com) is fetched whole, without your words, and
+  f-droid.org is asked about the apps its search names. The pictures beside the results are loaded from the places and sites that
+  list them, which see your IP address. To leave out files that are gone, Chaya then asks the server of each file found in ODCrawler's and Eyedex's lists for
   the file's first byte, so those servers see your IP address, as they would if you opened the link. Chaya never asks
-  an address on your own network this way. Chaya keeps no list of what you searched for;
+  an address on your own network this way. Chaya keeps no list of what you searched for; what a
+  search found is held in memory for five minutes, so the same search does not ask again;
+- for the sites you list under *Your sites*, only when you list them, open that list or search: Chaya asks each site for
+  its pages from your phone, with no cookies, and for sites with a search box of their own sends it the words you typed. The list, and
+  what Chaya remembers of each site (titles, addresses, dates, the addresses of pictures), stay on your phone, and what
+  is remembered of a site goes when you remove it;
+- a search plugin you add there is fetched from GitHub (raw.githubusercontent.com) once and kept on your phone. It is
+  somebody else's program: it is given the words you search for and contacts the site it was written for, and Chaya
+  cannot promise what else it does. Chaya comes with none, and warns you before one is added;
 - for the ad blocker, about once a week (and the first time the browser opens, for the lists not
   shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
   easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
@@ -241,7 +252,9 @@ Chaya for Windows keeps the same promises, with these differences:
   link to a video or post in that text and looks up that link alone, as if you had pasted it. Nothing else you copied
   is kept or sent anywhere. Whether it is on, and the quality it saves, are kept in a small file in Chaya's own folder.
 - **Finding files by name** works as on the phone, only when you press *Find files*: the words go to the same places,
-  and the servers of the files found are asked for each file's first byte. A file saved this way is fetched without the
+  the sites and search plugins you list under *Your sites* are read and asked in the same way, from your PC, and the
+  servers of the files found are asked for each file's first byte. The list of your sites is kept in Chaya's own window
+  storage, and what is remembered of them in Chaya's own folder. A search plugin runs as a program of yours on the PC. A file saved this way is fetched without the
   browser's cookies.
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never

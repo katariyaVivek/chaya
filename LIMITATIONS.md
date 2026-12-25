@@ -38,11 +38,17 @@ These are deliberate scope decisions, not open bugs.
   once they pass a check, so a site's change is usually handled within days of yt-dlp's fix, without
   a new APK. It can be turned off under Home › Settings › Diagnostics.
 - **Files on the internet by name** (*Find files*: on the new tab page and above the address bar's suggestions; on
-  Windows, in the address bar while it holds words). A name spelled roughly is enough. Chaya asks four places at once
-  and shows what each finds as it comes: ODCrawler's index of open directories (28 million files), the Internet
-  Archive, Eyedex (another index of open directories, 3 million files) and YouTube (SoundCloud too, for *Audio*). All
-  are free and need no key. Any kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc
-  images and apps.
+  Windows, in the address bar while it holds words). A name spelled roughly is enough. Chaya asks eleven places at once
+  and shows what each finds as it comes, with a picture where there is one: ODCrawler's index of open directories (28
+  million files), the Internet Archive, Eyedex (another index of open directories, 3 million files), YouTube (SoundCloud
+  too, for *Audio*), Dailymotion, PeerTube, Audius (music), NASA, F-Droid (apps), arXiv (papers) and two indexes of
+  torrents (Torrents.csv and Academic Torrents). All are free and need no key. *Newest first* puts the latest on top. Any
+  kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc images and apps. A torrent opens
+  in the torrent app you have.
+- **Your own sites, searched too** (*Your sites* in *Find files*): up to 20 addresses, each a whole site, a folder of
+  files, a channel or account, or a qBittorrent search plugin's `.py` file on GitHub. Chaya reads a site from your
+  device, a little more at every search (up to 2,000 pages), and remembers its titles, addresses, dates and pictures'
+  addresses.
 - Pause, resume and retry, with a reason shown when something fails.
 - **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
   Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),
@@ -86,6 +92,13 @@ These are deliberate scope decisions, not open bugs.
   a file is still there, not what is in it: it can be mislabelled, broken or harmful, and an app from an unknown
   server is best left alone. On Windows such a file is marked as coming from the internet, so Windows checks an app
   before it runs. Whether you may save and use a file is for you to judge, as with any link.
+- **Downloading torrents.** Chaya finds them and hands their links to your torrent app.
+- **Vouching for a search plugin.** A plugin is a program somebody else wrote. It runs inside Chaya and can reach what
+  Chaya can (on Windows, what you can); Chaya says so before one is added and checks only that it is one. Chaya comes
+  with none. It keeps the copy it fetched when you added it; remove it and add it again for a newer one. Android may
+  clear an app's cache when the phone is short of space, and then Chaya fetches the plugin again.
+- **Reading every site.** One that shows nothing without a sign-in or its scripts, or that refuses automated reading,
+  gives nothing to search, and *Your sites* says so. What a site's `robots.txt` asks programs to leave alone is left.
 - **Finding every file.** ODCrawler has listed nothing new since 2023, and about two in three of its links no longer
   answer; Chaya leaves those out, so a search can find less than the index holds, or nothing. Misspellings are forgiven
   a letter or two at a time, not a different word. Each place is somebody else's free service: one that changes, is

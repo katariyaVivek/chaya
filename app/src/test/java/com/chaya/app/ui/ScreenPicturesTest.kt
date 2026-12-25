@@ -15,6 +15,7 @@ import android.os.Looper
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -71,12 +72,17 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.downloads.DownloadsMenu
+import com.chaya.app.filesearch.FileQuery
 import com.chaya.app.filesearch.FileSearchContent
 import com.chaya.app.filesearch.FileSearchRun
 import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.FoundAs
 import com.chaya.app.filesearch.FoundFile
+import com.chaya.app.filesearch.MySitesContent
 import com.chaya.app.filesearch.SearchKind
 import com.chaya.app.filesearch.SearchProblem
+import com.chaya.app.filesearch.SiteProblem
+import com.chaya.app.filesearch.SiteState
 import com.chaya.app.filesearch.SourceAnswer
 import com.chaya.app.history.HistoryContent
 import com.chaya.app.home.HomeContent
@@ -252,20 +258,42 @@ class ScreenPicturesTest {
                 file("night_of_the_living_dead_1968_restored_full_feature.mkv", FileSource.ODCRAWLER, 94, SearchKind.VIDEO, "films.example.org", 2_410_000_000),
                 file("Night of the Living Dead (script).pdf", FileSource.ODCRAWLER, 90, SearchKind.DOCUMENT, "papers.example.org", 1_240_000),
             )
+            val more = listOf(
+                file("Night of the Living Dead (1968), whole film", FileSource.SITES, 92, SearchKind.VIDEO, "youtube.com", 0)
+                    .copy(foundAs = FoundAs.VIDEO_PAGE, durationSeconds = 5760.0, title = "Film Classics", thumbnailUrl = tasks[1].thumbnailUrl),
+                file("Night of the Living Dead 1080p", FileSource.TORRENTS, 91, SearchKind.VIDEO, "", 1_900_000_000)
+                    .copy(foundAs = FoundAs.TORRENT, seeds = 214, dateSeconds = 1_700_000_000),
+                file("How Night of the Living Dead was made", FileSource.MINE, 85, SearchKind.VIDEO, "films.example.org", 0)
+                    .copy(foundAs = FoundAs.PAGE, thumbnailUrl = tasks[2].thumbnailUrl),
+            )
+            val query = FileQuery("nigth of the livng dead")
             FileSearchContent(
-                initialWords = "nigth of the livng dead",
-                initialKind = null,
+                initial = query,
                 run = FileSearchRun(
-                    1, "nigth of the livng dead", null,
-                    mapOf(
+                    1, query,
+                    more.associate { it.source to SourceAnswer.Found(listOf(it)) } + mapOf(
                         FileSource.ODCRAWLER to SourceAnswer.Found(found.filter { it.source == FileSource.ODCRAWLER }),
                         FileSource.ARCHIVE to SourceAnswer.Found(found.filter { it.source == FileSource.ARCHIVE }),
                         FileSource.EYEDEX to SourceAnswer.Failed(SearchProblem.NETWORK),
-                        FileSource.SITES to SourceAnswer.Looking,
+                        FileSource.NASA to SourceAnswer.Looking,
                     ),
                 ),
-                saved = setOf(found[0].url), onSearch = { _, _ -> }, onTryAgain = {}, onSave = {}, onOpenPage = {}, onOpenLink = {}, onNavigateBack = {},
+                hasSites = true, saved = setOf(found[0].url), onSearch = {}, onTryAgain = {}, onSave = {}, onOpenPage = {}, onOpenLink = {},
+                onOpenTorrent = {}, onManageSites = {}, onNavigateBack = {},
             )
+        },
+        "find-files-sites" to { _ ->
+            Column(Modifier.padding(PageMargin), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MySitesContent(
+                    listOf("https://films.example.org/pub/", "https://www.youtube.com/@NASA", "https://example-news.com/"),
+                    mapOf(
+                        "https://films.example.org/pub/" to SiteState.Known(1240, whole = false),
+                        "https://www.youtube.com/@NASA" to SiteState.Known(300, whole = true),
+                        "https://example-news.com/" to SiteState.Unread(SiteProblem.EMPTY),
+                    ),
+                    onAdd = {}, onRemove = {},
+                )
+            }
         },
         "sheet-video" to { _ ->
             PlatformSheet(foundVideo, onDismiss = {}, onRetry = {}, onRetryWithSignIn = {}, onChooseWithSubtitles = { _, _ -> })

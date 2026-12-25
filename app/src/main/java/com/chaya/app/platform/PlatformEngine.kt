@@ -6,11 +6,13 @@ import com.chaquo.python.PyException
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.chaya.app.filesearch.FileFinder
+import com.chaya.app.filesearch.FileQuery
 import com.chaya.app.filesearch.FileSearchException
 import com.chaya.app.filesearch.FileSource
 import com.chaya.app.filesearch.FoundFile
-import com.chaya.app.filesearch.SearchKind
 import com.chaya.app.filesearch.SearchProblem
+import com.chaya.app.filesearch.SiteReader
+import com.chaya.app.filesearch.SiteState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +26,8 @@ import java.io.File
  * [sets] chooses between the copy of yt-dlp in the app and newer ones [EngineUpdater] fetched; the choice is
  * made once, when Python starts, before anything imports yt-dlp. Without it the app's copy is used.
  */
-class PlatformEngine(context: Context, private val sets: EngineSets? = null) : LinkFinder, ProfileListing, FileFinder {
+class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
+    LinkFinder, ProfileListing, FileFinder, SiteReader {
     private val appContext = context.applicationContext
 
     override suspend fun find(url: String, cookieFile: File?): PlatformMedia = extract(url, cookieFile)
@@ -72,12 +75,15 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) : L
     // A search left for another cannot be stopped in Python; its threads are bounded so a few of them do not pile up.
     private val searches = Dispatchers.IO.limitedParallelism(2 * FileSource.entries.size)
 
-    /** Asks one source for files named like [words] (`chaya_engine.search`). */
-    override suspend fun find(source: FileSource, words: String, kind: SearchKind?): List<FoundFile> =
+    /** Asks one source for files (`chaya_engine.search`). */
+    override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> =
         withContext(searches) {
             val answer = try {
                 python().getModule("chaya_engine.search")
-                    .callAttr("search", source.id, words, kind?.id, cacheDir().absolutePath)
+                    .callAttr(
+                        "search", source.id, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
+                        query.sites.joinToString("\n"),
+                    )
                     .toString()
             } catch (e: PyException) {
                 throw FileSearchException(SearchProblem.UNAVAILABLE, e)
@@ -86,6 +92,19 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) : L
             }
             FoundFile.parse(source, answer)
         }
+
+    /** Reads the person's own sites, forgetting any other (`chaya_engine.own_sites`). */
+    override suspend fun read(addresses: List<String>): Map<String, SiteState> = withContext(searches) {
+        try {
+            val answer = python().getModule("chaya_engine.own_sites")
+                .callAttr("status", addresses.joinToString("\n"), cacheDir().absolutePath)
+            SiteState.parse(answer.toString())
+        } catch (_: PyException) {
+            emptyMap()
+        } catch (_: LinkageError) {
+            emptyMap()
+        }
+    }
 
     private fun cacheDir() = File(appContext.cacheDir, "yt-dlp").apply { mkdirs() }
 
