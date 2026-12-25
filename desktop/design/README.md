@@ -49,7 +49,8 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 | `--border` | ink 6% | white 8% | The hairline edge of glass |
 | `--text` | `#1A1917` | `#F2F1EE` | Titles and body |
 | `--muted` | `#615E58` | `#9A9893` | Secondary lines, placeholders, idle icons |
-| `--wash`, `--wash-strong` | ink 4%, 7% | white 5%, 9% | Hover; pressed, selected, tracks and empty thumbnails |
+| `--wash`, `--wash-strong` | ink 4%, 7% | white 5%, 9% | Hover; pressed, selected, and empty thumbnails |
+| `--track`, `--track-loaded` | ink 48%, 62% | white 36%, 48% | Seek bar track and buffered progress on themed surfaces |
 | `--scroll-thumb`, `--scroll-thumb-hover` | ink 20%, 36% | white 18%, 32% | A scrollbar's thumb, and under the pointer |
 | `--shadow` | `0 1px 2px` 4% + `0 8px 24px` 6% | `0 8px 32px` 50% | Glass elevation |
 | `--focus` | `--text` | `--accent` | Focus rings and a focused field's edge |
@@ -61,7 +62,8 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 
 Contrast, checked by the tests: text is 16:1 (Day) and 17:1 (Night). Muted is at least 4.9:1 on
 both the ground and the glass in both themes. `--signal` is at least 3:1 (4.52:1–5.60:1 in Day) on
-the ground, glass, and `--wash-strong` tracks in both themes.
+the ground, glass, and `--wash-strong` tracks in both themes, and `--track` / `--track-loaded` stay
+at least 3:1 on the ground and glass in both themes.
 
 **The accent is light, never paint.** Use `--accent` as a glow, a 1px edge, or a signal on always-dark
 surfaces (`--screen`, `--editor`); use `--signal` for 2px progress lines, ring strokes, highlight

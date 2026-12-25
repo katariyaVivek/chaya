@@ -1323,6 +1323,249 @@ test('standalone desktop controls meet 24px minimum target size while inline .ai
   assert.match(search, /className\s*=\s*'downloads__all lines__retry'/);
 });
 
+test('windowed seek tracks and fullscreen plateau scrim keep 3:1+ non-text and 4.5:1+ text contrast across all four theme entry paths', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const extractBlock = (src, selector) => {
+    const start = src.indexOf(`${selector} {`);
+    assert.notEqual(start, -1, `no block for ${selector}`);
+    let depth = 0;
+    let open = -1;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (depth++ === 0) open = i;
+      } else if (src[i] === '}' && --depth === 0) {
+        const out = new Map();
+        const clean = src.slice(open + 1, i).replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const m of clean.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim());
+        return out;
+      }
+    }
+    throw new Error(`unclosed block for ${selector}`);
+  };
+  const extractNested = (src, atRule, selector) => {
+    const at = src.indexOf(atRule);
+    assert.notEqual(at, -1, `no ${atRule}`);
+    return extractBlock(src.slice(at), selector);
+  };
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const rgbAlpha = (v) => {
+    const m = v.match(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/);
+    assert.ok(m, `expected rgb(... / alpha), got ${v}`);
+    return { rgb: [m[1], m[2], m[3]].map(Number), alpha: Number(m[4]) };
+  };
+  const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i] * (1 - alpha));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const resolveToken = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      value = theme.get(value.slice(4, -1).trim());
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const compositeColor = (raw, ground) => {
+    const base = raw.startsWith('#') ? { rgb: hex(raw), alpha: 1 } : rgbAlpha(raw);
+    return over(base, ground);
+  };
+  const pxValue = (theme, expr) => {
+    const m = expr.trim().match(/^var\((--[\w-]+)\)$/);
+    const raw = m ? resolveToken(theme, m[1]) : expr.trim();
+    const px = raw.match(/^([\d.]+)px$/);
+    assert.ok(px, `expected px value for ${expr}, got ${raw}`);
+    return Number(px[1]);
+  };
 
+  // Split top-level comma-separated arguments (respecting parentheses)
+  const splitTopLevel = (str) => {
+    const out = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === '(') depth++;
+      else if (str[i] === ')') depth--;
+      else if (str[i] === ',' && depth === 0) {
+        out.push(str.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    out.push(str.slice(start).trim());
+    return out.filter(Boolean);
+  };
 
+  // Evaluate a linear-gradient stop position (%, px, or calc(...) with --space-* tokens) into pixels along `heightPx`
+  const evalStopPx = (theme, posExpr, heightPx) => {
+    const trimmed = posExpr.trim();
+    const inner = trimmed.startsWith('calc(') && trimmed.endsWith(')')
+      ? trimmed.slice(5, -1).trim()
+      : trimmed;
+    const expanded = inner.replace(/var\((--[\w-]+)\)/g, (_, tok) => resolveToken(theme, tok));
+    const tokens = expanded.match(/[+-]|[\d.]+(?:%|px)/g);
+    assert.ok(tokens && tokens.length > 0, `could not parse gradient stop position: ${posExpr}`);
+    let total = 0;
+    let sign = 1;
+    for (const part of tokens) {
+      if (part === '+') sign = 1;
+      else if (part === '-') sign = -1;
+      else if (part.endsWith('%')) total += sign * (parseFloat(part) / 100) * heightPx;
+      else if (part.endsWith('px')) total += sign * parseFloat(part);
+    }
+    return total;
+  };
 
+  // Parse a `linear-gradient(to top, ...)` into [{ posPx, color: { rgb, alpha } }, ...] and sample at yPx from bottom
+  const sampleGradientColor = (theme, gradientValue, heightPx, yPx) => {
+    const m = gradientValue.match(/linear-gradient\(([\s\S]+)\)$/);
+    assert.ok(m, `expected linear-gradient(...), got ${gradientValue}`);
+    const parts = splitTopLevel(m[1]);
+    assert.equal(parts[0], 'to top', `expected "to top" gradient direction, got ${parts[0]}`);
+    const rawStops = parts.slice(1);
+    assert.ok(rawStops.length >= 2, `expected at least 2 gradient stops, got ${rawStops.length}`);
+
+    const parsed = rawStops.map((stop, idx) => {
+      const colorMatch = stop.match(/^(transparent|var\(--[\w-]+\)|#[0-9a-fA-F]{6}|rgb\([^)]+\))(?:\s+([\s\S]+))?$/);
+      assert.ok(colorMatch, `could not parse gradient stop: ${stop}`);
+      const colorRaw = colorMatch[1];
+      const posRaw = colorMatch[2]?.trim();
+      const color = colorRaw === 'transparent'
+        ? { rgb: [0, 0, 0], alpha: 0 }
+        : colorRaw.startsWith('var(')
+          ? rgbAlpha(resolveToken(theme, colorRaw.slice(4, -1).trim()))
+          : colorRaw.startsWith('#')
+            ? { rgb: hex(colorRaw), alpha: 1 }
+            : rgbAlpha(colorRaw);
+      const posPx = posRaw
+        ? evalStopPx(theme, posRaw, heightPx)
+        : (idx / (rawStops.length - 1)) * heightPx;
+      return { posPx, color };
+    });
+
+    if (yPx <= parsed[0].posPx) return parsed[0].color;
+    if (yPx >= parsed.at(-1).posPx) return parsed.at(-1).color;
+    for (let i = 0; i < parsed.length - 1; i++) {
+      const a = parsed[i];
+      const b = parsed[i + 1];
+      if (yPx >= a.posPx && yPx <= b.posPx) {
+        const span = b.posPx - a.posPx;
+        const t = span === 0 ? 0 : (yPx - a.posPx) / span;
+        return {
+          rgb: a.color.rgb.map((c, ch) => c + (b.color.rgb[ch] - c) * t),
+          alpha: a.color.alpha + (b.color.alpha - a.color.alpha) * t,
+        };
+      }
+    }
+    return parsed.at(-1).color;
+  };
+
+  // 1. Windowed seek bar bindings (wide and narrow @media (max-width: 900px) layouts)
+  const windowedTrackRule = rule('.player:not(.player--full) .controls__seek::before') ?? '';
+  const windowedBufferedRule = rule('.player:not(.player--full) .controls__buffered') ?? '';
+  const windowedPlayedRule = rule('.player:not(.player--full) .controls__played') ?? '';
+  const trackToken = windowedTrackRule.match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  const bufferedToken = windowedBufferedRule.match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  const playedToken = windowedPlayedRule.match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  assert.equal(trackToken, '--track', 'windowed .controls__seek::before must use var(--track)');
+  assert.equal(bufferedToken, '--track-loaded', 'windowed .controls__buffered must use var(--track-loaded)');
+  assert.equal(playedToken, '--text', 'windowed .controls__played must use var(--text)');
+
+  // Narrow layout keeps the same windowed controls surface and track tokens
+  const narrowStart = css.indexOf('@media (max-width: 900px) {\n  .player:not(.player--full) .controls');
+  assert.notEqual(narrowStart, -1, 'expected narrow @media (max-width: 900px) block for windowed controls');
+  const narrowBlock = css.slice(narrowStart, css.indexOf('\n}\n', narrowStart));
+  assert.doesNotMatch(narrowBlock, /background\s*:/, 'narrow windowed controls must inherit the same --surface and track backgrounds');
+
+  // 2. Fullscreen .controls gradient and track bindings
+  const controlsRule = rule('.controls') ?? '';
+  const controlsBg = controlsRule.match(/background:\s*([^;]+);/)?.[1]?.trim();
+  assert.ok(controlsBg, 'expected background gradient on .controls');
+  const fullTrackToken = (rule('.controls__seek::before') ?? '').match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  const fullBufferedToken = (rule('.controls__buffered') ?? '').match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  const fullPlayedToken = (rule('.controls__played') ?? '').match(/background:\s*var\((--[\w-]+)\)/)?.[1];
+  assert.equal(fullTrackToken, '--screen-track');
+  assert.equal(fullBufferedToken, '--screen-loaded');
+  assert.equal(fullPlayedToken, '--accent');
+
+  // 3. Verify WCAG 2.2 contrast across all four theme entry paths
+  const day = extractBlock(tokensCss, ':root');
+  const nightSystem = extractNested(tokensCss, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="day"])');
+  const nightPicked = extractBlock(tokensCss, ':root[data-theme="night"]');
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    // Windowed mode (wide & narrow): track, buffered, and played over --surface and --bg
+    const bg = hex(resolveToken(theme, '--bg'));
+    const surface = over(rgbAlpha(resolveToken(theme, '--surface')), bg);
+    const playedRgb = hex(resolveToken(theme, playedToken));
+
+    for (const [surfaceName, ground] of [['--surface', surface], ['--bg', bg]]) {
+      const trackRgb = compositeColor(resolveToken(theme, trackToken), ground);
+      const bufferedRgb = compositeColor(resolveToken(theme, bufferedToken), ground);
+      assert.ok(contrast(trackRgb, ground) >= 3, `${name}: windowed ${trackToken} on ${surfaceName} is ${contrast(trackRgb, ground).toFixed(2)}:1`);
+      assert.ok(contrast(bufferedRgb, ground) >= 3, `${name}: windowed ${bufferedToken} on ${surfaceName} is ${contrast(bufferedRgb, ground).toFixed(2)}:1`);
+      assert.ok(contrast(playedRgb, ground) >= 3, `${name}: windowed ${playedToken} on ${surfaceName} is ${contrast(playedRgb, ground).toFixed(2)}:1`);
+      assert.ok(contrast(playedRgb, trackRgb) >= 3, `${name}: windowed ${playedToken} vs ${trackToken} on ${surfaceName} is ${contrast(playedRgb, trackRgb).toFixed(2)}:1`);
+      assert.ok(contrast(playedRgb, bufferedRgb) >= 3, `${name}: windowed ${playedToken} vs ${bufferedToken} on ${surfaceName} is ${contrast(playedRgb, bufferedRgb).toFixed(2)}:1`);
+    }
+
+    // Fullscreen mode: derive .controls height from CSS tokens (padding-top + seek + gap + row + padding-bottom = 124px)
+    const padTop = pxValue(theme, 'var(--space-6)');
+    const padBottom = pxValue(theme, 'var(--space-1)');
+    const gap = pxValue(theme, 'var(--space-half)');
+    const seekHeight = pxValue(theme, 'var(--space-3)');
+    const rowHeight = pxValue(theme, 'var(--space-5)');
+    const controlsHeight = padTop + seekHeight + gap + rowHeight + padBottom;
+    assert.equal(controlsHeight, 124, 'expected 124px fullscreen .controls height');
+
+    // Sample at .controls__row center (28px), .controls__seek center (64px), and .controls__seek:focus-visible top edge (80px)
+    const samplePoints = [
+      ['.controls__row center (28px)', padBottom + rowHeight / 2],
+      ['.controls__seek center (64px)', padBottom + rowHeight + gap + seekHeight / 2],
+      ['.controls__seek:focus-visible top edge (80px)', padBottom + rowHeight + gap + seekHeight + 4],
+    ];
+
+    for (const [pointLabel, yPx] of samplePoints) {
+      const scrimAtY = sampleGradientColor(theme, controlsBg, controlsHeight, yPx);
+      for (const [frameName, frameRgb] of [['#000000', [0, 0, 0]], ['#FFFFFF', [255, 255, 255]]]) {
+        const effectiveBg = over(scrimAtY, frameRgb);
+
+        for (const token of [fullTrackToken, fullBufferedToken, fullPlayedToken, '--focus-on-dark']) {
+          const fg = compositeColor(resolveToken(theme, token), effectiveBg);
+          const ratio = contrast(fg, effectiveBg);
+          assert.ok(
+            ratio >= 3,
+            `${name}: fullscreen ${token} at ${pointLabel} over ${frameName} is ${ratio.toFixed(2)}:1 (scrim alpha ${scrimAtY.alpha.toFixed(3)})`,
+          );
+        }
+        for (const token of ['--scrim-text', '--screen-text-muted']) {
+          const fg = compositeColor(resolveToken(theme, token), effectiveBg);
+          const ratio = contrast(fg, effectiveBg);
+          assert.ok(
+            ratio >= 4.5,
+            `${name}: fullscreen ${token} at ${pointLabel} over ${frameName} is ${ratio.toFixed(2)}:1 (scrim alpha ${scrimAtY.alpha.toFixed(3)})`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test("Home's hero keeps its own track, so a stronger seek bar on the video leaves it as it was", () => {
+  assert.match(rule('.hero__btn') ?? '', /border:\s*1px solid var\(--hero-track\)/);
+  assert.match(rule('.hero__watched') ?? '', /background:\s*var\(--hero-track\)/);
+  const css = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  assert.match(css, /--hero-track:\s*rgb\(255 255 255 \/ 0\.25\);/);
+});
