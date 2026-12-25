@@ -56,6 +56,7 @@ import com.chaya.app.model.MediaKind
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.pressScale
 import com.chaya.app.ui.theme.rememberHaptics
 
@@ -230,7 +231,7 @@ private fun PrimaryMediaCard(
                 }
                 Spacer(Modifier.height(16.dp))
                 // Stage: one Save in ink, the strong control; for a stream, Quality beside it to pick another
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val saveButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                     Button(
                         onClick = {
                             haptics.saved()
@@ -241,8 +242,7 @@ private fun PrimaryMediaCard(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
+                        modifier = buttonModifier
                             .heightIn(min = 52.dp)
                             .pressScale(0.98f),
                     ) {
@@ -254,16 +254,29 @@ private fun PrimaryMediaCard(
                         Spacer(Modifier.width(8.dp))
                         Text("Save", style = MaterialTheme.typography.titleMedium)
                     }
-                    // A stream's Save starts at the best quality; this is how to pick another.
-                    if (item.kind == MediaKind.STREAM) {
-                        OutlinedButton(
-                            onClick = { onChooseQuality(item) },
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .heightIn(min = 52.dp)
-                                .pressScale(0.98f),
-                        ) {
-                            Text("Quality", style = MaterialTheme.typography.titleMedium)
+                }
+                val qualityButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                    OutlinedButton(
+                        onClick = { onChooseQuality(item) },
+                        shape = CircleShape,
+                        modifier = buttonModifier
+                            .heightIn(min = 52.dp)
+                            .pressScale(0.98f),
+                    ) {
+                        Text("Quality", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                if (isLargeText() && item.kind == MediaKind.STREAM) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        saveButton(Modifier.fillMaxWidth())
+                        qualityButton(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        saveButton(Modifier.weight(1f))
+                        // A stream's Save starts at the best quality; this is how to pick another.
+                        if (item.kind == MediaKind.STREAM) {
+                            qualityButton(Modifier)
                         }
                     }
                 }

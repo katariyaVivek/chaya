@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +46,8 @@ class ChayaBarLayoutTest {
     private var phoneWidth by mutableStateOf(412.dp)
     private var fontScale by mutableStateOf(1f)
     private var place by mutableStateOf(Place.HOME)
+    private var tabCount by mutableStateOf(3)
+    private var tabsShown by mutableStateOf(false)
 
     private fun show() {
         composeRule.setContent {
@@ -53,7 +56,7 @@ class ChayaBarLayoutTest {
                     Box(Modifier.requiredWidth(phoneWidth)) {
                         ChayaBar(
                             place = place,
-                            middle = if (place == Place.BROWSE) BarMiddle.Page(true, true, 3) else BarMiddle.Browse,
+                            middle = if (place == Place.BROWSE) BarMiddle.Page(true, true, tabCount, tabsShown) else BarMiddle.Browse,
                             action = BarAction.Paste,
                             progress = null,
                             onPlace = {},
@@ -139,6 +142,45 @@ class ChayaBarLayoutTest {
         composeRule.waitForIdle()
         assertEquals(nameSize("Library"), nameSize("Home"), 0.01f)
         assertEquals(nameSize("Library"), nameSize("Browse"), 0.01f)
+    }
+
+    @Test
+    fun `tab count badge fits one and two digits without clipping at large font scales`() {
+        show()
+        phoneWidth = 360.dp
+        place = Place.BROWSE
+        for (scale in listOf(1f, 1.5f, 2f)) for (count in listOf(3, 50)) for (shown in listOf(false, true)) {
+            fontScale = scale
+            tabCount = count
+            tabsShown = shown
+            composeRule.waitForIdle()
+
+            val buttonDesc = if (shown) "Back to the page" else "Tabs ($count)"
+            val tabsButton = slot(buttonDesc)
+            val label = "tab count $count (tabsShown=$shown) at ${scale}x"
+            assertTrue("$label button width is ${tabsButton.width}", tabsButton.width >= 47.9.dp)
+            listOf("Back", "Forward").forEach {
+                assertTrue("$it width at ${scale}x is ${slot(it).width}", slot(it).width >= 47.9.dp)
+            }
+
+            val text = "$count"
+            val layout = layoutOf(text)
+            val textBounds = composeRule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val (wide, tall) = with(composeRule.density) {
+                layout.multiParagraph.maxIntrinsicWidth.toDp() to layout.multiParagraph.height.toDp()
+            }
+            assertFalse("$label overflowed height: $tall in ${textBounds.height}", layout.didOverflowHeight)
+            assertTrue("$label clipped horizontally: $wide in ${textBounds.width}", wide <= textBounds.width + 0.5.dp)
+            assertTrue("$label clipped vertically: $tall in ${textBounds.height}", tall <= textBounds.height + 0.5.dp)
+            assertTrue("$label exceeds 28dp icon box width: ${textBounds.width}", textBounds.width <= 28.dp + 0.5.dp)
+            assertTrue("$label exceeds 28dp icon box height: ${textBounds.height}", textBounds.height <= 28.dp + 0.5.dp)
+            assertTrue("$label extends outside Tabs button: text=$textBounds button=$tabsButton",
+                textBounds.left >= tabsButton.left - 0.5.dp &&
+                    textBounds.right <= tabsButton.right + 0.5.dp &&
+                    textBounds.top >= tabsButton.top - 0.5.dp &&
+                    textBounds.bottom <= tabsButton.bottom + 0.5.dp,
+            )
+        }
     }
 
     private fun layoutOf(name: String): TextLayoutResult {
