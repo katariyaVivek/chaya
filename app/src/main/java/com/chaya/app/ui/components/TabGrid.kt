@@ -68,6 +68,7 @@ import com.chaya.app.browser.TabSummary
 import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.find.FindQuery
 import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -204,6 +205,7 @@ fun TabGrid(
                 )
             }
         } else {
+            val reducedMotion = LocalReducedMotion.current
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 state = gridState,
@@ -222,7 +224,7 @@ fun TabGrid(
                             onSelect(tab.id)
                         },
                         onClose = { close(tab) },
-                        modifier = Modifier.animateItem(),
+                        modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
                     )
                 }
             }

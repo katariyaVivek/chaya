@@ -489,35 +489,38 @@ internal fun DownloadsContent(
                         narrowed = !narrowed.isEmpty,
                         modifier = Modifier.weight(1f)
                     )
-                    else -> LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f),
-                        // Room at the foot for Chaya's bar, when it is there
-                        contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp)
-                    ) {
-                        sections.forEach { section ->
-                            item(key = "section:${section.title}") {
-                                SectionLabel(section.title, Modifier.padding(horizontal = PageMargin))
-                            }
-                            items(section.items, key = { "task:${it.id}" }) { task ->
-                                val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
-                                SwipeableDownloadCard(
-                                    task = task,
-                                    files = files,
-                                    subtitleStage = subtitleStage,
-                                    modifier = Modifier.animateItem(),
-                                    onPause = { actions.pause(task.id) },
-                                    onResume = { actions.resume(task.id) },
-                                    onCancel = { actions.cancel(task.id) },
-                                    onDelete = { actions.delete(listOf(task)) },
-                                    onOpen = { actions.open(task) },
-                                    onView = { openTask(task) },
-                                    onPlay = { actions.play(task.id) },
-                                    onSaveAsFile = { actions.saveAsFile(task.id) },
-                                    onShare = { actions.share(listOf(task)) },
-                                    onStopPipeline = { actions.stopPipeline(task.id) },
-                                    onRetryPipeline = { actions.retryPipeline(task.id) },
-                                )
+                    else -> {
+                        val reducedMotion = LocalReducedMotion.current
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f),
+                            // Room at the foot for Chaya's bar, when it is there
+                            contentPadding = PaddingValues(top = 4.dp, bottom = if (onPlace != null) 120.dp else 24.dp)
+                        ) {
+                            sections.forEach { section ->
+                                item(key = "section:${section.title}") {
+                                    SectionLabel(section.title, Modifier.padding(horizontal = PageMargin))
+                                }
+                                items(section.items, key = { "task:${it.id}" }) { task ->
+                                    val subtitleStage = subtitleRowStage(task, speechStates[task.id], translationStates[task.id])
+                                    SwipeableDownloadCard(
+                                        task = task,
+                                        files = files,
+                                        subtitleStage = subtitleStage,
+                                        modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                                        onPause = { actions.pause(task.id) },
+                                        onResume = { actions.resume(task.id) },
+                                        onCancel = { actions.cancel(task.id) },
+                                        onDelete = { actions.delete(listOf(task)) },
+                                        onOpen = { actions.open(task) },
+                                        onView = { openTask(task) },
+                                        onPlay = { actions.play(task.id) },
+                                        onSaveAsFile = { actions.saveAsFile(task.id) },
+                                        onShare = { actions.share(listOf(task)) },
+                                        onStopPipeline = { actions.stopPipeline(task.id) },
+                                        onRetryPipeline = { actions.retryPipeline(task.id) },
+                                    )
+                                }
                             }
                         }
                     }

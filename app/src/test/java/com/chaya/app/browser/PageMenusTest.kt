@@ -1,10 +1,23 @@
 package com.chaya.app.browser
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -12,6 +25,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /** A long press's menu on a link or picture, the words chosen to search for, and pulling the page to reload it. */
 @RunWith(RobolectricTestRunner::class)
@@ -116,11 +131,99 @@ class PageMenusTest {
     fun `the menu shows the link and reports the row tapped`() {
         val tapped = mutableListOf<PageAction>()
         composeRule.setContent {
-            PageMenu(PressedOn.Link("https://app.roteo.ai/", "Launch app"), onAction = { tapped += it }, onDismiss = {})
+            ChayaTheme {
+                PageMenu(PressedOn.Link("https://app.roteo.ai/", "Launch app"), onAction = { tapped += it }, onDismiss = {})
+            }
         }
+        composeRule.onNodeWithText("Launch app")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
         composeRule.onNodeWithText("https://app.roteo.ai/").assertExists()
+        PressedOn.Link("https://app.roteo.ai/", "Launch app").actions.forEach { action ->
+            composeRule.onNodeWithText(action.label)
+                .assertHeightIsAtLeast(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
         composeRule.onNodeWithText("Copy link text").performClick()
         assertEquals(listOf(PageAction.COPY_LINK_TEXT), tapped)
+    }
+
+    @Test
+    fun `the menu for an image uses the address as heading, has 48dp buttons, and reports image actions`() {
+        val pressed = PressedOn.Image("https://cdn.example/p.jpg", link = "https://site.example/post")
+        val tapped = mutableListOf<PageAction>()
+        composeRule.setContent {
+            ChayaTheme {
+                PageMenu(pressed, onAction = { tapped += it }, onDismiss = {})
+            }
+        }
+        composeRule.onNodeWithText("https://site.example/post")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        pressed.actions.forEach { action ->
+            composeRule.onNodeWithText(action.label)
+                .assertHeightIsAtLeast(48.dp)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        }
+        composeRule.onNodeWithText("Download image").performClick()
+        assertEquals(listOf(PageAction.DOWNLOAD_IMAGE), tapped)
+    }
+
+    @Test
+    fun `back dismisses the page menu bottom sheet without invoking an action`() {
+        val tapped = mutableListOf<PageAction>()
+        var dismissed = 0
+        composeRule.setContent {
+            ChayaTheme {
+                PageMenu(
+                    pressed = PressedOn.Link("https://app.roteo.ai/", "Launch app"),
+                    onAction = { tapped += it },
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        val dialog = ShadowDialog.getLatestDialog()
+        assertNotNull("Expected an active bottom sheet dialog window", dialog)
+        @Suppress("DEPRECATION")
+        dialog.onBackPressed()
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList<PageAction>(), tapped)
+        assertEquals(1, dismissed)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w640dp-h360dp-land")
+class PageMenuScrollTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `page menu scrolls to the last action at 200 percent font scale in compact landscape`() {
+        val pressed = PressedOn.Image("https://cdn.example/p.jpg", link = "https://site.example/post")
+        val tapped = mutableListOf<PageAction>()
+        composeRule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = base.density, fontScale = 2f),
+            ) {
+                ChayaTheme {
+                    PageMenu(pressed, onAction = { tapped += it }, onDismiss = {})
+                }
+            }
+        }
+
+        val lastAction = pressed.actions.last()
+        composeRule.onNodeWithText(lastAction.label)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+
+        assertEquals(listOf(lastAction), tapped)
     }
 }
 

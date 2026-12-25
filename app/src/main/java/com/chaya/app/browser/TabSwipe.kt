@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.launch
 
 /** Which way a sideways swipe along the bottom bar moves through the tabs. */
@@ -39,25 +41,38 @@ internal object TabSwipe {
  * sideways past the touch slop.
  */
 internal fun Modifier.swipeBetweenTabs(onSwipe: (step: Int) -> Unit): Modifier = composed {
+    val reducedMotion = LocalReducedMotion.current
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val currentOnSwipe by rememberUpdatedState(onSwipe)
     val distance = with(LocalDensity.current) { TabSwipe.DISTANCE.toPx() }
     // The touch is read outside the layer that moves, so the bar following the finger does not change the drag.
-    pointerInput(Unit) {
+    pointerInput(reducedMotion) {
         var dragged = 0f
         detectHorizontalDragGestures(
             onDragStart = { dragged = 0f },
             onDragEnd = {
                 val step = TabSwipe.stepFor(dragged, distance)
                 if (step != 0) currentOnSwipe(step)
-                scope.launch { offset.animateTo(0f) }
+                if (reducedMotion) {
+                    scope.launch { offset.snapTo(0f) }
+                } else {
+                    scope.launch { offset.animateTo(0f, ChayaMotion.springSmooth()) }
+                }
             },
-            onDragCancel = { scope.launch { offset.animateTo(0f) } },
+            onDragCancel = {
+                if (reducedMotion) {
+                    scope.launch { offset.snapTo(0f) }
+                } else {
+                    scope.launch { offset.animateTo(0f, ChayaMotion.springSmooth()) }
+                }
+            },
         ) { change, amount ->
             change.consume()
             dragged += amount
-            scope.launch { offset.snapTo(dragged * TabSwipe.FOLLOW) }
+            if (!reducedMotion) {
+                scope.launch { offset.snapTo(dragged * TabSwipe.FOLLOW) }
+            }
         }
-    }.graphicsLayer { translationX = offset.value }
+    }.graphicsLayer { translationX = if (reducedMotion) 0f else offset.value }
 }
