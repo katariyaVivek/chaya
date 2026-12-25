@@ -1,0 +1,223 @@
+package com.chaya.app.home
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
+import com.chaya.app.download.DownloadState
+import com.chaya.app.download.DownloadTask
+import com.chaya.app.downloads.DownloadActions
+import com.chaya.app.ui.theme.ChayaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** Home in the hand: the deck swiped, opened and added to, and the two suns over it opened. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h740dp")
+class HomeDeckTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val now = System.currentTimeMillis()
+    private val events = mutableListOf<String>()
+    private var tasks by mutableStateOf(listOf(task(3), task(2), task(1)))
+    private var seenAt by mutableStateOf(0L)
+
+    private fun task(id: Long, state: DownloadState = DownloadState.COMPLETED, title: String = "Video $id") = DownloadTask(
+        id = id, url = "https://cdn.example/$id", pageUrl = "https://www.youtube.com/watch?v=$id", fileName = "$title.mp4",
+        title = title, mimeType = "video/mp4", state = state, createdAt = now - 100_000 + id * 1000, updatedAt = now - 100_000 + id * 1000,
+    )
+
+    private val home = @androidx.compose.runtime.Composable {
+        ChayaTheme {
+            Box(Modifier.fillMaxSize()) {
+                HomeContent(
+                    tasks = tasks,
+                    files = null,
+                    onPlace = { events += "place $it" },
+                    actions = DownloadActions(play = { events += "play $it" }, resume = { events += "again $it" }, pause = { events += "pause $it" }),
+                    failuresSeenAt = seenAt,
+                    onFailuresSeen = { seenAt = now },
+                )
+            }
+        }
+    }
+
+    private val inHand: SemanticsNode
+        get() = composeRule.onNode(hasContentDescription(" of ", substring = true)).fetchSemanticsNode()
+
+    private fun card(title: String) = composeRule.onNode(hasContentDescription("$title.", substring = true))
+
+    @Test
+    fun `swiped left the next card is in hand, swiped right the last one is back, and a tap opens it`() {
+        composeRule.setContent(home)
+        card("Video 3").assertIsDisplayed()
+
+        card("Video 3").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        card("Video 2").performClick()
+
+        card("Video 2").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        card("Video 3").performClick()
+        assertEquals(listOf("play 2", "play 3"), events)
+    }
+
+    @Test
+    fun `a small push does not turn the card, and before the first there is nothing`() {
+        composeRule.setContent(home)
+        card("Video 3").performTouchInput { swipeLeft(startX = centerX, endX = centerX - 40.dp.toPx(), durationMillis = 800) }
+        composeRule.waitForIdle()
+        card("Video 3").assertExists()
+        card("Video 3").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        card("Video 3").assertExists()
+    }
+
+    @Test
+    fun `without a swipe, a screen reader goes to the next card and the one before, and only the card in hand is read`() {
+        composeRule.setContent(home)
+        fun act(label: String) {
+            val action = inHand.config.getOrNull(SemanticsActions.CustomActions).orEmpty().first { it.label == label }
+            composeRule.runOnIdle { action.action() }
+            composeRule.waitForIdle()
+        }
+        fun labels() = inHand.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+
+        assertEquals(listOf("Next card"), labels())
+        composeRule.onAllNodes(SemanticsMatcher("a card") { node -> "Video" in node.config.toString() }).assertCountEquals(1)
+        act("Next card")
+        card("Video 2").assertExists()
+        assertEquals(listOf("Next card", "Card before"), labels())
+        act("Card before")
+        card("Video 3").assertExists()
+    }
+
+    @Test
+    fun `the deck ends, and starts over`() {
+        composeRule.setContent(home)
+        listOf(3, 2, 1).forEach {
+            card("Video $it").performTouchInput { swipeLeft() }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("That's everything").assertIsDisplayed()
+        composeRule.onNodeWithText("Open the Library").performClick()
+        assertEquals(listOf("place LIBRARY"), events)
+
+        composeRule.onNodeWithText("Start over").performClick()
+        composeRule.waitForIdle()
+        card("Video 3").assertIsDisplayed()
+    }
+
+    @Test
+    fun `one saved video is one card, with nothing to swipe to`() {
+        tasks = listOf(task(1))
+        composeRule.setContent(home)
+        card("Video 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        card("Video 1").assertExists()
+        composeRule.onNodeWithText("That's everything").assertDoesNotExist()
+    }
+
+    @Test
+    fun `what is saved meanwhile lands on top, also as the very first`() {
+        tasks = emptyList()
+        composeRule.setContent(home)
+        composeRule.onNodeWithText("Save what you watch").assertExists()
+        composeRule.onAllNodesWithText("Nothing is saving").assertCountEquals(0)
+
+        tasks = listOf(task(1))
+        composeRule.waitForIdle()
+        card("Video 1").assertIsDisplayed()
+
+        tasks = listOf(task(2), task(1))
+        composeRule.waitForIdle()
+        card("Video 2").assertIsDisplayed()
+        card("Video 2").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        card("Video 1").assertExists()
+    }
+
+    @Test
+    fun `the card in hand is still in hand after the app was put away`() {
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent(home)
+        card("Video 3").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+
+        restoration.emulateSavedInstanceStateRestore()
+        card("Video 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun `the suns say what is saving and did not save, and open it, where it can be paused or tried again`() {
+        tasks = listOf(task(9, DownloadState.DOWNLOADING), task(8, DownloadState.FAILED), task(1))
+        composeRule.setContent(home)
+
+        composeRule.onNodeWithContentDescription("1 saving, 1 didn't save").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Saving now").assertExists()
+        composeRule.onNodeWithText("Didn't save").assertExists()
+        composeRule.onNodeWithContentDescription("Pause", substring = true).performClick()
+        composeRule.onNodeWithContentDescription("Try again", substring = true).performClick()
+        assertEquals(listOf("pause 9", "again 8"), events)
+        // Looked at: the dot is gone
+        composeRule.onNodeWithContentDescription("1 saving").assertExists()
+    }
+
+    @Test
+    fun `with nothing saving the suns still open, and say so`() {
+        tasks = listOf(task(1).copy(updatedAt = now - 3 * 86_400_000L))
+        composeRule.setContent(home)
+        composeRule.onNodeWithContentDescription("Nothing is saving").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Nothing is saving").assertExists()
+        composeRule.onNodeWithText("Paste a link, or save", substring = true).assertExists()
+        composeRule.onNodeWithText("Open the Library").performClick()
+        assertEquals(listOf("place LIBRARY"), events)
+    }
+
+    @Test
+    fun `nothing is said to be saved before the stored downloads are read`() {
+        composeRule.setContent { ChayaTheme { HomeContent(tasks = emptyList(), files = null, onPlace = {}, actions = DownloadActions(), restored = false) } }
+        composeRule.onNodeWithText("Save what you watch").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w740dp-h360dp-land")
+    fun `on its side the page is too short for a card, and scrolls`() {
+        composeRule.setContent(home)
+        val card = card("Video 3").getUnclippedBoundsInRoot()
+        assertTrue("The card keeps its height", card.bottom - card.top >= 299.dp)
+        assertFalse("It starts under the suns", card.top < 56.dp)
+    }
+}
