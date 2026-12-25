@@ -505,20 +505,9 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// A Python to run stand-in engines with, or `None` when this computer has none (the test then says so).
-    fn python() -> Option<PathBuf> {
-        ["python3", "python"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|p| program_blocking(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-    }
-
     /// An engine whose run.py is `body`, in a fresh folder.
     fn fake_engine(body: &str, timeout: Duration) -> Option<(Engine, tempfile::TempDir)> {
-        let Some(python) = python() else {
-            eprintln!("No Python here; skipping the engine runner test.");
-            return None;
-        };
+        let python = crate::test_tools::python("the engine runner")?;
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("run.py"), body).unwrap();
         let engine = Engine {

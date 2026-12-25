@@ -253,8 +253,7 @@ mod tests {
     /// The model CI fetched for the tests (`CHAYA_WHISPER_MODEL`, Tiny) is the one Chaya pins, byte for byte.
     #[test]
     fn the_model_ci_fetched_has_the_pinned_sum() {
-        let Some(path) = std::env::var_os("CHAYA_WHISPER_MODEL").map(PathBuf::from) else {
-            eprintln!("CHAYA_WHISPER_MODEL is not set; skipping the pinned sum's check.");
+        let Some(path) = crate::test_tools::whisper_model("the_model_ci_fetched_has_the_pinned_sum") else {
             return;
         };
         let name = path.file_name().unwrap().to_string_lossy().into_owned();

@@ -341,11 +341,11 @@ mod tests {
     /// all three; without them this test says it was skipped.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it() {
-        let env = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_file());
-        let (Some(whisper), Some(model), Some(ffmpeg)) =
-            (env("CHAYA_WHISPER"), env("CHAYA_WHISPER_MODEL"), env("CHAYA_FFMPEG"))
-        else {
-            eprintln!("CHAYA_WHISPER, CHAYA_WHISPER_MODEL or CHAYA_FFMPEG is not set; skipping the JFK sample.");
+        let whisper = crate::test_tools::whisper("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
+        let model = crate::test_tools::whisper_model("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
+        let ffmpeg = crate::test_tools::ffmpeg("the_jfk_sample_comes_back_as_what_was_said_saved_next_to_it");
+        let vulkan = crate::test_tools::whisper_vulkan();
+        let (Some(whisper), Some(model), Some(ffmpeg)) = (whisper, model, ffmpeg) else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -360,9 +360,8 @@ mod tests {
         let video = downloads.join("Inaugural address.m4a");
         std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/jfk.m4a"), &video).unwrap();
         // With CHAYA_WHISPER_VULKAN too (Windows, with a Vulkan driver that runs on the processor), the Vulkan build.
-        let vulkan = env("CHAYA_WHISPER_VULKAN");
-        let card = vulkan.is_some() && std::env::var_os("CHAYA_EXPECT_CARD").is_some();
-        let tools = Tools { ffmpeg, whisper: Whisper { program: whisper, vulkan } };
+        let card = vulkan.expect_card;
+        let tools = Tools { ffmpeg, whisper: Whisper { program: whisper, vulkan: vulkan.program } };
         let (_tx, stop) = watch::channel(false);
         let mut steps = Vec::new();
 
