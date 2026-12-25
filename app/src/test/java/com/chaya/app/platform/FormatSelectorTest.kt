@@ -1,5 +1,6 @@
 package com.chaya.app.platform
 
+import com.chaya.app.SharedFixtures
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,8 +8,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.util.Locale
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class FormatSelectorTest {
 
     private lateinit var originalLocale: Locale
@@ -707,6 +713,35 @@ class FormatSelectorTest {
         val directAudio = audio("140", ext = "m4a", abr = 96.0)
         val directWins = FormatSelector.choices(media(hlsAudioHigh, directAudio), canMerge = false)
         assertEquals("140", directWins.single().file.id)
+    }
+
+    @Test
+    fun `parsed parity fixture aligns choices and savedAs`() {
+        val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
+
+        // Blank DASH fragments are unsavable: joinable VP9 WebM beats them.
+        val dashVsWebm = PlatformMedia.parse(cases.obj("blank_dash_fragments_vs_webm").toJsonString())
+        val picked = FormatSelector.choices(dashVsWebm, canMerge = true)
+        assertEquals("248", picked.first().file.id)
+        assertEquals("251", picked.first().audioToMerge?.id)
+        assertEquals("webm", picked.first().savedAs)
+
+        // Blank DASH fragments alone keep raw ext instead of normalizing to "mp4".
+        val dashAlone = PlatformMedia.parse(cases.obj("blank_dash_fragments_alone").toJsonString())
+        val aloneChoice = FormatSelector.choices(dashAlone, canMerge = false).single()
+        assertEquals("dash-blank", aloneChoice.file.id)
+        assertEquals("m4v", aloneChoice.savedAs)
+
+        // Missing format_id on a -drc URL hashes instead of using the raw URL, so it is not penalized as DRC.
+        val drcAudio = PlatformMedia.parse(cases.obj("missing_id_drc_url_audio").toJsonString())
+        val audioChoice = FormatSelector.choices(drcAudio, canMerge = false).single()
+        assertEquals("https://cdn.example/audio/251-drc", audioChoice.file.url)
+        assertEquals("179609992", audioChoice.file.id)
+
+        // Non-string dynamic_range (false) is ignored so the higher-bitrate SDR/unknown track wins.
+        val dynamicRange = PlatformMedia.parse(cases.obj("non_string_dynamic_range").toJsonString())
+        val drChoice = FormatSelector.choices(dynamicRange, canMerge = false).single()
+        assertEquals("high", drChoice.file.id)
     }
 
     // region fixtures

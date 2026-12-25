@@ -1,0 +1,580 @@
+{
+  "cases": [
+    {
+      "name": "dash_blank_fragments",
+      "input": {
+        "media": {
+          "title": "DASH Fragments",
+          "formats": [
+            {
+              "format_id": "dash-blank",
+              "url": "https://cdn.example/blank.mpd",
+              "ext": "m4v",
+              "protocol": "http_dash_segments",
+              "fragments": ["", "   ", "\u00a0", "\u2003\u3000", null, 42, true]
+            },
+            {
+              "format_id": "dash-trimmed",
+              "url": "https://cdn.example/valid.mpd",
+              "ext": "mp4",
+              "protocol": "http_dash_segments",
+              "fragments": ["", " \u00a0https://cdn.example/init.mp4\u3000 ", "   ", "https://cdn.example/1.m4s"]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "title": "DASH Fragments",
+        "is_live": false,
+        "formats": [
+          {
+            "id": "dash-blank",
+            "format_id": "dash-blank",
+            "url": "https://cdn.example/blank.mpd",
+            "ext": "m4v",
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "dash-trimmed",
+            "format_id": "dash-trimmed",
+            "url": "https://cdn.example/valid.mpd",
+            "ext": "mp4",
+            "fragments": ["https://cdn.example/init.mp4", "https://cdn.example/1.m4s"],
+            "is_savable_stream": true,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          }
+        ],
+        "items": [],
+        "subtitles": []
+      }
+    },
+    {
+      "name": "float_and_negative_file_sizes",
+      "input": {
+        "media": {
+          "title": "File Sizes",
+          "formats": [
+            {
+              "format_id": "float-int",
+              "url": "https://cdn.example/a.mp4",
+              "filesize": 1048576.0,
+              "filesize_approx": 2000000
+            },
+            {
+              "format_id": "float-frac",
+              "url": "https://cdn.example/b.mp4",
+              "filesize": 1048576.5,
+              "filesize_approx": 2000000
+            },
+            {
+              "format_id": "neg-fallback",
+              "url": "https://cdn.example/c.mp4",
+              "filesize": -1,
+              "filesize_approx": 5000
+            },
+            {
+              "format_id": "neg-both",
+              "url": "https://cdn.example/d.mp4",
+              "filesize": -100.0,
+              "filesize_approx": -50
+            },
+            {
+              "format_id": "string-size",
+              "url": "https://cdn.example/e.mp4",
+              "filesize": "1048576",
+              "filesize_approx": "2048"
+            },
+            {
+              "format_id": "zero-size",
+              "url": "https://cdn.example/f.mp4",
+              "filesize": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "title": "File Sizes",
+        "is_live": false,
+        "formats": [
+          {
+            "id": "float-int",
+            "format_id": "float-int",
+            "url": "https://cdn.example/a.mp4",
+            "size_bytes": 1048576,
+            "exact_size": 1048576,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "float-frac",
+            "format_id": "float-frac",
+            "url": "https://cdn.example/b.mp4",
+            "size_bytes": 1048576,
+            "exact_size": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "neg-fallback",
+            "format_id": "neg-fallback",
+            "url": "https://cdn.example/c.mp4",
+            "size_bytes": 5000,
+            "exact_size": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "neg-both",
+            "format_id": "neg-both",
+            "url": "https://cdn.example/d.mp4",
+            "size_bytes": null,
+            "exact_size": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "string-size",
+            "format_id": "string-size",
+            "url": "https://cdn.example/e.mp4",
+            "size_bytes": null,
+            "exact_size": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "zero-size",
+            "format_id": "zero-size",
+            "url": "https://cdn.example/f.mp4",
+            "size_bytes": 0,
+            "exact_size": 0,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          }
+        ],
+        "items": [],
+        "subtitles": []
+      }
+    },
+    {
+      "name": "missing_format_id_on_drc_url",
+      "input": {
+        "media": {
+          "title": "Missing ID",
+          "formats": [
+            {
+              "format_id": null,
+              "url": "https://cdn.example/audio/251-drc",
+              "ext": "m4a",
+              "vcodec": "none",
+              "acodec": "mp4a.40.2"
+            },
+            {
+              "format_id": "  \u00a0 ",
+              "url": "https://cdn.example/track-drc",
+              "ext": "m4a",
+              "vcodec": "none",
+              "acodec": "mp4a.40.2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "title": "Missing ID",
+        "is_live": false,
+        "formats": [
+          {
+            "id": "179609992",
+            "format_id": null,
+            "url": "https://cdn.example/audio/251-drc",
+            "ext": "m4a",
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          },
+          {
+            "id": "-1461930818",
+            "format_id": null,
+            "url": "https://cdn.example/track-drc",
+            "ext": "m4a",
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          }
+        ],
+        "items": [],
+        "subtitles": []
+      }
+    },
+    {
+      "name": "http_headers_filtering_and_trimming",
+      "input": {
+        "media": {
+          "title": "Headers",
+          "formats": [
+            {
+              "format_id": "h1",
+              "url": "https://cdn.example/h1.mp4",
+              "http_headers": {
+                "User-Agent": "  Mozilla/5.0\u00a0 ",
+                "Referer": "\u2003https://example.com/\u3000",
+                "Blank": "   \u00a0\u3000 ",
+                "Empty": "",
+                "NullVal": null,
+                "NumVal": 123,
+                "BoolVal": true,
+                "ObjVal": {"a": 1},
+                "ArrVal": ["x"]
+              }
+            }
+          ],
+          "items": [
+            {
+              "url": "https://cdn.example/p1.jpg",
+              "kind": "image",
+              "ext": "jpg",
+              "http_headers": {
+                "Referer": "\u00a0https://www.instagram.com/\u3000",
+                "Blank": "\u00a0",
+                "BadNum": 42,
+                "BadBool": false
+              }
+            }
+          ]
+        }
+      },
+      "expected": {
+        "title": "Headers",
+        "is_live": false,
+        "formats": [
+          {
+            "id": "h1",
+            "format_id": "h1",
+            "url": "https://cdn.example/h1.mp4",
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": [
+              {"name": "Referer", "value": "https://example.com/"},
+              {"name": "User-Agent", "value": "Mozilla/5.0"}
+            ]
+          }
+        ],
+        "items": [
+          {
+            "url": "https://cdn.example/p1.jpg",
+            "is_video": false,
+            "ext": "jpg",
+            "headers": [
+              {"name": "Referer", "value": "https://www.instagram.com/"}
+            ]
+          }
+        ],
+        "subtitles": []
+      }
+    },
+    {
+      "name": "coerced_primitive_types",
+      "input": {
+        "media": {
+          "id": 42,
+          "title": true,
+          "uploader": {"name": "a"},
+          "channel": ["b"],
+          "duration": "120",
+          "is_live": "true",
+          "formats": [
+            {
+              "format_id": 18,
+              "url": "https://cdn.example/18.mp4",
+              "dynamic_range": false,
+              "tbr": "1500.5",
+              "abr": true,
+              "fps": "60",
+              "width": "1920",
+              "height": "1080"
+            }
+          ],
+          "subtitles": [
+            {
+              "language": "en",
+              "url": "https://subs.example/en.vtt",
+              "automatic": "true"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "id": "42",
+        "title": "Untitled",
+        "author": null,
+        "duration_seconds": null,
+        "is_live": false,
+        "formats": [
+          {
+            "id": "18",
+            "format_id": "18",
+            "url": "https://cdn.example/18.mp4",
+            "dynamic_range": null,
+            "width": null,
+            "height": null,
+            "fps": null,
+            "bitrate_kbps": null,
+            "audio_bitrate_kbps": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          }
+        ],
+        "items": [],
+        "subtitles": [
+          {
+            "language": "en",
+            "url": "https://subs.example/en.vtt",
+            "automatic": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "unicode_whitespace_strings",
+      "input": {
+        "media": {
+          "title": "\u00a0\u2003Unicode Title\u3000\u202f",
+          "uploader": "\u00a0\u2000\u3000",
+          "channel": "\u00a0Fallback Channel\u00a0",
+          "thumbnail": "\u2028\u2029",
+          "formats": [
+            {
+              "format_id": "\u00a0140\u3000",
+              "url": "\u00a0https://cdn.example/140.m4a\u3000",
+              "ext": "\u2003m4a\u2003",
+              "dynamic_range": "\u00a0\u3000"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "title": "Unicode Title",
+        "author": "Fallback Channel",
+        "thumbnail_url": null,
+        "is_live": false,
+        "formats": [
+          {
+            "id": "140",
+            "format_id": "140",
+            "url": "https://cdn.example/140.m4a",
+            "ext": "m4a",
+            "dynamic_range": null,
+            "fragments": [],
+            "is_savable_stream": false,
+            "is_loudness_compressed": false,
+            "is_standard_range": true,
+            "headers": []
+          }
+        ],
+        "items": [],
+        "subtitles": []
+      }
+    }
+  ],
+  "format_selection": {
+    "blank_dash_fragments_vs_webm": {
+      "media": {
+        "title": "Blank DASH",
+        "formats": [
+          {
+            "format_id": "dash-blank",
+            "url": "https://cdn.example/manifest.mpd",
+            "ext": "m4v",
+            "protocol": "http_dash_segments",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "avc1.640028",
+            "acodec": "mp4a.40.2",
+            "tbr": 8000.0,
+            "fragments": ["", "   ", "\u00a0"]
+          },
+          {
+            "format_id": "248",
+            "url": "https://cdn.example/248.webm",
+            "ext": "webm",
+            "protocol": "https",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "vp9",
+            "acodec": "none"
+          },
+          {
+            "format_id": "251",
+            "url": "https://cdn.example/251.webm",
+            "ext": "webm",
+            "protocol": "https",
+            "vcodec": "none",
+            "acodec": "opus",
+            "abr": 160.0
+          }
+        ]
+      }
+    },
+    "blank_dash_fragments_alone": {
+      "media": {
+        "title": "Blank DASH Alone",
+        "formats": [
+          {
+            "format_id": "dash-blank",
+            "url": "https://cdn.example/manifest.mpd",
+            "ext": "m4v",
+            "protocol": "http_dash_segments",
+            "width": 1280,
+            "height": 720,
+            "vcodec": "avc1.4d401f",
+            "acodec": "mp4a.40.2",
+            "fragments": ["", "   ", "\u00a0"]
+          }
+        ]
+      }
+    },
+    "missing_id_drc_url_audio": {
+      "media": {
+        "title": "DRC URL Audio",
+        "formats": [
+          {
+            "format_id": null,
+            "url": "https://cdn.example/audio/251-drc",
+            "ext": "m4a",
+            "protocol": "https",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "abr": 192.0
+          },
+          {
+            "format_id": "140",
+            "url": "https://cdn.example/audio/140",
+            "ext": "m4a",
+            "protocol": "https",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "abr": 128.0
+          }
+        ]
+      }
+    },
+    "non_string_dynamic_range": {
+      "media": {
+        "title": "Dynamic Range",
+        "formats": [
+          {
+            "format_id": "high",
+            "url": "https://cdn.example/high.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "avc1.640028",
+            "acodec": "mp4a.40.2",
+            "tbr": 5000.0,
+            "dynamic_range": false
+          },
+          {
+            "format_id": "low",
+            "url": "https://cdn.example/low.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "avc1.640028",
+            "acodec": "mp4a.40.2",
+            "tbr": 2000.0,
+            "dynamic_range": "SDR"
+          }
+        ]
+      }
+    }
+  },
+  "relookup": {
+    "float_exact_size_initial": {
+      "media": {
+        "title": "Float Size",
+        "formats": [
+          {
+            "format_id": "18",
+            "url": "https://rr1.googlevideo.com/videoplayback?id=1&lmt=1700000000",
+            "ext": "mp4",
+            "filesize": 1048576.0
+          }
+        ]
+      }
+    },
+    "float_exact_size_fresh": {
+      "media": {
+        "title": "Float Size",
+        "formats": [
+          {
+            "format_id": "18",
+            "url": "https://rr2.googlevideo.com/videoplayback?id=1&lmt=1700000000&expire=2",
+            "ext": "mp4",
+            "filesize": 1048576
+          }
+        ]
+      }
+    },
+    "fractional_float_size": {
+      "media": {
+        "title": "Fractional Size",
+        "formats": [
+          {
+            "format_id": "18",
+            "url": "https://rr1.googlevideo.com/videoplayback?id=1&lmt=1700000000",
+            "ext": "mp4",
+            "filesize": 1048576.5
+          }
+        ]
+      }
+    },
+    "negative_size_with_approx": {
+      "media": {
+        "title": "Negative Size",
+        "formats": [
+          {
+            "format_id": "18",
+            "url": "https://rr1.googlevideo.com/videoplayback?id=1&lmt=1700000000",
+            "ext": "mp4",
+            "filesize": -1,
+            "filesize_approx": 5000
+          }
+        ]
+      }
+    }
+  }
+}

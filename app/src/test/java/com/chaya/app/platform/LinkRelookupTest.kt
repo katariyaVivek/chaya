@@ -1,5 +1,6 @@
 package com.chaya.app.platform
 
+import com.chaya.app.SharedFixtures
 import com.chaya.app.download.LookupSource
 import com.chaya.app.download.TrackIdentity
 import kotlinx.coroutines.runBlocking
@@ -431,5 +432,35 @@ class LinkRelookupTest {
             db.close()
             File(context.filesDir, "downloads").deleteRecursively()
         }
+    }
+
+    @Test
+    fun `parsed float and negative filesizes align sameFileAs identity`() {
+        val cases = SharedFixtures.load("media-parity.json").obj("relookup")
+
+        val initial = PlatformMedia.parse(cases.obj("float_exact_size_initial").toJsonString()).formats.single()
+        val freshInt = PlatformMedia.parse(cases.obj("float_exact_size_fresh").toJsonString()).formats.single()
+        assertEquals(1_048_576L, initial.exactSize)
+        assertEquals(1_048_576L, freshInt.exactSize)
+        assertTrue(
+            "integer-valued float filesize must match integer filesize",
+            initial.identity().sameFileAs(freshInt.identity()),
+        )
+
+        val fractional = PlatformMedia.parse(cases.obj("fractional_float_size").toJsonString()).formats.single()
+        assertNull(fractional.exactSize)
+        assertEquals(1_048_576L, fractional.sizeBytes)
+        assertFalse(
+            "fractional float filesize must not match exact identity",
+            fractional.identity().sameFileAs(freshInt.identity()),
+        )
+
+        val negative = PlatformMedia.parse(cases.obj("negative_size_with_approx").toJsonString()).formats.single()
+        assertNull(negative.exactSize)
+        assertEquals(5_000L, negative.sizeBytes)
+        assertFalse(
+            "negative filesize has no exact identity",
+            negative.identity().sameFileAs(negative.identity()),
+        )
     }
 }

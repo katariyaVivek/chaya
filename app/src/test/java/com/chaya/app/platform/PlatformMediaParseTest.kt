@@ -1,5 +1,6 @@
 package com.chaya.app.platform
 
+import com.chaya.app.SharedFixtures
 import com.chaya.app.subtitles.Chapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -329,5 +330,98 @@ class PlatformMediaParseTest {
         assertEquals(listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"), media.formats[0].fragments)
         assertTrue(media.formats[0].isSavableStream)
         assertTrue(media.formats[1].fragments.isEmpty())
+    }
+
+    @Test
+    fun `shared media parity fixture matches`() {
+        val fixture = SharedFixtures.load("media-parity.json")
+        val cases = fixture.objList("cases")
+        assertTrue(cases.isNotEmpty())
+
+        for (case in cases) {
+            val name = case.str("name")
+            val media = PlatformMedia.parse(case.obj("input").toJsonString())
+            val exp = case.obj("expected")
+
+            assertEquals("$name: title", exp.str("title"), media.title)
+            assertEquals("$name: is_live", exp.bool("is_live"), media.isLive)
+            if (exp.contains("id")) {
+                assertEquals("$name: id", exp.optStr("id"), media.id)
+            }
+            if (exp.contains("author")) {
+                assertEquals("$name: author", exp.optStr("author"), media.author)
+            }
+            if (exp.contains("duration_seconds")) {
+                assertEquals("$name: duration_seconds", exp.optDouble("duration_seconds"), media.durationSeconds)
+            }
+            if (exp.contains("thumbnail_url")) {
+                assertEquals("$name: thumbnail_url", exp.optStr("thumbnail_url"), media.thumbnailUrl)
+            }
+
+            val expFormats = exp.objList("formats")
+            assertEquals("$name: formats len", expFormats.size, media.formats.size)
+            for (i in expFormats.indices) {
+                val actual = media.formats[i]
+                val ef = expFormats[i]
+                assertEquals("$name[$i]: id", ef.str("id"), actual.id)
+                assertEquals("$name[$i]: format_id", ef.optStr("format_id"), actual.formatId)
+                assertEquals("$name[$i]: url", ef.str("url"), actual.url)
+                if (ef.contains("ext")) {
+                    assertEquals("$name[$i]: ext", ef.optStr("ext"), actual.ext)
+                }
+                if (ef.contains("size_bytes")) {
+                    assertEquals("$name[$i]: size_bytes", ef.optLong("size_bytes"), actual.sizeBytes)
+                }
+                if (ef.contains("exact_size")) {
+                    assertEquals("$name[$i]: exact_size", ef.optLong("exact_size"), actual.exactSize)
+                }
+                if (ef.contains("dynamic_range")) {
+                    assertEquals("$name[$i]: dynamic_range", ef.optStr("dynamic_range"), actual.dynamicRange)
+                }
+                if (ef.contains("width")) {
+                    assertEquals("$name[$i]: width", ef.optInt("width"), actual.width)
+                }
+                if (ef.contains("height")) {
+                    assertEquals("$name[$i]: height", ef.optInt("height"), actual.height)
+                }
+                if (ef.contains("fps")) {
+                    assertEquals("$name[$i]: fps", ef.optDouble("fps"), actual.fps)
+                }
+                if (ef.contains("bitrate_kbps")) {
+                    assertEquals("$name[$i]: bitrate_kbps", ef.optDouble("bitrate_kbps"), actual.bitrateKbps)
+                }
+                if (ef.contains("audio_bitrate_kbps")) {
+                    assertEquals("$name[$i]: audio_bitrate_kbps", ef.optDouble("audio_bitrate_kbps"), actual.audioBitrateKbps)
+                }
+                assertEquals("$name[$i]: fragments", ef.strList("fragments"), actual.fragments)
+                assertEquals("$name[$i]: is_savable_stream", ef.bool("is_savable_stream"), actual.isSavableStream)
+                assertEquals("$name[$i]: is_loudness_compressed", ef.bool("is_loudness_compressed"), actual.isLoudnessCompressed)
+                assertEquals("$name[$i]: is_standard_range", ef.bool("is_standard_range"), actual.isStandardRange)
+                val expHeaders = ef.objList("headers").associate { it.str("name") to it.str("value") }
+                assertEquals("$name[$i]: headers", expHeaders, actual.headers)
+            }
+
+            val expItems = exp.objList("items")
+            assertEquals("$name: items len", expItems.size, media.items.size)
+            for (i in expItems.indices) {
+                val actual = media.items[i]
+                val ei = expItems[i]
+                assertEquals("$name item[$i]: url", ei.str("url"), actual.url)
+                assertEquals("$name item[$i]: is_video", ei.bool("is_video"), actual.isVideo)
+                assertEquals("$name item[$i]: ext", ei.str("ext"), actual.ext)
+                val expHeaders = ei.objList("headers").associate { it.str("name") to it.str("value") }
+                assertEquals("$name item[$i]: headers", expHeaders, actual.headers)
+            }
+
+            val expSubs = exp.objList("subtitles")
+            assertEquals("$name: subtitles len", expSubs.size, media.subtitles.size)
+            for (i in expSubs.indices) {
+                val actual = media.subtitles[i]
+                val es = expSubs[i]
+                assertEquals("$name sub[$i]: language", es.str("language"), actual.language)
+                assertEquals("$name sub[$i]: url", es.str("url"), actual.url)
+                assertEquals("$name sub[$i]: automatic", es.bool("automatic"), actual.automatic)
+            }
+        }
     }
 }
