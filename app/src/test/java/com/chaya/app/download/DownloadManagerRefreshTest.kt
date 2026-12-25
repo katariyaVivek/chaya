@@ -291,7 +291,7 @@ class DownloadManagerRefreshTest {
 
         manager.resumeDownload(1)
         val failed = awaitTask(manager) { it.state == DownloadState.FAILED }
-        delay(300)
+        manager.drainBackgroundWork(settleMillis = TIMEOUT_MS)
 
         assertEquals(listOf("/old", "/new"), seen.map { it.first })
         assertEquals(1, lookups.get())
@@ -372,7 +372,7 @@ class DownloadManagerRefreshTest {
         manager.pauseDownload(1)
         // A different file than the one saved: had the run not ended, the saved bytes would be thrown away.
         gate.complete(FreshTracks(freshTrack("/new", oldIdentity.copy(formatId = "other")), null))
-        delay(600)
+        manager.drainBackgroundWork(settleMillis = TIMEOUT_MS)
 
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
         assertArrayEquals(partial, savedFile.readBytes())
@@ -391,7 +391,7 @@ class DownloadManagerRefreshTest {
 
         manager.pauseDownload(1)
         gate.complete(null)
-        delay(600)
+        manager.drainBackgroundWork(settleMillis = TIMEOUT_MS)
 
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
         assertNull(manager.downloads.value.single().error)
@@ -437,7 +437,7 @@ class DownloadManagerRefreshTest {
 
         manager.resumeDownload(1)
         val failed = awaitTask(manager) { it.state == DownloadState.FAILED && it.error !is DownloadError.HttpStatus }
-        delay(300)
+        manager.drainBackgroundWork(settleMillis = TIMEOUT_MS)
 
         assertTrue(seen.isEmpty())
         assertTrue(failed.error != null)
@@ -520,7 +520,7 @@ class DownloadManagerRefreshTest {
 
         // The first run's transfer answers late, with a refusal.
         held.starts[0].second(Result.failure(java.io.IOException("HTTP 403")))
-        delay(300)
+        manager.drainBackgroundWork(settleMillis = TIMEOUT_MS)
 
         assertEquals("an ended run's refusal is not looked up again", 0, lookups.get())
         assertEquals(2, held.starts.size)
