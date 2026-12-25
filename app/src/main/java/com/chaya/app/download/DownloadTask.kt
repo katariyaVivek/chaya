@@ -57,8 +57,8 @@ data class DownloadTask(
     val canSaveAsFile: Boolean
         get() = state == DownloadState.COMPLETED && isStream && filePath == null && exportedUri == null
 
-    /** Started from engine results, so it brings its own headers instead of this browser's session. */
-    val hasOwnRequest: Boolean get() = lookup != null
+    /** Started from what the engine found (a link or a file search), so it never uses this browser's session. */
+    val hasOwnRequest: Boolean get() = lookup != null || requestHeaders.isNotEmpty()
 
     /**
      * A failed download offers "Try again" when the error says it could help, and also after a denied address when it was

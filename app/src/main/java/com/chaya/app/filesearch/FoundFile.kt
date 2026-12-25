@@ -52,9 +52,14 @@ data class FoundFile(
             if (host.endsWith("soundcloud.com")) "SoundCloud" else source.label,
         ).joinToString(" · ")
 
-    /** The download of a file; a link is looked up first instead. */
+    /**
+     * The download of a file; a link is looked up first instead. It brings its own headers, as the engine's search did
+     * when it checked the file: they are what keeps the browser's cookies from a stranger's server, when it is resumed
+     * too ([com.chaya.app.download.DownloadTask.hasOwnRequest]).
+     */
     fun toDownload(): DownloadRequest = DownloadRequest(
         url = url,
+        headers = mapOf("User-Agent" to "Mozilla/5.0"),
         pageUrl = folder,
         fileName = name,
         mimeType = mimeType,

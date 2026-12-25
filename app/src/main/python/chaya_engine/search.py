@@ -92,6 +92,7 @@ def search(source, query, kind=None, cache_dir=None):
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
         # The source answered, but not as it used to: a page in place of JSON, a field gone.
         return _failure('unavailable', error)
+    found = [result for result in found if result['link'] or not _is_playlist(result)]
     found.sort(key=lambda result: -result['score'])
     return json.dumps({'results': found[:MOST_RESULTS]})
 
@@ -503,6 +504,12 @@ def _result(name, url, source, points, kind=None, link=False, size=None, duratio
 def _extension(name):
     extension = name.rsplit('/', 1)[-1].rpartition('.')
     return extension[2].lower() if extension[0] and extension[2].isalnum() and len(extension[2]) <= 5 else ''
+
+
+def _is_playlist(result):
+    """A list of where a stream's pieces are, not a file to keep; the phone would take it for a stream of the browser's."""
+    mime = (result['mime'] or '').lower()
+    return _extension(urlsplit(result['url']).path) in ('m3u', 'm3u8', 'mpd') or 'mpegurl' in mime or 'dash+xml' in mime
 
 
 def _without_extension(name):

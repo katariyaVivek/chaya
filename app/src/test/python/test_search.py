@@ -150,6 +150,15 @@ def test_odcrawler_is_asked_to_forgive_typos_and_only_files_still_there_are_offe
     assert not web.asked_for('/other/Something Else.mp4')
 
 
+def test_a_streams_playlist_is_not_offered_as_a_file(web):
+    index_of(web, '/tv/big buck bunny.m3u8', '/tv/big buck bunny.mpd', '/tv/big buck bunny.txt', '/tv/big buck bunny.mp4')
+    for name in ('m3u8', 'mpd', 'mp4'):
+        web.file(f'/tv/big buck bunny.{name}')
+    web.file('/tv/big buck bunny.txt', mime='application/x-mpegURL')
+
+    assert names(found('odcrawler', 'big buck bunny')) == ['big buck bunny.mp4']
+
+
 def test_a_folders_name_counts_when_the_files_does_not_say_it(web):
     index_of(web, '/music/Beethoven/Symphony 9/01.mp3')
     web.file('/music/Beethoven/Symphony 9/01.mp3', mime='audio/mpeg')
