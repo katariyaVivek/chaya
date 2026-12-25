@@ -81,4 +81,62 @@ class NetworkMonitorTest {
             monitor.stop()
         }
     }
+
+    @Test
+    fun `markOffline racing after debounce delay completes does not flip isOnline back to true`() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        shadowOf(cm).setDefaultNetworkActive(false)
+        shadowOf(cm).setActiveNetworkInfo(null)
+
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val monitor = AndroidNetworkMonitor(context, scope, debounceMillis = 2_000L)
+        try {
+            monitor.onCapabilitiesUpdated(validated = false)
+            assertFalse(monitor.isOnline.value)
+
+            monitor.onDebounceElapsed = {
+                monitor.onCapabilitiesUpdated(validated = false)
+            }
+            monitor.onCapabilitiesUpdated(validated = true)
+            scope.advanceTimeBy(2_000L)
+            scope.runCurrent()
+
+            assertFalse(
+                "cancelled debounce job must not overwrite markOffline with true",
+                monitor.isOnline.value,
+            )
+        } finally {
+            monitor.stop()
+        }
+    }
+
+    @Test
+    fun `stop racing after debounce delay completes does not flip isOnline back to true`() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        shadowOf(cm).setDefaultNetworkActive(false)
+        shadowOf(cm).setActiveNetworkInfo(null)
+
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val monitor = AndroidNetworkMonitor(context, scope, debounceMillis = 2_000L)
+        try {
+            monitor.onCapabilitiesUpdated(validated = false)
+            assertFalse(monitor.isOnline.value)
+
+            monitor.onDebounceElapsed = {
+                monitor.stop()
+            }
+            monitor.onCapabilitiesUpdated(validated = true)
+            scope.advanceTimeBy(2_000L)
+            scope.runCurrent()
+
+            assertFalse(
+                "stopped debounce job must not flip isOnline to true",
+                monitor.isOnline.value,
+            )
+        } finally {
+            monitor.stop()
+        }
+    }
 }

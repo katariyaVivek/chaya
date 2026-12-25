@@ -266,7 +266,7 @@ class DownloadManager(
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
         if (waiting.isNotEmpty() && networkMonitor != null) {
             if (networkMonitor.isCurrentlyOnline()) {
-                waiting.forEach { resumeDownload(it.id) }
+                waiting.forEach { resumeDownloadInternal(it.id, onlyIfWaiting = true, expectedRun = null) }
             } else {
                 ensureServiceRunning()
             }
@@ -285,15 +285,13 @@ class DownloadManager(
         val monitor = networkMonitor ?: return
         if (networkJob?.isActive == true) return
         networkJob = scope.launch {
-            var wasOnline = monitor.isOnline.value
             monitor.isOnline.collect { online ->
                 if (!online) {
                     pauseOfflineArchiveRetries()
                     stopOfflineTorrents()
-                } else if (!wasOnline) {
+                } else {
                     resumeWaitingTasks()
                 }
-                wasOnline = online
             }
         }
     }
@@ -649,23 +647,36 @@ class DownloadManager(
     }
 
     /** Resume a paused download, or retry a failed/cancelled one (keeps partial data). */
-    fun resumeDownload(id: Long) {
+    fun resumeDownload(id: Long) = resumeDownloadInternal(id, onlyIfWaiting = false, expectedRun = null)
+
+    private fun resumeDownloadInternal(id: Long, onlyIfWaiting: Boolean, expectedRun: Long?) {
+        val canTake: (DownloadTask) -> Boolean = { current ->
+            if (onlyIfWaiting) current.state == DownloadState.WAITING_FOR_NETWORK else current.state.canResume
+        }
         val (t0, startRun) = synchronized(lockOf(id)) {
             val current = find(id) ?: return
-            if (!current.state.canResume) return
+            if (expectedRun != null && runOf(id) != expectedRun) return
+            if (!canTake(current)) return
             current to runOf(id)
         }
         ensureServiceRunning()
 
         scope.launch {
-            val t = find(id) ?: return@launch
+            val t = if (onlyIfWaiting) {
+                synchronized(lockOf(id)) {
+                    if (runOf(id) != startRun) return@launch
+                    find(id)?.takeIf(canTake) ?: return@launch
+                }
+            } else {
+                find(id) ?: return@launch
+            }
             if (!checkStorageForResume(t)) return@launch
 
             if (t.isTorrent) {
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null, step = DownloadStep.FindingPeople))
                     runTorrent(id, newRun(id))
                     true
@@ -675,7 +686,7 @@ class DownloadManager(
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
                     val run = newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
@@ -694,7 +705,7 @@ class DownloadManager(
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
                     val headers = streamHeadersFor(current, fallbackUserAgent = fallbackUa)
@@ -704,14 +715,14 @@ class DownloadManager(
                     true
                 }
                 if (resumed) scope.launch { persist(id) }
-            } else if (t.hasOwnRequest) {
-                resumeEngineTask(t)
+            } else if (t.hasOwnRequest || t.audioUrl != null) {
+                resumeEngineTask(t, onlyIfWaiting = onlyIfWaiting, expectedRun = if (onlyIfWaiting) startRun else null)
             } else {
                 val (ua, ck) = sessionHeaders(t.url)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     val hadFilePath = current.filePath != null
                     val f = ensureFileFor(current)
                     try {
@@ -1254,8 +1265,12 @@ class DownloadManager(
     }
 
     /** Picks an interrupted engine task up where it stopped. */
-    private suspend fun resumeEngineTask(asked: DownloadTask) {
-        val (t, resumed, run) = takeForResume(asked.id) ?: return
+    private suspend fun resumeEngineTask(
+        asked: DownloadTask,
+        onlyIfWaiting: Boolean = false,
+        expectedRun: Long? = null,
+    ) {
+        val (t, resumed, run) = takeForResume(asked.id, onlyIfWaiting = onlyIfWaiting, expectedRun = expectedRun) ?: return
         // Eagerly look the link up only after a denial (401/403/RefusedAgain) when at least one track still needs to
         // be fetched: non-expiry failures and join-only retries keep their saved bytes and tracks on disk.
         val lookUpFirst = t.state == DownloadState.FAILED &&
@@ -1293,12 +1308,19 @@ class DownloadManager(
      * cancel that came later; fresh addresses handed over between the wait and the lock (by a run since paused) send it
      * back to wait for them.
      */
-    private suspend fun takeForResume(id: Long): Triple<DownloadTask, DownloadTask, Long>? {
+    private suspend fun takeForResume(
+        id: Long,
+        onlyIfWaiting: Boolean = false,
+        expectedRun: Long? = null,
+    ): Triple<DownloadTask, DownloadTask, Long>? {
         while (true) {
             handovers[id]?.await()
             beforeResumeTakes(id)
             val taken = synchronized(lockOf(id)) {
-                val t = find(id)?.takeIf { it.state.canResume } ?: return null
+                if (expectedRun != null && runOf(id) != expectedRun) return null
+                val t = find(id)?.takeIf {
+                    if (onlyIfWaiting) it.state == DownloadState.WAITING_FOR_NETWORK else it.state.canResume
+                } ?: return null
                 if (handovers.containsKey(id)) return@synchronized null // handed over since the wait: wait for it too
                 val hadFilePath = t.filePath != null
                 val file = ensureFileFor(t)
@@ -1951,10 +1973,16 @@ class DownloadManager(
                     archiveFailures[id] = entry.name to failures
                     val retryJob = scope.launch(start = CoroutineStart.LAZY) {
                         delay(wait)
+                        onArchiveRetryWaking(id)
                         val myJob = coroutineContext[Job]
                         withRun(id, run) {
+                            if (!isActive || archiveRetries[id] !== myJob) return@withRun
                             archiveRetries.remove(id, myJob)
-                            runArchive(id, run)
+                            if (networkMonitor?.isCurrentlyOnline() == false) {
+                                waitForNetwork(id, run)
+                            } else {
+                                runArchive(id, run)
+                            }
                         }
                     }
                     archiveRetries.put(id, retryJob)?.cancel()
@@ -2443,12 +2471,23 @@ class DownloadManager(
         }
     }
 
+    /** Called right after an archive retry wait elapses and before it acquires [lockOf]; tests inject races here. */
+    @VisibleForTesting
+    internal var onArchiveRetryWaking: (Long) -> Unit = {}
+
+    /** Called right before [waitForNetwork] acquires [lockOf]; tests inject reconnect or pause/cancel races here. */
+    @VisibleForTesting
+    internal var onBeforeWaitForNetwork: (Long) -> Unit = {}
+
     /**
      * Moves an active download to [DownloadState.WAITING_FOR_NETWORK], preserving partial files and
      * [PieceLog] records so it can resume automatically when validated connectivity returns.
      */
     @VisibleForTesting
-    internal fun waitForNetwork(id: Long, run: Long? = null) {
+    internal fun waitForNetwork(id: Long, run: Long? = null, autoResumeIfOnline: Boolean = true) {
+        onBeforeWaitForNetwork(id)
+        var shouldResume = false
+        var waitRun = 0L
         val transitioned = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized false
             if (current.state != DownloadState.DOWNLOADING) return@synchronized false
@@ -2466,10 +2505,17 @@ class DownloadManager(
                     updatedAt = System.currentTimeMillis(),
                 )
             )
+            waitRun = runOf(id)
+            shouldResume = autoResumeIfOnline && networkMonitor?.isCurrentlyOnline() == true
             true
         }
         if (transitioned) {
-            scope.launch { persist(id) }
+            scope.launch {
+                persist(id)
+                if (shouldResume) {
+                    resumeDownloadInternal(id, onlyIfWaiting = true, expectedRun = waitRun)
+                }
+            }
         }
     }
 
@@ -2477,8 +2523,14 @@ class DownloadManager(
     private fun pauseOfflineArchiveRetries() {
         val ids = archiveRetries.keys.toList()
         for (id in ids) {
-            archiveRetries.remove(id)?.cancel()
-            waitForNetwork(id)
+            synchronized(lockOf(id)) {
+                archiveRetries.remove(id)?.cancel()
+                val current = find(id)
+                if (current != null && current.isArchive && current.state == DownloadState.DOWNLOADING) {
+                    downloader.cancel(id)
+                    waitForNetwork(id)
+                }
+            }
         }
     }
 
@@ -2487,14 +2539,14 @@ class DownloadManager(
         ready.await()
         val waiting = _downloads.value.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
         for (task in waiting) {
-            resumeDownload(task.id)
+            resumeDownloadInternal(task.id, onlyIfWaiting = true, expectedRun = null)
         }
     }
 
     /** Marks a stream task active again when Media3 resumes it natively after connectivity returns. */
     @VisibleForTesting
     internal fun onStreamWaitingForNetwork(taskId: Long) {
-        waitForNetwork(taskId)
+        waitForNetwork(taskId, autoResumeIfOnline = false)
     }
 
     @VisibleForTesting
@@ -2939,7 +2991,8 @@ class DownloadManager(
         override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
             // The cause, when there is one, lets a refused or dropped connection be explained as such.
             if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
+                val run = runOf(taskId)
+                dropped(taskId, run) { failRun(taskId, run, cause) }
             } else {
                 failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
             }

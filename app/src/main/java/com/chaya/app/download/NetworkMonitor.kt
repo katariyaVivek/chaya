@@ -4,12 +4,15 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -114,6 +117,9 @@ class AndroidNetworkMonitor(
         if (validated) scheduleOnline() else markOffline()
     }
 
+    @VisibleForTesting
+    internal var onDebounceElapsed: () -> Unit = {}
+
     private fun scheduleOnline() {
         synchronized(lock) {
             if (_isOnline.value) {
@@ -126,13 +132,18 @@ class AndroidNetworkMonitor(
                 _isOnline.value = true
                 return
             }
-            pendingOnlineJob = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 delay(debounceMillis)
+                onDebounceElapsed()
+                val myJob = coroutineContext[Job]
                 synchronized(lock) {
+                    if (!isActive || pendingOnlineJob !== myJob) return@synchronized
                     _isOnline.value = true
                     pendingOnlineJob = null
                 }
             }
+            pendingOnlineJob = job
+            job.start()
         }
     }
 
