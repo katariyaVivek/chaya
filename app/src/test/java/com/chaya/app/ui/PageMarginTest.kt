@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,7 +19,6 @@ import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.history.HistoryContent
 import com.chaya.app.home.HomeContent
-import com.chaya.app.home.HomeShelf
 import com.chaya.app.settings.SettingsContent
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
@@ -83,16 +83,14 @@ class PageMarginTest {
     }
 
     @Test
-    fun `Home has one left edge, and Chaya's name in the middle of the screen`() {
-        show { HomeContent(HomeShelf.of(tasks), files = null, onPlace = {}, onPlay = {}) }
-        assertOnMargin("The video's name", composeRule.onNodeWithText("Me at the zoo"))
-        assertOnMargin("Play", composeRule.onNodeWithText("Play"))
-        assertOnMargin("Recently saved", composeRule.onNodeWithText("Recently saved"))
-        assertOnMargin("The first card", composeRule.onNodeWithContentDescription("Cat"))
+    fun `Home's card stands on the margins, and the two suns in the middle of the screen`() {
+        show { HomeContent(tasks = tasks, files = null, onPlace = {}, actions = DownloadActions()) }
+        val card = composeRule.onNode(hasContentDescription(" of ", substring = true))
+        assertOnMargin("The card in hand", card)
+        assertEquals(360f - PageMargin.value, card.getUnclippedBoundsInRoot().right.value, 0.5f)
 
-        val name = composeRule.onNodeWithText("Chaya", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        // The mark is 28dp and 8dp from the word: the two together are centred
-        assertEquals(180f, ((name.left - 36.dp + name.right) / 2).value, 1f)
+        val suns = composeRule.onNodeWithContentDescription("Nothing is saving").getUnclippedBoundsInRoot()
+        assertEquals(180f, ((suns.left + suns.right) / 2).value, 0.5f)
     }
 
     @Test

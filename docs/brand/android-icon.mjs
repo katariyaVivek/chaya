@@ -9,7 +9,7 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MARK, MARK_COLORS, REST, attributesOf, markMarkup } from '../../desktop/design/chaya-mark.js';
+import { MARK, MARK_COLORS, MARK_MOTION, REST, attributesOf, frameAt, markMarkup, target } from '../../desktop/design/chaya-mark.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const drawable = join(root, 'app', 'src', 'main', 'res', 'drawable');
@@ -94,6 +94,42 @@ writeFileSync(join(drawable, 'ic_launcher_monochrome.xml'), `${head('The themed 
 writeFileSync(join(drawable, 'chaya_mark.xml'), `${head("Chaya's mark at rest, as the app shows it beside its name.", MARK.box)}${mark(MARK_COLORS.light, MARK_COLORS.shadow, 1, { shift: 0, scale: 1 })}
 </vector>
 `);
+// The mark's numbers for the phone's own drawing of it, which follows the downloads (ChayaMark.kt), and frames of the
+// motion to hold that drawing to (ChayaMarkTest)
+const real = (v) => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+const colour = (hex) => `0xFF${hex.slice(1)}`;
+const { line } = MARK;
+const numbers = {
+  BOX: MARK.box, SUN_X: sun.x, SUN_Y: sun.y, SUN_R: sun.r, TWIN_DX: MARK.twin.dx, TWIN_DY: MARK.twin.dy, TWIN_R: MARK.twin.r,
+  RING: MARK.ring, LINE_Y: line.y, LINE_X0: line.x0, LINE_X1: line.x1, LINE_GAP: line.gap, LINE_SWELL: line.swell,
+  LINE_WAVE: line.wave, TUCK: MARK.tuck, SPEED: MARK_MOTION.speed, LIVE_SWELL: MARK_MOTION.liveSwell,
+  STREAM_PASS: MARK_MOTION.streamPass, STREAM_DASH: MARK_MOTION.streamDash, BREATHE: MARK_MOTION.breathe,
+  CHANGE: MARK_MOTION.change, STEP: MARK_MOTION.step, SAVED: MARK_MOTION.saved,
+};
+writeFileSync(join(root, 'app/src/main/java/com/chaya/app/ui/components/MarkGeometry.kt'), `package com.chaya.app.ui.components
+
+/**
+ * Chaya's mark in numbers. Written by docs/brand/android-icon.mjs from Chaya's mark (desktop/design/chaya-mark.js), which
+ * says what each is: do not edit by hand.
+ */
+internal object MarkGeometry {
+${Object.entries(numbers).map(([name, v]) => `    const val ${name} = ${real(v)}`).join('\n')}
+    const val LINE_SAMPLES = ${line.samples}
+    const val LIGHT = ${colour(MARK_COLORS.light)}
+    const val SHADOW = ${colour(MARK_COLORS.shadow)}
+}
+`);
+const frames = [];
+for (const mode of ['idle', 'saving', 'unknown', 'paused']) {
+  for (const p of [0, 0.4, 0.8, 1]) {
+    for (const t of [10, 10.1, 10.3, 12.7]) {
+      const from = target('saving', 0.2, 10);
+      const a = attributesOf(frameAt({ mode, p, from, t0: 10, d: MARK_MOTION.change, held: from, blink: false }, t));
+      frames.push([mode, p, t, a.cx, a.cy, a.d].join('|'));
+    }
+  }
+}
+writeFileSync(join(root, 'app/src/test/resources/mark-frames.txt'), `${frames.join('\n')}\n`);
 writeFileSync(join(drawable, 'ic_launcher_background.xml'), `<?xml version="1.0" encoding="utf-8"?>
 <!-- The launcher icon's plate: Stage's night ground, the same in light and dark mode. Written by
      docs/brand/android-icon.mjs; do not edit by hand. -->
@@ -116,4 +152,4 @@ writeFileSync(join(root, 'docs', 'brand', 'chaya-icon.svg'), `<svg xmlns="http:/
 <g transform="translate(${n(SHIFT)} ${n(SHIFT)}) scale(${SCALE})">${markSvg}</g>
 </svg>
 `);
-console.log('wrote ic_launcher_foreground.xml, ic_launcher_monochrome.xml, chaya_mark.xml, ic_launcher_background.xml, docs/brand/chaya-icon.svg');
+console.log('wrote MarkGeometry.kt, mark-frames.txt, ic_launcher_foreground.xml, ic_launcher_monochrome.xml, chaya_mark.xml, ic_launcher_background.xml, docs/brand/chaya-icon.svg');

@@ -570,7 +570,7 @@ private fun HomeChip(icon: ImageVector, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-/** A section's name, as Home's "Recently saved" and the Library's days have it. */
+/** A section's name, as the Library's days have it. */
 private fun SectionTitle(text: String) {
     Text(
         text = text,
