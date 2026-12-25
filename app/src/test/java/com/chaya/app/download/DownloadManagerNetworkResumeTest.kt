@@ -162,7 +162,12 @@ class DownloadManagerNetworkResumeTest {
     @After
     fun tearDown() {
         DownloadService.offlineGraceMillis = DownloadService.OFFLINE_GRACE_WINDOW_MILLIS
-        runBlocking { managers.forEach { it.drainBackgroundWork() } }
+        runBlocking {
+            managers.forEach {
+                it.drainBackgroundWork()
+                it.releaseStreamDownloaders()
+            }
+        }
         servers.forEach { runCatching { it.shutdown() } }
         db.close()
     }
@@ -173,11 +178,17 @@ class DownloadManagerNetworkResumeTest {
         archiveLister: ArchiveLister? = null,
         archiveRetryDelaysMillis: List<Long> = listOf(20L, 20L, 20L),
         relookup: Relookup? = null,
+        merger: MediaMerger = object : MediaMerger {
+            override fun merge(picture: File, sound: File, output: File, container: JoinContainer) {
+                output.writeBytes(picture.readBytes() + sound.readBytes())
+            }
+        },
         freeBytes: (File) -> Long = { Long.MAX_VALUE },
     ): DownloadManager = DownloadManager(
         context = context,
         dao = dao,
         downloader = downloader,
+        merger = merger,
         freeBytes = freeBytes,
         archiveLister = archiveLister,
         archiveRetryDelaysMillis = archiveRetryDelaysMillis,
@@ -697,5 +708,541 @@ class DownloadManagerNetworkResumeTest {
                 taskId?.let { app.downloadManager.deleteTask(it) }
                 app.downloadManager.drainBackgroundWork()
             }
+        }
+
+    @Test
+    fun `HTTP download resumes automatically when reconnect lands before waitForNetwork across first start, resume, and Try again`() =
+        runBlocking {
+            // 1. First start
+            run {
+                val monitor = FakeNetworkMonitor(initialOnline = true)
+                val attempt = AtomicInteger(0)
+                val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+                    if (attempt.incrementAndGet() == 1) {
+                        saveFile.writeText("part")
+                        monitor.setOnline(false)
+                        Result.failure(SocketTimeoutException("drop on first start"))
+                    } else {
+                        saveFile.writeText("done-first-start")
+                        Result.success(saveFile)
+                    }
+                }
+                val manager = newManager(downloader = downloader, networkMonitor = monitor)
+                manager.restore()
+                monitor.awaitObserved(true)
+                manager.onBeforeWaitForNetwork = {
+                    // Reconnect lands right before waitForNetwork writes WAITING_FOR_NETWORK.
+                    monitor.setOnline(true)
+                }
+
+                manager.startDownload(
+                    DetectedMedia("https://cdn.example.com/first.mp4", null, "video/mp4", source = DetectionSource.NETWORK)
+                )
+                val done = awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+                assertEquals("done-first-start", File(done.filePath!!).readText())
+                assertEquals(2, attempt.get())
+            }
+
+            // 2. Resume from PAUSED
+            run {
+                dao.delete(1L)
+                val path = File(context.filesDir, "downloads/paused.mp4").apply {
+                    parentFile?.mkdirs()
+                    writeText("part")
+                }.absolutePath
+                dao.insert(
+                    DownloadEntity(
+                        id = 10L,
+                        url = "https://cdn.example.com/paused.mp4",
+                        pageUrl = null,
+                        fileName = "paused.mp4",
+                        mimeType = "video/mp4",
+                        filePath = path,
+                        totalBytes = null,
+                        state = DownloadState.PAUSED,
+                        downloadedBytes = 4L,
+                    )
+                )
+                val monitor = FakeNetworkMonitor(initialOnline = true)
+                val attempt = AtomicInteger(0)
+                val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+                    if (attempt.incrementAndGet() == 1) {
+                        monitor.setOnline(false)
+                        Result.failure(SocketTimeoutException("drop on resume"))
+                    } else {
+                        saveFile.writeText("done-resume")
+                        Result.success(saveFile)
+                    }
+                }
+                val manager = newManager(downloader = downloader, networkMonitor = monitor)
+                manager.restore()
+                monitor.awaitObserved(true)
+                manager.onBeforeWaitForNetwork = { monitor.setOnline(true) }
+
+                manager.resumeDownload(10L)
+                val done = awaitTask(manager, id = 10L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+                assertEquals("done-resume", File(done.filePath!!).readText())
+                assertEquals(2, attempt.get())
+            }
+
+            // 3. Try again from FAILED
+            run {
+                dao.delete(10L)
+                val path = File(context.filesDir, "downloads/failed.mp4").apply {
+                    parentFile?.mkdirs()
+                    writeText("part")
+                }.absolutePath
+                dao.insert(
+                    DownloadEntity(
+                        id = 20L,
+                        url = "https://cdn.example.com/failed.mp4",
+                        pageUrl = null,
+                        fileName = "failed.mp4",
+                        mimeType = "video/mp4",
+                        filePath = path,
+                        totalBytes = null,
+                        state = DownloadState.FAILED,
+                        downloadedBytes = 4L,
+                        errorKind = "http",
+                        errorCode = 500,
+                    )
+                )
+                val monitor = FakeNetworkMonitor(initialOnline = true)
+                val attempt = AtomicInteger(0)
+                val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+                    if (attempt.incrementAndGet() == 1) {
+                        monitor.setOnline(false)
+                        Result.failure(SocketTimeoutException("drop on try again"))
+                    } else {
+                        saveFile.writeText("done-try-again")
+                        Result.success(saveFile)
+                    }
+                }
+                val manager = newManager(downloader = downloader, networkMonitor = monitor)
+                manager.restore()
+                monitor.awaitObserved(true)
+                manager.onBeforeWaitForNetwork = { monitor.setOnline(true) }
+
+                manager.resumeDownload(20L)
+                val done = awaitTask(manager, id = 20L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+                assertEquals("done-try-again", File(done.filePath!!).readText())
+                assertEquals(2, attempt.get())
+            }
+        }
+
+    @Test
+    fun `two-track engine download resumes automatically when reconnect lands before waitForNetwork`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        val soundAttempt = AtomicInteger(0)
+        val downloader = ScriptedDownloader { _, url, saveFile, _ ->
+            if (url.endsWith("/sound.m4a") && soundAttempt.incrementAndGet() == 1) {
+                monitor.setOnline(false)
+                Result.failure(SocketTimeoutException("sound drop"))
+            } else {
+                saveFile.writeText(url.substringAfterLast('/'))
+                Result.success(saveFile)
+            }
+        }
+        val manager = newManager(downloader = downloader, networkMonitor = monitor)
+        manager.restore()
+        monitor.awaitObserved(true)
+        manager.onBeforeWaitForNetwork = { monitor.setOnline(true) }
+
+        manager.startDownload(
+            DownloadRequest(
+                url = "https://cdn.example.com/picture.mp4",
+                audioUrl = "https://cdn.example.com/sound.m4a",
+                pageUrl = "https://example.com/watch",
+                fileName = "two-track.mp4",
+                mimeType = "video/mp4",
+                title = "Two Track",
+            )
+        )
+
+        val done = awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+        assertEquals("picture.mp4sound.m4a", File(done.filePath!!).readText())
+        assertEquals(2, soundAttempt.get())
+    }
+
+    @Test
+    fun `archive download resumes automatically when reconnect lands before waitForNetwork`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        val lister = FakeLister(listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"))
+        val dropB = AtomicInteger(1)
+        val downloader = ScriptedDownloader { _, url, saveFile, _ ->
+            if (url.endsWith("/b") && dropB.getAndDecrement() > 0) {
+                monitor.setOnline(false)
+                Result.failure(SocketTimeoutException("archive drop"))
+            } else {
+                saveFile.writeBytes(url.toByteArray())
+                Result.success(saveFile)
+            }
+        }
+        val manager = newManager(
+            downloader = downloader,
+            networkMonitor = monitor,
+            archiveLister = lister,
+            archiveRetryDelaysMillis = listOf(10L, 10L),
+        )
+        manager.restore()
+        monitor.awaitObserved(true)
+        manager.onBeforeWaitForNetwork = { monitor.setOnline(true) }
+
+        manager.startArchive(
+            ArchiveRequest(
+                source = "${ARCHIVE_SCHEME}https://example.com/archive",
+                pageUrl = "https://example.com/archive",
+                fileName = "archive.zip",
+                title = "Archive",
+            )
+        )
+
+        awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+        assertEquals(listOf("https://cdn/a", "https://cdn/b", "https://cdn/b"), downloader.starts.toList())
+    }
+
+    @Test
+    fun `stream onStreamWaitingForNetwork does not auto-resume while online`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = false)
+        val manager = newManager(
+            downloader = ScriptedDownloader { _, _, saveFile, _ -> Result.success(saveFile) },
+            networkMonitor = monitor,
+        )
+        dao.insert(
+            DownloadEntity(
+                id = 1L,
+                url = "https://cdn.example.com/live/master.m3u8",
+                pageUrl = "https://example.com",
+                fileName = "stream.mp4",
+                mimeType = "application/x-mpegURL",
+                filePath = null,
+                totalBytes = null,
+                state = DownloadState.WAITING_FOR_NETWORK,
+                downloadedBytes = 1024L,
+            )
+        )
+        manager.restore()
+        monitor.awaitObserved(false)
+
+        // Native Media3 callback moves stream to DOWNLOADING; then device reports online.
+        manager.onStreamResumedFromNetwork(1L)
+        awaitTask(manager, id = 1L) { it.state == DownloadState.DOWNLOADING }
+        monitor.setOnline(true)
+        monitor.awaitObserved(true)
+
+        // Even while monitor.isCurrentlyOnline() is true, onStreamWaitingForNetwork must NOT call
+        // resumeDownload(1L) and fight Media3's native requirement-based resume.
+        manager.onStreamWaitingForNetwork(1L)
+        manager.drainBackgroundWork()
+        assertEquals(DownloadState.WAITING_FOR_NETWORK, manager.downloads.value.single().state)
+    }
+
+    @Test
+    fun `manual pause and cancel racing with waitForNetwork online re-check stand`() = runBlocking {
+        // 1. Manual pause wins over reconnect before waitForNetwork
+        run {
+            val monitor = FakeNetworkMonitor(initialOnline = true)
+            val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+                saveFile.writeText("partial")
+                monitor.setOnline(false)
+                Result.failure(SocketTimeoutException("drop"))
+            }
+            val manager = newManager(downloader = downloader, networkMonitor = monitor)
+            manager.restore()
+            monitor.awaitObserved(true)
+            manager.onBeforeWaitForNetwork = { id ->
+                manager.pauseDownload(id)
+                monitor.setOnline(true)
+            }
+
+            manager.startDownload(
+                DetectedMedia("https://cdn.example.com/pause-race.mp4", null, "video/mp4", source = DetectionSource.NETWORK)
+            )
+            awaitTask(manager, id = 1L) { it.state == DownloadState.PAUSED }
+            monitor.awaitObserved(true)
+            manager.drainBackgroundWork()
+            assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
+            assertEquals(1, downloader.starts.size)
+        }
+
+        // 2. Manual cancel wins over reconnect before waitForNetwork
+        run {
+            dao.delete(1L)
+            val monitor = FakeNetworkMonitor(initialOnline = true)
+            val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+                saveFile.writeText("partial")
+                monitor.setOnline(false)
+                Result.failure(SocketTimeoutException("drop"))
+            }
+            val manager = newManager(downloader = downloader, networkMonitor = monitor)
+            manager.restore()
+            monitor.awaitObserved(true)
+            manager.onBeforeWaitForNetwork = { id ->
+                manager.cancelDownload(id)
+                monitor.setOnline(true)
+            }
+
+            manager.startDownload(
+                DetectedMedia("https://cdn.example.com/cancel-race.mp4", null, "video/mp4", source = DetectionSource.NETWORK)
+            )
+            awaitTask(manager, id = 1L) { it.state == DownloadState.CANCELLED }
+            monitor.awaitObserved(true)
+            manager.drainBackgroundWork()
+            assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
+            assertEquals(1, downloader.starts.size)
+        }
+    }
+
+    @Test
+    fun `restore resumes WAITING_FOR_NETWORK tasks when network flips online between isCurrentlyOnline and startNetworkObserver`() =
+        runBlocking {
+            val singlePath = File(context.filesDir, "downloads/restore-single.mp4").absolutePath
+            val tracksPath = File(context.filesDir, "downloads/restore-tracks.mp4").absolutePath
+            val archivePath = File(context.filesDir, "downloads/restore-archive.zip").absolutePath
+            dao.insert(
+                DownloadEntity(
+                    id = 1L,
+                    url = "https://cdn.example.com/restore-single.mp4",
+                    pageUrl = null,
+                    fileName = "restore-single.mp4",
+                    mimeType = "video/mp4",
+                    filePath = singlePath,
+                    totalBytes = null,
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    downloadedBytes = 10L,
+                )
+            )
+            dao.insert(
+                DownloadEntity(
+                    id = 2L,
+                    url = "https://cdn.example.com/restore-pic.mp4",
+                    audioUrl = "https://cdn.example.com/restore-snd.m4a",
+                    pageUrl = "https://example.com/watch",
+                    fileName = "restore-tracks.mp4",
+                    mimeType = "video/mp4",
+                    filePath = tracksPath,
+                    totalBytes = null,
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    downloadedBytes = 10L,
+                )
+            )
+            dao.insert(
+                DownloadEntity(
+                    id = 3L,
+                    url = "${ARCHIVE_SCHEME}https://example.com/restore-archive",
+                    pageUrl = "https://example.com/restore-archive",
+                    fileName = "restore-archive.zip",
+                    mimeType = "application/zip",
+                    filePath = archivePath,
+                    totalBytes = null,
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    downloadedBytes = 10L,
+                )
+            )
+
+            // Returns false on restore()'s isCurrentlyOnline() check, then immediately flips online before
+            // startNetworkObserver() subscribes.
+            val backing = MutableStateFlow(false)
+            val flipped = AtomicInteger(0)
+            val flippingMonitor = object : NetworkMonitor {
+                override val isOnline: StateFlow<Boolean> = backing.asStateFlow()
+                override fun isCurrentlyOnline(): Boolean {
+                    val current = backing.value
+                    if (flipped.compareAndSet(0, 1)) {
+                        backing.value = true
+                    }
+                    return current
+                }
+            }
+            val lister = FakeLister(listOf("x.jpg" to "https://cdn/x"))
+            val downloader = ScriptedDownloader { _, url, saveFile, _ ->
+                saveFile.writeText(url.substringAfterLast('/'))
+                Result.success(saveFile)
+            }
+            val manager = newManager(
+                downloader = downloader,
+                networkMonitor = flippingMonitor,
+                archiveLister = lister,
+            )
+
+            manager.restore()
+
+            awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+            awaitTask(manager, id = 2L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+            awaitTask(manager, id = 3L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+            Unit
+        }
+
+    @Test
+    fun `archive retry waking up while offline moves to WAITING_FOR_NETWORK without starting a transfer`() =
+        runBlocking {
+            val baseMonitor = FakeNetworkMonitor(initialOnline = true)
+            val snapshotOnline = java.util.concurrent.atomic.AtomicBoolean(true)
+            val monitor = object : NetworkMonitor {
+                override val isOnline: StateFlow<Boolean> = baseMonitor.isOnline
+                override fun isCurrentlyOnline(): Boolean = snapshotOnline.get()
+            }
+            val lister = FakeLister(listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"))
+            val failOnce = AtomicInteger(1)
+            val downloader = ScriptedDownloader { _, url, saveFile, _ ->
+                if (url.endsWith("/b") && failOnce.getAndDecrement() > 0) {
+                    // Fail while STILL online so afterArchiveFileFailed schedules a retry timer.
+                    Result.failure(IOException("HTTP 503: Service Unavailable"))
+                } else {
+                    saveFile.writeBytes(url.toByteArray())
+                    Result.success(saveFile)
+                }
+            }
+            val manager = newManager(
+                downloader = downloader,
+                networkMonitor = monitor,
+                archiveLister = lister,
+                archiveRetryDelaysMillis = listOf(5L, 5L),
+            )
+            manager.restore()
+            baseMonitor.awaitObserved(true)
+
+            // Snapshot flips offline right as the retry wakes up, before networkJob has received the offline edge.
+            manager.onArchiveRetryWaking = {
+                snapshotOnline.set(false)
+            }
+
+            manager.startArchive(
+                ArchiveRequest(
+                    source = "${ARCHIVE_SCHEME}https://example.com/retry-offline",
+                    pageUrl = "https://example.com/retry-offline",
+                    fileName = "retry-offline.zip",
+                    title = "Retry Offline",
+                )
+            )
+
+            awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.WAITING_FOR_NETWORK }
+            assertEquals(
+                "waking archive retry must not start a transfer while offline",
+                listOf("https://cdn/a", "https://cdn/b"),
+                downloader.starts.toList(),
+            )
+
+            // Reconnect resumes cleanly and completes.
+            manager.onArchiveRetryWaking = {}
+            baseMonitor.setOnline(false)
+            baseMonitor.awaitObserved(false)
+            snapshotOnline.set(true)
+            baseMonitor.setOnline(true)
+            awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+            assertEquals(listOf("https://cdn/a", "https://cdn/b", "https://cdn/b"), downloader.starts.toList())
+        }
+
+    @Test
+    fun `pauseOfflineArchiveRetries racing with a waking archive retry leaves no active transfer while waiting`() =
+        runBlocking {
+            val monitor = FakeNetworkMonitor(initialOnline = true)
+            val lister = FakeLister(listOf("a.jpg" to "https://cdn/a", "b.jpg" to "https://cdn/b"))
+            val failOnce = AtomicInteger(1)
+            val activeTransfers = AtomicInteger(0)
+            val inFlightCallbacks = CopyOnWriteArrayList<() -> Unit>()
+            val downloader = object : MediaDownloader {
+                val starts = CopyOnWriteArrayList<String>()
+                val cancelled = CopyOnWriteArrayList<Long>()
+                override fun start(
+                    taskId: Long,
+                    url: String,
+                    saveFile: File,
+                    userAgent: String?,
+                    cookies: String?,
+                    referer: String?,
+                    fromBytes: Long,
+                    onMeta: ((String?) -> Unit)?,
+                    onProgress: (Long, Long?) -> Unit,
+                    onComplete: (Result<File>) -> Unit,
+                ) {
+                    starts += url
+                    when {
+                        url.endsWith("/a") -> {
+                            saveFile.writeBytes(url.toByteArray())
+                            onComplete(Result.success(saveFile))
+                        }
+                        url.endsWith("/b") && failOnce.getAndDecrement() > 0 -> {
+                            // Fail while online so retryJob is scheduled.
+                            onComplete(Result.failure(IOException("HTTP 503: Service Unavailable")))
+                        }
+                        url.endsWith("/b") && !monitor.isCurrentlyOnline() -> {
+                            // Simulate an active HttpDownloader transfer that stays open until cancelled.
+                            activeTransfers.incrementAndGet()
+                            inFlightCallbacks += {
+                                activeTransfers.decrementAndGet()
+                                onComplete(Result.failure(IOException("cancelled")))
+                            }
+                        }
+                        else -> {
+                            saveFile.writeBytes(url.toByteArray())
+                            onComplete(Result.success(saveFile))
+                        }
+                    }
+                }
+
+                override fun cancel(taskId: Long) {
+                    cancelled += taskId
+                    val pending = inFlightCallbacks.toList()
+                    inFlightCallbacks.clear()
+                    pending.forEach { it() }
+                }
+
+                override fun holdsSameBytes(
+                    url: String,
+                    saveFile: File,
+                    userAgent: String?,
+                    cookies: String?,
+                    referer: String?,
+                    expectedTotal: Long?,
+                ): Boolean = true
+            }
+
+            val manager = newManager(
+                downloader = downloader,
+                networkMonitor = monitor,
+                archiveLister = lister,
+                archiveRetryDelaysMillis = listOf(5L, 5L),
+            )
+            manager.restore()
+            monitor.awaitObserved(true)
+
+            val retryAtGate = CompletableDeferred<Unit>()
+            val releaseRetry = CompletableDeferred<Unit>()
+            manager.onArchiveRetryWaking = {
+                retryAtGate.complete(Unit)
+                runBlocking { releaseRetry.await() }
+            }
+            // Release the waking retry right as pauseOfflineArchiveRetries enters waitForNetwork (before lockOf).
+            manager.onBeforeWaitForNetwork = {
+                releaseRetry.complete(Unit)
+            }
+
+            manager.startArchive(
+                ArchiveRequest(
+                    source = "${ARCHIVE_SCHEME}https://example.com/retry-race",
+                    pageUrl = "https://example.com/retry-race",
+                    fileName = "retry-race.zip",
+                    title = "Retry Race",
+                )
+            )
+
+            withTimeout(2_000L) { retryAtGate.await() }
+            monitor.setOnline(false)
+            monitor.awaitObserved(false)
+            awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+            assertEquals(DownloadState.WAITING_FOR_NETWORK, manager.downloads.value.single().state)
+            assertEquals(
+                "no active HttpDownloader transfer may remain while archive is WAITING_FOR_NETWORK",
+                0,
+                activeTransfers.get(),
+            )
+
+            manager.onArchiveRetryWaking = {}
+            manager.onBeforeWaitForNetwork = {}
+            monitor.setOnline(true)
+            awaitTask(manager, id = 1L, timeoutMs = 2_000L) { it.state == DownloadState.COMPLETED }
+            Unit
         }
 }
