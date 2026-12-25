@@ -1161,7 +1161,7 @@ class DownloadManager(
             newRun(t.id)
         }
         val fresh = try {
-            relookup?.find(source, wantSound = false)
+            relookup?.findStream(source)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

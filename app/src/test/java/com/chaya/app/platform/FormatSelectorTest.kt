@@ -633,6 +633,82 @@ class FormatSelectorTest {
         }
     }
 
+    @Test
+    fun `unsized HLS and DASH streams with audio offer Video only when no sized video or direct file exists`() {
+        val unsizedHls = PlatformFormatFixtures.format(
+            id = "hls-master", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 1500.0,
+        )
+        val unsizedDash = PlatformFormatFixtures.format(
+            id = "dash-master", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/manifest.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 2500.0,
+        )
+        val silentHls = PlatformFormatFixtures.format(
+            id = "hls-silent", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/silent.m3u8", vcodec = "avc1.640028", acodec = "none",
+        )
+        val silentDash = PlatformFormatFixtures.format(
+            id = "dash-silent", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/silent.mpd", vcodec = "avc1.640028", acodec = "none",
+        )
+
+        val hlsOnly = FormatSelector.choices(media(unsizedHls), canMerge = false)
+        assertEquals(listOf("Video"), hlsOnly.map { it.label })
+        assertEquals("hls-master", hlsOnly.single().file.id)
+        assertNull(hlsOnly.single().quality)
+        assertEquals("mp4", hlsOnly.single().savedAs)
+        assertEquals("MP4", hlsOnly.single().detail)
+
+        val dashOnly = FormatSelector.choices(media(unsizedDash), canMerge = false)
+        assertEquals(listOf("Video"), dashOnly.map { it.label })
+        assertEquals("dash-master", dashOnly.single().file.id)
+        assertNull(dashOnly.single().quality)
+        assertEquals("mp4", dashOnly.single().savedAs)
+
+        // Direct complete file beats unsized streams.
+        val direct = complete("direct", null, null)
+        assertEquals("direct", FormatSelector.choices(media(unsizedDash, unsizedHls, direct), canMerge = false).single().file.id)
+
+        // Sized video suppresses unsized stream fallback.
+        val withSized = FormatSelector.choices(media(complete("720", 1280, 720), unsizedHls, unsizedDash), canMerge = false)
+        assertEquals(listOf("720p"), withSized.map { it.label })
+
+        // Silent unsized streams and live streams are rejected.
+        assertTrue(FormatSelector.choices(media(silentHls, silentDash), canMerge = true).isEmpty())
+        assertTrue(FormatSelector.choices(media(unsizedHls, live = true), canMerge = true).isEmpty())
+    }
+
+    @Test
+    fun `audio-only HLS stream falls back to Audio only with M4A detail and never pairs with direct picture`() {
+        val hlsAudioLow = PlatformFormatFixtures.format(
+            id = "hls-a-low", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio-low.m3u8", vcodec = "none", acodec = "mp4a.40.2", abr = 64.0,
+        )
+        val hlsAudioHigh = PlatformFormatFixtures.format(
+            id = "hls-a-high", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio-high.m3u8", vcodec = "none", acodec = "mp4a.40.2", abr = 128.0,
+        )
+        val picture = pictureOnly("137", 1920, 1080, vcodec = "avc1.640028")
+
+        // Falls back to best audio-only HLS stream when no direct audio exists, with M4A detail.
+        val audioOnly = FormatSelector.choices(media(hlsAudioLow, hlsAudioHigh), canMerge = false)
+        assertEquals(listOf("Audio only"), audioOnly.map { it.label })
+        assertEquals("hls-a-high", audioOnly.single().file.id)
+        assertTrue(audioOnly.single().isAudioOnly)
+        assertEquals("m4a", audioOnly.single().savedAs)
+        assertEquals("M4A", audioOnly.single().detail)
+
+        // Never pairs stream audio with a direct picture-only track.
+        val pictureAndStreamAudio = FormatSelector.choices(media(picture, hlsAudioHigh), canMerge = true)
+        assertEquals(listOf("Audio only"), pictureAndStreamAudio.map { it.label })
+        assertEquals("hls-a-high", pictureAndStreamAudio.single().file.id)
+
+        // Direct audio file takes precedence over audio-only HLS stream.
+        val directAudio = audio("140", ext = "m4a", abr = 96.0)
+        val directWins = FormatSelector.choices(media(hlsAudioHigh, directAudio), canMerge = false)
+        assertEquals("140", directWins.single().file.id)
+    }
+
     // region fixtures
 
     private fun media(vararg formats: PlatformFormat, live: Boolean = false) = PlatformMedia(

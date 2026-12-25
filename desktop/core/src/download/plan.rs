@@ -473,4 +473,67 @@ mod tests {
             "Monsoon trip.jpg"
         );
     }
+
+    #[test]
+    fn unsized_streams_plan_and_refresh_with_can_save_gating() {
+        let hls = Format {
+            id: "hls-master".into(),
+            format_id: Some("hls-master".into()),
+            url: "https://cdn.example/master.m3u8".into(),
+            ext: Some("ts".into()),
+            protocol: Some("m3u8_native".into()),
+            video_codec: Some("avc1.640028".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let media = Media { title: "Unsized".into(), formats: vec![hls.clone()], ..Media::default() };
+
+        // Gated by `streams`: cannot save when streams are disabled.
+        assert!(plan(&media, "Video", "https://site.example/v", Path::new("D"), NEVER, false).is_none());
+
+        let planned = plan(&media, "Video", "https://site.example/v", Path::new("D"), NEVER, true).unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].choice, "Video");
+        assert_eq!(planned[0].file_name, "Unsized.mp4");
+        assert!(planned[0].source.stream);
+
+        let mut task: Task = serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+        task.choice = planned[0].choice.clone();
+        task.source = planned[0].source.clone();
+        task.sound = None;
+
+        // Fresh refresh succeeds when streams are enabled and fails when streams are disabled or stream is unsavable.
+        let refreshed_media = Media {
+            formats: vec![Format { url: "https://cdn.example/fresh.m3u8".into(), ..hls.clone() }],
+            ..media.clone()
+        };
+        let refreshed = fresh(&refreshed_media, &task, NEVER, true).unwrap();
+        assert_eq!(refreshed.source.url, "https://cdn.example/fresh.m3u8");
+        assert!(refreshed.source.stream);
+        assert!(fresh(&refreshed_media, &task, NEVER, false).is_none());
+
+        // Listed-fragment unsized DASH plans and refreshes; unsavable DASH without fragments is rejected by can_save.
+        let pieces = vec!["https://cdn.example/init.mp4".to_string(), "https://cdn.example/1.m4s".to_string()];
+        let dash_listed = Format {
+            id: "dash-unsized".into(),
+            format_id: Some("dash-unsized".into()),
+            url: "https://cdn.example/manifest.mpd".into(),
+            ext: Some("mp4".into()),
+            protocol: Some("http_dash_segments".into()),
+            video_codec: Some("avc1.640028".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            fragments: pieces.clone(),
+            ..Format::default()
+        };
+        let dash_media = Media { title: "DashClip".into(), formats: vec![dash_listed.clone()], ..Media::default() };
+        let dash_plan = plan(&dash_media, "Video", "https://site.example/d", Path::new("D"), NEVER, true).unwrap();
+        assert_eq!(dash_plan[0].file_name, "DashClip.mp4");
+        assert_eq!(dash_plan[0].source.fragments, pieces);
+
+        task.choice = dash_plan[0].choice.clone();
+        task.source = dash_plan[0].source.clone();
+        let unsavable_dash_media =
+            Media { formats: vec![Format { fragments: Vec::new(), ..dash_listed }], ..dash_media };
+        assert!(fresh(&unsavable_dash_media, &task, NEVER, true).is_none());
+    }
 }

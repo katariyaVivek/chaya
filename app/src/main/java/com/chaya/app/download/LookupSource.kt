@@ -68,4 +68,10 @@ fun interface Relookup {
      * [wantSound] says the download joins a separate sound track.
      */
     suspend fun find(source: LookupSource, wantSound: Boolean): FreshTracks?
+
+    /**
+     * As [find], for a download that is an HLS or DASH stream: the fresh address is a stream's too, never a plain
+     * file's, as [find]'s is never a stream's.
+     */
+    suspend fun findStream(source: LookupSource): FreshTracks? = find(source, wantSound = false)
 }
