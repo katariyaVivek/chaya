@@ -254,14 +254,18 @@ class DownloadManagerNonEngineRacesTest {
 
     @Test
     fun `stream resumeDownload racing with deleteTask starts no stream transfer and stays deleted`() = runBlocking {
-        val (streamUrl, hits) = startStreamServer()
+        val paused = CountDownLatch(1)
+        val (streamUrl, hits) = startStreamServer(holdSegmentUntil = paused)
         val manager = newManager()
         manager.restore()
 
         manager.startDownload(streamMedia(streamUrl))
         awaitTask(manager) { it.state == DownloadState.DOWNLOADING }
+        // Both requests of the first start are in, so none of them comes late and is taken for the resume's
+        withTimeout(TIMEOUT_MS) { while (hits.get() < 2) delay(10) }
         manager.pauseDownload(1)
         awaitTask(manager) { it.state == DownloadState.PAUSED }
+        paused.countDown()
         awaitStreamInactive(manager, "chaya_task_1")
         val hitsBeforeResume = hits.get()
 
@@ -654,7 +658,8 @@ class DownloadManagerNonEngineRacesTest {
         pageUrl = "https://www.instagram.com/someone/",
     )
 
-    private fun startStreamServer(): Pair<String, AtomicInteger> {
+    /** A stream of one segment, and how many requests came: two for a whole download. */
+    private fun startStreamServer(holdSegmentUntil: CountDownLatch = CountDownLatch(0)): Pair<String, AtomicInteger> {
         val hits = AtomicInteger(0)
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -667,9 +672,12 @@ class DownloadManagerNonEngineRacesTest {
                                 "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n" +
                                     "#EXTINF:2.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
                             )
-                        "/seg0.ts" -> MockResponse()
-                            .setHeader("Content-Type", "video/mp2t")
-                            .setBody("segment-bytes")
+                        "/seg0.ts" -> {
+                            holdSegmentUntil.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            MockResponse()
+                                .setHeader("Content-Type", "video/mp2t")
+                                .setBody("segment-bytes")
+                        }
                         else -> MockResponse().setResponseCode(404)
                     }
                 }

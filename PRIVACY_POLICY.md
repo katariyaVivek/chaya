@@ -73,7 +73,7 @@ a new phone.
   the app's cache, until Android clears it. *Share* hands a clip only to the app you pick; *Save to phone* puts a
   copy in your phone's Movies (or Downloads, for SRT).
 - Where you stopped each saved video in Chaya's player (the time, the video's length and when you stopped), so
-  it starts there again and Home offers *Continue*: **on your phone only**, in the app's preferences. It is
+  it starts there again and Home says where you stopped: **on your phone only**, in the app's preferences. It is
   deleted with its download.
 - Settings › AI model (the service you chose, its address and model, and its key): **on your phone only**, in the
   app's preferences. The key is encrypted with a key kept in the Android Keystore, which never leaves the phone and

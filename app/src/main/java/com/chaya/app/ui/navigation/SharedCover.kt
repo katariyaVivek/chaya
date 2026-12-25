@@ -52,9 +52,9 @@ internal fun SharedTransitionScope.CoversOf(from: String?, screen: AnimatedVisib
  * As wide as there is room and [shape] times as wide as tall, but on its way, whatever size it is given then:
  * `aspectRatio` keeps its shape even against that, so the picture did not line up with the one it was becoming.
  */
-internal fun Modifier.coverShape(tallest: Dp = Dp.Infinity, shape: () -> Float): Modifier =
+internal fun Modifier.coverShape(shape: () -> Float): Modifier =
     fillMaxWidth().layout { measurable, constraints ->
-        val height = constraints.constrainHeight(minOf(constraints.maxWidth / shape(), tallest.toPx()).roundToInt())
+        val height = constraints.constrainHeight((constraints.maxWidth / shape()).roundToInt())
         val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
         layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
@@ -66,10 +66,11 @@ internal data class CoverKey(val taskId: Long, val from: String)
  * Marks the picture of the saved video [taskId]; put it before what gives the picture its size. On its way the picture is
  * laid out anew at each size, not drawn at one size and stretched, which stretched its corners and badge with it. The
  * one arriving is whole from the start, under the one leaving, which fades: both half clear showed the page through them.
+ * [corners] are those of the card it is on, which it has on the way too.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun Modifier.sharedCover(taskId: Long): Modifier {
+internal fun Modifier.sharedCover(taskId: Long, corners: Dp = 14.dp): Modifier {
     val flight = LocalCoverFlight.current ?: return this
     val from = flight.from ?: return this
     if (LocalReducedMotion.current) return this
@@ -83,7 +84,7 @@ internal fun Modifier.sharedCover(taskId: Long): Modifier {
             boundsTransform = { _, _ -> tween(ChayaMotion.DurationTravel, easing = ChayaMotion.EasingTravel) },
             resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
             zIndexInOverlay = if (leaving) 1f else 0f,
-            clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(14.dp)),
+            clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(corners)),
         )
     }
 }

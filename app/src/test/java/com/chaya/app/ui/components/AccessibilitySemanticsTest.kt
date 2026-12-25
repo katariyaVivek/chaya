@@ -9,7 +9,9 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import com.chaya.app.ChayaApplication
@@ -33,7 +35,6 @@ import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.downloads.SaidSheet
 import com.chaya.app.history.HistoryContent
 import com.chaya.app.home.HomeContent
-import com.chaya.app.home.HomeShelf
 import com.chaya.app.library.LibraryGrid
 import com.chaya.app.library.LibraryItem
 import com.chaya.app.library.PictureViewer
@@ -420,22 +421,15 @@ class AccessibilitySemanticsTest {
     // ---- 7 audited screen section header groups + dynamic live regions ---- //
 
     @Test
-    fun `HomeScreen exposes heading semantics on Recently saved`() {
-        val tasks = listOf(
-            sampleTask(1, DownloadState.COMPLETED, fileName = "first.mp4"),
-            sampleTask(2, DownloadState.COMPLETED, fileName = "second.mp4"),
-        )
-        val shelf = HomeShelf.of(tasks)
+    fun `Home's sheet exposes heading semantics on its title and what it holds`() {
+        val tasks = listOf(sampleTask(1, DownloadState.FAILED, fileName = "first.mp4"), sampleTask(2, DownloadState.COMPLETED, fileName = "second.mp4"))
         composeRule.setContent {
-            HomeContent(
-                shelf = shelf,
-                files = null,
-                onPlace = {},
-                onPlay = {},
-            )
+            HomeContent(tasks = tasks, files = null, onPlace = {}, actions = DownloadActions())
         }
+        composeRule.onNodeWithContentDescription("Nothing is saving, 1 didn't save").performClick()
 
-        composeRule.onNodeWithText("Recently saved").assert(isHeading)
+        composeRule.onNodeWithText("Nothing is saving").assert(isHeading)
+        composeRule.onNodeWithText("Didn't save").assert(isHeading)
     }
 
     @Test

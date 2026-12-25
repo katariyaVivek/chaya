@@ -103,7 +103,7 @@ import com.chaya.app.history.Suggestion
 import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
-import com.chaya.app.home.HomeShelf
+import com.chaya.app.home.Saving
 import com.chaya.app.home.Place
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
@@ -660,7 +660,7 @@ fun BrowserScreen(
 
     val downloads by viewModel.downloads.collectAsState()
     // How the downloads still going are getting on, as the bar's Library slot shows it on every screen
-    val saving = remember(downloads) { HomeShelf.progressOf(downloads) }
+    val saving = remember(downloads) { Saving.of(downloads) }
 
     /** What the person copied, as text; read only when they tap Paste or the bar's Paste a link. */
     fun copiedText(): String = context.getSystemService(ClipboardManager::class.java)?.primaryClip

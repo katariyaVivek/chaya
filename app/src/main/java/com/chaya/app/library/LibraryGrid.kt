@@ -160,9 +160,8 @@ internal fun tileLabel(item: LibraryItem): String = when (item) {
 }
 
 /**
- * A saved thing as Chaya shows it everywhere (DESIGN.md, Saved card): its picture at 16:10 with its badges, its name,
- * and what it is. The Library's grid and Home's *Recently saved* both draw this one card; [modifier] gives its width
- * and what a tap does.
+ * A saved thing in the Library's grid (DESIGN.md, Saved card): its picture at 16:10 with its badges, its name, and what
+ * it is. [modifier] gives its width and what a tap does.
  */
 @Composable
 internal fun SavedCard(item: LibraryItem, files: LibraryFiles?, modifier: Modifier = Modifier, selected: Boolean = false) {
