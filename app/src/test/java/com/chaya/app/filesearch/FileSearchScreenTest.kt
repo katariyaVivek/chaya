@@ -149,6 +149,22 @@ class FileSearchScreenTest {
     }
 
     @Test
+    fun `a site taken off the list is not searched again by the last search or by Try again`() {
+        val app = RuntimeEnvironment.getApplication()
+        val sites = MySites.from(app)
+        sites.add("https://gone.example/")
+        val first = FileSearchViewModel(app)
+        first.search(FileQuery("moonlight sonata"))
+        val address = sites.addresses.value.single()
+        assertEquals(listOf(address), first.run.value?.query?.sites)
+        sites.remove(address)
+
+        val again = FileSearchViewModel(app)
+        again.open("")
+        assertEquals("moonlight sonata" to emptyList<String>(), again.run.value?.query?.let { it.words to it.sites })
+    }
+
+    @Test
     fun `a search is made again as it was asked after Android closed the app`() {
         val handle = SavedStateHandle()
         FileSearchViewModel(RuntimeEnvironment.getApplication(), handle).search(FileQuery("moonlight sonata", SearchKind.AUDIO, newest = true))

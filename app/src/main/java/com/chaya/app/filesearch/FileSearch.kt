@@ -116,10 +116,8 @@ class FileSearch(
 
     private val kept get() = memory.kept
 
-    /** Shows the last search made on any screen, when this one has made none; what it found is still known for a while. */
-    fun takeUpLast() {
-        if (_run.value == null) memory.last?.let(::search)
-    }
+    /** The last search made on any screen; what it found is still known for a while. Its sites are those of then. */
+    val lastAnywhere: FileQuery? get() = memory.last
 
     fun search(query: FileQuery) {
         val asked = query.copy(words = query.words.trim())
@@ -137,11 +135,14 @@ class FileSearch(
     // The person's sites are the same to every other source
     private fun keyOf(source: FileSource, query: FileQuery) = source to query.copy(onlyMine = false, sites = emptyList())
 
-    /** Asks the sources that failed once more, keeping what the others found. */
-    fun tryAgain() {
-        val failed = _run.value?.failed?.keys.orEmpty()
-        if (failed.isEmpty()) return
-        _run.update { run -> run?.copy(answers = run.answers + failed.associateWith { SourceAnswer.Looking }) }
+    /** Asks the sources that failed once more, keeping what the others found; of the person's own, those in [sites] now. */
+    fun tryAgain(sites: List<String>) {
+        val before = _run.value?.takeIf { it.failed.isNotEmpty() } ?: return
+        val query = before.query.copy(sites = sites)
+        val failed = before.failed.keys.filter { it in query.sources }
+        _run.update { run ->
+            run?.copy(query = query, answers = run.answers - before.failed.keys + failed.associateWith { SourceAnswer.Looking })
+        }
         _run.value?.let { run -> failed.forEach { ask(run, it) } }
     }
 

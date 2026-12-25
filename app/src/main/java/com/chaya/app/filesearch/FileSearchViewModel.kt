@@ -31,13 +31,19 @@ class FileSearchViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Searches for [query], in the person's own sites too. */
-    fun search(query: FileQuery) {
+    /** The person's sites as they are now. */
+    private fun mySites(): List<String> = MySites.from(app).addresses.value
+
+    /** Searches for what is [asked], in the person's own sites too. */
+    fun search(asked: FileQuery) {
+        val sites = mySites()
+        // Without sites there is nothing to search only
+        val query = asked.copy(sites = sites, onlyMine = asked.onlyMine && sites.isNotEmpty())
         handle[WORDS] = query.words
         handle[KIND] = query.kind?.name
         handle[NEWEST] = query.newest
         handle[ONLY_MINE] = query.onlyMine
-        fileSearch.search(query.copy(sites = MySites.from(app).addresses.value))
+        fileSearch.search(query)
     }
 
     /** The screen was opened: for [words] from the address bar, or, blank, to go on from the last search. */
@@ -46,11 +52,12 @@ class FileSearchViewModel @JvmOverloads constructor(
             run.value != null -> Unit
             // Among every kind, whatever the last search was for
             words.isNotBlank() -> search(FileQuery(words))
-            else -> fileSearch.takeUpLast()
+            // Asked anew, so a site taken off the list since is left alone
+            else -> fileSearch.lastAnywhere?.let(::search)
         }
     }
 
-    fun tryAgain() = fileSearch.tryAgain()
+    fun tryAgain() = fileSearch.tryAgain(mySites())
     fun save(file: FoundFile) = app.downloadManager.startDownload(file.toDownload())
 
     private companion object {
