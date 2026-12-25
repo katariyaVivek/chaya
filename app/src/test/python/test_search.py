@@ -1,6 +1,7 @@
 """Finding files by name, against a local server standing in for every source: nothing here uses the internet."""
 import importlib
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -61,8 +62,10 @@ def web(monkeypatch):
     monkeypatch.setattr(search, 'ODCRAWLER', web.address + '/links')
     monkeypatch.setattr(search, 'ARCHIVE', web.address + '/ia')
     monkeypatch.setattr(search, 'EYEDEX', web.address + '/eyedex')
-    monkeypatch.setattr(search, '_is_public', lambda url: True)
-    monkeypatch.setenv('NO_PROXY', '127.0.0.1')
+    monkeypatch.setattr(search, '_on_the_internet', lambda address: True)
+    # Both stand-ins on this computer; one of the two spellings may be set where the tests run
+    for name in ('NO_PROXY', 'no_proxy'):
+        monkeypatch.setenv(name, '127.0.0.1,films.example')
     yield web
     web.server.shutdown()
     web.server.server_close()
@@ -189,6 +192,40 @@ def test_a_file_that_moved_is_followed_but_never_onto_the_persons_own_network(we
 ])
 def test_only_addresses_on_the_internet_are_called(url, public):
     assert search._is_public(url) is public
+
+
+def names_lead_to(monkeypatch, *answers):
+    """films.example is at each of [answers] in turn, then stays at the last."""
+    really, left = socket.getaddrinfo, list(answers)
+
+    def look_up(host, port, *args, **kwargs):
+        if host != 'films.example':
+            return really(host, port, *args, **kwargs)
+        address = left.pop(0) if len(left) > 1 else left[0]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port or 0))]
+    monkeypatch.setattr(socket, 'getaddrinfo', look_up)
+
+
+def list_on_films_example(web):
+    url = f'http://films.example:{web.server.server_port}/clip.mp4'
+    web.json('/links', {'hits': {'hits': [{'_source': {'url': url}}]}})
+    web.file('/clip.mp4')
+
+
+def test_a_server_is_asked_at_the_address_its_name_leads_to(web, monkeypatch):
+    names_lead_to(monkeypatch, '127.0.0.1')
+    list_on_films_example(web)
+
+    assert names(found('odcrawler', 'clip')) == ['clip.mp4']
+
+
+def test_a_name_that_leads_home_once_it_was_judged_is_not_followed(web, monkeypatch):
+    monkeypatch.setattr(search, '_on_the_internet', lambda address: address.is_global)
+    names_lead_to(monkeypatch, '1.1.1.1', '127.0.0.1')
+    list_on_films_example(web)
+
+    assert found('odcrawler', 'clip') == []
+    assert not web.asked_for('/clip.mp4')
 
 
 # --- The Internet Archive ---

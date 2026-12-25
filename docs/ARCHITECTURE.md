@@ -172,7 +172,8 @@ and video ads emptied on every site.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
-  waited for once. `_is_public` refuses addresses on the person's own network, redirects included: anyone can put an
+  waited for once. `_is_public` refuses addresses on the person's own network, redirects included, and the connection goes to the very
+  address that was judged (`_PublicOnly`), so a name cannot answer differently the second time: anyone can put an
   address in an index.
 - `FileSearch` asks all the places at once and shows each answer as it comes. Python cannot be stopped halfway, so an
   answer to a search already left is dropped by its number. A file is saved by `DownloadManager` as any link is; a

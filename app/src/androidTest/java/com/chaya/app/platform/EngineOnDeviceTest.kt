@@ -78,17 +78,17 @@ class EngineOnDeviceTest {
             }
             val search = python().getModule("chaya_engine.search")
             val address = search["EYEDEX"]
-            val isPublic = search["_is_public"]
+            val onTheInternet = search["_on_the_internet"]
             try {
                 search.put("EYEDEX", server.url("/eyedex").toString())
                 // The search never asks a server on this device, which this one is
-                search.put("_is_public", python().builtins["bool"])
+                search.put("_on_the_internet", python().builtins["bool"])
                 val found = runBlocking { PlatformEngine(context).find(FileSource.EYEDEX, "beethovn symphony", SearchKind.AUDIO) }
                 assertEquals(listOf("Beethoven Symphony 5.mp3"), found.map { it.name })
                 assertEquals(2048L, found.single().sizeBytes)
             } finally {
                 search.put("EYEDEX", address)
-                search.put("_is_public", isPublic)
+                search.put("_on_the_internet", onTheInternet)
             }
         }
     }

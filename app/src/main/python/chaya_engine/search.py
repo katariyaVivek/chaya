@@ -25,6 +25,10 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import HTTPError
 
 SOURCES = ('odcrawler', 'archive', 'eyedex', 'sites')
 
@@ -366,8 +370,9 @@ def _check(result):
         for _ in range(4):
             if not _is_public(url):
                 return False
-            with requests.get(url, headers={**_HEADERS, 'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'},
-                              timeout=_CHECK_TIMEOUT, stream=True, allow_redirects=False) as answer:
+            with _public_session() as session, \
+                    session.get(url, headers={**_HEADERS, 'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'},
+                                timeout=_CHECK_TIMEOUT, stream=True, allow_redirects=False) as answer:
                 if answer.is_redirect:
                     url = urljoin(url, answer.headers['Location'])
                     continue
@@ -398,14 +403,74 @@ def _is_public(url):
     if parts.scheme not in ('http', 'https') or not parts.hostname:
         return False
     try:
-        addresses = [ipaddress.ip_address(parts.hostname)]
+        return all(_on_the_internet(address) for address in _addresses(parts.hostname))
+    except (OSError, UnicodeError):
+        return True  # the request will say that there is no such server
+
+
+def _on_the_internet(address):
+    return address.is_global
+
+
+def _addresses(host):
+    host = host.strip('[]')
+    try:
+        return [ipaddress.ip_address(host)]
     except ValueError:
-        try:
-            addresses = [ipaddress.ip_address(info[4][0].split('%')[0])
-                         for info in socket.getaddrinfo(parts.hostname, None)]
-        except (OSError, UnicodeError):
-            return True  # the request will say that there is no such server
-    return all(address.is_global for address in addresses)
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        return list(dict.fromkeys(ipaddress.ip_address(info[4][0].split('%')[0]) for info in found))
+
+
+class _PublicOnly:
+    """A connection to the very addresses that were found to be on the internet. A name looked up once to be judged and
+    again to connect could answer differently the second time, and lead onto the person's network."""
+
+    def _new_conn(self):
+        name = self.host
+        addresses = _addresses(name)
+        if not addresses or not all(_on_the_internet(address) for address in addresses):
+            raise OSError(f'{name} is not on the internet')
+        for address in addresses:
+            # The name itself is put back for the request and for TLS, which come after
+            self.host = str(address)
+            try:
+                return super()._new_conn()
+            except HTTPError:
+                if address == addresses[-1]:
+                    raise
+            finally:
+                self.host = name
+
+
+class _PublicHTTPConnection(_PublicOnly, HTTPConnection):
+    pass
+
+
+class _PublicHTTPSConnection(_PublicOnly, HTTPSConnection):
+    pass
+
+
+class _PublicHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _PublicHTTPConnection
+
+
+class _PublicHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _PublicHTTPSConnection
+
+
+class _PublicAdapter(HTTPAdapter):
+    """Only for direct connections: through a proxy, it is the proxy that looks the name up."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {'http': _PublicHTTPPool, 'https': _PublicHTTPSPool}
+
+
+def _public_session():
+    session = requests.Session()
+    session.mount('http://', _PublicAdapter())
+    session.mount('https://', _PublicAdapter())
+    return session
 
 
 # --- Small things ----------------------------------------------------------------------------------------------------
