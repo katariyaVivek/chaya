@@ -31,6 +31,8 @@ pub mod session;
 pub mod sound;
 pub mod speech;
 pub mod subtitles;
+#[doc(hidden)]
+pub mod test_tools;
 pub mod translate;
 pub mod video;
 pub mod xmeml;

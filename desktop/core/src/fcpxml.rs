@@ -744,8 +744,8 @@ mod tests {
     /// English subtitles as titles: its frame rate, size, length and sound as the file names them.
     #[tokio::test]
     async fn the_tours_video_read_by_ffmpeg_is_a_project_on_its_own_frames() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("the_tours_video_read_by_ffmpeg_is_a_project_on_its_own_frames")
+        else {
             return;
         };
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tour/fixtures");

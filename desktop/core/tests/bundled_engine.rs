@@ -8,12 +8,13 @@ use chaya_core::engine::Engine;
 
 #[test]
 fn the_prepared_engine_starts_and_its_pieces_fit_together() {
-    let Some(folder) = std::env::var_os("CHAYA_ENGINE_DIR").map(PathBuf::from) else {
-        eprintln!("CHAYA_ENGINE_DIR is not set; skipping the prepared engine's check.");
+    let Some(bundled) = chaya_core::test_tools::engine_dir("the_prepared_engine_starts_and_its_pieces_fit_together")
+    else {
         return;
     };
+    let folder = &bundled.dir;
     let cache = tempfile::tempdir().unwrap();
-    let engine = Engine::in_folder(&folder, cache.path().to_path_buf());
+    let engine = Engine::in_folder(folder, cache.path().to_path_buf());
     let status = engine.selftest().unwrap_or_else(|f| panic!("the engine did not run: {f:?}"));
 
     let manifest: serde_json::Value =
@@ -37,18 +38,13 @@ fn the_prepared_engine_starts_and_its_pieces_fit_together() {
 #[tokio::test]
 async fn the_prepared_ffmpeg_joins_a_picture_and_its_sound_and_saves_a_stream() {
     use chaya_core::download::http::Outcome;
-    use chaya_core::download::join::Joiner;
 
-    let Some(folder) = std::env::var_os("CHAYA_ENGINE_DIR").map(PathBuf::from) else {
-        eprintln!("CHAYA_ENGINE_DIR is not set; skipping the prepared ffmpeg's check.");
-        return;
-    };
-    let Some(joiner) =
-        ["ffmpeg.exe", "ffmpeg"].iter().map(|n| folder.join(n)).find(|p| p.is_file()).map(|ffmpeg| Joiner { ffmpeg })
+    let Some(bundled) =
+        chaya_core::test_tools::engine_dir("the_prepared_ffmpeg_joins_a_picture_and_its_sound_and_saves_a_stream")
     else {
-        eprintln!("This engine carries no ffmpeg; skipping its check.");
         return;
     };
+    let joiner = bundled.joiner();
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures");
     let out = tempfile::tempdir().unwrap();
     let joined = out.path().join("Clip (240p).mp4.part");

@@ -1526,8 +1526,7 @@ mod tests {
     /// accent colour among the frame's colours before the first word is said, the accent while one is.
     #[tokio::test]
     async fn libass_lights_the_word_being_said() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("libass_lights_the_word_being_said") else {
             return;
         };
         let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tour/fixtures/A walk in the park.mp4");
@@ -1658,8 +1657,7 @@ mod tests {
     /// that), the subtitles drawn on, as MPEG-4 (Linux has no Windows encoder): its length, size and streams.
     #[tokio::test]
     async fn a_clip_is_cut_exactly_with_its_subtitles_drawn_on() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("a_clip_is_cut_exactly_with_its_subtitles_drawn_on") else {
             return;
         };
         let fonts = Path::new("/usr/share/fonts/truetype/dejavu");
@@ -1717,8 +1715,7 @@ mod tests {
     /// With CI's ffmpeg: a GIF, a clip fitted to a size, and a clip with its loudness evened, each made.
     #[tokio::test]
     async fn a_gif_a_size_to_fit_and_even_loudness() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("a_gif_a_size_to_fit_and_even_loudness") else {
             return;
         };
         let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tour/fixtures/A walk in the park.mp4");
@@ -1784,8 +1781,7 @@ mod tests {
     /// there is no h264_mf, so the first two fail as on a PC without them; on Windows, the one that worked is said.
     #[tokio::test]
     async fn an_encoder_that_fails_hands_on_to_the_next() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("an_encoder_that_fails_hands_on_to_the_next") else {
             return;
         };
         let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tour/fixtures/A walk in the park.mp4");

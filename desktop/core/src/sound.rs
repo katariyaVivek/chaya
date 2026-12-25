@@ -178,8 +178,7 @@ mod tests {
     /// With CI's own ffmpeg (`CHAYA_FFMPEG`), the sound of a real file.
     #[tokio::test]
     async fn the_sound_of_a_real_video() {
-        let Some(ffmpeg) = std::env::var_os("CHAYA_FFMPEG").map(std::path::PathBuf::from) else {
-            eprintln!("skipped: no CHAYA_FFMPEG");
+        let Some(ffmpeg) = crate::test_tools::ffmpeg("the_sound_of_a_real_video") else {
             return;
         };
         let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tour/fixtures/Ask not.mp4");
