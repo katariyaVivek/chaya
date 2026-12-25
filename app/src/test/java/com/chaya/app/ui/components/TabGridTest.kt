@@ -96,6 +96,17 @@ class TabGridTest {
     }
 
     @Test
+    fun `a misspelt search keeps the nearest cards and says so`() {
+        show()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("wether")
+
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
+        composeRule.onNodeWithText("Weather today").assertExists()
+        composeRule.onAllNodesWithText("Launch Event 2026").assertCountEquals(0)
+    }
+
+    @Test
     fun `a closed tab goes at once, comes back with Undo, and is closed for real when Undo runs out`() {
         show()
 

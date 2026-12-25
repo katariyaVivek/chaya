@@ -28,6 +28,7 @@ import {
   isProject,
 } from './export.js';
 import { lineSearch } from './search.js';
+import { nameSearch } from './find.js';
 import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
@@ -753,6 +754,7 @@ function taskChanged(task) {
   tasks.set(task.id, { ...task, speed: known?.speed ?? 0 });
   renderRow(task.id);
   if (known?.state !== task.state) arrange();
+  if (known?.title !== task.title || known?.fileName !== task.fileName) names.again();
   showNarrowing();
   countRunning();
   for (const entry of buttons) {
@@ -773,6 +775,7 @@ function taskProgress({ id, done, total, bytesPerSecond }) {
 function taskRemoved(id) {
   tasks.delete(id);
   downloadList.querySelector(`[data-id="${id}"]`)?.remove();
+  names.again();
   arrange();
   showNarrowing();
   showEmpty();
@@ -1079,22 +1082,31 @@ const narrowEl = document.getElementById('downloads-narrow');
 const findField = document.getElementById('downloads-find-field');
 const findInput = document.getElementById('downloads-find');
 const downloadsNone = document.getElementById('downloads-none');
+const downloadsClosest = document.getElementById('downloads-closest');
 
 // ── Searching what is said, and your own videos ──
 //
 // The find box also searches every saved video's lines (search.js); a line found opens the player there. Videos and
 // sounds dropped on the window, or picked with *Add from this PC*, are listed where they are (own.js).
 
+/** The downloads the chips' kind and site keep, whose names and lines are what is searched; null for all. */
+const chosen = () =>
+  narrowing.kind || narrowing.site
+    ? [...tasks.values()]
+        .filter((t) => (!narrowing.kind || t.kind === narrowing.kind) && (!narrowing.site || t.site === narrowing.site))
+        .map((t) => t.id)
+    : null;
+
+const names = nameSearch({
+  invoke: (command, args) => tauri.core.invoke(command, args),
+  among: chosen,
+  changed: () => showKept(),
+});
+
 const said = lineSearch({
   invoke: (command, args) => tauri.core.invoke(command, args),
   box: document.getElementById('downloads-lines'),
-  // The chips' kind and site narrow the lines too; the words are what is searched.
-  among: () =>
-    narrowing.kind || narrowing.site
-      ? [...tasks.values()]
-          .filter((t) => (!narrowing.kind || t.kind === narrowing.kind) && (!narrowing.site || t.site === narrowing.site))
-          .map((t) => t.id)
-      : null,
+  among: chosen,
   open: (id, from) => openPlayer(id, from),
   clock,
   languageName,
@@ -1122,8 +1134,7 @@ function keeps(task) {
   if (!inLibrary()) return underWay(task);
   if (narrowing.kind && task.kind !== narrowing.kind) return false;
   if (narrowing.site && task.site !== narrowing.site) return false;
-  const words = narrowing.words.trim().toLowerCase();
-  return !words || task.title.toLowerCase().includes(words) || task.fileName.toLowerCase().includes(words);
+  return names.keeps(task.id);
 }
 
 /** One group of chips: only the values the downloads have (and the one chosen), and only when that is two or more. */
@@ -1178,6 +1189,7 @@ function showNarrowing() {
   findField.hidden = tasks.size < 2 && !narrowing.words && !saidIn;
   const kept = [...tasks.values()].filter(keeps).length;
   downloadsNone.hidden = !inLibrary() || tasks.size === 0 || kept > 0 || said.shown > 0 || said.failed;
+  downloadsClosest.hidden = !inLibrary() || kept === 0 || !names.closest;
   // The grid holds what was saved: offered once something has been.
   viewSwitch.hidden = ![...tasks.values()].some((t) => t.state === 'completed');
   showView(viewSwitch.hidden ? 'list' : view, false);
@@ -1185,7 +1197,13 @@ function showNarrowing() {
 
 function narrow(change) {
   Object.assign(narrowing, change);
+  names.run(narrowing.words);
   said.run(narrowing.words);
+  showKept();
+}
+
+/** Shows the downloads the narrowing keeps, and puts the rest away. */
+function showKept() {
   for (const row of downloadList.querySelectorAll('.row')) {
     const task = tasks.get(Number(row.dataset.id));
     row.hidden = !task || !keeps(task);

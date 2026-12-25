@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -124,7 +125,7 @@ class DownloadsLibraryTest {
     private fun show(
         startInGrid: Boolean = true,
         tasks: List<DownloadTask> = all,
-        searchLines: (suspend (String, List<DownloadTask>, Set<Long>) -> LineSearch.Results)? = null,
+        searchLines: (suspend (String, List<DownloadTask>, Set<Long>, LineSearch.Reach) -> LineSearch.Results)? = null,
         menu: DownloadsMenu = DownloadsMenu(),
         onPlace: ((Place) -> Unit)? = null,
         loadZip: suspend (DownloadTask) -> Result<List<ZipItem>> = { Result.success(zipEntries) },
@@ -179,9 +180,9 @@ class DownloadsLibraryTest {
         // Still downloading: its subtitles are not searched yet
         File(subtitles, "8.en.srt").writeText("1\n00:00:01,000 --> 00:00:02,000\nMore elephants.\n")
         val lines = LineSearch(subtitles)
-        show(searchLines = { query, finished, among ->
+        show(searchLines = { query, finished, among, reach ->
             lines.refresh(finished.map { LineSearch.Video(it.id, displayTitle(it)) })
-            lines.search(query, among)
+            lines.search(query, among, reach)
         })
 
         composeRule.onNodeWithContentDescription("Search downloads").performClick()
@@ -193,6 +194,39 @@ class DownloadsLibraryTest {
         composeRule.onNodeWithText("The elephants are here.").performClick()
 
         assertEquals(listOf("play 1 at 5000"), events)
+    }
+
+    @Test
+    fun `a misspelt search shows the nearest titles and lines, and says so`() {
+        val subtitles = File(dir, "subtitles").apply { mkdirs() }
+        File(subtitles, "1.en.srt").writeText("1\n00:00:05,000 --> 00:00:07,000\nThe elephants are here.\n")
+        val lines = LineSearch(subtitles)
+        val reaches = mutableListOf<LineSearch.Reach>()
+        show(searchLines = { query, finished, among, reach ->
+            reaches += reach
+            lines.refresh(finished.map { LineSearch.Video(it.id, displayTitle(it)) })
+            lines.search(query, among, reach)
+        })
+        composeRule.onNodeWithContentDescription("Search downloads").performClick()
+
+        // No title is near, but a line is
+        composeRule.onNode(hasSetTextAction()).performTextInput("elefants")
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Something close is said once in 1 video").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertDoesNotExist()
+
+        // A title is near: it is listed as a guess
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("sunste")
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
+        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
+        composeRule.onNodeWithContentDescription("Me at the zoo").assertDoesNotExist()
+
+        // Spelt right: no guess, among the titles or in what is said
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("sunset")
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
+        composeRule.waitUntil(5_000) { reaches.lastOrNull() == LineSearch.Reach.AS_TYPED }
     }
 
     @Test
@@ -236,10 +270,10 @@ class DownloadsLibraryTest {
         File(subtitles, "1.en.srt").writeText("1\n00:00:05,000 --> 00:00:07,000\nThe elephants are here.\n")
         val lines = LineSearch(subtitles)
         val asked = mutableListOf<Set<Long>>()
-        show(searchLines = { query, finished, among ->
+        show(searchLines = { query, finished, among, reach ->
             asked += among
             lines.refresh(finished.map { LineSearch.Video(it.id, displayTitle(it)) })
-            lines.search(query, among)
+            lines.search(query, among, reach)
         })
 
         composeRule.onNodeWithText("Pictures").performClick()

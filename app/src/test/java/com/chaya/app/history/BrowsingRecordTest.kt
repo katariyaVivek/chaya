@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -198,7 +199,7 @@ class BrowsingRecordTest {
         val matchingHist = record.matchingHistory("Even", 3).first()
         assertEquals(
             listOf("https://site-12.example/", "https://site-10.example/", "https://site-8.example/"),
-            matchingHist.map { it.url },
+            matchingHist.items.map { it.url },
         )
     }
 
@@ -208,13 +209,13 @@ class BrowsingRecordTest {
         now += hour
         record.visited("https://clips.example/my_clip", "Clip")
         now += hour
-        record.visited("https://clips.example/my-clip", "Other clip")
+        record.visited("https://clips.example/my1clip", "Other clip")
         now += hour
         record.visited("https://shop.example/a", "50% off")
         now += hour
         record.visited("https://shop.example/b", "500 off")
 
-        suspend fun search(query: String) = record.matchingHistory(query, 10).first().map { it.url }
+        suspend fun search(query: String) = record.matchingHistory(query, 10).first().items.map { it.url }
 
         assertEquals(listOf("https://example.de/team"), search("ÜBER"))
         assertEquals(listOf("https://clips.example/my_clip"), search("my_clip"))
@@ -222,43 +223,81 @@ class BrowsingRecordTest {
     }
 
     @Test
-    fun `concurrent suggestions queries bookmarks and history in parallel while preserving order, dedup, and rank`() = runBlocking {
+    fun `history search finds the words in any order across title and address, and the nearest when none hold them`() = runBlocking {
+        record.visited("https://www.youtube.com/watch?v=a", "Madison Beer - Reckless")
+        now += hour
+        record.visited("https://www.youtube.com/watch?v=b", "Medicine explained")
+        now += hour
+        record.visited("https://news.example/madison", "Local news")
+
+        suspend fun search(query: String) = record.matchingHistory(query, 10).first().let { kept -> kept.items.map { it.title } to kept.closest }
+
+        assertEquals(listOf("Madison Beer - Reckless") to false, search("youtube beer"))
+        assertEquals(listOf("Local news", "Madison Beer - Reckless") to false, search("madison"))
+        assertEquals(listOf("Madison Beer - Reckless") to true, search("medison"))
+        // The site's name may be misspelt; the rest of an address is only found as typed
+        assertEquals(listOf("Medicine explained", "Madison Beer - Reckless") to true, search("yuotube"))
+        assertEquals(emptyList<String>() to false, search("https://news.example/madisen"))
+        assertEquals(1, record.matchingHistory("yuotube", 1).first().items.size)
+    }
+
+    @Test
+    fun `suggestions take several words, forgive a slip only when nothing holds them, and put beginnings first`() = runBlocking {
+        repeat(5) { record.visited("https://travel.example/airport", "Airport guide") }
+        record.visited("https://travel.example/lisbon", "Portugal by train")
+        record.visited("https://travel.example/madeira", "Madeira, Portugal")
+        record.toggleBookmark("https://maps.example/", "Transport maps")
+
+        suspend fun titles(typed: String) = record.suggestions(typed).map { it.title }
+
+        // "port" is inside "Airport" and begins "Portugal", however often each was seen; bookmarks still come first
+        val port = titles("port")
+        assertEquals("Transport maps", port.first())
+        assertEquals("Airport guide", port.last())
+        assertEquals(4, port.size)
+        assertEquals(listOf("Portugal by train"), titles("train portugal"))
+        assertEquals(listOf("Portugal by train"), titles("portugal trian"))
+        assertEquals(setOf("Portugal by train", "Madeira, Portugal"), titles("protugal").toSet())
+        assertEquals(emptyList<String>(), titles("https://protugal"))
+        // A bookmark holds it as typed, so history is not guessed at
+        record.toggleBookmark("https://art.example/", "Protugal, the painting")
+        assertEquals(listOf("Protugal, the painting"), titles("protugal"))
+    }
+
+    @Test
+    fun `suggestions read bookmarks and history in parallel while preserving order, dedup, and rank`() = runBlocking {
         val bookmarkStarted = CompletableDeferred<Unit>()
         val historyStarted = CompletableDeferred<Unit>()
-        var capturedBookmarkLimit = -1
         var capturedHistoryLimit = -1
 
         val fakeBookmarks = object : BookmarkDao {
-            override fun all(): Flow<List<BookmarkEntity>> = emptyFlow()
+            override fun all(): Flow<List<BookmarkEntity>> = flow {
+                bookmarkStarted.complete(Unit)
+                // Only completes if the history was asked for at the same time.
+                withTimeout(2_000) { historyStarted.await() }
+                emit(listOf(BookmarkEntity("https://news.example/starred", "Starred News", now)))
+            }
             override fun recent(limit: Int): Flow<List<BookmarkEntity>> = emptyFlow()
             override fun isBookmarked(url: String): Flow<Boolean> = emptyFlow()
             override suspend fun contains(url: String): Boolean = false
-            override suspend fun matching(query: String, limit: Int): List<BookmarkEntity> {
-                capturedBookmarkLimit = limit
-                bookmarkStarted.complete(Unit)
-                // Only completes if history.matching was launched concurrently.
-                withTimeout(2_000) { historyStarted.await() }
-                return listOf(
-                    BookmarkEntity("https://news.example/starred", "Starred News", now),
-                )
-            }
             override suspend fun put(bookmark: BookmarkEntity) = Unit
             override suspend fun delete(url: String) = Unit
         }
 
         val fakeHistory = object : HistoryDao() {
             override fun all(): Flow<List<HistoryEntity>> = emptyFlow()
-            override fun recent(limit: Int): Flow<List<HistoryEntity>> = emptyFlow()
             override suspend fun get(url: String): HistoryEntity? = null
-            override suspend fun matching(query: String, limit: Int): List<HistoryEntity> {
+            override fun recent(limit: Int): Flow<List<HistoryEntity>> = flow {
                 capturedHistoryLimit = limit
                 historyStarted.complete(Unit)
-                // Only completes if bookmarks.matching was launched concurrently.
+                // Only completes if the bookmarks were asked for at the same time.
                 withTimeout(2_000) { bookmarkStarted.await() }
-                return listOf(
-                    HistoryEntity("https://news.example/starred", "Starred News", now, visits = 20),
-                    HistoryEntity("https://news.example/recent", "Recent News", now - hour, visits = 1),
-                    HistoryEntity("https://news.example/often", "Often News", now - 2 * day, visits = 6),
+                emit(
+                    listOf(
+                        HistoryEntity("https://news.example/starred", "Starred News", now, visits = 20),
+                        HistoryEntity("https://news.example/recent", "Recent News", now - hour, visits = 1),
+                        HistoryEntity("https://news.example/often", "Often News", now - 2 * day, visits = 6),
+                    ),
                 )
             }
             override suspend fun insert(row: HistoryEntity) = Unit
@@ -274,8 +313,7 @@ class BrowsingRecordTest {
 
         val result = concurrentRecord.suggestions("news", limit = 4)
 
-        assertEquals(4, capturedBookmarkLimit)
-        assertEquals(50, capturedHistoryLimit)
+        assertEquals(5_000, capturedHistoryLimit)
         assertEquals(
             listOf(
                 Suggestion("https://news.example/starred", "Starred News", bookmarked = true),

@@ -36,11 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
@@ -200,6 +204,8 @@ class ScreenPicturesTest {
         "home-scrolled" to { _ -> Box(Modifier.height(620.dp)) { HomeContent(HomeShelf.of(tasks), files = null, onPlace = {}, onPlay = {}) } },
         "library-grid" to { _ -> Library(tasks, grid = true) },
         "library-list" to { _ -> Library(tasks + saving, grid = false) },
+        // A search with a slip in it: the nearest title, said to be a guess
+        "library-closest" to { _ -> Library(tasks, grid = true) },
         "settings" to { look ->
             SettingsContent(
                 if (look.dark) ThemeMode.DARK else ThemeMode.LIGHT, SnackbarHostState(), onNavigateBack = {}, onAppearance = {},
@@ -367,6 +373,10 @@ class ScreenPicturesTest {
                 if (screen.first == "home-scrolled") {
                     composeRule.waitForIdle()
                     composeRule.onNodeWithText("Play").performScrollTo().performTouchInput { swipeUp(startY = bottom, endY = bottom - 170.dp.toPx()) }
+                }
+                if (screen.first == "library-closest") {
+                    composeRule.onNodeWithContentDescription("Search downloads").performClick()
+                    composeRule.onNode(hasSetTextAction()).performTextInput("evning flats")
                 }
                 draw(File(out, "${screen.first}-${look.name}.png"))
             }

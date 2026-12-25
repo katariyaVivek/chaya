@@ -2,20 +2,22 @@
 //! language there ("name.en.srt", "name.fr.srt"), found by words as the Downloads list's find box is typed into.
 //!
 //! Words are matched ignoring case and accents ("ecole" finds "École", "strasse" finds "Straße"), each anywhere in the
-//! line and in any order; a line is found when it holds all of them. What matched is marked, as ranges of the line's
-//! own text counted in UTF-16 units, as the window counts.
+//! line and in any order; a line is found when it holds all of them. When none does, misspellings are forgiven by the
+//! rules names are found by (`find`), and the nearest lines are given instead, saying so (`Results::closest`). What
+//! matched is marked, as ranges of the line's own text counted in UTF-16 units, as the window counts.
 //!
 //! The lines are kept in memory (`Index`), folded once when read, so a search reads no file: the app keeps one index,
 //! and before a search looks again at which subtitle files each video has, re-reading only a file whose size or time
 //! changed since (`Index::keep_up`), with each folder listed once.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use unicode_normalization::char::decompose_canonical;
 
+use crate::find::{fold_into, Near, Query};
 use crate::subtitles::{self, Line};
 
 /// The most lines a search gives back; the rest are counted.
@@ -45,11 +47,21 @@ pub struct Hit {
 }
 
 /// What a search found: at most `MOST` lines, by video (in the order the videos were given) and then by time, and how
-/// many lines matched in all.
+/// many lines matched in all; and whether they are only the nearest to the words, none holding them as typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Results {
     pub hits: Vec<Hit>,
     pub total: usize,
+    pub closest: bool,
+}
+
+/// What a search may give back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Only lines that hold every word as typed.
+    AsTyped,
+    /// Those, or when there are none, the nearest.
+    Closest,
 }
 
 /// One subtitles file as it was when read: its size and when it was last written.
@@ -62,6 +74,14 @@ struct Track {
     /// once; and where each line starts in it.
     folded: String,
     starts: Vec<usize>,
+}
+
+impl Track {
+    /// The folded text of line `at`.
+    fn folded(&self, at: usize) -> &str {
+        let end = self.starts.get(at + 1).map_or(self.folded.len(), |next| next - 1);
+        &self.folded[self.starts[at]..end]
+    }
 }
 
 struct Indexed {
@@ -119,50 +139,100 @@ impl Index {
         read
     }
 
-    /// The lines that hold every word of `query`, in the videos `among` (all, when None), at most `most` of them.
-    pub fn search(&self, query: &str, among: Option<&[u64]>, most: usize) -> Results {
-        let words = words_of(query);
-        let Some(longest) = words.first() else { return Results::default() };
-        if matches!(among, Some([])) {
-            return Results::default();
-        }
+    /// The lines that hold every word of `query`, in the videos `among` (all, when None), at most `most` of them; when
+    /// none does and `reach` allows it, the nearest.
+    pub fn search(&self, query: &str, among: Option<&[u64]>, reach: Reach, most: usize) -> Results {
+        let query = Query::new(query);
         let allowed: Option<HashSet<u64>> = among.map(|ids| ids.iter().copied().collect());
-        let mut results = Results::default();
-        for indexed in &self.videos {
-            if allowed.as_ref().is_some_and(|ids| !ids.contains(&indexed.video.id)) {
-                continue;
-            }
-            let mut found: Vec<(&Track, &Line)> = Vec::new();
-            for track in &indexed.tracks {
-                let mut last = None;
-                for (at, _) in track.folded.match_indices(longest.as_str()) {
-                    let line = track.starts.partition_point(|&s| s <= at) - 1;
-                    if last == Some(line) {
-                        continue;
-                    }
-                    last = Some(line);
-                    let end = track.starts.get(line + 1).map_or(track.folded.len(), |next| next - 1);
-                    let text = &track.folded[track.starts[line]..end];
-                    if words[1..].iter().all(|w| text.contains(w.as_str())) {
-                        found.push((track, &track.lines[line]));
-                    }
+        let videos: Vec<&Indexed> = self
+            .videos
+            .iter()
+            .filter(|indexed| allowed.as_ref().is_none_or(|ids| ids.contains(&indexed.video.id)))
+            .collect();
+        let found = as_typed(&query, &videos, most);
+        if found.total > 0 || reach == Reach::AsTyped {
+            return found;
+        }
+        closest(&query, &videos, most)
+    }
+}
+
+fn as_typed(query: &Query, videos: &[&Indexed], most: usize) -> Results {
+    let words: Vec<&str> = query.words().collect();
+    let Some((longest, others)) = words.split_first() else { return Results::default() };
+    let mut results = Results::default();
+    for indexed in videos {
+        let mut found: Vec<(&Track, usize)> = Vec::new();
+        for track in &indexed.tracks {
+            let mut last = None;
+            for (at, _) in track.folded.match_indices(longest) {
+                let line = track.starts.partition_point(|&s| s <= at) - 1;
+                if last == Some(line) {
+                    continue;
+                }
+                last = Some(line);
+                let text = track.folded(line);
+                if others.iter().all(|w| text.contains(w)) {
+                    found.push((track, line));
                 }
             }
-            results.total += found.len();
-            found.sort_by(|a, b| (a.1.start, &a.0.language).cmp(&(b.1.start, &b.0.language)));
-            for (track, line) in found.into_iter().take(most.saturating_sub(results.hits.len())) {
-                results.hits.push(Hit {
-                    id: indexed.video.id,
-                    title: indexed.video.title.clone(),
-                    language: track.language.clone(),
-                    start: line.start,
-                    end: line.end,
-                    text: line.text.clone(),
-                    marks: marks(&line.text, &words),
-                });
+        }
+        results.add(indexed, found, most, |folded| {
+            words.iter().flat_map(|w| folded.match_indices(w).map(|(at, w)| at..at + w.len())).collect()
+        });
+    }
+    results
+}
+
+/// The lines nearest to the query, none of `videos` holding it as typed: every line is looked at.
+fn closest(query: &Query, videos: &[&Indexed], most: usize) -> Results {
+    let mut least = usize::MAX;
+    let mut found: Vec<Vec<(&Track, usize)>> = videos.iter().map(|_| Vec::new()).collect();
+    for (v, indexed) in videos.iter().enumerate() {
+        for track in &indexed.tracks {
+            for line in 0..track.lines.len() {
+                let Some(Near { far, .. }) = query.near(track.folded(line)) else { continue };
+                if far < least {
+                    least = far;
+                    found.iter_mut().for_each(Vec::clear);
+                }
+                if far == least {
+                    found[v].push((track, line));
+                }
             }
         }
-        results
+    }
+    let mut results = Results { closest: least < usize::MAX, ..Results::default() };
+    for (indexed, found) in videos.iter().zip(found) {
+        results.add(indexed, found, most, |folded| query.near(folded).map(|near| near.at).unwrap_or_default());
+    }
+    results
+}
+
+impl Results {
+    /// Adds the lines `found` in a video, by time, as far as there is room; the rest are counted. `at` says what of a
+    /// line's folded text matched.
+    fn add(
+        &mut self,
+        indexed: &Indexed,
+        mut found: Vec<(&Track, usize)>,
+        most: usize,
+        mut at: impl FnMut(&str) -> Vec<Range<usize>>,
+    ) {
+        self.total += found.len();
+        found.sort_by_key(|(track, line)| (track.lines[*line].start, &track.language));
+        for (track, line) in found.into_iter().take(most.saturating_sub(self.hits.len())) {
+            let Line { start, end, text, .. } = &track.lines[line];
+            self.hits.push(Hit {
+                id: indexed.video.id,
+                title: indexed.video.title.clone(),
+                language: track.language.clone(),
+                start: *start,
+                end: *end,
+                text: text.clone(),
+                marks: marks(text, at(track.folded(line))),
+            });
+        }
     }
 }
 
@@ -217,80 +287,20 @@ fn read_track(path: &Path, video: &Path) -> Option<Track> {
     Some(Track { language, lines, folded, starts })
 }
 
-/// `text` as it is searched: lower case, without accents, with letters some languages write as two ("ß", "æ") as two,
-/// and any space or line break as one space.
-pub fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    fold_into(text, &mut out, |_| {});
-    out
-}
-
-/// Folds `text` onto `out`, calling `each` with the number of bytes each of its characters became.
-fn fold_into(text: &str, out: &mut String, mut each: impl FnMut(usize)) {
-    for c in text.chars() {
-        let before = out.len();
-        if c.is_whitespace() {
-            out.push(' ');
-        } else {
-            for lower in c.to_lowercase() {
-                match lower {
-                    'ß' => out.push_str("ss"),
-                    'æ' => out.push_str("ae"),
-                    'œ' => out.push_str("oe"),
-                    'ø' => out.push('o'),
-                    'đ' | 'ð' => out.push('d'),
-                    'ł' => out.push('l'),
-                    'ı' => out.push('i'),
-                    'þ' => out.push_str("th"),
-                    '\u{2018}' | '\u{2019}' | '\u{02bc}' => out.push('\''),
-                    _ => decompose_canonical(lower, |part| {
-                        if !is_accent(part) {
-                            out.push(part);
-                        }
-                    }),
-                }
-            }
-        }
-        each(out.len() - before);
-    }
-}
-
-/// An accent, as taking a letter apart leaves it (the "´" of "é"): the combining marks Latin, Greek and Cyrillic
-/// letters are written with. Other scripts' marks (Devanagari's vowel signs) are part of the word, and stay.
-fn is_accent(c: char) -> bool {
-    matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
-}
-
-/// The words of a query, folded, without the punctuation at their ends ("walk," is "walk"), each once, longest first.
-fn words_of(query: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    for word in fold(query).split(' ') {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        if !word.is_empty() && !words.iter().any(|w| w == word) {
-            words.push(word.to_string());
-        }
-    }
-    words.sort_by_key(|w| std::cmp::Reverse(w.len()));
-    words
-}
-
-/// Where in `text` each of `words` is (every time), as ranges of `text` in UTF-16 units, in order and joined where they
-/// touch or overlap.
-fn marks(text: &str, words: &[String]) -> Vec<[usize; 2]> {
+/// The ranges `at` of `text` folded, as ranges of `text` itself in UTF-16 units, in order and joined where they touch
+/// or overlap.
+fn marks(text: &str, at: Vec<Range<usize>>) -> Vec<[usize; 2]> {
     // Each byte of the folded text, and the range of `text` (in UTF-16 units) of the character it came from.
     let mut from: Vec<[usize; 2]> = Vec::with_capacity(text.len());
-    let mut folded = String::with_capacity(text.len());
     let mut units = text.chars().map(char::len_utf16);
-    let mut at = 0;
-    fold_into(text, &mut folded, |bytes| {
+    let mut unit = 0;
+    fold_into(text, &mut String::with_capacity(text.len()), |bytes| {
         let width = units.next().unwrap_or(1);
-        from.extend(std::iter::repeat_n([at, at + width], bytes));
-        at += width;
+        from.extend(std::iter::repeat_n([unit, unit + width], bytes));
+        unit += width;
     });
-    let mut ranges: Vec<[usize; 2]> = words
-        .iter()
-        .flat_map(|word| folded.match_indices(word.as_str()).map(|(i, w)| [from[i][0], from[i + w.len() - 1][1]]))
-        .collect();
+    let mut ranges: Vec<[usize; 2]> =
+        at.into_iter().filter(|at| !at.is_empty()).map(|at| [from[at.start][0], from[at.end - 1][1]]).collect();
     ranges.sort_unstable();
     let mut joined: Vec<[usize; 2]> = Vec::with_capacity(ranges.len());
     for range in ranges {
@@ -329,26 +339,6 @@ mod tests {
         hit.marks.iter().map(|[a, b]| String::from_utf16(&units[*a..*b]).unwrap()).collect()
     }
 
-    #[test]
-    fn case_and_accents_are_folded_away() {
-        assert_eq!(fold("École MAISON"), "ecole maison");
-        assert_eq!(fold("Straße, Æsir, Œuvre, Øre"), "strasse, aesir, oeuvre, ore");
-        assert_eq!(fold("niño\ncafé  crème"), "nino cafe  creme");
-        assert_eq!(fold("Tiếng Việt"), "tieng viet");
-        assert_eq!(fold("don\u{2019}t"), "don't");
-        // Already decomposed: the accent is a character of its own, and goes.
-        assert_eq!(fold("e\u{301}te\u{301}"), "ete");
-        // Scripts without case or accents are left as they are.
-        assert_eq!(fold("नमस्ते 你好"), "नमस्ते 你好");
-    }
-
-    #[test]
-    fn a_query_is_its_words_each_once_longest_first() {
-        assert_eq!(words_of("  the Walk, the PARK!  "), ["walk", "park", "the"]);
-        assert_eq!(words_of("¿Qué?"), ["que"]);
-        assert!(words_of(" ... ").is_empty());
-    }
-
     fn one_video(lines: &[(u64, &str)]) -> (tempfile::TempDir, Index) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Talk.mp4");
@@ -369,14 +359,14 @@ mod tests {
         ]);
 
         assert_eq!(
-            texts(&index.search("park walk", None, MOST)),
+            texts(&index.search("park walk", None, Reach::AsTyped, MOST)),
             [(1, 1000, "This is a walk in the park."), (1, 9000, "We walk home,\nthrough the PARK.")]
         );
-        assert_eq!(index.search("PARK", None, MOST).total, 3);
-        assert_eq!(index.search("walking", None, MOST).total, 0);
-        assert_eq!(index.search("", None, MOST), Results::default());
+        assert_eq!(index.search("PARK", None, Reach::AsTyped, MOST).total, 3);
+        assert_eq!(index.search("walking", None, Reach::AsTyped, MOST).total, 0);
+        assert_eq!(index.search("", None, Reach::AsTyped, MOST), Results::default());
         // Words are not found across two lines.
-        assert_eq!(index.search("quiet we", None, MOST).total, 0);
+        assert_eq!(index.search("quiet we", None, Reach::AsTyped, MOST).total, 0);
     }
 
     #[test]
@@ -384,15 +374,15 @@ mod tests {
         let (_dir, index) =
             one_video(&[(1000, "Le café de l'École, CAFÉ crème"), (3000, "Straße und Strasse"), (5000, "😀 café")]);
 
-        let found = index.search("cafe ecole", None, MOST);
+        let found = index.search("cafe ecole", None, Reach::AsTyped, MOST);
         assert_eq!(found.hits[0].marks, [[3, 7], [13, 18], [20, 24]]);
         assert_eq!(marked(&found.hits[0]), ["café", "École", "CAFÉ"]);
 
-        let found = index.search("strasse", None, MOST);
+        let found = index.search("strasse", None, Reach::AsTyped, MOST);
         assert_eq!(marked(&found.hits[0]), ["Straße", "Strasse"]);
 
         // Counted in UTF-16 units: the face before it is two.
-        let found = index.search("café", None, MOST);
+        let found = index.search("café", None, Reach::AsTyped, MOST);
         assert_eq!(
             found.hits.iter().map(|h| h.marks.clone()).collect::<Vec<_>>(),
             [vec![[3, 7], [20, 24]], vec![[3, 7]]]
@@ -401,7 +391,60 @@ mod tests {
 
         // Words that overlap are one mark.
         let (_dir, index) = one_video(&[(1000, "a parkland")]);
-        assert_eq!(index.search("park land", None, MOST).hits[0].marks, [[2, 10]]);
+        assert_eq!(index.search("park land", None, Reach::AsTyped, MOST).hits[0].marks, [[2, 10]]);
+    }
+
+    #[test]
+    fn the_nearest_lines_are_given_only_when_none_holds_the_words_as_typed() {
+        let (_dir, index) = one_video(&[
+            (1000, "This is Madison Beer."),
+            (5000, "Sing, Madeson!"),
+            (9000, "The mountain bikes are here"),
+            (13000, "I\u{2019}d mount a bike"),
+            (17000, "Don\u{2019}t. Spider man, look"),
+        ]);
+        let near = |query: &str| index.search(query, None, Reach::Closest, MOST);
+
+        // "Madeson" is there as typed, so "Madison" is not guessed at.
+        let found = near("madeson");
+        assert_eq!((texts(&found), found.closest), (vec![(1, 5000, "Sing, Madeson!")], false));
+
+        let found = near("medison");
+        assert_eq!((found.total, found.closest), (1, true));
+        assert_eq!(marked(&found.hits[0]), ["Madison"]);
+
+        // The mark covers the whole word that is near, though only its start was typed; the other is as typed.
+        let found = near("bike mountian");
+        assert_eq!(texts(&found), [(1, 9000, "The mountain bikes are here")]);
+        assert_eq!(marked(&found.hits[0]), ["mountain", "bike"]);
+
+        // Words split or joined differently.
+        assert_eq!(marked(&near("spiderman").hits[0]), ["Spider man"]);
+        assert_eq!(marked(&near("dont").hits[0]), ["Don\u{2019}t"]);
+
+        // Only when it may, and never for nothing.
+        assert_eq!(index.search("medison", None, Reach::AsTyped, MOST), Results::default());
+        assert_eq!(near("zeppelin"), Results::default());
+        assert_eq!(near(" ... "), Results::default());
+        assert_eq!(index.search("medison", Some(&[2]), Reach::Closest, MOST), Results::default());
+    }
+
+    #[test]
+    fn the_nearest_lines_are_the_nearest_of_every_video_and_come_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = ["A", "B", "C"].iter().map(|n| dir.path().join(format!("{n}.mp4"))).collect();
+        std::fs::write(dir.path().join("A.srt"), srt(&[(1000, "guitarists play")])).unwrap();
+        std::fs::write(dir.path().join("B.srt"), srt(&[(1000, "a guitar"), (4000, "no"), (8000, "my guitar")]))
+            .unwrap();
+        std::fs::write(dir.path().join("C.srt"), srt(&[(1000, "guitar, guitars")])).unwrap();
+        let mut index = Index::default();
+        // The start of "guitarists" is as near, but not a whole word: it comes first, and still gives way.
+        index.refresh(&[video(1, &paths[0]), video(3, &paths[2]), video(2, &paths[1])]);
+
+        let found = index.search("guitat", None, Reach::Closest, MOST);
+        assert_eq!(texts(&found), [(3, 1000, "guitar, guitars"), (2, 1000, "a guitar"), (2, 8000, "my guitar")]);
+        let found = index.search("guitat", None, Reach::Closest, 2);
+        assert_eq!((found.hits.len(), found.total), (2, 3));
     }
 
     #[test]
@@ -414,7 +457,7 @@ mod tests {
         let mut index = Index::default();
         index.refresh(&[video(2, &b), video(1, &a)]);
 
-        let found = index.search("walk", None, MOST);
+        let found = index.search("walk", None, Reach::AsTyped, MOST);
         assert_eq!(
             texts(&found),
             [(2, 2000, "walk on"), (1, 1000, "one walk"), (1, 5000, "une walk"), (1, 9000, "two walk")]
@@ -425,7 +468,7 @@ mod tests {
         assert_eq!(found.hits[1].end, 3000);
 
         // Only the videos asked about.
-        assert_eq!(texts(&index.search("walk", Some(&[2]), MOST)), [(2, 2000, "walk on")]);
+        assert_eq!(texts(&index.search("walk", Some(&[2]), Reach::AsTyped, MOST)), [(2, 2000, "walk on")]);
     }
 
     #[test]
@@ -434,10 +477,10 @@ mod tests {
         let lines: Vec<(u64, &str)> = many.iter().map(|(t, s)| (*t, s.as_str())).collect();
         let (_dir, index) = one_video(&lines);
 
-        let found = index.search("walk", None, MOST);
+        let found = index.search("walk", None, Reach::AsTyped, MOST);
         assert_eq!((found.hits.len(), found.total), (MOST, 300));
         assert_eq!(found.hits[0].text, "Line 0 of the walk");
-        assert_eq!(index.search("walk", None, 5).hits.len(), 5);
+        assert_eq!(index.search("walk", None, Reach::AsTyped, 5).hits.len(), 5);
     }
 
     #[test]
@@ -453,26 +496,29 @@ mod tests {
 
         assert_eq!(index.refresh(&videos), 2);
         assert_eq!(index.refresh(&videos), 0, "nothing changed");
-        assert_eq!(index.search("line", None, MOST).total, 2);
+        assert_eq!(index.search("line", None, Reach::AsTyped, MOST).total, 2);
 
         // A's subtitles made again, and a translation beside them.
         std::fs::write(dir.path().join("A.en.srt"), srt(&[(1000, "a new line, longer")])).unwrap();
         std::fs::write(dir.path().join("A.fr.srt"), srt(&[(1000, "une ligne")])).unwrap();
         assert_eq!(index.refresh(&videos), 2, "A's two files, not B's");
-        assert_eq!(texts(&index.search("new", None, MOST)), [(1, 1000, "a new line, longer")]);
-        assert_eq!(index.search("old", None, MOST).total, 0);
-        assert_eq!(index.search("ligne", None, MOST).total, 1);
+        assert_eq!(texts(&index.search("new", None, Reach::AsTyped, MOST)), [(1, 1000, "a new line, longer")]);
+        assert_eq!(index.search("old", None, Reach::AsTyped, MOST).total, 0);
+        assert_eq!(index.search("ligne", None, Reach::AsTyped, MOST).total, 1);
 
         // A taken off the list: its lines go. A video added: its are read.
         let c = dir.path().join("C.mkv");
         std::fs::write(dir.path().join("C.vtt"), "WEBVTT\n\n00:01.000 --> 00:02.000\nthe third line\n").unwrap();
         assert_eq!(index.refresh(&[video(2, &b), video(3, &c)]), 1);
-        assert_eq!(texts(&index.search("line", None, MOST)), [(2, 1000, "another line"), (3, 1000, "the third line")]);
+        assert_eq!(
+            texts(&index.search("line", None, Reach::AsTyped, MOST)),
+            [(2, 1000, "another line"), (3, 1000, "the third line")]
+        );
 
         // Subtitles deleted: the video stays, with nothing to find.
         std::fs::remove_file(dir.path().join("C.vtt")).unwrap();
         index.refresh(&[video(2, &b), video(3, &c)]);
-        assert_eq!(index.search("third", None, MOST).total, 0);
+        assert_eq!(index.search("third", None, Reach::AsTyped, MOST).total, 0);
     }
 
     #[test]
@@ -489,7 +535,7 @@ mod tests {
         assert!(index.keep_up(&videos, start + RECHECK + Duration::from_millis(1)));
         let renamed = vec![Video { title: "Renamed".into(), ..videos[0].clone() }];
         assert!(index.keep_up(&renamed, start + RECHECK + Duration::from_millis(2)));
-        assert_eq!(index.search("hello", None, MOST).hits[0].title, "Renamed");
+        assert_eq!(index.search("hello", None, Reach::AsTyped, MOST).hits[0].title, "Renamed");
     }
 
     fn seed_large_index() -> (tempfile::TempDir, Index, Vec<Video>) {
@@ -513,7 +559,7 @@ mod tests {
     fn a_large_index_returns_exact_matches_without_rereading_unchanged_files() {
         let (_dir, mut index, videos) = seed_large_index();
 
-        let found = index.search("talk 999", None, MOST);
+        let found = index.search("talk 999", None, Reach::AsTyped, MOST);
         assert_eq!(index.refresh(&videos), 0);
         assert_eq!(found.total, 100);
         assert_eq!(found.hits.len(), 100);
@@ -525,7 +571,7 @@ mod tests {
         let (_dir, mut index, videos) = seed_large_index();
 
         let began = Instant::now();
-        let found = index.search("talk 999", None, MOST);
+        let found = index.search("talk 999", None, Reach::AsTyped, MOST);
         assert_eq!(index.refresh(&videos), 0);
         let took = began.elapsed();
         assert_eq!(found.total, 100);
@@ -572,31 +618,31 @@ mod tests {
         assert_eq!(index.refresh(&videos), 9);
 
         // Video.1.2.mp4 matches both .en.srt and .vtt in sorted path order.
-        let dotted_found = index.search("dotted", Some(&[1]), MOST);
+        let dotted_found = index.search("dotted", Some(&[1]), Reach::AsTyped, MOST);
         assert_eq!(texts(&dotted_found), [(1, 1000, "dotted en"), (1, 2000, "dotted vtt")]);
         let dotted_langs: Vec<Option<&str>> = dotted_found.hits.iter().map(|h| h.language.as_deref()).collect();
         assert_eq!(dotted_langs, [Some("en"), None]);
 
         // Episode.en.srt matches Episode.mp4 with language Some("en") and Episode.en.mp4 with language None.
-        let shared = index.search("shared", None, MOST);
+        let shared = index.search("shared", None, Reach::AsTyped, MOST);
         assert_eq!(texts(&shared), [(2, 1000, "shared episode line"), (3, 1000, "shared episode line")]);
         let shared_langs: Vec<Option<&str>> = shared.hits.iter().map(|h| h.language.as_deref()).collect();
         assert_eq!(shared_langs, [Some("en"), None]);
 
         // Case-sensitive stems stay separate.
-        let upper = index.search("clip", Some(&[4]), MOST);
+        let upper = index.search("clip", Some(&[4]), Reach::AsTyped, MOST);
         assert_eq!(texts(&upper), [(4, 1000, "upper clip line")]);
         assert_eq!(upper.hits[0].language.as_deref(), Some("en"));
-        let lower = index.search("clip", Some(&[5]), MOST);
+        let lower = index.search("clip", Some(&[5]), Reach::AsTyped, MOST);
         assert_eq!(texts(&lower), [(5, 1000, "lower clip line")]);
         assert_eq!(lower.hits[0].language.as_deref(), Some("fr"));
 
         // Case-insensitive extensions, normalized tags, rejected tags excluded, deterministic path sort order.
-        let caps_found = index.search("caps", Some(&[6]), MOST);
+        let caps_found = index.search("caps", Some(&[6]), Reach::AsTyped, MOST);
         assert_eq!(texts(&caps_found), [(6, 1000, "caps base"), (6, 2000, "caps en"), (6, 3000, "caps ptbr")]);
         let caps_langs: Vec<Option<&str>> = caps_found.hits.iter().map(|h| h.language.as_deref()).collect();
         assert_eq!(caps_langs, [None, Some("en"), Some("pt-BR")]);
-        assert_eq!(index.search("rejected", None, MOST).total, 0);
+        assert_eq!(index.search("rejected", None, Reach::AsTyped, MOST).total, 0);
 
         let caps_files: Vec<&str> =
             index.videos[5].files.iter().map(|(p, _, _)| p.file_name().unwrap().to_str().unwrap()).collect();
@@ -618,17 +664,17 @@ mod tests {
         let mut index = Index::default();
         assert_eq!(index.refresh(&videos), 4);
 
-        let all = index.search("beacon", None, MOST);
+        let all = index.search("beacon", None, Reach::AsTyped, MOST);
         assert_eq!(all.total, 4);
         assert_eq!(all.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [40, 10, 30, 20]);
 
-        assert_eq!(index.search("beacon", Some(&[]), MOST), Results::default());
+        assert_eq!(index.search("beacon", Some(&[]), Reach::AsTyped, MOST), Results::default());
 
-        let subset_with_dups = index.search("beacon", Some(&[20, 40, 20, 999, 40]), MOST);
+        let subset_with_dups = index.search("beacon", Some(&[20, 40, 20, 999, 40]), Reach::AsTyped, MOST);
         assert_eq!(subset_with_dups.total, 2);
         assert_eq!(subset_with_dups.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [40, 20]);
 
-        let single = index.search("beacon", Some(&[30]), MOST);
+        let single = index.search("beacon", Some(&[30]), Reach::AsTyped, MOST);
         assert_eq!(single.total, 1);
         assert_eq!(single.hits.iter().map(|h| h.id).collect::<Vec<_>>(), [30]);
     }
@@ -666,7 +712,7 @@ mod tests {
         let search_iters = 50;
         let search_start = Instant::now();
         for _ in 0..search_iters {
-            let results = index.search("marker", Some(&among), MOST);
+            let results = index.search("marker", Some(&among), Reach::AsTyped, MOST);
             assert_eq!(results.total, 500);
         }
         let search_total = search_start.elapsed();

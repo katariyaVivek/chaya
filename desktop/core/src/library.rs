@@ -1,8 +1,8 @@
 //! The Downloads list, as the phone shows its downloads.
 //!
 //! Narrowed as the phone's library is (`app/src/main/java/com/chaya/app/library/LibraryModel.kt`): by what a
-//! download is (its `Kind`), by the site it came from, and by words in its name. The site is worked out here, with
-//! the phone's tests; the window keeps a download when all three agree.
+//! download is (its `Kind`), by the site it came from, and by words in its name (`find`). The site and the names are
+//! worked out here, with the phone's tests; the window keeps a download when all three agree.
 //!
 //! In sections as the phone's list is (`app/src/main/java/com/chaya/app/downloads/DownloadSections.kt`): what is
 //! running, what needs attention, then what was saved, by the day it was saved in the person's time zone.
@@ -10,8 +10,10 @@
 use serde::Serialize;
 use url::Url;
 
-use crate::download::manager::TaskView;
+use crate::download::manager::{Task, TaskView};
+use crate::find::{keep, Query, Text};
 use crate::links::is_pinterest_host;
+use crate::own::name_of;
 
 /// Where a download came from, for the list's site filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -48,6 +50,21 @@ pub fn site_of(page: &str, file: &str) -> Site {
     } else {
         Site::Other
     }
+}
+
+/// The downloads whose names a search keeps, in the list's order; and whether they are only the nearest to its words.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Named {
+    pub ids: Vec<u64>,
+    pub closest: bool,
+}
+
+/// Of `tasks` (those `among`, when given), the ones whose title or file name `query` finds.
+pub fn named(tasks: &[Task], query: &str, among: Option<&[u64]>) -> Named {
+    let tasks: Vec<&Task> = tasks.iter().filter(|t| among.is_none_or(|ids| ids.contains(&t.id))).collect();
+    let texts: Vec<Text> = tasks.iter().map(|t| Text::new(&[&t.title, &name_of(&t.path)], &[])).collect();
+    let kept = keep(&Query::new(query), &texts);
+    Named { ids: kept.at.into_iter().map(|i| tasks[i].id).collect(), closest: kept.closest }
 }
 
 /// One titled run of the list: its downloads, in the order shown.
@@ -389,5 +406,35 @@ mod tests {
         assert_eq!(site_of("", "not an address"), Site::Other);
         // The page wins over the file: a video on a news page is the news site's.
         assert_eq!(site_of("https://news.example/a", "https://cdn.example/v.mp4"), Site::Other);
+    }
+
+    fn saved(id: u64, title: &str, file: &str) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": title, "page_url": "", "choice": "720p", "kind": "video", "path": file,
+            "source": { "url": "" }, "thumbnail": null, "group": null, "state": "completed", "done": 1, "total": 1,
+            "added": 1,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn downloads_are_found_by_title_and_by_file_name_among_those_asked_about() {
+        let tasks = [
+            saved(9, "Madison Beer - Reckless", "/v/Madison Beer - Reckless.mp4"),
+            saved(7, "", "/v/holiday_madison.mp4"),
+            saved(5, "Medicine show", "/v/clip.mp4"),
+        ];
+        let found = |query: &str, among: Option<&[u64]>| {
+            let named = named(&tasks, query, among);
+            (named.ids, named.closest)
+        };
+
+        assert_eq!(found("reckless MADISON", None), (vec![9], false));
+        assert_eq!(found("madison", None), (vec![9, 7], false));
+        assert_eq!(found("medison", None), (vec![9, 7], true));
+        assert_eq!(found("medison", Some(&[7, 5])), (vec![7], true));
+        // Not the folder it is in.
+        assert_eq!(found("/v", None), (vec![], false));
+        assert_eq!(found(" ", None), (vec![9, 7, 5], false));
     }
 }

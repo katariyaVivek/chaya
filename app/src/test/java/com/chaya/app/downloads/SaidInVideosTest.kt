@@ -18,6 +18,11 @@ class SaidInVideosTest {
             "Said 12 times in 2 videos",
             saidSummary(LineSearch.Results(listOf(hit(1, "a"), hit(1, "b"), hit(2, "c")), total = 12)),
         )
+        // Only near the words: said to be
+        assertEquals(
+            "Something close is said once in 1 video",
+            saidSummary(LineSearch.Results(listOf(hit(1, "a")), total = 1, closest = true)),
+        )
     }
 
     @Test

@@ -683,6 +683,11 @@ async function bootApp({ tasks = [], tracks = [], invokeOverrides = {} } = {}) {
       case 'list_exports': return [];
       case 'list_tabs': return { tabs: [], active: null };
       case 'download_sections': return [];
+      // The app's core finds names (`core::find`): enough of it for these tests
+      case 'find_downloads': return {
+        ids: tasks.filter((t) => t.title.toLowerCase().includes(args.query.trim().toLowerCase())).map((t) => t.id),
+        closest: false,
+      };
       case 'continue_watching': return null;
       case 'video_subtitles': return tracks;
       case 'video_player_state': return { start: 0, chapters: [], made: null, highlights: null, clips: [] };
@@ -1171,7 +1176,7 @@ test('all five self-hiding inline buttons transfer focus before hiding', async (
     findInput.value = 'zzznomatch';
     findInput.dispatchEvent(app.makeEvent('input'));
     const narrowClear = app.doc.getElementById('narrow-clear');
-    assert.equal(app.doc.getElementById('downloads-none').hidden, false);
+    await until(() => !app.doc.getElementById('downloads-none').hidden, 'nothing matches');
     narrowClear.focus();
     assertSameEl(app.doc.activeElement, narrowClear, '#narrow-clear should be focused');
     narrowClear.click();

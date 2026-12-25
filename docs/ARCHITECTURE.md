@@ -294,6 +294,11 @@ faster than APKs ship, so the app fetches newer releases itself.
   every answer; `Chapters.read` puts them right (in order, none overlapping or past the end, fewer than two are none),
   and `SubtitleStore` keeps them beside the subtitles as "12.chapters". The player draws the seek bar in pieces, one a
   chapter (`ChapterTrack`), names the chapter playing, and lists them in a sheet (`ChapterSheet`).
+- **Finding by words** (`find/Find.kt`, a port of `chaya-core`'s `find`, both held to
+  `desktop/core/tests/fixtures/find.json`): every word typed in any order, case and accents aside; the nearest spellings
+  only when nothing holds them, and then `Kept.closest` is set and the screen shows `ClosestNote`. The Library, history,
+  bookmarks, tabs, the address bar's suggestions and `LineSearch` all ask `FindQuery`. [`FIND.md`](FIND.md) has the rules
+  and what they were chosen from.
 - **Search across every line said** (`subtitles/LineSearch.kt`, a port of `chaya-core`'s `search`): every finished
   video's subtitle lines in memory (`ChayaApplication.lineSearch`), folded for case and accents, a file read again only
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
@@ -391,8 +396,9 @@ migration is never used. Progress is kept in memory and only state changes are w
   loading in any tab updates its history row (title, time, visit count) in one transaction
   (`HistoryDao.recordVisit`). `history/BrowsingRecord` wraps both: it records only http(s) pages
   and only while the *Save history* switch is on (SharedPreferences), stars and unstars, clears a
-  span, and builds the address bar's suggestions (bookmarks first, then history ranked by visits
-  divided by one plus the days since the last one).
+  span, and builds the address bar's suggestions from every bookmark and the 5,000 pages visited last (`FindQuery`):
+  bookmarks first, then pages with a word beginning with what was typed, then by visits divided by one plus the days
+  since the last one.
 
 ## Diagnostics (`diagnostics/`)
 
@@ -629,12 +635,17 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   opened from Rust, so the window has no dialog permission) is checked (there, a file, a video or sound by its
   extension, not listed already) and listed as a finished task pointing at it, its source the file's own `file:///`
   address. Everything that works from a download's number then works on it; removing it keeps the file.
+- **Finding by words** (`chaya-core`'s `find`, `library::named`, the `find_downloads` command, `desktop/app/ui/find.js`):
+  the Library's find box keeps the downloads whose title or file name holds every word typed, or, when none does, the
+  nearest, and says so. The window asks the core, so one set of rules serves the names, the lines and the phone
+  ([`FIND.md`](FIND.md)).
 - **Search across every line** (`chaya-core`'s `search`, `desktop/app/src-tauri/src/search.rs`,
   `desktop/app/ui/search.js`): an in-memory index of every finished video's subtitle files (`subtitles::belongs_to`
   names them), each track folded once (case, accents; `unicode-normalization`) into one string with its lines'
   offsets. Before a search the app looks again only when the list changed or a second has passed, listing each folder
   once and re-reading a file only when its size or time changed. A search finds the longest word across a track at
-  once and checks the others in each line found; at most 200 lines come back with the ranges matched, in UTF-16
+  once and checks the others in each line found; when no line holds them (and no name does, `Reach`), the nearest lines
+  are found instead; at most 200 lines come back with the ranges matched, in UTF-16
   units. Tested in the core (folding, words, marks, order, the cap, the refresh) and with Node (marks into pieces,
   grouping, the heading).
 - **Chapters** (`chaya-core`'s `chapters`, `desktop/app/ui/chapters.js`): the engine lists a video's chapters with its

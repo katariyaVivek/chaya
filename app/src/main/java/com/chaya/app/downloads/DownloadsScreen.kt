@@ -133,6 +133,7 @@ import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.components.ScrollBars
 import com.chaya.app.ui.components.SectionLabel
 import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.ClosestNote
 import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.components.slidingBar
 import com.chaya.app.ui.components.trackScrollBars
@@ -308,10 +309,10 @@ internal fun DownloadsContent(
     menu: DownloadsMenu = DownloadsMenu(),
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     /**
-     * Finds the lines said in these finished downloads that hold every word searched for, among the ids given; none
-     * where the Library is shown on its own (tests).
+     * Finds the lines said in these finished downloads that hold every word searched for, among the ids given, or as far
+     * as [LineSearch.Reach] says; none where the Library is shown on its own (tests).
      */
-    searchLines: (suspend (String, List<DownloadTask>, Set<Long>) -> LineSearch.Results)? = null,
+    searchLines: (suspend (String, List<DownloadTask>, Set<Long>, LineSearch.Reach) -> LineSearch.Results)? = null,
 ) {
     var filterIndex by rememberSaveable { mutableIntStateOf(0) }
     val filter = DownloadFilter.entries[filterIndex]
@@ -322,6 +323,7 @@ internal fun DownloadsContent(
     var chosen by remember { mutableStateOf(emptySet<String>()) }
 
     val narrowed = LibraryFilter(kind, site, query)
+    val kept = remember(tasks, narrowed) { narrowed.keep(tasks) }
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
     var said by remember { mutableStateOf(LineSearch.Results()) }
     var saidOpen by rememberSaveable { mutableStateOf(false) }
@@ -334,12 +336,13 @@ internal fun DownloadsContent(
         // Waits for a pause in the typing
         delay(SEARCH_PAUSE_MS)
         val finished = tasks.filter { it.state == DownloadState.COMPLETED }
-        val among = finished.filter(LibraryFilter(kind, site)::matches).map { it.id }.toSet()
-        said = find(query, finished, among)
+        val among = LibraryFilter(kind, site).keep(finished).items.map { it.id }.toSet()
+        // A title that holds the words says they are spelt as meant: nothing said is guessed at then
+        val spelt = kept.items.isNotEmpty() && !kept.closest
+        said = find(query, finished, among, if (spelt) LineSearch.Reach.AS_TYPED else LineSearch.Reach.CLOSEST)
     }
-    val listed = remember(tasks, narrowed) { tasks.filter(narrowed::matches) }
-    val sections = remember(listed, filter) { groupDownloads(listed, filter) }
-    val items = remember(tasks, narrowed) { libraryItems(tasks, narrowed) }
+    val sections = remember(kept, filter) { groupDownloads(kept.items, filter) }
+    val items = remember(kept) { libraryItems(kept.items) }
     // Something chosen and then deleted, or filtered away, is no longer chosen.
     val chosenItems = items.filter { it.key in chosen }
     if (grid && chosenItems.size != chosen.size) chosen = chosenItems.map { it.key }.toSet()
@@ -423,6 +426,7 @@ internal fun DownloadsContent(
                     }
                     if (searching) SearchField(query, onChange = { query = it }, placeholder = "Search titles and what's said")
                     if (searching && said.total > 0) SaidRow(said, onClick = { saidOpen = true })
+                    if (kept.closest && (if (grid) items else sections).isNotEmpty()) ClosestNote()
                     NarrowRow(
                         // Which are still going is the list's to follow; the grid holds only what is finished
                         filter = filter.takeUnless { grid },

@@ -110,6 +110,12 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 | [#154](https://github.com/katariyaVivek/chaya/pull/154), [#156](https://github.com/katariyaVivek/chaya/pull/156) | *Editor project*: the clips chosen as one file for Final Cut Pro or DaVinci Resolve (FCPXML), or for Premiere Pro (xmeml, with its captions as an SRT), nothing re-encoded |
 | [#155](https://github.com/katariyaVivek/chaya/pull/155) | Burned-in subtitles that follow the words: Highlight, Karaoke, Pop and One at a time |
 
+## Merged since, not yet released
+
+- **Search that forgives** (both apps): the Library, what is said in videos, and on the phone history, bookmarks, tabs and
+  the address bar's suggestions find words in any order and across a hyphen, and when nothing holds them, the nearest
+  spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md).
+
 ## Next
 
 Both apps are level again (Android 0.5.0, Windows 0.3.0). What could come next:

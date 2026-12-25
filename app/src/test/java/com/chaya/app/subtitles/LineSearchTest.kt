@@ -36,32 +36,7 @@ class LineSearchTest {
     }
 
     @Test
-    fun `case and accents are folded away`() {
-        assertEquals("ecole maison", LineSearch.fold("École MAISON"))
-        assertEquals("strasse, aesir, oeuvre, ore", LineSearch.fold("Straße, Æsir, Œuvre, Øre"))
-        assertEquals("nino cafe  creme", LineSearch.fold("niño\ncafé  crème"))
-        assertEquals("tieng viet", LineSearch.fold("Tiếng Việt"))
-        assertEquals("don't", LineSearch.fold("don’t"))
-        // Already taken apart: the accent is a character of its own, and goes
-        assertEquals("ete", LineSearch.fold("été"))
-        // Scripts without case or accents are left as they are
-        assertEquals("नमस्ते 你好", LineSearch.fold("नमस्ते 你好"))
-    }
-
-    @Test
-    fun `a query is its words each once longest first`() {
-        assertEquals(listOf("walk", "park", "the"), LineSearch.wordsOf("  the Walk, the PARK!  "))
-        assertEquals(listOf("que"), LineSearch.wordsOf("¿Qué?"))
-        assertEquals(listOf("नमस्ते"), LineSearch.wordsOf("नमस्ते!"))
-        assertTrue(LineSearch.wordsOf(" ... ").isEmpty())
-    }
-
-    @Test
-    fun `Unicode superscript, fraction, and Roman numerals stay in search tokens while punctuation and emoji are stripped`() {
-        assertEquals(listOf("m²"), LineSearch.wordsOf("m²,"))
-        assertEquals(listOf("½"), LineSearch.wordsOf("(½)!"))
-        assertEquals(listOf("ⅳ"), LineSearch.wordsOf("«Ⅳ»"))
-        assertEquals(listOf("m²", "½", "ⅳ"), LineSearch.wordsOf("😀 m²! (½), Ⅳ…"))
+    fun `superscripts, fractions and Roman numerals are found as written and as typed plainly`() {
 
         val index = oneVideo(
             1000L to "The room is 12 m² wide.",
@@ -72,6 +47,7 @@ class LineSearchTest {
         val area = index.search("m²")
         assertEquals(listOf(Triple(1L, 1000L, "The room is 12 m² wide.")), texts(area))
         assertEquals(listOf("m²"), marked(area.hits[0]))
+        assertEquals(area, index.search("m2"))
 
         val half = index.search("½")
         assertEquals(listOf(Triple(1L, 3000L, "Add ½ cup of water.")), texts(half))
@@ -119,6 +95,59 @@ class LineSearchTest {
 
         // Words that overlap are one mark
         assertEquals(listOf(2 until 10), oneVideo(1000L to "a parkland").search("park land").hits[0].marks)
+    }
+
+    @Test
+    fun `the nearest lines are given only when none holds the words as typed`() {
+        val index = oneVideo(
+            1000L to "This is Madison Beer.",
+            5000L to "Sing, Madeson!",
+            9000L to "The mountain bikes are here",
+            13000L to "I’d mount a bike",
+            17000L to "Don’t. Spider man, look",
+        )
+        fun near(query: String) = index.search(query, reach = LineSearch.Reach.CLOSEST)
+
+        // "Madeson" is there as typed, so "Madison" is not guessed at
+        val typed = near("madeson")
+        assertEquals(listOf(Triple(1L, 5000L, "Sing, Madeson!")) to false, texts(typed) to typed.closest)
+
+        val guessed = near("medison")
+        assertEquals(1 to true, guessed.total to guessed.closest)
+        assertEquals(listOf("Madison"), marked(guessed.hits[0]))
+
+        // The mark covers the whole word that is near, though only its start was typed; the other is as typed
+        val bikes = near("bike mountian")
+        assertEquals(listOf(Triple(1L, 9000L, "The mountain bikes are here")), texts(bikes))
+        assertEquals(listOf("mountain", "bike"), marked(bikes.hits[0]))
+
+        // Words split or joined differently
+        assertEquals(listOf("Spider man"), marked(near("spiderman").hits[0]))
+        assertEquals(listOf("Don’t"), marked(near("dont").hits[0]))
+
+        // Only when it may, and never for nothing
+        assertEquals(LineSearch.Results(), index.search("medison"))
+        assertEquals(LineSearch.Results(), near("zeppelin"))
+        assertEquals(LineSearch.Results(), near(" ... "))
+        assertEquals(LineSearch.Results(), index.search("medison", among = setOf(2L), reach = LineSearch.Reach.CLOSEST))
+    }
+
+    @Test
+    fun `the nearest lines are the nearest of every video, and come in order`() {
+        val dir = folder.newFolder()
+        File(dir, "1.en.srt").writeText(srt(1000L to "guitarists play"))
+        File(dir, "2.en.srt").writeText(srt(1000L to "a guitar", 4000L to "no", 8000L to "my guitar"))
+        File(dir, "3.en.srt").writeText(srt(1000L to "guitar, guitars"))
+        // The start of "guitarists" is as near, but not a whole word: it comes first, and still gives way
+        val index = LineSearch(dir).apply { refresh(listOf(video(1), video(3), video(2))) }
+
+        val found = index.search("guitat", reach = LineSearch.Reach.CLOSEST)
+        assertEquals(
+            listOf(Triple(3L, 1000L, "guitar, guitars"), Triple(2L, 1000L, "a guitar"), Triple(2L, 8000L, "my guitar")),
+            texts(found),
+        )
+        val some = index.search("guitat", reach = LineSearch.Reach.CLOSEST, most = 2)
+        assertEquals(2 to 3, some.hits.size to some.total)
     }
 
     @Test

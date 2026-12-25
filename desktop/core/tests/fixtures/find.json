@@ -1,0 +1,720 @@
+{
+  "_": "What the find boxes keep, on both apps: desktop/core/src/find.rs and com.chaya.app.find. `fold` is how text is searched; `lists` is what of `items` is kept for `query` (places in the list), and whether only as the nearest. `also` holds what is searched beside each item's name, as typed only.",
+  "fold": [
+    {
+      "name": "case and accents",
+      "text": "École MAISON",
+      "folded": "ecole maison"
+    },
+    {
+      "name": "letters written as two",
+      "text": "Straße, Æsir, Œuvre, Øre, Ǽ",
+      "folded": "strasse, aesir, oeuvre, ore, ae"
+    },
+    {
+      "name": "line breaks and wide spaces are spaces",
+      "text": "niño\ncafé  crème brûlée",
+      "folded": "nino cafe  creme brulee"
+    },
+    {
+      "name": "Vietnamese",
+      "text": "Tiếng Việt",
+      "folded": "tieng viet"
+    },
+    {
+      "name": "a curly apostrophe is a straight one",
+      "text": "don’t",
+      "folded": "don't"
+    },
+    {
+      "name": "accents that are characters of their own",
+      "text": "été",
+      "folded": "ete"
+    },
+    {
+      "name": "scripts without case or accents",
+      "text": "नमस्ते 你好",
+      "folded": "नमस्ते 你好"
+    },
+    {
+      "name": "fancy lettering",
+      "text": "𝗙𝘂𝗹𝗹 𝑽𝒊𝒅𝒆𝒐 𝓵𝓲𝓿𝓮 ⓞⓝ",
+      "folded": "full video live on"
+    },
+    {
+      "name": "full-width letters",
+      "text": "Ｆｕｌｌ　ＨＤ",
+      "folded": "full hd"
+    },
+    {
+      "name": "half-width kana",
+      "text": "ｶﾀｶﾅ",
+      "folded": "カタカナ"
+    },
+    {
+      "name": "ligatures and dotted I",
+      "text": "ﬁlm İstanbul ışık",
+      "folded": "film istanbul isik"
+    },
+    {
+      "name": "what does not show",
+      "text": "Mr​Beast‏ ﻿so­ft ❤️",
+      "folded": "mrbeast soft ❤"
+    }
+  ],
+  "lists": [
+    {
+      "name": "every word, in any order, anywhere in a word",
+      "query": "walk park",
+      "items": [
+        "A walk in the park",
+        "The park at night",
+        "Parkour walkthrough",
+        "Walking home"
+      ],
+      "kept": [
+        0,
+        2
+      ],
+      "closest": false
+    },
+    {
+      "name": "an empty query keeps everything",
+      "query": "   ",
+      "items": [
+        "One",
+        "Two"
+      ],
+      "kept": [
+        0,
+        1
+      ],
+      "closest": false
+    },
+    {
+      "name": "accents, case and fancy letters aside",
+      "query": "ECOLE full",
+      "items": [
+        "L’école, 𝗙𝘂𝗹𝗹 𝗲𝗽𝗶𝘀𝗼𝗱𝗲",
+        "école"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "punctuation around a word is not looked for",
+      "query": "“walk,”",
+      "items": [
+        "The walk home",
+        "The run"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "words split differently: joined in the query",
+      "query": "spiderman",
+      "items": [
+        "Spider-Man: No Way Home",
+        "Spiderman 2 review",
+        "Spider man plush",
+        "Spider facts, man alive"
+      ],
+      "kept": [
+        0,
+        1,
+        2
+      ],
+      "closest": false
+    },
+    {
+      "name": "words split differently: joined in the name",
+      "query": "spider-man",
+      "items": [
+        "Spiderman 2 review",
+        "Iron man"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "words split differently, still being typed",
+      "query": "basketb",
+      "items": [
+        "Basket ball drills",
+        "Baseball"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "words split differently, a short one must end with a word",
+      "query": "us",
+      "items": [
+        "Made in the U.S.",
+        "U Sand"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "an apostrophe left out",
+      "query": "dont look",
+      "items": [
+        "Don't Look Up",
+        "Do look"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "typed with an apostrophe",
+      "query": "don't",
+      "items": [
+        "Dont Look Up",
+        "Do look"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "file names with separators for spaces",
+      "query": "my clip",
+      "items": [
+        "my_clip_final",
+        "my-clip",
+        "clip"
+      ],
+      "kept": [
+        0,
+        1
+      ],
+      "closest": false
+    },
+    {
+      "name": "a letter wrong",
+      "query": "medison",
+      "items": [
+        "Beer festival",
+        "Madison Beer - Reckless (Official Video)",
+        "Medicine"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": true
+    },
+    {
+      "name": "a letter missing",
+      "query": "blakpink",
+      "items": [
+        "BLACKPINK - 'Shut Down' M/V",
+        "Pink Floyd"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a letter too many",
+      "query": "tutoriall",
+      "items": [
+        "Guitar tutorial",
+        "Guitar solo"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "two letters swapped",
+      "query": "tutroial",
+      "items": [
+        "Guitar tutorial",
+        "Guitar solo"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "two letters wrong in eight",
+      "query": "toturial",
+      "items": [
+        "Guitar tutorial",
+        "Guitar solo"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "swapped first letters are a wrong first letter",
+      "query": "otol",
+      "items": [
+        "Tool live"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "a slip while still typing",
+      "query": "backgruo",
+      "items": [
+        "Cooking",
+        "Background music"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": true
+    },
+    {
+      "name": "two slips in a long word",
+      "query": "phtosynthesys",
+      "items": [
+        "Photosynthesis explained",
+        "Photo tips"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "not three",
+      "query": "phtosntesys",
+      "items": [
+        "Photosynthesis explained"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "not two in a shorter word",
+      "query": "mdisun",
+      "items": [
+        "Madison Beer - Reckless (Official Video)"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "a slip in one word, the other as typed",
+      "query": "guitar tutorail",
+      "items": [
+        "Guitar tutorial",
+        "Piano tutorial",
+        "Guitar solo"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a slip in both words",
+      "query": "gutar tutorail",
+      "items": [
+        "Guitar tutorial",
+        "Piano tutorial"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a slip across split words",
+      "query": "spidrman",
+      "items": [
+        "Spider-Man trailer",
+        "Spider facts"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a slip after an apostrophe",
+      "query": "ecolle",
+      "items": [
+        "Chanson de l’école",
+        "Collection"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "nothing is guessed while something holds the words as typed",
+      "query": "matrix",
+      "items": [
+        "Matrox cards",
+        "The Matrix",
+        "Matria"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": false
+    },
+    {
+      "name": "only the nearest are kept",
+      "query": "mountian bike",
+      "items": [
+        "Mountain bike trail",
+        "Mountain biker's day",
+        "Mounting a bike rack"
+      ],
+      "kept": [
+        0,
+        1
+      ],
+      "closest": true
+    },
+    {
+      "name": "a whole word is nearer than the start of one",
+      "query": "concret",
+      "items": [
+        "Concert",
+        "Concrete"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": false
+    },
+    {
+      "name": "a whole word a slip away is nearer than the start of one",
+      "query": "guitat",
+      "items": [
+        "Guitarist at work",
+        "Guitar solo"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": true
+    },
+    {
+      "name": "four letters: a slip in a whole word",
+      "query": "lvoe",
+      "items": [
+        "Love story",
+        "Lovely day"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "four letters: not in the start of one",
+      "query": "lvoe",
+      "items": [
+        "Lovely day"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "three letters are never guessed at",
+      "query": "cta",
+      "items": [
+        "Cat video"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "a wrong first letter is not forgiven in a short word",
+      "query": "nadison",
+      "items": [
+        "Madison Beer - Reckless (Official Video)"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "a wrong first letter in a long word",
+      "query": "votosynthesis",
+      "items": [
+        "Fotosynthesis explained"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a letter too many before a long word",
+      "query": "sbackgrounds",
+      "items": [
+        "Backgrounds for you"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "the first two letters of a long word swapped",
+      "query": "abckground",
+      "items": [
+        "Background music"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a wrong first letter and another slip",
+      "query": "vackgruond",
+      "items": [
+        "Background music"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "numbers are never guessed at",
+      "query": "2023",
+      "items": [
+        "Highlights 2024",
+        "Best of 2022"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "nor words with one in them",
+      "query": "s01e03",
+      "items": [
+        "Show s01e02",
+        "Show s01e04"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "a number split by a point",
+      "query": "3.5",
+      "items": [
+        "GPT 3.5 tested",
+        "35 tips",
+        "3 5"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "a number is not found across a point",
+      "query": "35",
+      "items": [
+        "GPT 3.5 tested",
+        "35 tips"
+      ],
+      "kept": [
+        1
+      ],
+      "closest": false
+    },
+    {
+      "name": "a sign beside a word is looked for with it",
+      "query": "50%",
+      "items": [
+        "50% off",
+        "500 off"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "and let go when nothing has it",
+      "query": "#shorts",
+      "items": [
+        "Shorts compilation",
+        "Trousers"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "a language's name",
+      "query": "c++",
+      "items": [
+        "C++ in an hour",
+        "C in an hour"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "only signs: as typed",
+      "query": "😂",
+      "items": [
+        "Funny 😂😂",
+        "Not funny"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "Devanagari as typed",
+      "query": "संगीत",
+      "items": [
+        "भारतीय संगीत",
+        "समाचार"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "Devanagari with a slip",
+      "query": "संगित समाचार",
+      "items": [
+        "संगीत समाचार",
+        "समाचार"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "Cyrillic with a slip",
+      "query": "Севодня",
+      "items": [
+        "Сегодня. 21 марта",
+        "Вчера"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": true
+    },
+    {
+      "name": "Korean while a syllable is being typed",
+      "query": "하",
+      "items": [
+        "한국 여행",
+        "서울"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "Chinese and Japanese are found as typed",
+      "query": "東京",
+      "items": [
+        "東京タワー",
+        "京都"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false
+    },
+    {
+      "name": "and never guessed at",
+      "query": "東京都庁舎",
+      "items": [
+        "東京都庁前",
+        "京都"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
+      "name": "words may come from the name and what is beside it",
+      "query": "youtube cats",
+      "items": [
+        "Cats at play",
+        "Dogs"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false,
+      "also": [
+        "https://www.youtube.com/watch?v=a",
+        "https://www.youtube.com/watch?v=b"
+      ]
+    },
+    {
+      "name": "an address is found as typed",
+      "query": "https://news.example/a",
+      "items": [
+        "A story",
+        "B story"
+      ],
+      "kept": [
+        0
+      ],
+      "closest": false,
+      "also": [
+        "https://news.example/a",
+        "https://news.example/b"
+      ]
+    },
+    {
+      "name": "nothing beside the name is guessed at",
+      "query": "wahtever",
+      "items": [
+        "A story",
+        "B story"
+      ],
+      "kept": [],
+      "closest": false,
+      "also": [
+        "https://news.example/whatever",
+        "https://news.example/b"
+      ]
+    },
+    {
+      "name": "nor is a typed address",
+      "query": "news.exmaple/a",
+      "items": [
+        "news example a"
+      ],
+      "kept": [],
+      "closest": false
+    }
+  ]
+}

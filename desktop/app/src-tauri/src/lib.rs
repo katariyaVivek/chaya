@@ -729,6 +729,7 @@ pub fn run() {
             show_download,
             own::add_own_videos,
             own::choose_own_videos,
+            search::find_downloads,
             search::search_lines,
             video_subtitles,
             video_player_state,

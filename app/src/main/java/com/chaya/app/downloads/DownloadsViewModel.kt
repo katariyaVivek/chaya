@@ -198,13 +198,14 @@ class DownloadsViewModel @JvmOverloads constructor(
 
     /**
      * The lines said in [videos] (finished downloads, in the Library's order) that hold every word of [query], among
-     * those whose ids are in [among]. The index looks again at the subtitle files first, reading only what changed.
+     * those whose ids are in [among]; when none does and [reach] allows it, the nearest. The index looks again at the
+     * subtitle files first, reading only what changed.
      */
-    suspend fun searchLines(query: String, videos: List<DownloadTask>, among: Set<Long>): LineSearch.Results =
+    suspend fun searchLines(query: String, videos: List<DownloadTask>, among: Set<Long>, reach: LineSearch.Reach): LineSearch.Results =
         withContext(Dispatchers.IO) {
             val lines = app.lineSearch
             lines.keepUp(videos.map { LineSearch.Video(it.id, displayTitle(it)) }, SystemClock.elapsedRealtime())
-            lines.search(query, among)
+            lines.search(query, among, reach)
         }
 
     /**

@@ -143,6 +143,11 @@
     sound_peaks: () => window.__TOS__.peaks,
     subtitle_undos: () => 0,
     playback_stopped: () => null,
+    find_downloads: ({ query, among }) => {
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const named = tasks.filter((t) => (!among || among.includes(t.id)) && words.every((w) => `${t.title} ${t.fileName}`.toLowerCase().includes(w)));
+      return { ids: named.map((t) => t.id), closest: false };
+    },
     search_lines: () => cfg.search ?? { hits: [], total: 0 },
     page_media: () => cfg.pageMedia ?? { url: 'https://northwind.film/watch/arrival', items: [], ads: { site: 'northwind.film', enabled: true, blocking: true, blocked: 0, rules: 84213 } },
     open_page: ({ text }) => {
