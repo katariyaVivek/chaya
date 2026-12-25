@@ -257,12 +257,9 @@ data class PlatformMedia(
 
         // Strict JSON reads matching desktop/core/src/media.rs: no org.json type coercion, Unicode White_Space trim.
         private fun JSONObject.str(key: String): String? {
-            val value = when (val raw = opt(key)) {
-                is String -> Subtitles.trimSpaces(raw)
-                is Number -> raw.toString()
-                else -> return null
-            }
-            return value.takeIf { it.isNotEmpty() }
+            val raw = opt(key)
+            val text = (raw as? String)?.let(Subtitles::trimSpaces) ?: (raw as? Number)?.toString()
+            return text?.takeIf { it.isNotEmpty() }
         }
 
         private fun JSONObject.dbl(key: String): Double? =
@@ -270,25 +267,16 @@ data class PlatformMedia(
 
         private fun JSONObject.int(key: String): Int? = dbl(key)?.toInt()
 
-        private fun JSONObject.sizeBytes(key: String): Long? = when (val raw = opt(key)) {
-            is Long -> raw.takeIf { it >= 0L }
-            is Int -> raw.toLong().takeIf { it >= 0L }
-            is Short -> raw.toLong().takeIf { it >= 0L }
-            is Byte -> raw.toLong().takeIf { it >= 0L }
-            is Number -> raw.toDouble().takeIf { it.isFinite() && it >= 0.0 && it < MAX_SAFE_SIZE_BOUND }?.toLong()
-            else -> null
+        private fun JSONObject.sizeBytes(key: String): Long? {
+            val raw = opt(key) as? Number ?: return null
+            // Whole numbers are read as they are: a Double cannot hold every Long.
+            if (raw is Long || raw is Int) return raw.toLong().takeIf { it >= 0L }
+            return raw.toDouble().takeIf { it.isFinite() && it >= 0.0 && it < MAX_SAFE_SIZE_BOUND }?.toLong()
         }
 
-        private fun JSONObject.exactSize(key: String): Long? = when (val raw = opt(key)) {
-            is Long -> raw.takeIf { it >= 0L }
-            is Int -> raw.toLong().takeIf { it >= 0L }
-            is Short -> raw.toLong().takeIf { it >= 0L }
-            is Byte -> raw.toLong().takeIf { it >= 0L }
-            is Number -> raw.toDouble()
-                .takeIf { it.isFinite() && it >= 0.0 && it < MAX_SAFE_SIZE_BOUND && it % 1.0 == 0.0 }
-                ?.toLong()
-            else -> null
-        }
+        /** [sizeBytes], but only when the number is whole: a fraction is an estimate, not an identity. */
+        private fun JSONObject.exactSize(key: String): Long? =
+            sizeBytes(key)?.takeIf { (opt(key) as? Number)?.toDouble()?.rem(1.0) == 0.0 }
     }
 }
 
