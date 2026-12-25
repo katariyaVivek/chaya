@@ -3,7 +3,6 @@ package com.chaya.app.home
 import androidx.compose.ui.graphics.luminance
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
-import com.chaya.app.library.LibraryItem
 import com.chaya.app.library.libraryItems
 import com.chaya.app.ui.player.Watched
 import java.time.LocalDate
@@ -27,6 +26,7 @@ class DeckTest {
         mimeType = type, state = DownloadState.COMPLETED, updatedAt = daysAgo(daysAgo, hour), title = "Saved $id", groupKey = post,
     )
 
+    private val Deck.ids get() = keys.map { it.removePrefix("task:").toLong() }
     private fun partWay(at: Long) = Watched(atMs = 252_000, lengthMs = 760_000, stoppedAt = at)
     private fun deal(tasks: List<DownloadTask>, watched: Map<Long, Watched> = emptyMap(), day: LocalDate = today) =
         Deck.deal(libraryItems(tasks), watched, day, zone)
@@ -82,6 +82,19 @@ class DeckTest {
     }
 
     @Test
+    fun `a post stays while any of its files is left, down to one`() {
+        val files = (1L..3L).map { task(it, 0, 8, "image/jpeg", post = "post") }
+        val other = task(9, 2)
+        val deck = deal(files + other)
+
+        val two = deck.keepUp(libraryItems(files.drop(1) + other))
+        assertEquals(deck, two)
+        val one = libraryItems(files.drop(2) + other)
+        assertEquals(deck, two.keepUp(one))
+        assertEquals(listOf(3L), deck.cards(one).first().tasks.map { it.id })
+    }
+
+    @Test
     fun `what is saved during the day lands on top of the card in hand`() {
         val tasks = listOf(task(1, 0, 8), task(2, 2), task(3, 3))
         val deck = deal(tasks).copy(at = 1)
@@ -90,7 +103,7 @@ class DeckTest {
         val kept = deck.keepUp(libraryItems(tasks + task(4, 0, 12)))
 
         assertEquals(4L, kept.ids[kept.at])
-        assertEquals(4L, kept.landed)
+        assertEquals("task:4", kept.landed)
         assertEquals(inHand, kept.ids[kept.at + 1])
         // And once only
         assertEquals(kept, kept.keepUp(libraryItems(tasks + task(4, 0, 12))))
@@ -139,7 +152,7 @@ class DeckTest {
 
     @Test
     fun `left and come back to, it is the same deck, and nothing lands again`() {
-        val deck = deal(listOf(task(1, 0), task(2, 2))).copy(at = 1, landed = 1)
+        val deck = deal(listOf(task(1, 0), task(2, 2))).copy(at = 1, landed = "task:1")
         val saved = with(Deck.Saver) { androidx.compose.runtime.saveable.SaverScope { true }.save(deck) }
         assertEquals(deck.copy(landed = null), Deck.Saver.restore(checkNotNull(saved)))
     }
@@ -179,11 +192,5 @@ class DeckTest {
         val yellow = groundOf(IntArray(8) { 0xFFFFE000.toInt() })
         assertTrue(yellow.luminance() <= 0.061f && yellow.red > yellow.blue)
         assertEquals(androidx.compose.ui.graphics.Color.Black, groundOf(IntArray(8) { 0xFF000000.toInt() }))
-    }
-
-    @Test
-    fun `an item is found by any of its files`() {
-        val post = LibraryItem.Post("p", listOf(task(1, 0, post = "p"), task(2, 0, post = "p")))
-        assertEquals(listOf(post), Deck(listOf(2L, 1L), 0, 0, 0).cards(listOf(post)))
     }
 }

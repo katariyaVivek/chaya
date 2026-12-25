@@ -121,7 +121,7 @@ internal fun DeckView(
     val still = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val held by rememberUpdatedState(deck)
-    val cards = remember(deck.ids, items) { deck.cards(items) }
+    val cards = remember(deck.keys, items) { deck.cards(items) }
     // A deck of one has nothing to go on to, and so no end either
     val last = if (cards.size > 1) cards.size else 0
     val place = remember { Animatable(deck.at.toFloat()) }
@@ -131,11 +131,11 @@ internal fun DeckView(
     // Never under a finger: the cards would change in the hand
     LaunchedEffect(items, today, dragging) {
         if (dragging) return@LaunchedEffect
-        val next = held.takeIf { it.day == today.toEpochDay() }?.keepUp(items)?.takeIf { it.ids.isNotEmpty() }
+        val next = held.takeIf { it.day == today.toEpochDay() }?.keepUp(items)?.takeIf { it.keys.isNotEmpty() }
             ?: Deck.deal(items, watched, today, zone)
         if (next != held) {
             onDeck(next)
-            if (next.ids != held.ids || next.at != held.at) place.snapTo(next.at.toFloat())
+            if (next.keys != held.keys || next.at != held.at) place.snapTo(next.at.toFloat())
         }
     }
     val landing = remember(deck.landed) { Animatable(if (deck.landed != null && !still) 0f else 1f) }
@@ -191,7 +191,7 @@ internal fun DeckView(
                 }
                 near.forEach { index ->
                     val item = cards.getOrNull(index)
-                    key(item?.key ?: "end") {
+                    key(item?.card ?: "end") {
                         val inHand = index == deck.at.coerceAtMost(last)
                         val cardModifier = Modifier
                             .fillMaxSize()

@@ -23,8 +23,8 @@ import java.util.Locale
  * meanwhile is laid on it ([keepUp]).
  */
 data class Deck(
-    /** Each card by a download it holds: a post grows as its files arrive, and stays the same card. */
-    val ids: List<Long>,
+    /** Each card by its [card]. */
+    val keys: List<String>,
     /** The card in hand; one past the last is the deck's end. */
     val at: Int,
     /** Everything saved up to then (milliseconds) has been dealt, or was left out: only something newer is laid on it. */
@@ -32,49 +32,46 @@ data class Deck(
     /** The day it was dealt (`LocalDate.toEpochDay`). */
     val day: Long,
     /** The card laid on it last, still to come out of the suns; null once it lies there. */
-    val landed: Long? = null,
+    val landed: String? = null,
     /** Cards deleted, and the place each had: Undo puts one back there. */
-    val gone: Map<Long, Int> = emptyMap(),
+    val gone: Map<String, Int> = emptyMap(),
 ) {
     /** The deck's cards out of [items], each once. */
     fun cards(items: List<LibraryItem>): List<LibraryItem> =
-        ids.mapNotNull { id -> items.firstOrNull { item -> item.tasks.any { it.id == id } } }.distinctBy { it.key }
+        items.associateBy { it.card }.let { saved -> keys.mapNotNull(saved::get) }
 
     /** After a change in what is saved: cards deleted are gone, and what was just saved lies on top of the one in hand. */
     fun keepUp(items: List<LibraryItem>): Deck = undone(items).keptUp(items)
 
     /** With the cards that were deleted and are there again after all. */
     private fun undone(items: List<LibraryItem>): Deck {
-        val saved = items.flatMap { item -> item.tasks.map { it.id } }.toSet()
+        val saved = items.map { it.card }.toSet()
         val back = gone.filterKeys { it in saved }.toList().sortedBy { (_, place) -> place }
-        return back.fold(this) { deck, (id, had) ->
-            val place = had.coerceAtMost(deck.ids.size)
+        return back.fold(this) { deck, (key, had) ->
+            val place = had.coerceAtMost(deck.keys.size)
             deck.copy(
-                ids = deck.ids.take(place) + id + deck.ids.drop(place),
+                keys = deck.keys.take(place) + key + deck.keys.drop(place),
                 // The card in hand stays in hand, unless this one was
                 at = if (place < deck.at) deck.at + 1 else deck.at,
-                gone = deck.gone - id,
+                gone = deck.gone - key,
             )
         }
     }
 
     private fun keptUp(items: List<LibraryItem>): Deck {
-        val held = cards(items)
+        val kept = cards(items).map { it.card }
         // One card alone has no end to be at
-        val inHand = if (held.size == 1) 0 else held.count { idIn(it) in ids.take(at) }
-        val fresh = items.filter { item -> item.finishedAt > seenUpTo && held.none { it.key == item.key } }
+        val inHand = if (kept.size == 1) 0 else kept.count { it in keys.take(at) }
+        val fresh = items.filter { item -> item.finishedAt > seenUpTo && item.card !in kept }
             .sortedByDescending { it.finishedAt }
             .take(MOST_AT_ONCE)
         val seen = maxOf(seenUpTo, items.maxOfOrNull { it.finishedAt } ?: 0L)
-        val kept = held.map { idIn(it) }
-        val left = gone + (ids - kept.toSet()).associateWith { ids.indexOf(it) }
-        if (fresh.isEmpty()) return copy(ids = kept, at = inHand, seenUpTo = seen, gone = left)
+        val left = gone + (keys - kept.toSet()).associateWith { keys.indexOf(it) }
+        if (fresh.isEmpty()) return copy(keys = kept, at = inHand, seenUpTo = seen, gone = left)
         // Room is made from the foot, never from what is in hand or was already gone through
-        val laid = (kept.take(inHand) + fresh.map { it.cover.id } + kept.drop(inHand)).take(maxOf(MOST_HELD, inHand + fresh.size))
-        return copy(ids = laid, at = inHand, seenUpTo = seen, landed = fresh.first().cover.id, gone = left)
+        val laid = (kept.take(inHand) + fresh.map { it.card } + kept.drop(inHand)).take(maxOf(MOST_HELD, inHand + fresh.size))
+        return copy(keys = laid, at = inHand, seenUpTo = seen, landed = fresh.first().card, gone = left)
     }
-
-    private fun idIn(item: LibraryItem): Long = ids.first { id -> item.tasks.any { it.id == id } }
 
     companion object {
         /** A deck dealt. */
@@ -102,8 +99,8 @@ data class Deck(
 
             // One of each in turn, then more of whatever there is
             val turns = (0 until EACH).flatMap { i -> listOfNotNull(partWay.getOrNull(i), new.getOrNull(i), forgotten.getOrNull(i)) }
-            val cards = (turns + partWay + new + forgotten + items).distinctBy { it.key }.take(MOST)
-            return Deck(cards.map { it.cover.id }, at = 0, seenUpTo = items.maxOfOrNull { it.finishedAt } ?: 0L, day = today.toEpochDay())
+            val cards = (turns + partWay + new + forgotten + items).distinctBy { it.card }.take(MOST)
+            return Deck(cards.map { it.card }, at = 0, seenUpTo = items.maxOfOrNull { it.finishedAt } ?: 0L, day = today.toEpochDay())
         }
 
         private val worthReturningTo = setOf(FileKind.VIDEO, FileKind.AUDIO, FileKind.PICTURE)
@@ -117,11 +114,17 @@ data class Deck(
 
         /** Kept over a screen opened on top and the app closed by Android; the landing is not: it is over by then. */
         val Saver: Saver<Deck, Any> = listSaver(
-            save = { listOf(it.at.toLong(), it.seenUpTo, it.day) + it.ids },
-            restore = { Deck(it.drop(3), it[0].toInt(), it[1], it[2]) },
+            save = { listOf("${it.at}", "${it.seenUpTo}", "${it.day}") + it.keys },
+            restore = { Deck(it.drop(3), it[0].toInt(), it[1].toLong(), it[2].toLong()) },
         )
     }
 }
+
+/**
+ * What makes it the same card: a post is one from its first file to its last left, though the Library draws a single file
+ * as itself, and whichever of its files are deleted.
+ */
+internal val LibraryItem.card: String get() = cover.groupKey?.let { "post:$it" } ?: "task:${cover.id}"
 
 /**
  * Why a card is in the deck, in a few words: "You stopped at 4:12", "New today", "4 pictures · saved in June". Only what
