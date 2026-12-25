@@ -71,6 +71,16 @@ class DownloadErrorTest {
     }
 
     @Test
+    fun `HTTP 416 is retryable with a plain message and is not treated as denied`() {
+        val error = DownloadError.from(IOException("HTTP 416: Range Not Satisfiable"))
+
+        assertEquals(DownloadError.HttpStatus(416), error)
+        assertTrue("HTTP 416 should offer retry", error.retryable)
+        assertFalse("HTTP 416 must not be treated as access denied", error.isDenied)
+        assertEquals("Couldn't resume the download — try again", error.userMessage)
+    }
+
+    @Test
     fun `full disk classifies as retryable storage error`() {
         val error = DownloadError.from(IOException("write failed: ENOSPC (No space left on device)"))
 

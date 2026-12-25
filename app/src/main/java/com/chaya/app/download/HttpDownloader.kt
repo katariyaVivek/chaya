@@ -170,6 +170,7 @@ class HttpDownloader(
                 from: Long,
                 pieces: PieceLog?,
                 firstPiece: Int?,
+                restarted: Boolean = false,
             ) {
                 // The call fetching right now: a download fetched in pieces moves on to a new call for each one.
                 var current = call
@@ -183,6 +184,12 @@ class HttpDownloader(
                         if (current.isCanceled() || transfer.cancelled) return
                         onComplete(Result.success(saveFile))
                         return
+                    }
+
+                    if (resp.code == 416 && !restarted && (from > 0 || PieceLog.fileFor(saveFile).exists())) {
+                        // Range no longer fits the remote file (or its piece log is stale): clear it and start once from byte 0.
+                        restart = true
+                        return@use
                     }
 
                     if (!resp.isSuccessful) {
@@ -308,7 +315,9 @@ class HttpDownloader(
                     val nextCall = synchronized(transfer) {
                         if (current.isCanceled() || transfer.cancelled) return
                         saveFile.delete()
-                        PieceLog.fileFor(saveFile).delete()
+                        val record = PieceLog.fileFor(saveFile)
+                        record.delete()
+                        File(record.path + ".tmp").delete()
                         nextPieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, 0L) }
                         nextFirstPiece = nextPieces?.firstMissing()
                         val next = client.newCall(buildRequest(base, chunkBytes, nextPieces, nextFirstPiece, 0L))
@@ -324,7 +333,7 @@ class HttpDownloader(
                         }
                         return
                     }
-                    transfer(nextCall, nextResponse, from = 0L, pieces = nextPieces, firstPiece = nextFirstPiece)
+                    transfer(nextCall, nextResponse, from = 0L, pieces = nextPieces, firstPiece = nextFirstPiece, restarted = true)
                 }
             }
         })
