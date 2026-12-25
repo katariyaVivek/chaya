@@ -171,6 +171,82 @@ def test_a_site_that_asks_to_wait_is_read_on_later_without_losing_a_page(web, mo
     assert sorted(names(found(web, 'whole title'))) == [f'Whole title {n}' for n in range(4)]
 
 
+def failing(web, monkeypatch, paths, times=10**6):
+    """The connection to [paths] is lost the next [times] they are asked for; what was asked is in the list returned."""
+    fetch, lost = web.own._fetch, []
+
+    def fetched(url):
+        path = url.removeprefix(web.address)
+        if (paths is None or path in paths) and len(lost) < times:
+            lost.append(path)
+            raise web.own.requests.ConnectionError()
+        return fetch(url)
+
+    monkeypatch.setattr(web.own, '_fetch', fetched)
+    return lost
+
+
+def test_a_page_that_is_not_there_for_a_moment_is_asked_again_before_anything_is_forgotten(web, monkeypatch):
+    page(web, '/', '<a href="/the-album">The album</a>')
+    page(web, '/the-album', '<a href="/deep/moon-garden">Moon garden</a>', 'The album')
+    page(web, '/deep/moon-garden', '', 'Moon garden')
+    status(web)
+    later(web, monkeypatch, 4 * 86400)
+    lost = failing(web, monkeypatch, ['/the-album'], times=1)
+    status(web)
+    assert status(web)[0]['whole'] and lost == ['/the-album']
+    assert len(web.asked_for('/the-album')) == 2
+    assert names(found(web, 'moon garden')) == ['Moon garden']
+
+    later(web, monkeypatch, 8 * 86400)
+    lost = failing(web, monkeypatch, ['/the-album'])
+    for _ in range(3):
+        status(web)
+    assert status(web)[0]['whole'] and lost == ['/the-album'] * 2, 'not asked for ever'
+    assert names(found(web, 'moon garden')) == ['Moon garden'], 'known from the reading before'
+    later(web, monkeypatch, 12 * 86400)
+    for _ in range(3):
+        status(web)
+    assert found(web, 'moon garden') == [], 'gone for two readings'
+
+
+def test_a_lost_connection_does_not_use_up_the_pages_still_to_read(web, monkeypatch):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(20)))
+    for n in range(20):
+        page(web, f'/p{n}', '', f'Whole title {n}')
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 0)
+    status(web)
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 25)
+    with monkeypatch.context() as offline:
+        lost = failing(web, offline, None)
+        status(web)
+    assert 0 < len(lost) <= web.own.PAGES_AT_ONCE
+    assert status(web)[0]['whole']
+    assert all(len(web.asked_for(f'/p{n}')) == 1 for n in range(20))
+
+
+def test_a_page_its_server_fails_to_make_is_asked_again(web):
+    page(web, '/', '<a href="/moon-garden">A garden</a>')
+    page(web, '/moon-garden', '', 'Moon garden, whole')
+    whole, answers = web.pages['/moon-garden'], [(500, {}, b'')]
+    web.pages['/moon-garden'] = lambda request: answers.pop() if answers else whole
+    status(web)
+    status(web)
+    assert names(found(web, 'moon garden whole')) == ['Moon garden, whole']
+
+
+def test_a_feed_does_not_make_a_video_a_page_again(web, monkeypatch):
+    page(web, '/', '<a href="/moon-walk">Moon walk</a>', head='<link rel="alternate" type="application/rss+xml" href="/feed">')
+    page(web, '/moon-walk', '', 'Moon walk', '<meta property="og:type" content="video.other">')
+    web.pages['/feed'] = (200, {'Content-Type': 'application/rss+xml'},
+                          b'<rss><channel><item><title>Moon walk</title><link>/moon-walk</link></item></channel></rss>')
+    status(web)
+    later(web, monkeypatch, 20 * 60)
+    status(web)
+    assert len(web.asked_for('/feed')) == 2
+    assert names(found(web, 'moon walk', kind='video')) == ['Moon walk']
+
+
 def test_what_is_new_is_seen_soon_and_what_is_gone_is_forgotten_at_the_next_reading(web, monkeypatch):
     page(web, '/', '<a href="/old-story">The old story</a>')
     assert status(web) == [{'address': web.address + '/', 'count': 1, 'whole': True, 'plugin': False, 'problem': None}]
@@ -340,13 +416,18 @@ def test_an_address_that_leads_elsewhere_is_read_where_it_ends(web, monkeypatch)
     monkeypatch.setattr(web.search, '_addresses', lambda host: [web.search.ipaddress.ip_address('127.0.0.1')])
     moved = web.address.replace('127.0.0.1', 'films.example') + '/new/album/'
     web.pages['/albums/8'] = (301, {'Location': moved}, b'')
-    page(web, '/new/album/', '<a href="/new/album/fjords">Fjords by boat</a> <a href="/other">Another thing here</a>', 'Moved album')
+    page(web, '/new/album/', '<a href="/new/album/fjords">Fjords by boat</a> <a href="/other">Another thing here</a>'
+         '<a href="/new/album/private">A private one</a>', 'Moved album')
+    # What the site it is on now asks programs to leave alone
+    web.pages['/robots.txt'] = lambda request: (200, {'Content-Type': 'text/plain'},
+                                                b'User-agent: *\nDisallow: /new/album/private'
+                                                if 'films.example' in request['headers']['Host'] else b'')
     page(web, '/new/album/fjords', '', 'Fjords by boat, whole')
     web.pages['/other'] = (200, HTML, b'')
     site = web.address + '/albums/8'
     assert sorted(names(found(web, 'moved album', site=site))) == ['Moved album']
     assert names(found(web, 'fjords by boat', site=site)) == ['Fjords by boat, whole']
-    assert not web.asked_for('/other')
+    assert not web.asked_for('/other') and not web.asked_for('/new/album/private')
 
 
 def test_a_page_that_says_it_is_a_video_stays_one_when_only_its_link_is_met_again(web, monkeypatch):
@@ -362,6 +443,15 @@ def test_a_search_box_whose_address_has_escapes_is_asked_at_it(web):
     page(web, '/', '<form action="/my%20search/%s"><input type="search" name="q"></form>')
     parsed = web.own._parsed(web.own._Page(web.address + '/', 'text/html', web.pages['/'][2]))
     assert parsed.search_box().replace('%s', 'moon') == web.address + '/my%20search/%25s?q=moon'
+
+
+def test_a_site_that_moved_is_read_though_its_robots_txt_cannot_be_had(web, monkeypatch):
+    monkeypatch.setattr(web.search, '_addresses', lambda host: [web.search.ipaddress.ip_address('127.0.0.1')])
+    moved = web.address.replace('127.0.0.1', 'films.example')
+    web.pages['/albums/8'] = (301, {'Location': moved + '/new/album/'}, b'')
+    page(web, '/new/album/', '', 'Moved album')
+    lost = failing(web, monkeypatch, [moved + '/robots.txt'])
+    assert names(found(web, 'moved album', site=web.address + '/albums/8')) == ['Moved album'] and lost
 
 
 def test_the_tracks_of_a_sound_site_are_sounds(web, monkeypatch):

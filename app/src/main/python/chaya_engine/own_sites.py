@@ -228,11 +228,8 @@ def _read(site, cache_dir, seconds):
         index['account'] = False  # yt-dlp knows the address but not what is there: read as any other site
     if not index['round'] or (not index['queue'] and now - index['began'] > ALL_AGAIN):
         # From the start: what is no longer met by the end of this round is gone from the site
-        index.update(round=index['round'] + 1, began=now, front=now, seen=[], queue=[site], problem=None)
-        try:
-            index['queue'] += _sitemaps(index)
-        except requests.RequestException:
-            pass  # the front page will say so
+        index.update(round=index['round'] + 1, began=now, front=now, seen=[], queue=[site], missed=[], problem=None)
+        index['queue'] += _sitemaps(index)
     elif now - index['front'] > FRONT_AGAIN:
         index['front'] = now
         index['queue'] = [site, *index['feeds'], *index['queue']]
@@ -267,7 +264,7 @@ def _read_pages(index, until):
         while index['queue'] and going:
             batch = index['queue'][:PAGES_AT_ONCE]
             index['queue'] = index['queue'][PAGES_AT_ONCE:]
-            pages_read = pool.map(lambda url: _attempt(url, index['site'], robots), batch)
+            pages_read, lost = pool.map(lambda url: _attempt(url, index['site'], robots), batch), 0
             for place, (url, page) in enumerate(zip(batch, pages_read)):
                 first = url == index['site']
                 if isinstance(page, str):
@@ -278,14 +275,25 @@ def _read_pages(index, until):
                         index['queue'] = list(dict.fromkeys(batch[place:] + index['queue']))
                         index.update(front=0, seen=sorted(seen))
                         return
+                    if page == 'network':
+                        lost += 1
+                        if url not in index['missed']:
+                            # Once more, after all the others
+                            index['missed'].append(url)
+                            index['queue'].append(url)
                     continue
                 index['problem'] = None
+                if url in index['missed']:
+                    index['missed'].remove(url)
                 if page is None:
                     continue
                 if first:
                     # One that has moved, to another folder or another site, is read where it is now
                     within = _same_site(page.url, url) and urlsplit(page.url).path.startswith(_folder(url))
-                    index['at'] = url if within else page.url
+                    at, index['at'] = index['at'], url if within else page.url
+                    if urljoin(at, '/') != urljoin(index['at'], '/'):
+                        index['robots'] = _robots_txt(index)
+                        robots = _robots(index)
                 entries, pages = _entries_of(page, index, first)
                 for address, entry in entries.items():
                     known = index['entries'].get(address)
@@ -296,10 +304,12 @@ def _read_pages(index, until):
                     if key not in seen and len(seen) < MOST_PAGES:
                         seen.add(key)
                         index['queue'].append(address)
-            going = time.monotonic() < until
+            going = time.monotonic() < until and lost < len(batch)  # none of them there: the connection may be lost
     index['seen'] = sorted(seen)
     if not index['queue']:
-        index['entries'] = {url: entry for url, entry in index['entries'].items() if entry['round'] == index['round']}
+        # What only a page that could not be read may lead to is kept, for as long as one reading more
+        oldest = index['round'] - (1 if index['missed'] else 0)
+        index['entries'] = {url: entry for url, entry in index['entries'].items() if entry['round'] >= oldest}
 
 
 def _merged(known, entry, now):
@@ -310,8 +320,9 @@ def _merged(known, entry, now):
     if known.get('on') and known['round'] == now:
         merged.update({'on': known['on'], 'from': known['from']})  # the page nearest what was listed says best what it is
     if known.get('titled') and not entry.get('titled'):
-        merged.update(name=known['name'], picture=known.get('picture') or entry.get('picture'),
-                      kind=known['kind'] if entry['kind'] == 'other' else entry['kind'])
+        merged.update(name=known['name'], picture=known.get('picture') or entry.get('picture'))
+    if entry['kind'] == 'other':
+        merged['kind'] = known['kind']  # a link or a feed does not say that a page is a video
     return merged
 
 
@@ -324,7 +335,9 @@ def _attempt(url, site, robots):
     except (requests.ConnectionError, requests.Timeout):
         return 'network'
     except s._Refused as refusal:
-        return 'rate_limited' if refusal.status in (429, 503) else 'unavailable'
+        if refusal.status in (429, 503):
+            return 'rate_limited'
+        return 'network' if refusal.status >= 500 and url != site else 'unavailable'
     except (requests.RequestException, ValueError):
         return 'unavailable'
 
@@ -372,18 +385,23 @@ def _robots(index):
     return robots
 
 
+def _robots_txt(index):
+    try:
+        page = _fetch(urljoin(index['at'], '/robots.txt'))
+        return page.text[:200_000] if page and 'html' not in page.mime else ''
+    except (s._Refused, ValueError):
+        return ''
+    except requests.RequestException:
+        return index['robots']  # not there now: what it said before
+
+
 def _sitemaps(index):
     """Where the site lists its own pages, also keeping its robots.txt."""
-    root = urljoin(index['site'], '/')
-    try:
-        page = _fetch(urljoin(root, 'robots.txt'))
-        text = page.text if page and 'html' not in page.mime else ''
-    except (s._Refused, ValueError):
-        text = ''
-    index['robots'] = text[:200_000]
-    if index['site'] != root:
+    root = urljoin(index['at'], '/')
+    index['robots'] = _robots_txt(index)
+    if index['at'] != root:
         return []  # a part of the site was listed; the sitemap is of all of it
-    listed = [urljoin(root, address) for address in re.findall(r'(?im)^\s*sitemap:\s*(\S+)', text)]
+    listed = [urljoin(root, address) for address in re.findall(r'(?im)^\s*sitemap:\s*(\S+)', index['robots'])]
     return listed[:MOST_SITEMAPS] or [urljoin(root, 'sitemap.xml')]
 
 
@@ -739,7 +757,7 @@ def _slug(url):
 def _new(site):
     # `at` is where the site is: its own address, or where that one leads
     return {'format': _FORMAT, 'site': site, 'at': site, 'account': False, 'round': 0, 'began': 0, 'front': 0, 'queue': [], 'seen': [],
-            'feeds': [], 'form': None, 'robots': '', 'entries': {}, 'problem': None}
+            'feeds': [], 'missed': [], 'form': None, 'robots': '', 'entries': {}, 'problem': None}
 
 
 def _place(site, cache_dir):
