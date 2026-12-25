@@ -899,7 +899,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   display: grid;
   gap: var(--space-half);
   padding: var(--space-6) var(--space-2) var(--space-1);
-  background: linear-gradient(to top, var(--screen-shade), transparent);
+  background: linear-gradient(to top, var(--screen-shade) 0%, var(--screen-shade) calc(100% - var(--space-6) + var(--space-half)), transparent 100%);
   color: var(--scrim-text);
   transition: opacity var(--dur-enter) var(--ease-out);
 }
@@ -1250,8 +1250,8 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
   .player:not(.player--full) :is(.player__speed) { margin-left: auto; }
 }
 /* The track in the window's own colours: played in ink, highlights in Stage's amber, chapters cut through */
-.player:not(.player--full) .controls__seek::before { background: var(--wash-strong); }
-.player:not(.player--full) .controls__buffered { background: var(--wash-strong); }
+.player:not(.player--full) .controls__seek::before { background: var(--track); }
+.player:not(.player--full) .controls__buffered { background: var(--track-loaded); }
 .player:not(.player--full) .controls__played { background: var(--text); }
 .player:not(.player--full) .controls__mark { background: var(--signal); box-shadow: none; }
 .player:not(.player--full) .controls__divider { background: var(--bg); }
