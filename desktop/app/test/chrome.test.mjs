@@ -1563,6 +1563,9 @@ test('windowed seek tracks and fullscreen plateau scrim keep 3:1+ non-text and 4
   }
 });
 
-
-
-
+test("Home's hero keeps its own track, so a stronger seek bar on the video leaves it as it was", () => {
+  assert.match(rule('.hero__btn') ?? '', /border:\s*1px solid var\(--hero-track\)/);
+  assert.match(rule('.hero__watched') ?? '', /background:\s*var\(--hero-track\)/);
+  const css = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  assert.match(css, /--hero-track:\s*rgb\(255 255 255 \/ 0\.25\);/);
+});

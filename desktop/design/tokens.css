@@ -69,6 +69,8 @@
   --screen-hover: rgb(255 255 255 / 0.16);
   --screen-track: rgb(255 255 255 / 0.48);
   --screen-loaded: rgb(255 255 255 / 0.68);
+  /* Home's hero: its second button's edge, and the track of how far it was watched */
+  --hero-track: rgb(255 255 255 / 0.25);
   /* A highlight marked on the seek bar */
   --screen-highlight: rgb(255 228 92 / 0.85);
   /* Words beside the time under the video, quieter than it: the chapter playing */

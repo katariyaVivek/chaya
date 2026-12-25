@@ -244,7 +244,7 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
   gap: var(--space-half);
   min-height: var(--control-height);
   padding: var(--space-half) var(--space-2);
-  border: 1px solid var(--screen-track);
+  border: 1px solid var(--hero-track);
   border-radius: var(--radius-pill);
   background: var(--subtitle);
   color: var(--subtitle-text);
@@ -256,7 +256,7 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
 .hero__btn--play:hover { background: var(--subtitle-text); opacity: 0.9; }
 .hero__btn svg { width: 16px; height: 16px; }
 .hero__btn:focus-visible { outline: 2px solid var(--subtitle-text); outline-offset: 2px; }
-.hero__watched { position: relative; height: 3px; background: var(--screen-track); }
+.hero__watched { position: relative; height: 3px; background: var(--hero-track); }
 .hero__watched span { display: block; height: 3px; background: var(--subtitle-text); }
 
 /* Home's shelf: the newest saved, as the Library's cards, in one row */
