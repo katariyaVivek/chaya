@@ -305,21 +305,56 @@ test('Desktop detector sniffs #EXTM3U and <MPD> without Content-Length, filters 
   let binBytesRead = 0;
   let binCancelled = false;
 
+  const encoder = new TextEncoder();
+  const streamDone = [];
+  function trackedTextResponse(url, text) {
+    let done;
+    streamDone.push(new Promise((r) => { done = r; }));
+    const bytes = encoder.encode(text);
+    return {
+      ok: true,
+      status: 200,
+      url,
+      headers: new Headers({ 'Content-Type': 'text/plain' }),
+      clone: () => {
+        let sent = false;
+        const stream = new ReadableStream({
+          pull(controller) {
+            if (sent) {
+              controller.close();
+              done();
+              return;
+            }
+            sent = true;
+            controller.enqueue(bytes);
+          },
+          cancel() { done(); },
+        });
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+      },
+    };
+  }
+
   const responses = {
-    'https://stream.example/hls': () => new Response('#EXTM3U\n#EXT-X-VERSION:3\nchunk1.ts\n', {
-      status: 200, headers: { 'Content-Type': 'text/plain' },
-    }),
-    'https://stream.example/dash': () => new Response('<MPD type="static"></MPD>', {
-      status: 200, headers: { 'Content-Type': 'text/plain' },
-    }),
-    'https://stream.example/thumbs': () => new Response('#EXTM3U\n#EXT-X-IMAGES-ONLY\nt1.jpg\n', {
-      status: 200, headers: { 'Content-Type': 'text/plain' },
-    }),
+    'https://stream.example/hls': () => trackedTextResponse(
+      'https://stream.example/hls',
+      '#EXTM3U\n#EXT-X-VERSION:3\nchunk1.ts\n',
+    ),
+    'https://stream.example/dash': () => trackedTextResponse(
+      'https://stream.example/dash',
+      '<MPD type="static"></MPD>',
+    ),
+    'https://stream.example/thumbs': () => trackedTextResponse(
+      'https://stream.example/thumbs',
+      '#EXTM3U\n#EXT-X-IMAGES-ONLY\nt1.jpg\n',
+    ),
   };
 
   const env = createDesktopEnv({
     fakeFetch: async (url) => {
       if (url === 'https://stream.example/huge.bin') {
+        let done;
+        streamDone.push(new Promise((r) => { done = r; }));
         return {
           ok: true,
           status: 200,
@@ -329,20 +364,18 @@ test('Desktop detector sniffs #EXTM3U and <MPD> without Content-Length, filters 
             let sent = 0;
             const stream = new ReadableStream({
               pull(controller) {
-                if (sent >= TOTAL_CHUNKS) { controller.close(); return; }
+                if (sent >= TOTAL_CHUNKS) { controller.close(); done(); return; }
                 sent++;
                 binBytesRead += binChunk.byteLength;
                 controller.enqueue(binChunk);
               },
-              cancel() { binCancelled = true; },
+              cancel() { binCancelled = true; done(); },
             });
             return new Response(stream, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
           },
         };
       }
-      const r = responses[url]();
-      Object.defineProperty(r, 'url', { value: url });
-      return r;
+      return responses[url]();
     },
   });
 
@@ -351,7 +384,8 @@ test('Desktop detector sniffs #EXTM3U and <MPD> without Content-Length, filters 
   await ctx.window.fetch('https://stream.example/dash');
   await ctx.window.fetch('https://stream.example/thumbs');
   await ctx.window.fetch('https://stream.example/huge.bin');
-  await new Promise((r) => setTimeout(r, 30));
+  await Promise.all(streamDone);
+  for (let i = 0; i < 8; i++) await Promise.resolve();
 
   assert.equal(binCancelled, true, '20 MB non-manifest stream must be cancelled');
   assert.ok(binBytesRead <= 4096, `expected <= 4096 bytes read, got ${binBytesRead}`);
