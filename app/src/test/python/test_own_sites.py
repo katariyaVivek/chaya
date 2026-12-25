@@ -121,6 +121,22 @@ def test_the_sites_own_search_is_asked_too(web):
     assert web.asked_for('/find')[0]['query'] == {'s': ['rare orchid'], 'in': ['all']}
 
 
+def test_what_is_known_of_a_page_stays_when_the_sites_search_finds_it_too(web, monkeypatch):
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global or address.is_loopback)
+    form = '<form action="/find"><input type="search" name="s"></form>'
+    page(web, '/', form + '<a href="/moon-walk">Moon walk</a>')
+    page(web, '/moon-walk', '<a href="/files/moon-map.pdf">Map</a>', 'Moon walk', '<meta property="og:type" content="video.other">'
+         '<meta property="article:published_time" content="2026-05-04"><meta property="og:image" content="https://93.184.216.34/moon.jpg">')
+    web.pages['/files/moon-map.pdf'] = (200, {'Content-Type': 'application/pdf'}, b'%PDF')
+    web.pages['/find'] = (200, HTML, b'<a href="/moon-walk">Moon walk</a> <a href="/files/moon-map.pdf">Map</a>')
+    status(web)
+    walk, = found(web, 'moon walk', kind='video')
+    assert walk['date'] and walk['thumbnail'] == 'https://93.184.216.34/moon.jpg'
+    walk_map, = found(web, 'moon map', kind='document')
+    assert (walk_map['title'], walk_map['folder']) == ('Moon walk', web.address + '/moon-walk')
+    assert web.asked_for('/find')
+
+
 def test_what_robots_txt_keeps_from_everyone_is_not_read(web):
     web.pages['/robots.txt'] = (200, {'Content-Type': 'text/plain'}, b'User-agent: *\nDisallow: /private/')
     page(web, '/', '<a href="/private/diary">My diary</a><a href="/open/letter">Open letter</a>')

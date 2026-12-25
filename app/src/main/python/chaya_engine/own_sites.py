@@ -151,12 +151,19 @@ def _find_in(site, query, kind, cache_dir, newest):
         asked = _ask(index, query, cache_dir)  # the first look at it only now told how it is asked
     words = s.words_of(query)
     found = []
+    asked = {url: _known_too(index['entries'].get(url), entry) for url, entry in asked.items()}
     for url, entry in {**index['entries'], **asked}.items():
         result = _matching(words, kind, url, entry)
         if result:
             found.append(result)
     found.sort(key=lambda result: s.order(result['score'], result['date'], newest))
     return found[:s.MOST_CHECKED], None if index['entries'] or asked or index['account'] else index['problem']
+
+
+def _known_too(known, entry):
+    """[entry], found by the site's own search, with what was read of it before: a list of results says little of each."""
+    before = {name: value for name, value in (known or {}).items() if value is not None}
+    return {**entry, **before, 'points': entry.get('points')}
 
 
 def _matching(words, kind, url, entry):
