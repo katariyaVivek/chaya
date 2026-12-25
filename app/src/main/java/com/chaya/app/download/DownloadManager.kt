@@ -1925,45 +1925,14 @@ class DownloadManager(
             keepInCache(id, "Plays in Chaya · not enough space to save it as MP4")
             return
         }
-        when (val outcome = writeStreamFile(id, t, cached, activeExporter)) {
-            // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
-            SaveOutcome.Saved -> withContext(NonCancellable) {
-                persist(id)
-                runCatching { activeExporter.removeCached(id) }
-                launchGalleryExport(id)
-            }
-            is SaveOutcome.StaysInCache -> keepInCache(id, outcome.note)
-            SaveOutcome.Stopped -> Unit
-        }
-    }
-
-    /** How [writeStreamFile] ended. */
-    private sealed interface SaveOutcome {
-        /** The task is committed with its file. */
-        data object Saved : SaveOutcome
-
-        /** It could not be saved; [note] says why on the card. */
-        data class StaysInCache(val note: String) : SaveOutcome
-
-        /** Stopped or deleted meanwhile: whoever did that says what happens to the task. */
-        data object Stopped : SaveOutcome
-    }
-
-    /**
-     * Exports the stream and commits the task with its file. A save that fails is only reported to the caller, which
-     * publishes it once this has deleted the partial file and given the name back: published any earlier, a download
-     * started on seeing it found the name still taken and became "Clip (2).mp4".
-     */
-    private suspend fun writeStreamFile(
-        id: Long,
-        t: DownloadTask,
-        cached: Long,
-        activeExporter: StreamExporter,
-    ): SaveOutcome {
         val currentJob = coroutineContext[Job]
         val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        // Each name is given back once: a second release could take it from a download that has reserved it since.
-        val held = mutableSetOf(output)
+        val reserved = mutableListOf(output)
+        // Once each: a name given back may be another download's a moment later
+        fun giveNamesBack() {
+            reserved.forEach(::releaseReservedPath)
+            reserved.clear()
+        }
         try {
             val partial = File("${output.path}$SAVING_SUFFIX")
             apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
@@ -1988,7 +1957,10 @@ class DownloadManager(
                         ).take(600),
                     ),
                 )
-                return SaveOutcome.StaysInCache("Plays in Chaya · couldn't save it as MP4")
+                // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
+                giveNamesBack()
+                keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
+                return
             }
             beforeSaveFinalize(id)
             var renameFailed = false
@@ -2006,15 +1978,15 @@ class DownloadManager(
                 val target = if (result.hasVideo) {
                     output
                 } else {
-                    reserveFileName(output.nameWithoutExtension + ".m4a").also { held += it }
+                    reserveFileName(output.nameWithoutExtension + ".m4a").also { reserved += it }
                 }
                 if (!partial.renameTo(target)) {
                     partial.delete()
                     renameFailed = true
                     return@synchronized false
                 }
-                // The MP4 name was not needed, and nothing is left under it.
-                if (target != output && held.remove(output)) releaseReservedPath(output)
+                // Before it shows as saved: the MP4 name was not needed, and nothing is left under it
+                if (target != output && reserved.remove(output)) releaseReservedPath(output)
                 val length = target.length()
                 val ok = commitCompletedLocked(id) {
                     it.copy(
@@ -2029,13 +2001,19 @@ class DownloadManager(
                 savingAsFile.remove(id, currentJob)
                 ok
             }
-            return when {
-                committed -> SaveOutcome.Saved
-                renameFailed -> SaveOutcome.StaysInCache("Plays in Chaya · couldn't keep the MP4")
-                else -> SaveOutcome.Stopped
+            if (!committed) {
+                giveNamesBack()
+                if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
+                return
             }
         } finally {
-            held.forEach(::releaseReservedPath)
+            giveNamesBack()
+        }
+        // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
+        withContext(NonCancellable) {
+            persist(id)
+            runCatching { activeExporter.removeCached(id) }
+            launchGalleryExport(id)
         }
     }
 

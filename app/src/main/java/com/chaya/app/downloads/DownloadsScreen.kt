@@ -104,7 +104,7 @@ import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.ChayaBarClearance
-import com.chaya.app.home.HomeShelf
+import com.chaya.app.home.Saving
 import com.chaya.app.home.Place
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
@@ -173,43 +173,14 @@ fun DownloadsScreen(
     val grid by viewModel.grid.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val accessibilityManager = LocalAccessibilityManager.current
 
     val shown = remember(tasks, hidden) { tasks.filter { it.id !in hidden } }
-
-    DisposableEffect(viewModel) {
-        onDispose { viewModel.commitPendingDeletes() }
-    }
 
     fun message(text: String) {
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
-    /** Hides the downloads now and deletes them for real unless Undo is tapped. */
-    fun requestDelete(chosen: List<DownloadTask>) {
-        if (chosen.isEmpty()) return
-        val ids = chosen.map { it.id }
-        // The same sum the snackbar does for SnackbarDuration.Short with an action
-        val undoShownForMs = accessibilityManager?.calculateRecommendedTimeoutMillis(
-            originalTimeoutMillis = SHORT_SNACKBAR_MS,
-            containsIcons = true,
-            containsText = true,
-            containsControls = true
-        ) ?: SHORT_SNACKBAR_MS
-        viewModel.scheduleDelete(ids, undoShownForMs)
-        snackbarHostState.currentSnackbarData?.dismiss()
-        scope.launch {
-            val result = snackbarHostState.showSnackbar(
-                message = if (chosen.size == 1) "Deleted ${displayTitle(chosen.single()).take(40)}"
-                else "Deleted ${chosen.size} downloads",
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Short
-            )
-            ids.forEach { id ->
-                if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(id) else viewModel.commitDelete(id)
-            }
-        }
-    }
+    val requestDelete = rememberDeleteWithUndo(viewModel, snackbarHostState)
 
     // The phone's picker, for a video or sound of the person's own; Chaya keeps the right to read what is picked
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -230,7 +201,7 @@ fun DownloadsScreen(
             pause = viewModel::pause,
             resume = viewModel::resume,
             cancel = viewModel::cancel,
-            delete = ::requestDelete,
+            delete = requestDelete,
             open = { task -> viewModel.open(task, ::message) },
             play = onPlay,
             playAt = onPlayAt,
@@ -276,6 +247,40 @@ private const val SEARCH_PAUSE_MS = 150L
 
 /** How long SnackbarDuration.Short lasts, before the phone's accessibility settings make it longer. */
 private const val SHORT_SNACKBAR_MS = 4_000L
+
+/** Hides downloads now and deletes them for real unless Undo is tapped; leaving the screen ends the wait for it. */
+@Composable
+internal fun rememberDeleteWithUndo(viewModel: DownloadsViewModel, snackbarHostState: SnackbarHostState): (List<DownloadTask>) -> Unit {
+    val scope = rememberCoroutineScope()
+    val accessibilityManager = LocalAccessibilityManager.current
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.commitPendingDeletes() }
+    }
+    return delete@{ chosen ->
+        if (chosen.isEmpty()) return@delete
+        val ids = chosen.map { it.id }
+        // The same sum the snackbar does for SnackbarDuration.Short with an action
+        val undoShownForMs = accessibilityManager?.calculateRecommendedTimeoutMillis(
+            originalTimeoutMillis = SHORT_SNACKBAR_MS,
+            containsIcons = true,
+            containsText = true,
+            containsControls = true
+        ) ?: SHORT_SNACKBAR_MS
+        viewModel.scheduleDelete(ids, undoShownForMs)
+        snackbarHostState.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = if (chosen.size == 1) "Deleted ${displayTitle(chosen.single()).take(40)}"
+                else "Deleted ${chosen.size} downloads",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            ids.forEach { id ->
+                if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete(id) else viewModel.commitDelete(id)
+            }
+        }
+    }
+}
 
 /**
  * What the header's own actions lead to beyond the Library itself: a video of the person's own, and Settings (how
@@ -530,7 +535,7 @@ internal fun DownloadsContent(
                 place = Place.LIBRARY,
                 middle = BarMiddle.Browse,
                 action = BarAction.Paste,
-                progress = remember(tasks) { HomeShelf.progressOf(tasks) },
+                progress = remember(tasks) { Saving.of(tasks) },
                 onPlace = onPlace,
                 onAction = PagesToOpen::paste,
                 modifier = Modifier.align(Alignment.BottomCenter).slidingBar(visible, bottom = true),
@@ -825,9 +830,11 @@ private fun DeleteBackdrop() {
 }
 
 @Composable
-private fun DownloadCard(
+internal fun DownloadCard(
     task: DownloadTask,
     files: LibraryFiles?,
+    /** What the row stands on. */
+    ground: Color = MaterialTheme.colorScheme.background,
     subtitleStage: SubtitleRowStage? = null,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -848,7 +855,7 @@ private fun DownloadCard(
     val stateBelow = isLargeText()
 
     // A row on the page's own ground, its picture on the margin; the ground covers the red while it is swiped away
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = ground, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .defaultMinSize(minHeight = MinTouchTarget)

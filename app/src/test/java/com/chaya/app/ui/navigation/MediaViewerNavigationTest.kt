@@ -2,10 +2,11 @@ package com.chaya.app.ui.navigation
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,7 +14,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -26,7 +26,6 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.home.HomeContent
-import com.chaya.app.home.HomeShelf
 import com.chaya.app.library.FileKind
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.PictureViewerRoute
@@ -128,13 +127,15 @@ class MediaViewerNavigationTest {
             NavHost(navController = nav, startDestination = startDestination) {
                 composable(Screen.Home.route) {
                     HomeContent(
-                        shelf = HomeShelf.of(tasks),
+                        tasks = tasks,
                         files = files,
                         onPlace = { nav.goTo(it) },
-                        onPlay = { id -> nav.navigate(Screen.playerRoute(id)) },
-                        onViewPictures = { id, post -> nav.navigate(Screen.pictureViewerRoute(id, post)) },
-                        onOpenZip = { id -> nav.navigate(Screen.zipViewerRoute(id)) },
-                        onOpenExternal = { task -> events += "external ${task.id}" },
+                        actions = DownloadActions(
+                            play = { id -> nav.navigate(Screen.playerRoute(id)) },
+                            viewPictures = { id, post -> nav.navigate(Screen.pictureViewerRoute(id, post)) },
+                            openZip = { id -> nav.navigate(Screen.zipViewerRoute(id)) },
+                            open = { task -> events += "external ${task.id}" },
+                        ),
                     )
                 }
                 composable(Screen.Downloads.route) {
@@ -203,9 +204,19 @@ class MediaViewerNavigationTest {
         composeRule.waitForIdle()
     }
 
-    private fun clickRecentCard(description: String) {
-        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription(description))
-        composeRule.onNodeWithContentDescription(description).performClick()
+    /** Turns Home's deck to [title]'s card and opens it. */
+    private fun openCard(title: String) {
+        val card = hasContentDescription("$title.", substring = true)
+        fun turn(label: String): Boolean {
+            val turn = composeRule.onNode(hasContentDescription(" of ", substring = true)).fetchSemanticsNode()
+                .config.getOrNull(SemanticsActions.CustomActions).orEmpty().firstOrNull { it.label == label } ?: return false
+            composeRule.runOnIdle { turn.action() }
+            composeRule.waitForIdle()
+            return true
+        }
+        while (turn("Card before")) composeRule.waitForIdle()
+        while (composeRule.onAllNodes(card).fetchSemanticsNodes().isEmpty()) check(turn("Next card")) { "No card for $title" }
+        composeRule.onNode(card).performClick()
     }
 
     @Test
@@ -213,7 +224,7 @@ class MediaViewerNavigationTest {
         start(Screen.Home.route)
 
         // Open standalone picture from Home
-        clickRecentCard("Cat")
+        openCard("Cat")
         composeRule.waitForIdle()
         assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
         composeRule.onNodeWithText("2 of 2").assertExists()
@@ -225,7 +236,7 @@ class MediaViewerNavigationTest {
         assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
 
         // Open multi-file post from Home
-        clickRecentCard("Sunset, 3 files")
+        openCard("Sunset")
         composeRule.waitForIdle()
         assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
         composeRule.onNodeWithText("1 of 3").assertExists()
@@ -238,7 +249,7 @@ class MediaViewerNavigationTest {
         assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
 
         // Open ZIP from Home
-        clickRecentCard("Everything @someone posted")
+        openCard("Everything @someone posted")
         composeRule.waitForIdle()
         assertEquals(Screen.ZipViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
         composeRule.onNodeWithText("2 files").assertExists()
@@ -248,7 +259,7 @@ class MediaViewerNavigationTest {
         assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
 
         // Audio falls back to external viewer
-        clickRecentCard("A song")
+        openCard("A song")
         assertTrue(events.contains("external 8"))
     }
 
@@ -355,7 +366,7 @@ class MediaViewerNavigationTest {
         assertEquals(Screen.Home.route, composeRule.runOnIdle { nav.currentDestination?.route })
 
         // Deleting an open picture pops back to Home
-        clickRecentCard("Cat")
+        openCard("Cat")
         composeRule.waitForIdle()
         assertEquals(Screen.PictureViewer.route, composeRule.runOnIdle { nav.currentDestination?.route })
         tasksState.value = allTasks.filterNot { it.id == cat.id }

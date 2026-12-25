@@ -68,6 +68,11 @@ class DownloadsViewModel @JvmOverloads constructor(
     /** Per-ID fallback timers in [viewModelScope] so a cancelled UI scope never orphans a pending delete. */
     private val pendingDeleteTimers = ConcurrentHashMap<Long, Job>()
 
+    /** When the person last looked at what did not save, from the suns on Home: only what failed since puts a dot there. */
+    var failuresSeenAt: Long
+        get() = prefs.getLong(KEY_FAILURES_SEEN, 0L)
+        set(at) = prefs.edit { putLong(KEY_FAILURES_SEEN, at) }
+
     fun pause(id: Long) = manager.pauseDownload(id)
     fun resume(id: Long) = manager.resumeDownload(id)
     fun cancel(id: Long) = manager.cancelDownload(id)
@@ -190,6 +195,7 @@ class DownloadsViewModel @JvmOverloads constructor(
 
     private companion object {
         const val KEY_GRID = "downloads_grid"
+        const val KEY_FAILURES_SEEN = "home_failures_seen_at"
         // Slightly longer than SnackbarDuration.Short (4s) so snackbar dismissal commits first
         // while still guaranteeing a fallback commit if the UI scope is cancelled.
         const val UNDO_TIMEOUT_MS = 5_000L

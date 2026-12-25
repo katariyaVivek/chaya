@@ -333,6 +333,21 @@ class DownloadManagerFileNameReservationTest {
     }
 
     @Test
+    fun `a stream whose Save as MP4 failed has given its name back by the time it says so`() = runBlocking {
+        insertCompletedStream(id = 1, fileName = "Recital.mp4")
+        manager.restore()
+        // Room takes its time over the failure, which the person already sees
+        dao.holdUpdates()
+        exporter.failWith = IOException("muxer failed")
+        manager.streamCompleted(1)
+        assertTrue(awaitUntil { manager.downloads.value.single().saveNote != null })
+
+        manager.startDownload(DownloadRequest(url = "https://cdn.example/Recital.mp4", fileName = "Recital.mp4", mimeType = "video/mp4", title = "Recital"))
+        assertTrue(awaitUntil { manager.downloads.value.size == 2 })
+        assertEquals("Recital.mp4", manager.downloads.value.first { it.id != 1L }.fileName)
+    }
+
+    @Test
     fun `cancelling stream Save as MP4 releases its reserved path for later downloads`() = runBlocking {
         insertCompletedStream(id = 1, fileName = "Encore.mp4")
         manager.restore()
@@ -805,9 +820,23 @@ class DownloadManagerFileNameReservationTest {
             gate = CompletableDeferred()
         }
 
+        @Volatile
+        private var updateGate: CompletableDeferred<Unit>? = null
+
+        fun holdUpdates() {
+            updateGate = CompletableDeferred()
+        }
+
         fun releaseAll() {
             gate?.complete(Unit)
             gate = null
+            updateGate?.complete(Unit)
+            updateGate = null
+        }
+
+        override suspend fun update(task: DownloadEntity) {
+            updateGate?.await()
+            delegate.update(task)
         }
 
         override suspend fun insert(task: DownloadEntity) {
