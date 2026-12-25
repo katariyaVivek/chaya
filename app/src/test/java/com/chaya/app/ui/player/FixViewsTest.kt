@@ -53,7 +53,7 @@ class FixViewsTest {
     fun `a line's words are corrected, kept only once they change`() {
         sheet()
 
-        composeRule.onNodeWithText("LINE AT 0:12").assertExists()
+        composeRule.onNodeWithText("Line at 0:12").assertExists()
         composeRule.onNodeWithText("Keep").assertIsNotEnabled()
         composeRule.onNode(hasSetTextAction()).performTextClearance()
         composeRule.onNode(hasSetTextAction()).performTextInput("Hello there.")
@@ -116,7 +116,7 @@ class FixViewsTest {
     fun `the translation's line under it is put right in the same sheet`() {
         sheet(translation = "Hola." to "Spanish")
 
-        composeRule.onNodeWithText("SPANISH").assertExists()
+        composeRule.onNodeWithText("Spanish").assertExists()
         composeRule.onNodeWithText("Keep").assertIsNotEnabled()
         composeRule.onNodeWithContentDescription("The translation's words").performTextReplacement("Hola, buenas.")
         composeRule.onNodeWithText("Keep").performClick()

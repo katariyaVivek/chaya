@@ -1,6 +1,5 @@
 package com.chaya.app.ui.player
 
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -17,10 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,18 +30,18 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.rememberHaptics
 import java.util.Locale
 
 internal const val TRANSLATED_LINE_ALPHA = 0.9f
@@ -80,6 +78,7 @@ fun Transcript(
     /** A long press starts choosing lines (for a clip, or to put one right); null leaves a long press to [onFix]. */
     onChoose: ((Int) -> Unit)? = null,
 ) {
+    val haptics = rememberHaptics()
     val list = rememberLazyListState()
     // Follows the line being said, with the one before it in view (item 0 is the heading), unless the person is scrolling
     LaunchedEffect(current) {
@@ -93,14 +92,14 @@ fun Transcript(
         item(key = "heading") {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
                 Text(
-                    text = "TRANSCRIPT · ${languageName(language).uppercase(Locale.getDefault())}",
+                    text = "Transcript · ${languageName(language)}",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+                    style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(start = 4.dp).weight(1f),
                 )
                 if (onDelete != null) {
                     IconButton(onClick = onDelete, modifier = Modifier.size(MinTouchTarget)) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete these subtitles", tint = NightMuted, modifier = Modifier.size(18.dp))
+                        Icon(ChayaIcons.Delete, contentDescription = "Delete these subtitles", tint = NightMuted, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -117,7 +116,12 @@ fun Transcript(
                     .combinedClickable(
                         onClickLabel = if (chosen != null && onChoose != null) "Choose up to here" else "Play from here",
                         onLongClickLabel = if (onChoose != null) "Choose lines" else if (onFix != null) "Put this line right" else null,
-                        onLongClick = (onChoose ?: onFix)?.let { act -> { act(index) } },
+                        onLongClick = (onChoose ?: onFix)?.let { act ->
+                            {
+                                haptics.held()
+                                act(index)
+                            }
+                        },
                         onClick = { if (chosen != null && onChoose != null) onChoose(index) else onSeek(line.start) },
                     )
                     .semantics {
@@ -130,16 +134,14 @@ fun Transcript(
                 Text(
                     text = clockOf(line.start),
                     color = NightMuted,
-                    style = TextStyle(fontSize = 12.sp, lineHeight = 20.sp),
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.width(48.dp),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = line.text,
                         color = if (now) NightInk else NightMuted,
-                        style = TextStyle(
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
+                        style = MaterialTheme.typography.bodyLarge.copy(
                             fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal,
                         ),
                     )
@@ -147,7 +149,7 @@ fun Transcript(
                         Text(
                             text = under,
                             color = if (now) NightInk.copy(alpha = PLAYING_TRANSLATED_LINE_ALPHA) else NightMuted.copy(alpha = TRANSLATED_LINE_ALPHA),
-                            style = TextStyle(fontSize = 14.sp, lineHeight = 19.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
@@ -156,7 +158,7 @@ fun Transcript(
                 if (onFix != null && chosen == null) {
                     IconButton(onClick = { onFix(index) }, modifier = Modifier.size(MinTouchTarget)) {
                         Icon(
-                            Icons.Default.Edit,
+                            ChayaIcons.Edit,
                             contentDescription = "Put the line at ${clockOf(line.start)} right",
                             tint = NightMuted.copy(alpha = if (now) 1f else 0.6f),
                             modifier = Modifier.size(16.dp),
@@ -174,16 +176,16 @@ fun Transcript(
  */
 @Composable
 fun SubtitleOverlay(text: String, modifier: Modifier = Modifier, under: String? = null) {
-    Box(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), contentAlignment = Alignment.BottomCenter) {
+    Box(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), contentAlignment = Alignment.BottomCenter) {
         Text(
             text = if (under == null) text else "$text\n$under",
             color = Color.White,
             textAlign = TextAlign.Center,
-            style = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.titleMedium,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .background(Color.Black.copy(alpha = 0.62f))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .clearAndSetSemantics {},
         )
     }

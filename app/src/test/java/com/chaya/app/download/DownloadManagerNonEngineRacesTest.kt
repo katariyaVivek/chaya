@@ -155,11 +155,10 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.resumeDownload(1)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("deleted plain HTTP must not start a transfer", 1, downloader.starts.size)
         assertTrue(manager.downloads.value.isEmpty())
-        manager.drainBackgroundWork()
         assertNull(rows.getById(1))
 
         val restarted = newManager()
@@ -183,7 +182,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.resumeDownload(1)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("cancelled plain HTTP must not start a transfer", 1, downloader.starts.size)
         assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
@@ -213,7 +212,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         monitor.setOnline(true)
         assertTrue(raced.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("neither paused nor deleted waiting task should start", 2, downloader.starts.size)
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == 1L }.state)
@@ -243,7 +242,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.restore()
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("restore auto-resume must not start transfer after deleteTask", 0, downloader.starts.size)
         assertTrue(manager.downloads.value.isEmpty())
@@ -263,7 +262,7 @@ class DownloadManagerNonEngineRacesTest {
         awaitTask(manager) { it.state == DownloadState.DOWNLOADING }
         manager.pauseDownload(1)
         awaitTask(manager) { it.state == DownloadState.PAUSED }
-        delay(SETTLE_MS)
+        awaitStreamInactive(manager, "chaya_task_1")
         val hitsBeforeResume = hits.get()
 
         val entered = CountDownLatch(1)
@@ -273,11 +272,10 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.resumeDownload(1)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertTrue(manager.downloads.value.isEmpty())
         assertEquals("deleted stream must not resume or fetch manifest", hitsBeforeResume, hits.get())
-        manager.drainBackgroundWork()
         assertNull(rows.getById(1))
 
         val restarted = newManager()
@@ -304,15 +302,18 @@ class DownloadManagerNonEngineRacesTest {
         }
         monitor.setOnline(true)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        awaitTask(manager) { it.id == 1L && it.state == DownloadState.CANCELLED }
+        awaitRow(1L) { it.state == DownloadState.CANCELLED }
+        awaitStreamInactive(manager, "chaya_task_1")
 
-        val task = manager.downloads.value.single()
-        assertEquals(DownloadState.CANCELLED, task.state)
         val media3Download = manager.streamDownloaderForTest()?.downloadManager?.downloadIndex?.getDownload("chaya_task_1")
         assertTrue(
             "cancelled stream must not be active in Media3, was state=${media3Download?.state}",
             media3Download == null || media3Download.state == Download.STATE_STOPPED || media3Download.state == Download.STATE_REMOVING,
         )
+        manager.drainBackgroundWork()
+        assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
+        assertEquals(DownloadState.CANCELLED, rows.getById(1L)?.state)
     }
 
     @Test
@@ -339,7 +340,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.restore()
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertTrue(manager.downloads.value.isEmpty())
         assertEquals("deleted stream during restore auto-resume must not fetch manifest", 0, hits.get())
@@ -367,7 +368,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         manager.resumeDownload(1)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("deleted archive must not start transfer on resume", 1, downloader.starts.size)
         assertTrue(manager.downloads.value.isEmpty())
@@ -392,13 +393,12 @@ class DownloadManagerNonEngineRacesTest {
         }
         monitor.setOnline(true)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("paused waiting archive must not start transfer", 1, downloader.starts.size)
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
 
         // Now test restore() online auto-resume racing with deleteTask.
-        manager.drainBackgroundWork()
         rows.updateState(1L, DownloadState.WAITING_FOR_NETWORK)
         val onlineMonitor = FakeNetworkMonitor(initialOnline = true)
         val restarted = newManager(networkMonitor = onlineMonitor)
@@ -409,7 +409,7 @@ class DownloadManagerNonEngineRacesTest {
         }
         restarted.restore()
         assertTrue(restoreEntered.await(5, TimeUnit.SECONDS))
-        delay(SETTLE_MS)
+        restarted.drainBackgroundWork()
 
         assertEquals("deleted archive during restore auto-resume must not start transfer", 1, downloader.starts.size)
         assertTrue(restarted.downloads.value.isEmpty())
@@ -430,7 +430,7 @@ class DownloadManagerNonEngineRacesTest {
 
         lister.release()
         lister.awaitFinished()
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("stale listing completion must not start file transfer after pause", 0, downloader.starts.size)
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
@@ -476,7 +476,7 @@ class DownloadManagerNonEngineRacesTest {
 
         // Late onSuccess from the cancelled transfer arrives after pause.
         first.onComplete(Result.success(first.saveFile))
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertEquals("stale archive file completion must not start next file", 1, downloader.starts.size)
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
@@ -486,17 +486,18 @@ class DownloadManagerNonEngineRacesTest {
     @Test
     fun `archive retry timer after pauseDownload, cancelDownload, or deleteTask never starts a transfer`() = runBlocking {
         lister.entries = listOf("a.jpg" to "https://cdn/a")
-        val manager = newManager(archiveRetryDelaysMillis = listOf(100L))
+        val manager = newManager(archiveRetryDelaysMillis = listOf(50L))
         manager.restore()
 
         manager.startArchive(archiveRequest())
         val first = awaitStart(1)
+        // onComplete synchronously registers and starts the archive retry timer before returning.
         first.onComplete(Result.failure(SocketTimeoutException("timeout")))
-        delay(30) // retry timer is now sleeping
 
         manager.cancelDownload(1)
         awaitTask(manager) { it.state == DownloadState.CANCELLED }
-        delay(220) // past the 100ms retry delay
+        // drainBackgroundWork waits up to 500ms for active children, so an uncancelled 50ms retry timer would fire.
+        manager.drainBackgroundWork()
 
         assertEquals("cancelled archive retry timer must not start a transfer", 1, downloader.starts.size)
         assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
@@ -516,7 +517,6 @@ class DownloadManagerNonEngineRacesTest {
         val second = awaitStart(2)
         second.finish(ByteArray(128 * 1024) { (it * 3).toByte() })
         manager.deleteTask(1)
-        delay(SETTLE_MS)
 
         manager.drainBackgroundWork()
         assertTrue("deleted archive must stay deleted even if packArchive was in flight", manager.downloads.value.isEmpty())
@@ -536,16 +536,14 @@ class DownloadManagerNonEngineRacesTest {
 
         manager.startArchive(archiveRequest())
         dao.awaitInsertEntered()
-        delay(SETTLE_MS)
 
         assertTrue("archive must not be listed before dao.insert completes", manager.downloads.value.isEmpty())
         dao.releaseInsert()
         val listed = awaitTask(manager) { true }
         manager.deleteTask(listed.id)
-        delay(SETTLE_MS)
+        manager.drainBackgroundWork()
 
         assertNothingStartedAfterLastCancel()
-        manager.drainBackgroundWork()
         assertNull("deleted archive must not remain in Room", rows.getById(listed.id))
 
         val restarted = newManager()
@@ -563,14 +561,12 @@ class DownloadManagerNonEngineRacesTest {
             manager.addOwnVideo("content://picked/clip.mp4", "clip.mp4", "video/mp4", 1024L)
         }
         dao.awaitInsertEntered()
-        delay(SETTLE_MS)
 
         assertTrue("own video must not be listed before dao.insert completes", manager.downloads.value.isEmpty())
         dao.releaseInsert()
         addJob.join()
         val listed = awaitTask(manager) { it.isOwn }
         manager.deleteTask(listed.id)
-        delay(SETTLE_MS)
 
         manager.drainBackgroundWork()
         assertNull("deleted own video must not remain in Room", rows.getById(listed.id))
@@ -619,13 +615,11 @@ class DownloadManagerNonEngineRacesTest {
 
     private suspend fun verifyStoreFirstStreamDelete(manager: DownloadManager) {
         dao.awaitInsertEntered()
-        delay(SETTLE_MS)
 
         assertTrue("stream must not be listed before dao.insert completes", manager.downloads.value.isEmpty())
         dao.releaseInsert()
         val listed = awaitTask(manager) { true }
         manager.deleteTask(listed.id)
-        delay(SETTLE_MS)
 
         manager.drainBackgroundWork()
         assertNull("deleted stream must not remain in Room", rows.getById(listed.id))
@@ -704,6 +698,31 @@ class DownloadManagerNonEngineRacesTest {
             }
         }
         return on.downloads.value.first(predicate)
+    }
+
+    private suspend fun awaitRow(id: Long, predicate: (DownloadEntity) -> Boolean) {
+        withTimeout(TIMEOUT_MS) {
+            while (rows.getById(id)?.let(predicate) != true) delay(10)
+        }
+    }
+
+    private suspend fun awaitStreamInactive(manager: DownloadManager, contentId: String) {
+        withTimeout(TIMEOUT_MS) {
+            while (true) {
+                val sd = manager.streamDownloaderForTest() ?: return@withTimeout
+                val dm = sd.downloadManager
+                val activeInCurrent = dm.currentDownloads.any {
+                    it.request.id == contentId &&
+                        (it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED)
+                }
+                val indexed = dm.downloadIndex.getDownload(contentId)
+                val inactiveInIndex = indexed == null ||
+                    indexed.state == Download.STATE_STOPPED ||
+                    indexed.state == Download.STATE_REMOVING
+                if (!activeInCurrent && inactiveInIndex) return@withTimeout
+                delay(10)
+            }
+        }
     }
 
     private fun assertNothingStartedAfterLastCancel() {
@@ -843,7 +862,6 @@ class DownloadManagerNonEngineRacesTest {
     }
 
     companion object {
-        private const val SETTLE_MS = 120L
         private const val TIMEOUT_MS = 10_000L
     }
 }

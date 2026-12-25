@@ -19,6 +19,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The lists shipped in the app, and the weekly fetch of fresh ones, against a local server. */
@@ -84,7 +86,7 @@ class FilterListsTest {
 
     /** Routes MockWebServer responses by request path so concurrent fetches stay deterministic. */
     private fun route(
-        delayMs: Long = 0L,
+        concurrencyBarrier: CountDownLatch? = null,
         inFlight: AtomicInteger? = null,
         maxInFlight: AtomicInteger? = null,
         handler: (String) -> MockResponse,
@@ -96,7 +98,10 @@ class FilterListsTest {
                     maxInFlight.accumulateAndGet(active, ::maxOf)
                 }
                 try {
-                    if (delayMs > 0L) Thread.sleep(delayMs)
+                    if (concurrencyBarrier != null) {
+                        concurrencyBarrier.countDown()
+                        concurrencyBarrier.await(5, TimeUnit.SECONDS)
+                    }
                     return handler(request.path.orEmpty())
                 } finally {
                     inFlight?.decrementAndGet()
@@ -107,11 +112,11 @@ class FilterListsTest {
 
     private fun serveFiles(
         files: Map<String, MockResponse>,
-        delayMs: Long = 0L,
+        concurrencyBarrier: CountDownLatch? = null,
         inFlight: AtomicInteger? = null,
         maxInFlight: AtomicInteger? = null,
     ) {
-        route(delayMs = delayMs, inFlight = inFlight, maxInFlight = maxInFlight) { path ->
+        route(concurrencyBarrier = concurrencyBarrier, inFlight = inFlight, maxInFlight = maxInFlight) { path ->
             files[path] ?: MockResponse().setResponseCode(404)
         }
     }
@@ -402,7 +407,8 @@ class FilterListsTest {
         }
         val inFlight = AtomicInteger(0)
         val maxInFlight = AtomicInteger(0)
-        serveFiles(files, delayMs = 100L, inFlight = inFlight, maxInFlight = maxInFlight)
+        val concurrencyBarrier = CountDownLatch(2)
+        serveFiles(files, concurrencyBarrier = concurrencyBarrier, inFlight = inFlight, maxInFlight = maxInFlight)
 
         val lists = FilterLists(
             dir = dir,
@@ -414,8 +420,8 @@ class FilterListsTest {
 
         assertTrue(lists.updateIfDue())
 
-        // Concurrency is read from the server, which counts requests it holds at once (each for 100 ms): a wall-clock
-        // limit on the whole update failed on slow CI runners while proving nothing more.
+        // Concurrency is read from the server, which holds the first two requests at a barrier until both are
+        // in flight: a wall-clock limit on the whole update failed on slow CI runners while proving nothing more.
         assertTrue("expected concurrent in-flight requests, saw max ${maxInFlight.get()}", maxInFlight.get() > 1)
         assertTrue(
             "in-flight requests (${maxInFlight.get()}) must not exceed MAX_CONCURRENCY (${FilterLists.MAX_CONCURRENCY})",

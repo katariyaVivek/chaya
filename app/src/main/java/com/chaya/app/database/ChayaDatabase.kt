@@ -1,6 +1,7 @@
 package com.chaya.app.database
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -133,6 +134,17 @@ abstract class ChayaDatabase : RoomDatabase() {
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
                     )
                     .build().also { INSTANCE = it }
+            }
+        }
+
+        @VisibleForTesting
+        internal fun closeAndResetForTests() {
+            synchronized(this) {
+                val existing = INSTANCE
+                INSTANCE = null
+                if (existing != null && existing.isOpen) {
+                    existing.close()
+                }
             }
         }
     }

@@ -12,6 +12,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** The rule syntax EasyList and EasyPrivacy use, rule by rule, against a stand-in for the public suffix list. */
 class FilterEngineTest {
@@ -366,6 +367,109 @@ class FilterEngineTest {
         assertNull("an optional word may be missing", FilterEngine.regexToken("\\/(?:ads)?\\/x"))
         assertNull("a word that may go on", FilterEngine.regexToken("adserver"))
         assertNull("this phone's regular expressions refuse it", FilterEngine.compileRegex("[^]", matchCase = false))
+    }
+
+    @Test
+    fun `regex dialect guards and validation refuse what this phone reads differently`() {
+        val rejected = engine(
+            "/[unclosed/\$domain=news.example",
+            "/\\/(?<name>ads)\\/\\k<name>/",
+            "/\\/(?<name>ads)\\//",
+            "/\\/(?P<name>ads)\\//",
+            "/\\/ads\\/[^]/",
+            "/\\/ads\\/[a-z&&[^bc]]/",
+            "//",
+        )
+        assertEquals(0, rejected.ruleCount)
+        assertFalse(rejected.blocks("https://x.example/ads/foo"))
+        assertFalse(rejected.blocks("https://x.example/ads/ads"))
+        assertFalse(rejected.blocks("https://x.example/ads/a"))
+
+        val accepted = engine(
+            "/\\/ads\\/\\\\1/",
+            "/\\/ads\\/a&&b/",
+            "/\\/ads\\/[(?=a)]/",
+            "/\\/ads\\/[\\&&]/",
+            "/\\/Ü\\//\$domain=news.example",
+            "/\\/Ö\\//\$match-case,domain=news.example",
+        )
+        assertEquals(6, accepted.ruleCount)
+        assertTrue(accepted.blocks("https://x.example/ads/\\1"))
+        assertTrue(accepted.blocks("https://x.example/ads/a&&b"))
+        assertTrue(accepted.blocks("https://x.example/ads/?"))
+        assertTrue(accepted.blocks("https://x.example/ads/&"))
+        assertTrue(accepted.blocks("https://x.example/ü/"))
+        assertTrue(accepted.blocks("https://x.example/Ü/"))
+        assertTrue(accepted.blocks("https://x.example/Ö/"))
+        assertFalse(accepted.blocks("https://x.example/ö/"))
+    }
+
+    @Test
+    fun `look-arounds and back-references, which uBlock Origin's lists use, keep working`() {
+        val ahead = engine("/\\.cloudfront\\.net\\/(?=[a-z]{0,6}\\d)[a-f0-9]{7}\\.js\$/\$domain=news.example,match-case")
+        assertEquals(1, ahead.ruleCount)
+        assertTrue(ahead.blocks("https://d1.cloudfront.net/abc12de.js"))
+        assertFalse("no digit", ahead.blocks("https://d1.cloudfront.net/abcdefa.js"))
+
+        val notAhead = engine("/^https?:\\/\\/(?!assets|static)[a-z]{6}\\.example\\/x\\.js\$/\$domain=news.example")
+        assertTrue(notAhead.blocks("https://qwerty.example/x.js"))
+        assertFalse(notAhead.blocks("https://static.example/x.js"))
+
+        val behind = engine("/(?<=\\/ads)\\/x/\$domain=news.example", "/(?<!\\/ok)\\/banner\\//\$domain=news.example")
+        assertEquals(2, behind.ruleCount)
+        assertTrue(behind.blocks("https://x.example/ads/x"))
+        assertTrue(behind.blocks("https://x.example/a/banner/"))
+        assertFalse(behind.blocks("https://x.example/ok/banner/"))
+
+        val back = engine("/\\/(ads|pop)\\/\\1\\//\$domain=news.example")
+        assertTrue(back.blocks("https://x.example/ads/ads/"))
+        assertFalse(back.blocks("https://x.example/ads/pop/"))
+    }
+
+    @Test
+    fun `adblock normalization uses root locale under Turkish default locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            val e = engine(
+                "||ADS.IMAGE.EXAMPLE^\$IMAGE",
+                "*\$SCRIPT,3p,denyallow=IMAGE.CDN.EXAMPLE,domain=INSTAGRAM.COM",
+                "||IMASDK.GOOGLEAPIS.COM/js/ima3.js\$SCRIPT,redirect=GOOGLE-IMA.JS",
+                "||POP.IMAGE.EXAMPLE^\$POPUP",
+                "||SCAM.IMAGE.EXAMPLE^\$DOCUMENT",
+                "INSTAGRAM.COM,~IMAGES.INSTAGRAM.COM##.ad-box",
+                "INSTAGRAM.COM##.unsafe:style(background: IMAGE-SET(url(x)))",
+                "INSTAGRAM.COM##.proc:has-text(Ad):style(background: IMAGE-SET(url(x)))",
+            )
+
+            val page = e.page("https://WWW.INSTAGRAM.COM/reel/1")
+            assertEquals("www.instagram.com", page.host)
+            assertEquals("instagram.com", page.site)
+
+            assertTrue(e.shouldBlock("https://ADS.IMAGE.EXAMPLE/banner.png", IMAGE, page))
+            assertTrue(e.shouldBlock("https://OTHER.AD.EXAMPLE/x.js", SCRIPT, page))
+            assertFalse(e.shouldBlock("https://IMAGE.CDN.EXAMPLE/lib.js", SCRIPT, page))
+            assertEquals(
+                "google-ima.js",
+                e.block("https://IMASDK.GOOGLEAPIS.COM/js/ima3.js", SCRIPT, page)?.redirect,
+            )
+            assertTrue(e.shouldBlockPopup("https://POP.IMAGE.EXAMPLE/landing", page))
+            assertTrue(e.isBlockedPage("https://SCAM.IMAGE.EXAMPLE/win", page))
+
+            assertEquals("images", FilterEngine.bestToken("/IMAGES/", anchoredStart = false, anchoredEnd = false))
+            assertEquals("imasdk.googleapis.com", FilterEngine.hostOf("https://IMASDK.GOOGLEAPIS.COM/js/ima3.js"))
+
+            val constraint = DomainConstraint.parse("INSTAGRAM.COM|~IMAGES.INSTAGRAM.COM", '|')
+            assertNotNull(constraint)
+            assertTrue(constraint!!.allows("www.instagram.com", "instagram.com"))
+            assertFalse(constraint.allows("images.instagram.com", "instagram.com"))
+
+            assertEquals(".ad-box{display:none!important}\n", e.pageCss(page))
+            assertEquals("", e.pageCss(e.page("https://IMAGES.INSTAGRAM.COM/")))
+            assertEquals(emptyList<String>(), e.procedural(page))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 
     @Test

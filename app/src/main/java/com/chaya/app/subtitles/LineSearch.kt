@@ -226,7 +226,16 @@ class LineSearch(private val dir: File) {
             point in 0x300..0x36F || point in 0x1AB0..0x1AFF || point in 0x1DC0..0x1DFF ||
                 point in 0x20D0..0x20FF || point in 0xFE20..0xFE2F
 
-        private fun isWordPart(point: Int) = Character.isAlphabetic(point) || Character.isDigit(point)
+        private fun isWordPart(point: Int): Boolean {
+            if (Character.isAlphabetic(point)) return true
+            return when (Character.getType(point).toByte()) {
+                Character.DECIMAL_DIGIT_NUMBER,
+                Character.LETTER_NUMBER,
+                Character.OTHER_NUMBER,
+                -> true
+                else -> false
+            }
+        }
 
         /** The words of a query, folded, without the punctuation at their ends ("walk," is "walk"), each once, longest first. */
         internal fun wordsOf(query: String): List<String> {

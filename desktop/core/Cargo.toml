@@ -32,6 +32,7 @@ zip = { version = "9", default-features = false }
 # The editor project (`fcpxml`) is read back as XML in its tests.
 roxmltree = "0.20"
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 # Which graphics card whisper.cpp listens on (`speech::card`): Vulkan's own list of them, read from Windows'
 # vulkan-1.dll when it is first needed (loaded, not linked, so a PC without Vulkan still starts).

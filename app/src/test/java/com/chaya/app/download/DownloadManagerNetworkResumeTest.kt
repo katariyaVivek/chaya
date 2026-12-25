@@ -8,11 +8,16 @@ import com.chaya.app.database.DownloadDao
 import com.chaya.app.database.DownloadEntity
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -52,12 +57,40 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [35])
 class DownloadManagerNetworkResumeTest {
 
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     private class FakeNetworkMonitor(initialOnline: Boolean = true) : NetworkMonitor {
         private val _isOnline = MutableStateFlow(initialOnline)
-        override val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
+        private val _lastObserved = MutableStateFlow<Boolean?>(null)
+        private val collectors = AtomicInteger(0)
+
+        override val isOnline: StateFlow<Boolean> = object : StateFlow<Boolean> by _isOnline.asStateFlow() {
+            override suspend fun collect(collector: FlowCollector<Boolean>): Nothing {
+                collectors.incrementAndGet()
+                try {
+                    _isOnline.collect { value ->
+                        collector.emit(value)
+                        _lastObserved.value = value
+                    }
+                } finally {
+                    collectors.decrementAndGet()
+                }
+            }
+        }
 
         fun setOnline(online: Boolean) {
             _isOnline.value = online
+        }
+
+        suspend fun awaitObserved(expected: Boolean, timeoutMs: Long = 10_000L) {
+            withTimeout(timeoutMs) {
+                _lastObserved.first { it == expected }
+            }
+        }
+
+        suspend fun awaitCollectors(atLeast: Int, timeoutMs: Long = 10_000L) {
+            withTimeout(timeoutMs) {
+                while (collectors.get() < atLeast) delay(10)
+            }
         }
     }
 
@@ -66,6 +99,7 @@ class DownloadManagerNetworkResumeTest {
     ) : MediaDownloader {
         val starts = CopyOnWriteArrayList<String>()
         val cancelled = CopyOnWriteArrayList<Long>()
+        var onCompleteDelivered: (() -> Unit)? = null
 
         override fun start(
             taskId: Long,
@@ -82,6 +116,7 @@ class DownloadManagerNetworkResumeTest {
             starts += url
             val result = onStart(taskId, url, saveFile, fromBytes)
             onComplete(result)
+            onCompleteDelivered?.invoke()
         }
 
         override fun cancel(taskId: Long) {
@@ -238,9 +273,8 @@ class DownloadManagerNetworkResumeTest {
             assertTrue("partial bytes must be preserved", waiting.downloadedBytes > 0L)
             assertTrue("partial file must remain on disk", File(waiting.filePath!!).length() > 0L)
 
-            // Simulate offline -> online recovery.
-            monitor.setOnline(false)
-            delay(50)
+            // Simulate offline -> online recovery once networkJob has observed the offline edge.
+            monitor.awaitObserved(false)
             monitor.setOnline(true)
 
             val done = awaitTask(manager) { it.state == DownloadState.COMPLETED }
@@ -270,7 +304,7 @@ class DownloadManagerNetworkResumeTest {
         )
 
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
-        delay(30)
+        monitor.awaitObserved(false)
 
         // User explicitly pauses while waiting.
         manager.pauseDownload(1L)
@@ -279,7 +313,8 @@ class DownloadManagerNetworkResumeTest {
 
         // Connectivity returns: manually paused download MUST NOT auto-resume.
         monitor.setOnline(true)
-        delay(150)
+        monitor.awaitObserved(true)
+        manager.drainBackgroundWork()
 
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
         assertEquals("downloader must not be called again after manual pause", 1, downloader.starts.size)
@@ -305,13 +340,14 @@ class DownloadManagerNetworkResumeTest {
         )
 
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
-        delay(30)
+        monitor.awaitObserved(false)
 
         manager.cancelDownload(1L)
         awaitTask(manager) { it.state == DownloadState.CANCELLED }
 
         monitor.setOnline(true)
-        delay(150)
+        monitor.awaitObserved(true)
+        manager.drainBackgroundWork()
         assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
         assertEquals(1, downloader.starts.size)
     }
@@ -370,8 +406,7 @@ class DownloadManagerNetworkResumeTest {
         )
 
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
-        monitor.setOnline(false)
-        delay(30)
+        monitor.awaitObserved(false)
         monitor.setOnline(true)
 
         val done = awaitTask(manager) { it.state == DownloadState.COMPLETED }
@@ -414,8 +449,7 @@ class DownloadManagerNetworkResumeTest {
         awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
         assertEquals(listOf("https://cdn/a", "https://cdn/b"), downloader.starts.toList())
 
-        monitor.setOnline(false)
-        delay(50)
+        monitor.awaitObserved(false)
         // Still only 1 attempt on /b while offline.
         assertEquals(listOf("https://cdn/a", "https://cdn/b"), downloader.starts.toList())
 
@@ -450,6 +484,7 @@ class DownloadManagerNetworkResumeTest {
             // Restore offline: stays WAITING_FOR_NETWORK.
             monitor.setOnline(false)
             manager.restore()
+            monitor.awaitObserved(false)
             assertEquals(DownloadState.WAITING_FOR_NETWORK, manager.downloads.value.single().state)
 
             // Native Media3 requirement met callback moves it back to DOWNLOADING.
@@ -466,7 +501,8 @@ class DownloadManagerNetworkResumeTest {
 
             manager.onStreamResumedFromNetwork(1L)
             monitor.setOnline(true)
-            delay(100)
+            monitor.awaitObserved(true)
+            manager.drainBackgroundWork()
             assertEquals(DownloadState.PAUSED, manager.downloads.value.single().state)
         }
 
@@ -486,12 +522,17 @@ class DownloadManagerNetworkResumeTest {
     @Test
     fun `a connection error heard just before the phone says it is offline waits for the connection`() = runBlocking {
         val monitor = FakeNetworkMonitor(initialOnline = true)
-        val downloader = ScriptedDownloader { _, _, _, _ -> Result.failure(SocketTimeoutException("signal dropped")) }
+        val failureDelivered = CompletableDeferred<Unit>()
+        val downloader = ScriptedDownloader { _, _, _, _ -> Result.failure(SocketTimeoutException("signal dropped")) }.apply {
+            onCompleteDelivered = { failureDelivered.complete(Unit) }
+        }
         val manager = newManager(downloader = downloader, networkMonitor = monitor)
         manager.restore()
 
         manager.startDownload(DetectedMedia("https://cdn.example.com/tunnel.mp4", null, "video/mp4", source = DetectionSource.NETWORK))
-        delay(300)
+        withTimeout(10_000L) { failureDelivered.await() }
+        // Wait until dropped() is actively collecting monitor.isOnline alongside networkJob.
+        monitor.awaitCollectors(2)
         assertEquals(DownloadState.DOWNLOADING, manager.downloads.value.single().state)
         monitor.setOnline(false)
 
@@ -583,7 +624,7 @@ class DownloadManagerNetworkResumeTest {
             }
             val managerOffline = newManager(downloader = downloaderOffline, networkMonitor = monitorOffline)
             managerOffline.restore()
-            delay(100)
+            monitorOffline.awaitObserved(false)
             assertEquals(DownloadState.WAITING_FOR_NETWORK, managerOffline.downloads.value.single { it.id == 2L }.state)
             assertTrue("must not start downloader while offline", downloaderOffline.starts.isEmpty())
 

@@ -17,6 +17,8 @@ import androidx.room.Room
 import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryEntity
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -25,8 +27,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.time.Instant
-import java.time.ZoneOffset
 
 /** The History and Bookmarks screens: pages by day, search, delete one, clear a span, the switch, bookmarks. */
 @RunWith(RobolectricTestRunner::class)
@@ -69,9 +69,11 @@ class HistoryScreenTest {
         showHistory()
 
         composeRule.onNodeWithText("Today").assertExists()
-        composeRule.onNodeWithText("Yesterday").assertExists()
         composeRule.onNodeWithText("Weather today").performClick()
-        // A page without a title goes by its site; the test window is small, so scroll down to it.
+        // The test window is small, so scroll down to the rest
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Yesterday"))
+        composeRule.onNodeWithText("Yesterday").assertExists()
+        // A page without a title goes by its site
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("recipes.example"))
         composeRule.onNodeWithText("recipes.example").assertExists()
 

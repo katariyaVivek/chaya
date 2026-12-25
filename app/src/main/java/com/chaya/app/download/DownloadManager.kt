@@ -168,6 +168,10 @@ class DownloadManager(
     private var engineStreamDownloader: StreamDownloader? = null
     private val streamDownloaderLock = Any()
 
+    /** Guards [reservedPaths] and atomic filename checks; never acquires [lockOf] or suspends. */
+    private val fileNameLock = Any()
+    private val reservedPaths = HashSet<String>()
+
     @VisibleForTesting
     internal val hasStreamDownloader: Boolean get() = streamDownloader != null || engineStreamDownloader != null
 
@@ -445,43 +449,47 @@ class DownloadManager(
     fun startDownload(request: DownloadRequest) {
         scope.launch {
             val id = nextId()
-            val saveFile = resolveFileName(saveDir, sanitizeKeepingExtension(request.fileName))
-            val task = DownloadTask(
-                id = id,
-                url = request.url,
-                pageUrl = request.pageUrl,
-                fileName = saveFile.name,
-                mimeType = request.mimeType,
-                filePath = saveFile.absolutePath,
-                totalBytes = request.expectedBytes,
-                state = DownloadState.DOWNLOADING,
-                title = request.title,
-                thumbnailUrl = request.thumbnailUrl,
-                qualityHeight = request.qualityHeight,
-                requestHeaders = request.headers,
-                audioUrl = request.audioUrl,
-                audioRequestHeaders = request.audioHeaders,
-                groupKey = request.groupKey,
-                lookup = request.lookup,
-                subtitlePipeline = request.subtitlePipeline,
-            )
-
-            val copies = if (request.audioUrl != null) 2 else 1
-            val needed = (request.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
-            if (freeBytes(saveDir) < needed) {
-                val failed = task.copy(
-                    state = DownloadState.FAILED,
-                    error = DownloadError.StorageFull,
-                    filePath = null,
+            val saveFile = reserveFileName(sanitizeKeepingExtension(request.fileName))
+            try {
+                val task = DownloadTask(
+                    id = id,
+                    url = request.url,
+                    pageUrl = request.pageUrl,
+                    fileName = saveFile.name,
+                    mimeType = request.mimeType,
+                    filePath = saveFile.absolutePath,
+                    totalBytes = request.expectedBytes,
+                    state = DownloadState.DOWNLOADING,
+                    title = request.title,
+                    thumbnailUrl = request.thumbnailUrl,
+                    qualityHeight = request.qualityHeight,
+                    requestHeaders = request.headers,
+                    audioUrl = request.audioUrl,
+                    audioRequestHeaders = request.audioHeaders,
+                    groupKey = request.groupKey,
+                    lookup = request.lookup,
+                    subtitlePipeline = request.subtitlePipeline,
                 )
-                dao.insert(DownloadEntity.fromTask(failed))
-                append(failed)
-                return@launch
-            }
 
-            storeThenStart(task) { transfer(task) }
-            keepSubtitles(id, request.subtitles)
-            keepChapters(id, request.chapters)
+                val copies = if (request.audioUrl != null) 2 else 1
+                val needed = (request.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
+                if (freeBytes(saveDir) < needed) {
+                    val failed = task.copy(
+                        state = DownloadState.FAILED,
+                        error = DownloadError.StorageFull,
+                        filePath = null,
+                    )
+                    dao.insert(DownloadEntity.fromTask(failed))
+                    append(failed)
+                    return@launch
+                }
+
+                storeThenStart(task) { transfer(task) }
+                keepSubtitles(id, request.subtitles)
+                keepChapters(id, request.chapters)
+            } finally {
+                releaseReservedPath(saveFile)
+            }
         }
     }
 
@@ -493,26 +501,30 @@ class DownloadManager(
     fun startArchive(request: ArchiveRequest) {
         scope.launch {
             val id = nextId()
-            val saveFile = resolveFileName(saveDir, sanitizeKeepingExtension(request.fileName))
-            val task = DownloadTask(
-                id = id,
-                url = request.source,
-                pageUrl = request.pageUrl,
-                fileName = saveFile.name,
-                mimeType = ARCHIVE_MIME,
-                filePath = saveFile.absolutePath,
-                state = DownloadState.DOWNLOADING,
-                title = request.title,
-                thumbnailUrl = request.thumbnailUrl,
-                step = DownloadStep.FindingPosts(found = 0),
-            )
-            if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
-                val failed = task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull)
-                dao.insert(DownloadEntity.fromTask(failed))
-                synchronized(lockOf(id)) { append(failed) }
-                return@launch
+            val saveFile = reserveFileName(sanitizeKeepingExtension(request.fileName))
+            try {
+                val task = DownloadTask(
+                    id = id,
+                    url = request.source,
+                    pageUrl = request.pageUrl,
+                    fileName = saveFile.name,
+                    mimeType = ARCHIVE_MIME,
+                    filePath = saveFile.absolutePath,
+                    state = DownloadState.DOWNLOADING,
+                    title = request.title,
+                    thumbnailUrl = request.thumbnailUrl,
+                    step = DownloadStep.FindingPosts(found = 0),
+                )
+                if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
+                    val failed = task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull)
+                    dao.insert(DownloadEntity.fromTask(failed))
+                    synchronized(lockOf(id)) { append(failed) }
+                    return@launch
+                }
+                storeThenStart(task) { runArchive(id, runOf(id)) }
+            } finally {
+                releaseReservedPath(saveFile)
             }
-            storeThenStart(task) { runArchive(id, runOf(id)) }
         }
     }
 
@@ -624,35 +636,40 @@ class DownloadManager(
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
                     val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val hadFilePath = current.filePath != null
                     val f = ensureFileFor(current)
-                    val bytes = partialBytes(current)
-                    val run = newRun(id)
-                    apply(
-                        current.copy(
-                            state = DownloadState.DOWNLOADING,
-                            filePath = f.absolutePath,
-                            downloadedBytes = bytes,
-                            error = null,
-                        )
-                    )
-                    downloader.start(
-                        taskId = id,
-                        url = current.url,
-                        saveFile = f,
-                        userAgent = ua,
-                        cookies = ck,
-                        referer = current.pageUrl,
-                        fromBytes = bytes,
-                        onMeta = { suggested -> onServerFileName(id, suggested) },
-                        onProgress = { d, total -> progress(id, d, total) },
-                        onComplete = { result ->
-                            result.fold(
-                                onSuccess = { finishFile(id, run) },
-                                onFailure = { handleHttpFailure(id, run, it) }
+                    try {
+                        val bytes = partialBytes(current)
+                        val run = newRun(id)
+                        apply(
+                            current.copy(
+                                state = DownloadState.DOWNLOADING,
+                                filePath = f.absolutePath,
+                                downloadedBytes = bytes,
+                                error = null,
                             )
-                        }
-                    )
-                    true
+                        )
+                        downloader.start(
+                            taskId = id,
+                            url = current.url,
+                            saveFile = f,
+                            userAgent = ua,
+                            cookies = ck,
+                            referer = current.pageUrl,
+                            fromBytes = bytes,
+                            onMeta = { suggested -> onServerFileName(id, suggested) },
+                            onProgress = { d, total -> progress(id, d, total) },
+                            onComplete = { result ->
+                                result.fold(
+                                    onSuccess = { finishFile(id, run) },
+                                    onFailure = { handleHttpFailure(id, run, it) }
+                                )
+                            }
+                        )
+                        true
+                    } finally {
+                        if (!hadFilePath) releaseReservedPath(f)
+                    }
                 }
                 if (resumed) scope.launch { persist(id) }
             }
@@ -787,7 +804,11 @@ class DownloadManager(
                     name.endsWith(numberedSuffix) &&
                     name.substring(numberedPrefix.length, name.length - numberedSuffix.length).all { it.isDigit() }
                 if (name == exact || matchesNumbered) {
-                    runCatching { file.delete() }
+                    val targetPath = file.absolutePath.removeSuffix(SAVING_SUFFIX)
+                    val activeElsewhere = synchronized(fileNameLock) { targetPath in reservedPaths }
+                    if (!activeElsewhere) {
+                        runCatching { file.delete() }
+                    }
                 }
             }
         }
@@ -844,40 +865,43 @@ class DownloadManager(
         fromBytes: Long
     ) {
         val name = sanitizeKeepingExtension(fileNameForMedia(media))
-        val saveFile = resolveFileName(saveDir, name)
-
-        val task = DownloadTask(
-            id = id,
-            url = media.url,
-            pageUrl = media.requestPage,
-            fileName = saveFile.name,
-            mimeType = media.mimeType,
-            filePath = saveFile.absolutePath,
-            downloadedBytes = fromBytes,
-            state = DownloadState.DOWNLOADING,
-            title = media.title,
-            thumbnailUrl = media.thumbnailUrl,
-            qualityHeight = media.qualityHeight,
-        )
-        storeThenStart(task) {
-            val run = runOf(id)
-            downloader.start(
-                taskId = id,
-                url = task.url,
-                saveFile = saveFile,
-                userAgent = ua,
-                cookies = ck,
-                referer = media.requestPage,
-                fromBytes = fromBytes,
-                onMeta = { suggested -> onServerFileName(id, suggested) },
-                onProgress = { d, total -> progress(id, d, total) },
-                onComplete = { result ->
-                    result.fold(
-                        onSuccess = { finishFile(id, run) },
-                        onFailure = { handleHttpFailure(id, run, it) }
-                    )
-                }
+        val saveFile = reserveFileName(name)
+        try {
+            val task = DownloadTask(
+                id = id,
+                url = media.url,
+                pageUrl = media.requestPage,
+                fileName = saveFile.name,
+                mimeType = media.mimeType,
+                filePath = saveFile.absolutePath,
+                downloadedBytes = fromBytes,
+                state = DownloadState.DOWNLOADING,
+                title = media.title,
+                thumbnailUrl = media.thumbnailUrl,
+                qualityHeight = media.qualityHeight,
             )
+            storeThenStart(task) {
+                val run = runOf(id)
+                downloader.start(
+                    taskId = id,
+                    url = task.url,
+                    saveFile = saveFile,
+                    userAgent = ua,
+                    cookies = ck,
+                    referer = media.requestPage,
+                    fromBytes = fromBytes,
+                    onMeta = { suggested -> onServerFileName(id, suggested) },
+                    onProgress = { d, total -> progress(id, d, total) },
+                    onComplete = { result ->
+                        result.fold(
+                            onSuccess = { finishFile(id, run) },
+                            onFailure = { handleHttpFailure(id, run, it) }
+                        )
+                    }
+                )
+            }
+        } finally {
+            releaseReservedPath(saveFile)
         }
     }
 
@@ -1022,14 +1046,19 @@ class DownloadManager(
             val taken = synchronized(lockOf(id)) {
                 val t = find(id)?.takeIf { it.state.canResume } ?: return null
                 if (handovers.containsKey(id)) return@synchronized null // handed over since the wait: wait for it too
+                val hadFilePath = t.filePath != null
                 val file = ensureFileFor(t)
-                val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
-                    .let { it.copy(downloadedBytes = partialBytes(it)) }
-                apply(resumed)
-                // Asked again by the person: a denial after this one gets its own automatic refresh again.
-                val nextRun = newRun(t.id)
-                refreshedRuns.remove(t.id)
-                Triple(t, resumed, nextRun)
+                try {
+                    val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
+                        .let { it.copy(downloadedBytes = partialBytes(it)) }
+                    apply(resumed)
+                    // Asked again by the person: a denial after this one gets its own automatic refresh again.
+                    val nextRun = newRun(t.id)
+                    refreshedRuns.remove(t.id)
+                    Triple(t, resumed, nextRun)
+                } finally {
+                    if (!hadFilePath) releaseReservedPath(file)
+                }
             }
             if (taken != null) {
                 // Stored, so a restart lists it as resumable (paused) rather than as whatever it was before, a failure
@@ -1899,69 +1928,79 @@ class DownloadManager(
             return
         }
         val currentJob = coroutineContext[Job]
-        val output = resolveFileName(saveDir, sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        val partial = File("${output.path}$SAVING_SUFFIX")
-        apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
-        val result = try {
-            activeExporter.export(id, partial) { fraction ->
-                _downloads.update { list ->
-                    list.map { if (it.id == id && it.step is DownloadStep.SavingAsMp4) it.copy(step = DownloadStep.SavingAsMp4(fraction)) else it }
+        val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
+        var audioTarget: File? = null
+        try {
+            val partial = File("${output.path}$SAVING_SUFFIX")
+            apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+            val result = try {
+                activeExporter.export(id, partial) { fraction ->
+                    _downloads.update { list ->
+                        list.map { if (it.id == id && it.step is DownloadStep.SavingAsMp4) it.copy(step = DownloadStep.SavingAsMp4(fraction)) else it }
+                    }
                 }
-            }
-        } catch (e: CancellationException) {
-            partial.delete()
-            throw e
-        } catch (e: Exception) {
-            partial.delete()
-            // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
-            eventLog?.record(
-                ChayaEvent.CaughtException(
-                    tag = "stream-save",
-                    message = ChayaEvent.scrubbedText(
-                        "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
-                            (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
-                    ).take(600),
-                ),
-            )
-            keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
-            return
-        }
-        beforeSaveFinalize(id)
-        var renameFailed = false
-        val committed = synchronized(lockOf(id)) {
-            // Nothing was renamed to [target] yet: a file there now is another download's, so only the partial goes.
-            if (currentJob == null || savingAsFile[id] !== currentJob || !currentJob.isActive || !coroutineContext.isActive) {
+            } catch (e: CancellationException) {
                 partial.delete()
-                return@synchronized false
-            }
-            if (find(id) == null) {
-                partial.delete() // deleted while it was being saved
-                return@synchronized false
-            }
-            // A sound-only stream is an M4A, not a video.
-            val target = if (result.hasVideo) output else resolveFileName(saveDir, output.nameWithoutExtension + ".m4a")
-            if (!partial.renameTo(target)) {
+                throw e
+            } catch (e: Exception) {
                 partial.delete()
-                renameFailed = true
-                return@synchronized false
-            }
-            val length = target.length()
-            val ok = commitCompletedLocked(id) {
-                it.copy(
-                    fileName = target.name,
-                    filePath = target.absolutePath,
-                    mimeType = if (result.hasVideo) "video/mp4" else "audio/mp4",
-                    downloadedBytes = length,
-                    totalBytes = length,
-                    saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
+                // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
+                eventLog?.record(
+                    ChayaEvent.CaughtException(
+                        tag = "stream-save",
+                        message = ChayaEvent.scrubbedText(
+                            "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
+                                (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
+                        ).take(600),
+                    ),
                 )
+                keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
+                return
             }
-            savingAsFile.remove(id, currentJob)
-            ok
-        }
-        if (!committed) {
-            if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
-            return
+            beforeSaveFinalize(id)
+            var renameFailed = false
+            val committed = synchronized(lockOf(id)) {
+                // Nothing was renamed to [target] yet: a file there now is another download's, so only the partial goes.
+                if (currentJob == null || savingAsFile[id] !== currentJob || !currentJob.isActive || !coroutineContext.isActive) {
+                    partial.delete()
+                    return@synchronized false
+                }
+                if (find(id) == null) {
+                    partial.delete() // deleted while it was being saved
+                    return@synchronized false
+                }
+                // A sound-only stream is an M4A, not a video.
+                val target = if (result.hasVideo) {
+                    output
+                } else {
+                    reserveFileName(output.nameWithoutExtension + ".m4a").also { audioTarget = it }
+                }
+                if (!partial.renameTo(target)) {
+                    partial.delete()
+                    renameFailed = true
+                    return@synchronized false
+                }
+                val length = target.length()
+                val ok = commitCompletedLocked(id) {
+                    it.copy(
+                        fileName = target.name,
+                        filePath = target.absolutePath,
+                        mimeType = if (result.hasVideo) "video/mp4" else "audio/mp4",
+                        downloadedBytes = length,
+                        totalBytes = length,
+                        saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
+                    )
+                }
+                savingAsFile.remove(id, currentJob)
+                ok
+            }
+            if (!committed) {
+                if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
+                return
+            }
+        } finally {
+            releaseReservedPath(output)
+            audioTarget?.let(::releaseReservedPath)
         }
         // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
         withContext(NonCancellable) {
@@ -2428,7 +2467,59 @@ class DownloadManager(
     }
 
     private fun ensureFileFor(t: DownloadTask): File =
-        t.filePath?.let { File(it) } ?: resolveFileName(saveDir, sanitizeKeepingExtension(t.fileName))
+        t.filePath?.let { File(it) } ?: reserveFileName(sanitizeKeepingExtension(t.fileName))
+
+    /**
+     * Reserves a unique target path inside [saveDir] for [fileName], treating a candidate as occupied
+     * when it exists on disk, any work artifact exists on disk, any task in [_downloads] claims it, or
+     * another in-flight caller has it in [reservedPaths].
+     *
+     * Lock order: callers holding [lockOf] may acquire [fileNameLock]; [fileNameLock] never acquires
+     * [lockOf] or calls suspending functions. Callers must release the returned path via
+     * [releaseReservedPath] once the task is recorded in [_downloads] or if the operation aborts.
+     */
+    private fun reserveFileName(fileName: String): File = synchronized(fileNameLock) {
+        val claimedPaths = _downloads.value.mapNotNullTo(HashSet()) { it.filePath }
+        val initial = File(saveDir, fileName)
+        val chosen = if (!isPathOccupiedLocked(initial, claimedPaths)) {
+            initial
+        } else {
+            val dot = fileName.lastIndexOf('.')
+            val base = if (dot >= 0) fileName.substring(0, dot) else fileName
+            val ext = if (dot >= 0) fileName.substring(dot) else ""
+            var counter = 2
+            var candidate = File(saveDir, "$base ($counter)$ext")
+            while (isPathOccupiedLocked(candidate, claimedPaths)) {
+                counter++
+                candidate = File(saveDir, "$base ($counter)$ext")
+            }
+            candidate
+        }
+        reservedPaths.add(chosen.absolutePath)
+        chosen
+    }
+
+    private fun releaseReservedPath(file: File) {
+        synchronized(fileNameLock) {
+            reservedPaths.remove(file.absolutePath)
+        }
+    }
+
+    private fun isPathOccupiedLocked(candidate: File, claimedPaths: Set<String>): Boolean {
+        val path = candidate.absolutePath
+        if (path in reservedPaths || path in claimedPaths) return true
+        if (candidate.exists()) return true
+        if (File("$path$PART_SUFFIX").exists()) return true
+        if (File("$path$JOINING_SUFFIX").exists()) return true
+        if (File("$path$SAVING_SUFFIX").exists()) return true
+        if (File("$path$ZIPPING_SUFFIX").exists()) return true
+        if (File("$path$ITEMS_SUFFIX").exists()) return true
+        if (PieceLog.fileFor(candidate).exists()) return true
+        for (track in trackFiles(path)) {
+            if (track.exists() || PieceLog.fileFor(track).exists()) return true
+        }
+        return false
+    }
 
     /**
      * The names servers suggested (Content-Disposition) for downloads still arriving. The file keeps the name the
@@ -2474,11 +2565,15 @@ class DownloadManager(
         }
         // Only a file that is there is renamed, and the record follows only a rename that happened.
         val old = current.filePath?.let(::File)?.takeIf { it.isFile } ?: return
-        val newFile = resolveFileName(saveDir, finalName)
-        if (!old.renameTo(newFile)) return
-        PieceLog.fileFor(old).delete()
+        val newFile = reserveFileName(finalName)
+        try {
+            if (!old.renameTo(newFile)) return
+            PieceLog.fileFor(old).delete()
 
-        apply(current.copy(fileName = newFile.name, filePath = newFile.absolutePath, updatedAt = System.currentTimeMillis()))
+            apply(current.copy(fileName = newFile.name, filePath = newFile.absolutePath, updatedAt = System.currentTimeMillis()))
+        } finally {
+            releaseReservedPath(newFile)
+        }
     }
 
     /** Whether a stream task must use the cookie-free engine [StreamDownloader] (platform lookup without sign-in). */
@@ -2715,19 +2810,6 @@ class DownloadManager(
                 "audio/flac" -> "flac"
                 else -> if (mime?.startsWith("audio/") == true) "mp3" else "mp4"
             }
-        }
-
-        private fun resolveFileName(dir: File, fileName: String): File {
-            val file = File(dir, fileName)
-            if (!file.exists()) return file
-
-            val dot = fileName.lastIndexOf('.')
-            val base = if (dot >= 0) fileName.substring(0, dot) else fileName
-            val ext = if (dot >= 0) fileName.substring(dot) else ""
-
-            var counter = 2
-            while (File(dir, "$base ($counter)$ext").exists()) counter++
-            return File(dir, "$base ($counter)$ext")
         }
     }
 }

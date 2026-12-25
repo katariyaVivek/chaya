@@ -1,37 +1,26 @@
 package com.chaya.app.ui.player
 
-import android.net.Uri
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.net.Uri
+import android.os.SystemClock
+import android.view.LayoutInflater
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.activity.compose.BackHandler
-import android.os.SystemClock
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.media3.common.VideoSize
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import android.view.LayoutInflater
-import android.widget.FrameLayout
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -45,20 +34,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.ClosedCaptionDisabled
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Translate
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -71,41 +53,42 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.TouchTargetCircleButton
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
-import com.chaya.app.diagnostics.ChayaEvent
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -114,15 +97,23 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.chaya.app.ChayaApplication
 import com.chaya.app.R
+import com.chaya.app.diagnostics.ChayaEvent
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.isOwn
 import com.chaya.app.downloads.displayTitle
 import com.chaya.app.library.SourceSite
 import com.chaya.app.library.siteOf
+import com.chaya.app.speech.Making
+import com.chaya.app.speech.Whisper
 import com.chaya.app.streaming.StreamMime
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Chapters
+import com.chaya.app.subtitles.Clip
+import com.chaya.app.subtitles.Clips
+import com.chaya.app.subtitles.Finding
+import com.chaya.app.subtitles.FoundHighlights
+import com.chaya.app.subtitles.NewClip
 import com.chaya.app.subtitles.Retime
 import com.chaya.app.subtitles.Retiming
 import com.chaya.app.subtitles.SavedSubtitles
@@ -130,28 +121,25 @@ import com.chaya.app.subtitles.SubtitleEdits
 import com.chaya.app.subtitles.SubtitleFixes
 import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.subtitles.SubtitleWord
-import com.chaya.app.speech.Making
-import com.chaya.app.speech.Whisper
-import com.chaya.app.subtitles.Clip
-import com.chaya.app.subtitles.Clips
-import com.chaya.app.subtitles.Finding
-import com.chaya.app.subtitles.NewClip
-import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.subtitles.keepOnlyTranslation
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.TouchTargetCircleButton
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.PlayerBackdrop
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /** How far −10 and +10 move. */
 private const val SKIP_MS = 10_000L
@@ -309,6 +297,8 @@ private fun PlayerScreenContent(
     }
     var showChapters by rememberSaveable { mutableStateOf(false) }
     var showSubtitles by rememberSaveable { mutableStateOf(true) }
+    // The video has drawn a frame: until then its poster stands in its place
+    var started by remember { mutableStateOf(false) }
     // Whether the video is taller than wide (a Short, a Reel), which full screen keeps upright; known once it plays
     var videoTall by remember { mutableStateOf(false) }
     // Full screen for a tall video: the picture fills the upright screen (PlayerLayout.TALL)
@@ -347,6 +337,10 @@ private fun PlayerScreenContent(
                 val track = PlaybackFailure.Track(format?.sampleMimeType, format?.width, format?.height)
                 failure = PlaybackFailure.sentence(error.errorCode, track)
                 app.eventLog.record(ChayaEvent.CaughtException("player", PlaybackFailure.diagnostic(error.errorCodeName, track)))
+            }
+
+            override fun onRenderedFirstFrame() {
+                started = true
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -638,6 +632,9 @@ private fun PlayerScreenContent(
                 onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (layout == PlayerLayout.UPRIGHT && status != PlayerStatus.FAILED) {
+                PlayerPoster(task, app.libraryFiles, started, Modifier.matchParentSize())
+            }
             // Over the picture: a tap shows or hides the controls in full screen; a double tap on the left goes back
             // 10 seconds and on the right forward, adding up while the taps go on; held, the video plays at 2×
             VideoGestureOverlay(
@@ -675,9 +672,9 @@ private fun PlayerScreenContent(
             )
             if (status == PlayerStatus.FAILED) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text(failure ?: "Chaya can't play this file.", color = NightInk, style = TextStyle(fontSize = 15.sp))
+                    Text(failure ?: "Chaya can't play this file.", color = NightInk, style = MaterialTheme.typography.bodyLarge)
                     TextButton(onClick = { openElsewhere(app, task) }) {
-                        Text("Open in another app", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                        Text("Open in another app", color = NightInk, style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -742,7 +739,7 @@ private fun PlayerScreenContent(
                 )
 
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = PageMargin),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     // The picture, the light of the screen
@@ -755,14 +752,14 @@ private fun PlayerScreenContent(
                     Text(
                         text = displayTitle(task),
                         color = NightInk,
-                        style = TextStyle(fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+                        style = MaterialTheme.typography.titleLarge,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = factsOf(task),
                         color = NightMuted,
-                        style = TextStyle(fontSize = 14.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
@@ -804,7 +801,7 @@ private fun PlayerScreenContent(
                         modifier = Modifier.weight(1f),
                     )
                 } else if (source.cached == null && Whisper.available) {
-                    Column(Modifier.weight(1f)) {
+                    UprightMakeSubtitlesContainer(Modifier.weight(1f)) {
                         MakeSubtitlesCard(
                             state = making,
                             fetched = app.speechModels::isFetched,
@@ -1370,19 +1367,19 @@ internal fun FullScreenTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent)))
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.fullScreenTopBarScrimStops))
+            .padding(start = PageMargin, end = PageMargin, top = 12.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundButton(onClick = onClose, label = "Close player") {
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+            Icon(ChayaIcons.ChevronDown, contentDescription = null, tint = NightInk)
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = NightInk,
-                style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1396,7 +1393,7 @@ internal fun FullScreenTopBar(
                     Text(
                         text = chapter,
                         color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1405,12 +1402,12 @@ internal fun FullScreenTopBar(
         }
         if (canShare) {
             RoundButton(onClick = onShare, label = "Share") {
-                Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                Icon(ChayaIcons.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
             }
         }
         // Playback (speed, loop, lock), not "Settings", which is Chaya's own place on Home and in the Library
         RoundButton(onClick = onSettings, label = "Playback") {
-            Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+            Icon(ChayaIcons.PlaybackSettings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1437,28 +1434,28 @@ internal fun UprightTopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RoundButton(onClick = onClose, label = "Close player") {
-            Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = NightInk)
+            Icon(ChayaIcons.ChevronDown, contentDescription = null, tint = NightInk)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             if (hasSubtitles) {
                 RoundButton(onClick = onHighlights, label = "Highlights") {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                    Icon(ChayaIcons.Sparkle, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                 }
                 RoundButton(onClick = onTranslate, label = "Translate") {
-                    Icon(Icons.Default.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                    Icon(ChayaIcons.Translate, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                 }
             }
             SubtitlesButton(subtitles = if (hasSubtitles) subtitlesShown else null, onClick = onSubtitles)
             if (canShare) {
                 RoundButton(onClick = onShare, label = "Share") {
-                    Icon(Icons.Default.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                    Icon(ChayaIcons.Share, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
                 }
             }
             RoundButton(onClick = onSettings, label = "Playback") {
-                Icon(Icons.Default.Settings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
+                Icon(ChayaIcons.PlaybackSettings, contentDescription = null, tint = NightInk, modifier = Modifier.size(20.dp))
             }
             RoundButton(onClick = onTurn, label = "Full screen") {
-                Icon(Icons.Default.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+                Icon(ChayaIcons.Fullscreen, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -1499,9 +1496,9 @@ internal fun SeekSlider(
     val colors = SliderDefaults.colors(
         thumbColor = NightInk,
         activeTrackColor = NightInk,
-        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+        inactiveTrackColor = PlayerOverlayTokens.seekTrackUnplayed,
         disabledThumbColor = NightMuted,
-        disabledInactiveTrackColor = Color.White.copy(alpha = 0.12f),
+        disabledInactiveTrackColor = PlayerOverlayTokens.seekTrackDisabled,
     )
     Box(
         modifier = modifier
@@ -1540,7 +1537,7 @@ internal fun ElapsedClock(
     Text(
         clockOf(atMsProvider()),
         color = NightInk,
-        style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+        style = MaterialTheme.typography.titleSmall,
         modifier = modifier,
     )
 }
@@ -1554,7 +1551,7 @@ internal fun PlayButton(playing: Boolean, size: androidx.compose.ui.unit.Dp, onC
         contentColor = NightGround,
         contentDescription = if (playing) "Pause" else "Play",
     ) {
-        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+        Icon(if (playing) ChayaIcons.Pause else ChayaIcons.Play, contentDescription = null)
     }
 }
 
@@ -1566,7 +1563,7 @@ internal fun SkipButton(forward: Boolean, onClick: () -> Unit) {
         modifier = Modifier.size(48.dp).semantics { contentDescription = if (forward) "Forward 10 seconds" else "Back 10 seconds" },
     ) {
         Icon(
-            if (forward) Icons.Default.Forward10 else Icons.Default.Replay10,
+            if (forward) ChayaIcons.Forward10 else ChayaIcons.Replay10,
             contentDescription = null,
             tint = NightInk,
             modifier = Modifier.size(30.dp),
@@ -1590,9 +1587,9 @@ internal fun Controls(
         color = NightContainer,
         border = androidx.compose.foundation.BorderStroke(1.dp, NightOutlineVariant),
         shadowElevation = 2.dp,
-        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
-        Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp)) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)) {
             SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth(), spans)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1606,7 +1603,7 @@ internal fun Controls(
                 Text(
                     if (lengthMs > 0) clockOf(lengthMs) else "",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 13.sp),
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.width(56.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 )
@@ -1633,17 +1630,18 @@ internal fun SlimControls(
     modifier: Modifier = Modifier,
     stacked: Boolean = false,
 ) {
+    val topFade = if (stacked) 24.dp else 20.dp
     val shade = Modifier
         .fillMaxWidth()
-        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+        .background(Brush.verticalGradient(colorStops = PlayerOverlayTokens.slimControlsScrimStops))
         .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 8.dp)
+        .padding(start = 16.dp, end = 16.dp, top = topFade, bottom = 8.dp)
     if (stacked) {
         Column(modifier = modifier.then(shade)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ElapsedClock(atMsProvider = atMsProvider)
                 SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
-                Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+                Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1655,7 +1653,7 @@ internal fun SlimControls(
                 PlayButton(playing, 52.dp, actions.onPlayPause)
                 SkipButton(forward = true, onClick = actions.onForward)
                 RoundButton(onClick = actions.onTurn, label = "Exit full screen") {
-                    Icon(Icons.Default.FullscreenExit, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+                    Icon(ChayaIcons.FullscreenExit, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
                 }
             }
         }
@@ -1671,10 +1669,10 @@ internal fun SlimControls(
         SkipButton(forward = true, onClick = actions.onForward)
         ElapsedClock(atMsProvider = atMsProvider)
         SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.weight(1f).padding(horizontal = 8.dp), spans)
-        Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = TextStyle(fontSize = 13.sp))
+        Text(if (lengthMs > 0) clockOf(lengthMs) else "", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
         SubtitlesButton(subtitles = subtitles, onClick = actions.onSubtitles)
         RoundButton(onClick = actions.onTurn, label = "Exit full screen") {
-            Icon(Icons.Default.FullscreenExit, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
+            Icon(ChayaIcons.FullscreenExit, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
         }
     }
 }
@@ -1691,7 +1689,7 @@ private fun SubtitlesButton(subtitles: Boolean?, onClick: () -> Unit) {
         },
     ) {
         Icon(
-            if (subtitles == true) Icons.Default.ClosedCaption else Icons.Default.ClosedCaptionDisabled,
+            if (subtitles == true) ChayaIcons.Captions else ChayaIcons.CaptionsOff,
             contentDescription = null,
             tint = if (subtitles == null) NightMuted else NightInk,
             modifier = Modifier.size(20.dp),
@@ -1742,6 +1740,24 @@ private fun share(app: ChayaApplication, task: DownloadTask) {
         listOf(com.chaya.app.library.LibraryIntents.mimeOf(task.fileName, task.mimeType)),
     ) ?: return
     runCatching { app.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/**
+ * Scrollable container for [MakeSubtitlesCard] in [PlayerLayout.UPRIGHT], with bottom clearance
+ * matching [LiveTranscript] (`150.dp`) so the primary action clears the floating controls bar.
+ */
+@Composable
+internal fun UprightMakeSubtitlesContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 150.dp),
+        content = content,
+    )
 }
 
 /** The activity a composable's context belongs to, through any wrappers. */

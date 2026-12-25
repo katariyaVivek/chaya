@@ -1,7 +1,5 @@
 package com.chaya.app.ui.player
 
-import com.chaya.app.ui.components.assertiveLiveRegion
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -14,11 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,13 +31,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Finding
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Highlight
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -100,10 +96,10 @@ fun HighlightsSheet(
     PlayerSheet(onDismiss = onDismiss, spacing = 10.dp) {
         if (found != null && found.items.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Heading("HIGHLIGHTS · ${found.model.uppercase()}") }
+                Box(Modifier.weight(1f)) { Heading("Highlights · ${found.model}") }
                 if (onClipAll != null && found.items.size > 1) {
                     TextButton(onClick = { onClipAll(found.items) }) {
-                        Text("Make clips of all ${found.items.size}", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                        Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -115,13 +111,13 @@ fun HighlightsSheet(
                     border = BorderStroke(1.dp, NightOutlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(spanOf(highlight), color = NightMuted, style = TextStyle(fontSize = 12.sp), modifier = Modifier.weight(1f))
+                            Text(spanOf(highlight), color = NightMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             if (onRemove != null) {
                                 IconButton(onClick = { onRemove(highlight) }) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        ChayaIcons.Close,
                                         contentDescription = "Remove the highlight ${highlight.title}",
                                         tint = NightMuted,
                                         modifier = Modifier.size(18.dp),
@@ -129,13 +125,13 @@ fun HighlightsSheet(
                                 }
                             }
                         }
-                        Text(highlight.title, color = NightInk, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+                        Text(highlight.title, color = NightInk, style = MaterialTheme.typography.titleMedium)
                         if (highlight.reason.isNotEmpty()) {
-                            Text(highlight.reason, color = NightMuted, style = TextStyle(fontSize = 13.sp))
+                            Text(highlight.reason, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
                         }
                         if (onClip != null) {
                             TextButton(onClick = { onClip(highlight) }) {
-                                Text("Make a clip", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                                Text("Make a clip", color = NightInk, style = MaterialTheme.typography.titleSmall)
                             }
                         }
                     }
@@ -144,13 +140,13 @@ fun HighlightsSheet(
         }
         when (state) {
             Finding.Running -> {
-                Text("Finding highlights…", color = NightInk, style = TextStyle(fontSize = 15.sp))
+                Text("Finding highlights…", color = NightInk, style = MaterialTheme.typography.bodyLarge)
                 LinearProgressIndicator(color = StageAmber, trackColor = NightContainer, modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
             }
             else -> {
-                if (state is Finding.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
-                Heading(if (found == null) "FIND THE MOMENTS WORTH WATCHING" else "FIND AGAIN")
+                if (state is Finding.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
+                Heading(if (found == null) "Find the moments worth watching" else "Find again")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     HIGHLIGHT_COUNTS.forEach { n ->
                         val chosen = n == count
@@ -163,8 +159,8 @@ fun HighlightsSheet(
                             Text(
                                 "$n",
                                 color = if (chosen) NightGround else NightInk,
-                                style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
                         }
                     }
@@ -174,8 +170,8 @@ fun HighlightsSheet(
                         Text(
                             if (found == null) "Find highlights" else "Find again",
                             color = NightGround,
-                            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                     TextButton(onClick = onSetUp) { Text("AI model", color = NightMuted) }
@@ -183,7 +179,7 @@ fun HighlightsSheet(
                 Text(
                     "Your own AI model reads the subtitles and picks the moments that stand on their own.",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 13.sp),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }

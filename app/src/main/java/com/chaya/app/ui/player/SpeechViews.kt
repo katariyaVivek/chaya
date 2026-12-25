@@ -1,45 +1,53 @@
 package com.chaya.app.ui.player
 
-import com.chaya.app.ui.components.assertiveLiveRegion
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.settings.Directions
 import com.chaya.app.speech.CloudSpeech
-import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Engine
 import com.chaya.app.speech.Making
+import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Partial
 import com.chaya.app.speech.SpeechModel
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.SheetHeading
+import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.StageAmber
 
 /** An engine as the card names it, and back, so the choice survives the phone turning. */
@@ -88,23 +96,23 @@ fun MakeSubtitlesCard(
         border = BorderStroke(1.dp, NightOutlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Heading("NO SUBTITLES")
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Heading("No subtitles")
             when (state) {
                 Making.Waiting -> {
-                    Text("Waiting for the video before it", color = NightInk, style = TextStyle(fontSize = 15.sp))
+                    Text("Waiting for the video before it", color = NightInk, style = MaterialTheme.typography.bodyLarge)
                     Text(
                         "The phone and a service each make one video's subtitles at a time, both at once. This one starts when its turn comes, even if you leave Chaya.",
                         color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
                 is Making.Fetching -> {
                     Text(
                         "Fetching the ${state.model.label} model · ${state.done / 1_000_000} of ${state.total / 1_000_000} MB",
                         color = NightInk,
-                        style = TextStyle(fontSize = 15.sp),
+                        style = MaterialTheme.typography.bodyLarge,
                     )
                     LinearProgressIndicator(
                         progress = { if (state.total > 0) state.done / state.total.toFloat() else 0f },
@@ -112,47 +120,47 @@ fun MakeSubtitlesCard(
                         trackColor = NightGround,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
                 is Making.Listening -> {
                     Text(
                         if (state.service == null) "Listening · ${state.percent}%" else "${state.service} is listening · ${state.percent}%",
                         color = NightInk,
-                        style = TextStyle(fontSize = 15.sp),
+                        style = MaterialTheme.typography.bodyLarge,
                     )
                     LinearProgressIndicator(progress = { state.percent / 100f }, color = StageAmber, trackColor = NightGround, modifier = Modifier.fillMaxWidth())
                     Text(
                         if (state.service == null) "On this phone, nothing sent. A long video takes a while; you can leave Chaya, it carries on with a notification."
                         else "The sound is sent to ${state.service} five minutes at a time. You can leave Chaya; it carries on with a notification.",
                         color = NightMuted,
-                        style = TextStyle(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                    TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
                 else -> {
                     Text(
                         "Chaya can listen to this video and write its subtitles: on your phone, or with your own Groq or OpenAI key.",
                         color = NightInk,
-                        style = TextStyle(fontSize = 15.sp),
+                        style = MaterialTheme.typography.bodyLarge,
                     )
-                    if (state is Making.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.assertiveLiveRegion())
+                    if (state is Making.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.titleSmall, modifier = Modifier.assertiveLiveRegion())
                     if (partial != null) {
                         // Stopped, or ended with the app: carry on where it got to, or start again with another engine
                         Text(
                             "${partial.percent}% was heard with ${engineName(partial.engine)} before it stopped.",
                             color = NightMuted,
-                            style = TextStyle(fontSize = 13.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             Surface(onClick = { onMake(partial.engine) }, shape = CircleShape, color = NightInk) {
                                 Text(
                                     "Resume · ${partial.percent}%",
                                     color = NightGround,
-                                    style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
-                            TextButton(onClick = onStartOver) { Text("Start over", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                            TextButton(onClick = onStartOver) { Text("Start over", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                         }
                         return@Column
                     }
@@ -167,15 +175,15 @@ fun MakeSubtitlesCard(
                                 color = if (on) NightInk else NightGround,
                                 modifier = Modifier.semantics { selected = on },
                             ) {
-                                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     val (title, note) = when (option) {
                                         is Engine.OnPhone -> option.model.label to
                                             "${option.model.note} · " + if (fetched(option.model)) "on the phone" else option.model.megabytes
                                         is Engine.Cloud -> option.speech.label to
                                             if (option.speech == CloudSpeech.OWN) "${own.host ?: "Your address"} · seconds" else "Most accurate · seconds"
                                     }
-                                    Text(title, color = if (on) NightGround else NightInk, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
-                                    Text(note, color = if (on) NightGround else NightMuted, style = TextStyle(fontSize = 12.sp))
+                                    Text(title, color = if (on) NightGround else NightInk, style = MaterialTheme.typography.titleSmall)
+                                    Text(note, color = if (on) NightGround else NightMuted, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
@@ -185,13 +193,13 @@ fun MakeSubtitlesCard(
                             if (pick.speech == CloudSpeech.OWN) "The video's sound is sent to ${own.host ?: "your service"} (${own.model.orEmpty()})."
                             else "The video's sound is sent to ${pick.speech.label} with your key (${pick.speech.model}, ${pick.speech.price}).",
                             color = NightMuted,
-                            style = TextStyle(fontSize = 13.sp),
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                         is Engine.OnPhone -> if (clouds.isEmpty()) Column {
                             Text(
                                 "Save a Groq, OpenAI or Gemini key under ${Directions.AI_MODEL} to have them listen instead: far more accurate, in seconds, for a few cents.",
                                 color = NightMuted,
-                                style = TextStyle(fontSize = 13.sp),
+                                style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = onSetUp) { Text("Set up AI model", color = NightInk) }
                         }
@@ -203,8 +211,8 @@ fun MakeSubtitlesCard(
                                 is Engine.OnPhone -> if (fetched(chosen.model)) "Make subtitles" else "Fetch ${chosen.model.megabytes} and make subtitles"
                             },
                             color = NightGround,
-                            style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -217,33 +225,65 @@ fun MakeSubtitlesCard(
  * Settings › *Speech models*: the models fetched for *Make subtitles*, each with the room it takes and *Delete*, to
  * free it (it is fetched again the next time it is chosen). Subtitles made with one stay.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpeechModelsDialog(fetched: List<SpeechModel>, onDelete: (SpeechModel) -> Unit, onDismiss: () -> Unit) {
-    androidx.compose.material3.AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Speech models") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (fetched.isEmpty()) {
-                    Text("No speech model is on this phone. One is fetched the first time you make subtitles with it.")
-                } else {
-                    Text("Fetched for Make subtitles. Deleting one frees its room; subtitles made with it stay.")
-                    fetched.forEach { model ->
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(model.label, style = androidx.compose.material3.MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "${model.note} · ${model.megabytes}",
-                                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { onDelete(model) }) { Text("Delete") }
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = PageMargin, end = PageMargin, bottom = 24.dp, top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SheetHeading(text = "Speech models")
+            if (fetched.isEmpty()) {
+                Text(
+                    text = "No speech model is on this phone. One is fetched the first time you make subtitles with it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = "Fetched for Make subtitles. Deleting one frees its room; subtitles made with it stay.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                fetched.forEach { model ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = MinTouchTarget),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                model.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                "${model.note} · ${model.megabytes}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onDelete(model) },
+                            modifier = Modifier.defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget),
+                        ) {
+                            Text("Delete")
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+    }
 }
