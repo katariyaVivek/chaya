@@ -754,7 +754,7 @@ function taskChanged(task) {
   tasks.set(task.id, { ...task, speed: known?.speed ?? 0 });
   renderRow(task.id);
   if (known?.state !== task.state) arrange();
-  if (known?.title !== task.title || known?.fileName !== task.fileName || known?.state !== task.state) names.again();
+  if (known?.title !== task.title || known?.fileName !== task.fileName || known?.state !== task.state) findAgain();
   showNarrowing();
   countRunning();
   for (const entry of buttons) {
@@ -775,7 +775,7 @@ function taskProgress({ id, done, total, bytesPerSecond }) {
 function taskRemoved(id) {
   tasks.delete(id);
   downloadList.querySelector(`[data-id="${id}"]`)?.remove();
-  names.again();
+  findAgain();
   arrange();
   showNarrowing();
   showEmpty();
@@ -1120,6 +1120,13 @@ const said = lineSearch({
   languageName,
   changed: () => showNarrowing(),
 });
+
+/** Finds the find box's words again, as the downloads or the view changed. The names and the lines go together: the lines
+ * nearest to the words are looked for only while no name holds the words as typed. */
+function findAgain() {
+  names.again();
+  said.again();
+}
 
 ownVideos({
   tauri,
@@ -1554,8 +1561,7 @@ gridRunning.addEventListener('click', () => chooseView('list'));
 /** Shows the view chosen, and finds the find box's words again: the grid holds only what is saved. */
 function chooseView(choice) {
   showView(choice);
-  names.again();
-  said.again();
+  findAgain();
 }
 
 // ── Home (Stage) ────────────────────────────────────────────────────────────────────────────

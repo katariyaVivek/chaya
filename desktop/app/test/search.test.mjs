@@ -107,6 +107,7 @@ function fakeElement(tag) {
     click() {
       for (const fn of listeners.get('click') ?? []) fn();
     },
+    contains: () => false,
     querySelector(sel) {
       const match = (node) => {
         if (!node || typeof node === 'string') return false;

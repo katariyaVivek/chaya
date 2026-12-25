@@ -1652,6 +1652,38 @@ test('the find box asks only about the downloads the view shows, again when the 
   }
 });
 
+test('the lines are searched again when a download leaves the list or is renamed, keeping the focus on a line', async () => {
+  const tasks = [makeTask(1, { title: 'Medison' }), makeTask(2, { title: 'Madison' })];
+  const line = (start, text) => ({ id: 2, title: 'Madison', start, language: 'en', text, marks: [] });
+  let hits = [line(1000, 'Madison one'), line(2000, 'Madison two')];
+  const app = await bootApp({ tasks, invokeOverrides: { search_lines: () => ({ hits, total: hits.length, closest: true }) } });
+  const asked = () => app.invokeCalls.filter((c) => c.cmd === 'search_lines').length;
+
+  try {
+    app.doc.getElementById('place-library').click();
+    const box = app.doc.getElementById('downloads-find');
+    box.value = 'medison';
+    box.dispatchEvent(app.makeEvent('input'));
+    const shown = () => app.doc.getElementById('downloads-lines').querySelectorAll('.lines__line');
+    await until(() => shown().length === 2, 'the lines');
+    const second = shown()[1];
+    second.focus();
+
+    // The lines nearest to the words depend on the names, so a name that changes asks for them again
+    app.emit('download', { type: 'changed', task: { ...tasks[0], title: 'Another' } });
+    await until(() => asked() === 2, 'the lines asked for again once renamed');
+    await tick();
+    assertSameEl(app.doc.activeElement, second, 'the same answer leaves the lines as they are');
+
+    hits = [line(500, 'Madison before'), ...hits];
+    app.emit('download', { type: 'removed', id: 1 });
+    await until(() => shown().length === 3, 'the lines asked for again once removed');
+    assertSameEl(app.doc.activeElement, shown()[2], 'the focus stays on its line');
+  } finally {
+    app.restore();
+  }
+});
+
 test('showAi() moves focus to #ai-key (or #ai-service when hidden) after Remove it, and never steals focus', async () => {
   let aiState = {
     services: [

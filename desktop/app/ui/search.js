@@ -75,8 +75,13 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
   let shown = 0;
   let failed = false;
   let query = '';
+  /** What is on show, so the same answer again leaves the lines, and the focus on one, as they are. */
+  let drawn = '';
 
   function show(results) {
+    const answer = JSON.stringify(results);
+    if (!failed && answer === drawn) return;
+    drawn = answer;
     failed = false;
     const found = groups(results.hits);
     shown = results.hits.length;
@@ -86,7 +91,10 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
       errorEl.hidden = true;
       errorEl.replaceChildren();
     }
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const video = focused?.closest('.lines__video')?.dataset.id;
     list.replaceChildren(...found.map(videoOf));
+    if (focused) list.querySelector(`[data-id="${video}"] [data-start="${focused.dataset.start}"]`)?.focus();
     changed();
   }
 
