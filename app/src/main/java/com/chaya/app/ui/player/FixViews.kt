@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,11 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.Retime
 import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.ui.theme.NightContainer
@@ -74,21 +72,21 @@ fun FixSheet(
         cursorColor = NightInk,
     )
     PlayerSheet(onDismiss = onDismiss) {
-        Heading("LINE AT ${clockOf(line.start)}")
+        Heading("Line at ${clockOf(line.start)}")
         TextField(
             value = text,
             onValueChange = { text = it },
-            textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = NightInk),
             shape = RoundedCornerShape(14.dp),
             colors = fieldColors,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The line's words" },
         )
         if (translation != null) {
-            Heading(translation.second.uppercase())
+            Heading(translation.second)
             TextField(
                 value = translated,
                 onValueChange = { translated = it },
-                textStyle = TextStyle(fontSize = 16.sp, color = NightInk),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = NightInk),
                 shape = RoundedCornerShape(14.dp),
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "The translation's words" },
@@ -98,7 +96,7 @@ fun FixSheet(
             Text(
                 "Leave it empty to take the line out.",
                 color = NightMuted,
-                style = TextStyle(fontSize = 13.sp),
+                style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
             val translationChanged = translation != null && translated.trim() != translation.first.trim()
@@ -107,12 +105,12 @@ fun FixSheet(
                 Text(
                     if (text.isBlank()) "Take out" else "Keep",
                     color = if (changed) NightInk else NightMuted,
-                    style = TextStyle(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleSmall,
                 )
             }
         }
 
-        Heading("TIMING · EVERY LINE")
+        Heading("Timing · every line")
         val stretches = saidNowStretches(synced, line.start)
         Surface(
             onClick = onSaidNow,
@@ -121,13 +119,13 @@ fun FixSheet(
             border = androidx.compose.foundation.BorderStroke(1.dp, NightOutlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
                 SaidAtLabel(atMsProvider = atMsProvider)
                 Text(
                     if (stretches && synced != null) "Stretches the lines between ${clockOf(synced)} and here, for subtitles that drift"
                     else "Moves every line so this one starts where the video is",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 13.sp),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }
@@ -144,9 +142,9 @@ fun FixSheet(
                     Text(
                         nudgeLabel(by),
                         color = NightInk,
-                        style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = 10.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(vertical = 12.dp).fillMaxWidth(),
                     )
                 }
             }
@@ -180,7 +178,7 @@ private fun SaidAtLabel(atMsProvider: () -> Long) {
     Text(
         "This line is said at ${clockOf(atMsProvider())}",
         color = NightInk,
-        style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+        style = MaterialTheme.typography.titleMedium,
     )
 }
 
@@ -195,10 +193,10 @@ fun FixedBar(said: String, canUndo: Boolean, onUndo: () -> Unit, modifier: Modif
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
         Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(said, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.weight(1f).padding(vertical = 12.dp))
+            Text(said, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
             if (canUndo) {
                 TextButton(onClick = onUndo) {
-                    Text("Undo", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold))
+                    Text("Undo", color = NightInk, style = MaterialTheme.typography.titleSmall)
                 }
             }
         }

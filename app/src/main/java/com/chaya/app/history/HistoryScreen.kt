@@ -1,10 +1,5 @@
 package com.chaya.app.history
 
-import com.chaya.app.ui.components.headingSemantics
-
-import com.chaya.app.ui.components.ScreenHeader
-import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.MinTouchTarget
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +21,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,17 +56,24 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.HistoryEntity
 import com.chaya.app.detection.MediaUrlClassifier
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
+import com.chaya.app.ui.components.HeaderButton
+import com.chaya.app.ui.components.IconEdge
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.SectionLabel
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
 import java.text.DateFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** Initial and incremental row window size for the History screen. */
 internal const val HISTORY_PAGE_SIZE = 100
@@ -233,7 +232,7 @@ private fun HistoryScaffold(
         topBar = {
             ScreenHeader("History", onBack = onNavigateBack) {
                 Box {
-                    HeaderButton(Icons.Default.MoreVert, "More", onClick = { menuOpen = true })
+                    HeaderButton(ChayaIcons.More, "More", onClick = { menuOpen = true })
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
                             text = { Text("Clear history") },
@@ -259,7 +258,7 @@ private fun HistoryScaffold(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = MinTouchTarget)
                         .toggleable(value = recording, role = Role.Switch, onValueChange = onRecordingChange)
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                        .padding(horizontal = PageMargin, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -283,12 +282,7 @@ private fun HistoryScaffold(
             }
             days.forEach { (day, pages) ->
                 item(key = "day:$day") {
-                    Text(
-                        text = day,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp).headingSemantics(),
-                    )
+                    SectionLabel(day, Modifier.padding(horizontal = PageMargin))
                 }
                 items(pages, key = { "page:${it.url}" }) { page ->
                     PageRow(
@@ -347,16 +341,16 @@ internal fun SearchField(query: String, onChange: (String) -> Unit, placeholder:
         value = query,
         onValueChange = onChange,
         placeholder = { Text(placeholder) },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        leadingIcon = { Icon(ChayaIcons.Search, contentDescription = null) },
         singleLine = true,
         shape = RoundedCornerShape(24.dp),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            focusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            unfocusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
         ),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 8.dp),
     )
 }
 
@@ -369,11 +363,11 @@ internal fun PageRow(url: String, title: String, detail: String, onOpen: () -> U
             .fillMaxWidth()
             .defaultMinSize(minHeight = MinTouchTarget)
             .clickable(onClick = onOpen)
-            .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = PageMargin, end = IconEdge, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            modifier = Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            modifier = Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -382,25 +376,25 @@ internal fun PageRow(url: String, title: String, detail: String, onOpen: () -> U
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title.ifBlank { host },
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = if (detail.isEmpty()) host else "$host · $detail",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         IconButton(onClick = onRemove) {
-            Icon(Icons.Default.Close, contentDescription = removeLabel, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Icon(ChayaIcons.Close, contentDescription = removeLabel, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -411,7 +405,7 @@ internal fun Empty(text: String) {
         text = text,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 32.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 32.dp),
     )
 }
 

@@ -251,11 +251,11 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
 .shelf { display: grid; gap: var(--space-2); }
 .shelf__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
 .shelf__title { margin: 0; font: 700 var(--text-lg) / var(--leading-lg) var(--font-ui); letter-spacing: -0.01em; }
-.shelf__all { border: 0; background: none; padding: var(--space-half) 0; color: var(--muted); font: 500 var(--text-md) / 1 var(--font-ui); cursor: pointer; }
+.shelf__all { display: inline-flex; align-items: center; min-height: var(--space-3); border: 0; background: none; padding: var(--space-half) 0; color: var(--muted); font: 500 var(--text-md) / 1 var(--font-ui); cursor: pointer; }
 .shelf__all:hover { color: var(--text); }
 /* One row: main.js shows only as many cards as fit (shelfColumns); the rest are the Library's */
 .grid.shelf__cards { grid-template-columns: repeat(auto-fill, minmax(var(--shelf-card), 1fr)); grid-auto-rows: auto; --shelf-card: 180px; }
-.downloads__titles { display: grid; gap: var(--space-half); margin-right: auto; }
+.downloads__titles { display: grid; gap: var(--space-half); min-width: 0; margin-right: auto; }
 .downloads__sub { margin: 0; color: var(--muted); font: var(--text-md) / var(--leading-md) var(--font-ui); }
 body.showing-downloads .downloads__titles .title { font-size: calc(var(--title-size) * 1.5); line-height: 1.1; letter-spacing: -0.03em; }
 
@@ -429,6 +429,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 #ai-note:empty { display: none; }
 #ai-note { color: var(--text); }
 .ai__link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; cursor: pointer; }
+#player-delete { display: inline-flex; align-items: center; min-height: var(--space-3); }
 
 .seg { display: flex; gap: 2px; padding: var(--space-half); border-radius: var(--radius-pill); background: var(--wash); }
 .seg button {
@@ -584,6 +585,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__toggle {
   display: inline-flex;
   align-items: center;
+  min-height: var(--space-3);
   gap: var(--space-1);
   cursor: pointer;
   font-weight: 500;
@@ -592,8 +594,8 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__check {
   appearance: none;
   position: relative;
-  width: 34px;
-  height: 20px;
+  width: 40px;
+  height: var(--space-3);
   margin: 0;
   border: 1.5px solid var(--muted);
   border-radius: var(--radius-pill);
@@ -604,12 +606,13 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .paste-subs__check::after {
   content: "";
   position: absolute;
-  top: 1.5px;
+  top: 50%;
   left: 1.5px;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--text);
+  transform: translateY(-50%);
   transition: transform var(--dur-motion-fast) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
 }
 .paste-subs__check:checked {
@@ -617,7 +620,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   border-color: var(--text);
 }
 .paste-subs__check:checked::after {
-  transform: translateX(14px);
+  transform: translate(16px, -50%);
   background: var(--bg);
 }
 .paste-subs__check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -671,12 +674,13 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
  * Narrowing the list, as the phone's library does: by kind, by site, by words in the name. Each group of chips
  * shows only once the downloads span two or more of its values, and the search once there are two downloads.
  */
-.downloads__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.downloads__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-2); }
 .find {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  width: min(240px, 50%);
+  width: min(15rem, 100%);
+  box-sizing: border-box;
   min-height: var(--space-4);
   padding: var(--space-half) var(--space-1);
   border-radius: var(--radius-pill);
@@ -713,7 +717,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
 .chip[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .downloads__none { margin: 0; color: var(--muted); }
 .downloads__view { margin-left: auto; }
-.downloads__head .find { flex: none; }
+.downloads__head .find { flex: 1 1 11rem; min-width: 0; max-width: min(15rem, 100%); }
 
 /* ── The grid: square tiles, as the phone's library ─────────────────────────────────────────── */
 .grid-wrap { display: grid; gap: var(--space-2); }
@@ -1255,6 +1259,50 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player .tabs__tab { font-weight: 600; }
 .player .tabs__tab[aria-selected="true"] { color: var(--bg); }
 
+/* Narrow windows and 200% text scaling: stack the panel below the video and let the four tabs wrap cleanly */
+@media (max-width: 56rem) {
+  .player:not(.player--full) .player__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content;
+    grid-auto-rows: max-content;
+    align-content: start;
+    gap: var(--space-3);
+    overflow-y: auto;
+  }
+  .player:not(.player--full) .player__main {
+    grid-template-rows: auto;
+    min-height: auto;
+  }
+  .player:not(.player--full) .player__stage {
+    width: 100%;
+    height: min(45vh, 56.25vw);
+    min-height: 12rem;
+  }
+  .player:not(.player--full) .player__panel {
+    grid-template-rows: auto auto auto;
+    min-height: auto;
+  }
+  .player:not(.player--full) .tabpanel { overflow-y: visible; }
+  .player .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-half);
+    border-radius: var(--radius-md);
+  }
+  .player .tabs__light { display: none; }
+  .player .tabs__tab {
+    flex: 1 0 auto;
+    padding: var(--space-half) var(--space-1);
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+  .player .tabs__tab[aria-selected="true"] {
+    background: var(--text);
+    color: var(--bg);
+  }
+}
+
 /* The transcript as Stage reads it: the lines large, the one being said larger, in ink, without a card */
 /* The time's column in pixels, not ch: ch grows with the line being said, and would push its words across */
 .player__line { grid-template-columns: 48px minmax(0, 1fr); align-items: baseline; font: 600 var(--text-lg) / 1.3 var(--font-ui); letter-spacing: -0.01em; transition: background-color var(--dur-enter) var(--ease-out), color var(--dur-enter) var(--ease-out), font-size var(--dur-morph) var(--ease-out); }
@@ -1262,6 +1310,11 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .player__line[aria-current="true"]:hover { background: var(--wash); }
 .player__line .num { letter-spacing: 0; }
 .downloads__all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-3);
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
@@ -1277,11 +1330,13 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
 .row__thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .row__thumb img:not([src]) { display: none; }
 .row__title {
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
+  line-height: max(var(--space-3), var(--leading-md));
   text-align: left;
   cursor: default;
 }
@@ -1440,6 +1495,9 @@ body.browsing .urlbar__field .kbd { display: none; }
 .notice__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice__action {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
@@ -1503,6 +1561,9 @@ body.browsing .urlbar__field .kbd { display: none; }
 .found__action:empty { display: none; }
 .found__more {
   justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--space-3);
   padding: 0;
   border: 0;
   background: none;
@@ -1931,6 +1992,20 @@ body.showing-downloads .found { display: none !important; }
   .export__form { row-gap: var(--space-half); }
   .look__picture { min-height: 3.25rem; }
 }
+/* Narrow windows and 200% text scaling: stack labels above controls and let segmented labels wrap */
+@media (max-width: 56rem) {
+  .export__form { grid-template-columns: minmax(0, 1fr); }
+  .export__form > .settings__label:not(:first-child) { margin-top: var(--space-1); }
+  .export .seg { max-width: 100%; box-sizing: border-box; }
+  .export .seg button {
+    max-width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    line-height: var(--leading-sm);
+    text-align: left;
+  }
+}
 
 /* A look to choose: a small dark picture with the first words drawn in it, as the video will have them */
 .looks { display: flex; flex-wrap: wrap; gap: var(--space-1); }
@@ -2059,7 +2134,7 @@ body.browsing .toast, body:has(.player:not([hidden])) .toast { background: var(-
 /* The Downloads heading: the title, then its controls packed at the right */
 .downloads__head > .title { margin-right: auto; }
 .downloads__head > .downloads__view { margin-left: 0; }
-.downloads__add { flex: none; min-height: var(--space-4); padding: var(--space-half) var(--space-2) var(--space-half) var(--space-1); gap: var(--space-half); font-size: var(--text-sm); }
+.downloads__add { flex: none; max-width: 100%; min-height: var(--space-4); padding: var(--space-half) var(--space-2) var(--space-half) var(--space-1); gap: var(--space-half); font-size: var(--text-sm); }
 .downloads__add svg { width: 16px; height: 16px; }
 .own-note { display: flex; align-items: baseline; gap: var(--space-1); margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .own-note[hidden] { display: none; }
@@ -2240,3 +2315,19 @@ body.browsing .drop { place-items: start center; padding-top: var(--space-1); }
 .clip-card__lines { display: grid; gap: var(--space-1); margin: 0 0 var(--space-1); padding: 0; list-style: none; font: 600 var(--text-md) / 1.35 var(--font-ui); }
 .clip-card__note { margin: var(--space-1) 0 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .clip-card .cut__name { border-color: var(--border); background: var(--bg); color: var(--text); }
+
+/* Narrow windows and 200% text scaling: stack clip editor sections in vertical reading order */
+@media (max-width: 56rem) {
+  .player--editing:not(.player--full) .player__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content;
+    grid-auto-rows: max-content;
+    align-content: start;
+    overflow-y: auto;
+  }
+  .player--editing:not(.player--full) :is(.player__stage, .clip-transport, .cut, .player__panel) {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .player--editing:not(.player--full) .clip-card { min-height: auto; overflow-y: visible; }
+}

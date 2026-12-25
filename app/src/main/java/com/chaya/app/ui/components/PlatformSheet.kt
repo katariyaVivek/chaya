@@ -2,24 +2,6 @@ package com.chaya.app.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import com.chaya.app.platform.firstPick
-import com.chaya.app.download.DownloadNotification.formatFileSize
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,11 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -40,27 +24,32 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,20 +57,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaNamer
+import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PostItem
+import com.chaya.app.platform.firstPick
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.pipelineCaption
 import com.chaya.app.subtitles.pipelineLanguageName
 import com.chaya.app.ui.player.translateTargets
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 
 /**
  * The video behind a link on YouTube, Instagram, TikTok or X: a note while it is being found, then what was
@@ -135,7 +134,7 @@ fun PlatformSheet(
 
 @Composable
 private fun Looking(state: LinkState.Looking) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
             Spacer(Modifier.width(16.dp))
@@ -169,6 +168,7 @@ private fun Found(
 ) {
     val choices = state.choices
     if (choices.isEmpty()) return
+    val haptics = rememberHaptics()
     var picked by remember(state.media.title, choices.size) { mutableIntStateOf(firstPick(choices).coerceAtLeast(0)) }
     val choice = choices[picked.coerceIn(0, choices.lastIndex)]
     var makeSubtitles by remember(state.media.id) { mutableStateOf(false) }
@@ -184,7 +184,7 @@ private fun Found(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            .padding(start = PageMargin, end = PageMargin, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(
@@ -212,6 +212,7 @@ private fun Found(
         Button(
             onClick = {
                 val pipeline = if (choice.isAudioOnly) null else SubtitlePipeline.requested(makeSubtitles, targetLanguage)
+                haptics.saved()
                 onChoose(choice, pipeline)
             },
             shape = CircleShape,
@@ -219,9 +220,9 @@ private fun Found(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
-            modifier = Modifier.fillMaxWidth().height(54.dp).pressScale(0.98f),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).pressScale(0.98f),
         ) {
-            Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(imageVector = ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(saveLabel(choice), style = MaterialTheme.typography.titleMedium)
         }
@@ -287,8 +288,8 @@ private fun SubtitlesSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -305,7 +306,7 @@ private fun SubtitlesSection(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Make subtitles",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
@@ -325,12 +326,12 @@ private fun SubtitlesSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Translate into",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     LanguageChip(
                         label = "Off",
@@ -356,7 +357,7 @@ private fun SubtitlesSection(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = "Set up an AI model to translate.",
@@ -390,9 +391,9 @@ private fun LanguageChip(label: String, chosen: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium,
             color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
@@ -416,7 +417,7 @@ private fun LanguagePickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp, top = 4.dp),
+                .padding(start = PageMargin, end = PageMargin, bottom = 24.dp, top = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SheetHeading(text = "Translate into")
@@ -460,7 +461,7 @@ private fun LanguageSheetRow(label: String, chosen: Boolean, onClick: () -> Unit
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = MinTouchTarget)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
@@ -489,7 +490,7 @@ private fun FoundHeader(state: LinkState.Found) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Default.Movie,
+                imageVector = ChayaIcons.Movie,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(24.dp),
@@ -506,43 +507,59 @@ private fun FoundHeader(state: LinkState.Found) {
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "FOUND ON ${state.match.siteName.uppercase()}",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+                text = "Found on ${state.match.siteName}",
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             SheetHeading(
                 text = media.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 22.sp),
+                style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitleOf(state),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            subtitleOf(state).takeIf { it.isNotEmpty() }?.let { facts ->
+                Text(
+                    text = facts,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
-/** The qualities as tiles, four to a row, the one picked in ink: one choice, as radio buttons are. */
+/** The qualities as tiles, four to a row (two at large font scales), the one picked in ink: one choice, as radio buttons are. */
 @Composable
 private fun Qualities(choices: List<PlatformChoice>, picked: Int, onPick: (Int) -> Unit) {
-    Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        choices.withIndex().chunked(QUALITIES_IN_A_ROW).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val tilesPerRow = if (isLargeText()) {
+        QUALITIES_IN_A_ROW_LARGE_FONT
+    } else {
+        QUALITIES_IN_A_ROW
+    }
+    Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        choices.withIndex().chunked(tilesPerRow).forEach { row ->
+            Row(
+                modifier = Modifier.height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 row.forEach { (index, choice) ->
-                    QualityTile(choice, index == picked, onClick = { onPick(index) }, modifier = Modifier.weight(1f))
+                    QualityTile(
+                        choice = choice,
+                        picked = index == picked,
+                        onClick = { onPick(index) },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
                 }
-                repeat(QUALITIES_IN_A_ROW - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(tilesPerRow - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
 private const val QUALITIES_IN_A_ROW = 4
+private const val QUALITIES_IN_A_ROW_LARGE_FONT = 2
 
 @Composable
 private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> Unit, modifier: Modifier) {
@@ -550,17 +567,18 @@ private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> 
     val size = choice.sizeBytes?.takeIf { it > 0 }?.let(::formatFileSize)
     Column(
         modifier = modifier
-            .height(58.dp)
+            .heightIn(min = 60.dp)
             .clip(shape)
             .background(if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow)
             .border(1.dp, if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, shape)
-            .selectable(selected = picked, role = Role.RadioButton, onClick = onClick),
+            .selectable(selected = picked, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = if (choice.isAudioOnly) "Audio" else choice.label,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleSmall,
             color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
@@ -576,13 +594,18 @@ private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> 
 }
 
 @Composable
-private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
+private fun Post(state: LinkState.FoundPost, onSaveThese: (List<Int>) -> Unit) {
+    val haptics = rememberHaptics()
+    fun onSave(chosen: List<Int>) {
+        haptics.saved()
+        onSaveThese(chosen)
+    }
     val postItems = state.items
     val rows = postItems.withIndex().chunked(POST_COLUMNS)
 
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item(key = "post") {
-            Column(modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 12.dp)) {
+            Column(modifier = Modifier.padding(start = PageMargin, end = PageMargin, top = 8.dp, bottom = 12.dp)) {
                 SheetHeading(
                     text = state.media.title,
                     maxLines = 2,
@@ -601,9 +624,9 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
                 Button(
                     onClick = { onSave(postItems.indices.toList()) },
                     shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().height(48.dp).pressScale(0.98f),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
                 ) {
-                    Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(saveAllLabel(postItems), style = MaterialTheme.typography.labelLarge)
                 }
@@ -620,8 +643,8 @@ private fun Post(state: LinkState.FoundPost, onSave: (List<Int>) -> Unit) {
         if (postItems.size > 1) {
             items(rows, key = { row -> "row" + row.first().index }) { row ->
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = PageMargin, vertical = 4.dp),
                 ) {
                     row.forEach { (index, item) ->
                         PostTile(
@@ -661,7 +684,7 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
             )
         } else {
             Icon(
-                imageVector = if (item.isVideo) Icons.Default.PlayArrow else Icons.Default.FileDownload,
+                imageVector = if (item.isVideo) ChayaIcons.Play else ChayaIcons.Download,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp),
@@ -670,11 +693,11 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
         Surface(
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(26.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(26.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Default.FileDownload,
+                    imageVector = ChayaIcons.Download,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(16.dp),
@@ -699,6 +722,7 @@ private fun countOf(items: List<PostItem>): String {
 private fun saveAllLabel(items: List<PostItem>): String =
     if (items.size == 1) "Save ${kindOf(items.single())}" else "Save all ${items.size}"
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Failed(
     state: LinkState.Failed,
@@ -706,19 +730,19 @@ private fun Failed(
     onRetryWithSignIn: () -> Unit,
     onOpenWebpage: (String) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
-                imageVector = Icons.Default.ErrorOutline,
+                imageVector = ChayaIcons.Error,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(24.dp),
             )
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column {
                 Text(
-                    text = state.match.siteName.uppercase(),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
+                    text = state.match.siteName,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(2.dp))
@@ -733,11 +757,14 @@ private fun Failed(
             }
         }
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             OutlinedButton(
                 onClick = onRetry,
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).pressScale(0.98f),
+                modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
             ) {
                 Text("Try again", style = MaterialTheme.typography.labelLarge)
             }
@@ -745,7 +772,7 @@ private fun Failed(
                 FilledTonalButton(
                     onClick = onRetryWithSignIn,
                     shape = CircleShape,
-                    modifier = Modifier.height(48.dp).pressScale(0.98f),
+                    modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
                 ) {
                     Text("Use my sign-in", style = MaterialTheme.typography.labelLarge)
                 }
@@ -753,7 +780,7 @@ private fun Failed(
             FilledTonalButton(
                 onClick = { onOpenWebpage(state.match.url) },
                 shape = CircleShape,
-                modifier = Modifier.height(48.dp).pressScale(0.98f),
+                modifier = Modifier.heightIn(min = 48.dp).pressScale(0.98f),
             ) {
                 Text("Open webpage", style = MaterialTheme.typography.labelLarge)
             }
@@ -777,10 +804,9 @@ private fun saveLabel(choice: PlatformChoice): String = when {
     else -> "Save ${choice.label}"
 }
 
-/** "Rick Astley · 3:33 · YouTube". */
+/** "Rick Astley · 3:33"; the site is said above the name. */
 private fun subtitleOf(state: LinkState.Found): String =
     listOfNotNull(
         state.media.author,
         state.media.durationSeconds?.let { MediaNamer.formatDuration(it) },
-        state.match.siteName,
     ).joinToString(" · ")

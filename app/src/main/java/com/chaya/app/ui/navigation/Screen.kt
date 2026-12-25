@@ -1,18 +1,7 @@
 package com.chaya.app.ui.navigation
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.chaya.app.ui.theme.ChayaIcons
 
 /** How [Screen.PictureViewer] resolves its pages from a primitive task id. */
 enum class PictureViewerMode(val arg: String) {
@@ -31,17 +20,17 @@ sealed class Screen(
     val label: String,
     val icon: ImageVector
 ) {
-    data object Home : Screen("home", "Home", Icons.Default.Home)
-    data object Browser : Screen("browser", "Browser", Icons.Default.Public)
-    data object Downloads : Screen("downloads", "Downloads", Icons.Default.CloudDownload)
-    data object Player : Screen("player/{taskId}?at={at}", "Player", Icons.Default.PlayArrow)
-    data object PictureViewer : Screen("pictures/{taskId}?mode={mode}&index={index}", "Pictures", Icons.Default.Collections)
-    data object ZipViewer : Screen("zip/{taskId}", "ZIP", Icons.Default.FolderZip)
-    data object Diagnostics : Screen("diagnostics", "Diagnostics", Icons.Default.Description)
-    data object History : Screen("history", "History", Icons.Default.History)
-    data object Bookmarks : Screen("bookmarks", "Bookmarks", Icons.Default.Star)
-    data object AiModel : Screen("ai-model", "AI model", Icons.Default.AutoAwesome)
-    data object Settings : Screen("settings", "Settings", Icons.Default.Tune)
+    data object Home : Screen("home", "Home", ChayaIcons.Home)
+    data object Browser : Screen("browser", "Browser", ChayaIcons.Globe)
+    data object Downloads : Screen("downloads", "Downloads", ChayaIcons.Download)
+    data object Player : Screen("player/{taskId}?at={at}", "Player", ChayaIcons.Play)
+    data object PictureViewer : Screen("pictures/{taskId}?mode={mode}&index={index}", "Pictures", ChayaIcons.Pictures)
+    data object ZipViewer : Screen("zip/{taskId}", "ZIP", ChayaIcons.FolderZip)
+    data object Diagnostics : Screen("diagnostics", "Diagnostics", ChayaIcons.Document)
+    data object History : Screen("history", "History", ChayaIcons.History)
+    data object Bookmarks : Screen("bookmarks", "Bookmarks", ChayaIcons.StarFilled)
+    data object AiModel : Screen("ai-model", "AI model", ChayaIcons.Sparkle)
+    data object Settings : Screen("settings", "Settings", ChayaIcons.Settings)
 
     companion object {
         const val PLAYER_ARGS = "taskId"
