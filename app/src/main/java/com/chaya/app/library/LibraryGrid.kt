@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -103,9 +104,10 @@ fun LibraryGrid(
                 val isSelected = item.key in selected
                 SavedCard(
                     item = item,
-                    selected = isSelected,
+                    selected = if (choosing) isSelected else null,
                     files = files,
                     modifier = Modifier.padding(bottom = 8.dp).combinedClickable(
+                        role = Role.Button,
                         onClickLabel = when {
                             !choosing -> "Open"
                             isSelected -> "Deselect"
@@ -153,10 +155,10 @@ private fun UnfinishedPill(count: Int, onClick: () -> Unit) {
     }
 }
 
-/** What a tile is called to a screen reader: its title, and how many files a post holds. */
-internal fun tileLabel(item: LibraryItem): String = when (item) {
-    is LibraryItem.Post -> "${item.title}, ${item.tasks.size} files"
-    is LibraryItem.Single -> item.title
+/** What a tile is called to a screen reader: its title, and its details when present. */
+internal fun tileLabel(item: LibraryItem): String {
+    val details = cardDetails(item)
+    return if (details.isBlank()) item.title else "${item.title}, $details"
 }
 
 /**
@@ -164,7 +166,7 @@ internal fun tileLabel(item: LibraryItem): String = when (item) {
  * it is. [modifier] gives its width and what a tap does.
  */
 @Composable
-internal fun SavedCard(item: LibraryItem, files: LibraryFiles?, modifier: Modifier = Modifier, selected: Boolean = false) {
+internal fun SavedCard(item: LibraryItem, files: LibraryFiles?, modifier: Modifier = Modifier, selected: Boolean? = null) {
     Column(
         modifier = Modifier
             // Rounded where the picture is, and square at the foot, where it cut the caption's first letter
@@ -172,11 +174,11 @@ internal fun SavedCard(item: LibraryItem, files: LibraryFiles?, modifier: Modifi
             .then(modifier)
             .semantics(mergeDescendants = true) {
                 contentDescription = tileLabel(item)
-                this.selected = selected
+                if (selected != null) this.selected = selected
             },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Picture(item, selected, files)
+        Picture(item, selected == true, files)
         // What the caption says is the card's name, already its description: read once, not again as text
         Column(modifier = Modifier.clearAndSetSemantics {}) {
             Text(
@@ -233,7 +235,7 @@ private fun Picture(item: LibraryItem, selected: Boolean, files: LibraryFiles?) 
             }
         }
         if (item is LibraryItem.Post) {
-            Badge(Modifier.align(Alignment.TopEnd)) {
+            Badge(Modifier.align(Alignment.TopEnd).clearAndSetSemantics {}) {
                 Icon(ChayaIcons.Pictures, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("${item.tasks.size}", style = MaterialTheme.typography.labelMedium, color = Color.White)

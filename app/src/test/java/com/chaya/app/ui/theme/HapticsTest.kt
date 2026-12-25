@@ -14,6 +14,7 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.library.LibraryGrid
 import com.chaya.app.library.LibraryItem
+import com.chaya.app.library.tileLabel
 import com.chaya.app.platform.ProfileMatcher
 import com.chaya.app.streaming.StreamTrack
 import com.chaya.app.ui.components.ProfileSheet
@@ -70,7 +71,7 @@ class HapticsTest {
         composeRule.setContent {
             LibraryGrid(rememberLazyGridState(), listOf(item), emptySet(), unfinished = 0, files = null, onShowList = {}, onOpen = {}, onToggle = {})
         }
-        val card = composeRule.onNodeWithContentDescription("Clip")
+        val card = composeRule.onNodeWithContentDescription(tileLabel(item))
 
         card.performClick()
         assertEquals(none, felt())
