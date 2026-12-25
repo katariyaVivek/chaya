@@ -3,6 +3,7 @@ package com.chaya.app.platform
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Chapters
 import com.chaya.app.subtitles.ListedChapter
+import com.chaya.app.subtitles.Subtitles
 import com.chaya.app.subtitles.SubtitleTrack
 import org.json.JSONException
 import org.json.JSONObject
@@ -168,7 +169,7 @@ data class PlatformMedia(
                 thumbnailUrl = media.str("thumbnail"),
                 pageUrl = media.str("webpage_url"),
                 extractor = media.str("extractor_key"),
-                isLive = media.optBoolean("is_live", false) ||
+                isLive = (media.opt("is_live") as? Boolean ?: false) ||
                     media.str("live_status")?.let {
                         it.equals("is_live", ignoreCase = true) || it.equals("is_upcoming", ignoreCase = true)
                     } == true,
@@ -198,7 +199,7 @@ data class PlatformMedia(
         private fun parseTrack(track: JSONObject): SubtitleTrack? = SubtitleTrack(
             language = track.str("language") ?: return null,
             url = track.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return null,
-            automatic = track.optBoolean("automatic", false),
+            automatic = track.opt("automatic") as? Boolean ?: false,
         )
 
         private fun parseItem(item: JSONObject): PostItem? {
@@ -215,14 +216,17 @@ data class PlatformMedia(
 
         private fun headersOf(json: JSONObject): Map<String, String> =
             json.optJSONObject("http_headers")?.let { h ->
-                h.keys().asSequence().mapNotNull { key -> h.str(key)?.let { key to it } }.toMap()
+                h.keys().asSequence().mapNotNull { key ->
+                    (h.opt(key) as? String)?.let(Subtitles::trimSpaces)?.takeIf { it.isNotEmpty() }?.let { key to it }
+                }.toMap()
             }.orEmpty()
 
         private fun parseFormat(f: JSONObject): PlatformFormat? {
             val url = f.str("url") ?: return null
+            val formatId = f.str("format_id")
             val headers = headersOf(f)
             return PlatformFormat(
-                id = f.str("format_id") ?: url.hashCode().toString(),
+                id = formatId ?: url.hashCode().toString(),
                 url = url,
                 ext = f.str("ext"),
                 protocol = f.str("protocol"),
@@ -233,32 +237,46 @@ data class PlatformMedia(
                 audioCodec = f.str("acodec"),
                 bitrateKbps = f.dbl("tbr"),
                 audioBitrateKbps = f.dbl("abr"),
-                sizeBytes = f.lng("filesize") ?: f.lng("filesize_approx"),
+                sizeBytes = f.sizeBytes("filesize") ?: f.sizeBytes("filesize_approx"),
                 note = f.str("format_note"),
                 language = f.str("language"),
                 headers = headers,
                 languagePreference = f.int("language_preference"),
                 dynamicRange = f.str("dynamic_range"),
-                formatId = f.str("format_id"),
-                exactSize = f.lng("filesize"),
+                formatId = formatId,
+                exactSize = f.exactSize("filesize"),
                 fragments = f.optJSONArray("fragments")?.let { array ->
                     (0 until array.length()).mapNotNull { index ->
-                        (array.opt(index) as? String)?.takeIf { it.isNotEmpty() }
+                        (array.opt(index) as? String)?.let(Subtitles::trimSpaces)?.takeIf { it.isNotEmpty() }
                     }
                 }.orEmpty(),
             )
         }
 
-        // org.json turns a JSON null into the text "null", so every read checks isNull first.
-        private fun JSONObject.str(key: String): String? =
-            if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() }
+        private const val MAX_SAFE_SIZE_BOUND = 9_223_372_036_854_775_808.0
+
+        // Strict JSON reads matching desktop/core/src/media.rs: no org.json type coercion, Unicode White_Space trim.
+        private fun JSONObject.str(key: String): String? {
+            val raw = opt(key)
+            val text = (raw as? String)?.let(Subtitles::trimSpaces) ?: (raw as? Number)?.toString()
+            return text?.takeIf { it.isNotEmpty() }
+        }
 
         private fun JSONObject.dbl(key: String): Double? =
-            if (isNull(key)) null else optDouble(key).takeIf { !it.isNaN() }
+            (opt(key) as? Number)?.toDouble()?.takeIf { it.isFinite() }
 
         private fun JSONObject.int(key: String): Int? = dbl(key)?.toInt()
 
-        private fun JSONObject.lng(key: String): Long? = dbl(key)?.toLong()
+        private fun JSONObject.sizeBytes(key: String): Long? {
+            val raw = opt(key) as? Number ?: return null
+            // Whole numbers are read as they are: a Double cannot hold every Long.
+            if (raw is Long || raw is Int) return raw.toLong().takeIf { it >= 0L }
+            return raw.toDouble().takeIf { it.isFinite() && it >= 0.0 && it < MAX_SAFE_SIZE_BOUND }?.toLong()
+        }
+
+        /** [sizeBytes], but only when the number is whole: a fraction is an estimate, not an identity. */
+        private fun JSONObject.exactSize(key: String): Long? =
+            sizeBytes(key)?.takeIf { (opt(key) as? Number)?.toDouble()?.rem(1.0) == 0.0 }
     }
 }
 

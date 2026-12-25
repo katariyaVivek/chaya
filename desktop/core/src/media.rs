@@ -283,9 +283,9 @@ fn format(f: &Map<String, Value>) -> Option<Format> {
     let url = text(f, "url")?;
     let format_id = text(f, "format_id");
     Some(Format {
-        id: format_id.clone().unwrap_or_else(|| url.clone()),
+        id: format_id.clone().unwrap_or_else(|| java_string_hash(&url).to_string()),
         format_id,
-        exact_size: f.get("filesize").and_then(Value::as_u64),
+        exact_size: exact_size(f, "filesize"),
         ext: text(f, "ext"),
         protocol: text(f, "protocol"),
         width: integer(f, "width"),
@@ -295,7 +295,7 @@ fn format(f: &Map<String, Value>) -> Option<Format> {
         audio_codec: text(f, "acodec"),
         bitrate_kbps: number(f, "tbr"),
         audio_bitrate_kbps: number(f, "abr"),
-        size_bytes: number(f, "filesize").or_else(|| number(f, "filesize_approx")).map(|n| n as u64),
+        size_bytes: size_bytes(f, "filesize").or_else(|| size_bytes(f, "filesize_approx")),
         note: text(f, "format_note"),
         language: text(f, "language"),
         headers: headers(f),
@@ -304,7 +304,12 @@ fn format(f: &Map<String, Value>) -> Option<Format> {
         fragments: f
             .get("fragments")
             .and_then(Value::as_array)
-            .map(|pieces| pieces.iter().filter_map(|p| p.as_str().map(String::from)).collect())
+            .map(|pieces| {
+                pieces
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                    .collect()
+            })
             .unwrap_or_default(),
         url,
     })
@@ -325,8 +330,42 @@ fn headers(object: &Map<String, Value>) -> BTreeMap<String, String> {
     object
         .get("http_headers")
         .and_then(Value::as_object)
-        .map(|h| h.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect())
+        .map(|h| {
+            h.iter()
+                .filter_map(|(k, v)| {
+                    let trimmed = v.as_str()?.trim();
+                    (!trimmed.is_empty()).then(|| (k.clone(), trimmed.to_string()))
+                })
+                .collect()
+        })
         .unwrap_or_default()
+}
+
+/// Java/Kotlin `String.hashCode()` over UTF-16 code units, so a missing `format_id` gets the same fallback id on
+/// Windows as on Android (a signed decimal integer, never ending in `-drc`).
+fn java_string_hash(s: &str) -> i32 {
+    s.encode_utf16().fold(0i32, |h, unit| h.wrapping_mul(31).wrapping_add(i32::from(unit)))
+}
+
+/// First `f64` value strictly above `i64::MAX` (`2^63`); every finite `f64` in `0.0..MAX_SAFE_SIZE_BOUND` fits in `i64`.
+const MAX_SAFE_SIZE_BOUND: f64 = 9_223_372_036_854_775_808.0;
+
+fn exact_size(object: &Map<String, Value>, key: &str) -> Option<u64> {
+    let value = object.get(key)?;
+    if let Some(n) = value.as_i64() {
+        return (n >= 0).then_some(n as u64);
+    }
+    let n = value.as_f64().filter(|n| n.is_finite())?;
+    ((0.0..MAX_SAFE_SIZE_BOUND).contains(&n) && n.fract() == 0.0).then_some(n as u64)
+}
+
+fn size_bytes(object: &Map<String, Value>, key: &str) -> Option<u64> {
+    let value = object.get(key)?;
+    if let Some(n) = value.as_i64() {
+        return (n >= 0).then_some(n as u64);
+    }
+    let n = value.as_f64().filter(|n| n.is_finite())?;
+    (0.0..MAX_SAFE_SIZE_BOUND).contains(&n).then_some(n as u64)
 }
 
 fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -578,6 +617,118 @@ mod tests {
             let message = kind.message();
             // The window's own words: the phone's "this browser" is "Chaya's browser" here.
             assert!(message.ends_with('.') && !message.contains("this browser"), "{kind:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn shared_media_parity_fixture_matches() {
+        let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/media-parity.json")).unwrap();
+        let cases = fixture["cases"].as_array().expect("cases array");
+        assert!(!cases.is_empty());
+
+        for case in cases {
+            let name = case["name"].as_str().expect("case name");
+            let input = serde_json::to_string(&case["input"]).unwrap();
+            let media = parse(&input).unwrap_or_else(|e| panic!("{name}: parse failed: {e:?}"));
+            let exp = &case["expected"];
+
+            assert_eq!(media.title, exp["title"].as_str().unwrap(), "{name}: title");
+            assert_eq!(media.is_live, exp["is_live"].as_bool().unwrap(), "{name}: is_live");
+            if let Some(id) = exp.get("id") {
+                assert_eq!(media.id.as_deref(), id.as_str(), "{name}: id");
+            }
+            if let Some(author) = exp.get("author") {
+                assert_eq!(media.author.as_deref(), author.as_str(), "{name}: author");
+            }
+            if let Some(dur) = exp.get("duration_seconds") {
+                assert_eq!(media.duration_seconds, dur.as_f64(), "{name}: duration_seconds");
+            }
+            if let Some(thumb) = exp.get("thumbnail_url") {
+                assert_eq!(media.thumbnail_url.as_deref(), thumb.as_str(), "{name}: thumbnail_url");
+            }
+
+            let exp_formats = exp["formats"].as_array().expect("expected formats");
+            assert_eq!(media.formats.len(), exp_formats.len(), "{name}: formats len");
+            for (i, (actual, ef)) in media.formats.iter().zip(exp_formats).enumerate() {
+                assert_eq!(actual.id, ef["id"].as_str().unwrap(), "{name}[{i}]: id");
+                assert_eq!(actual.format_id.as_deref(), ef["format_id"].as_str(), "{name}[{i}]: format_id");
+                assert_eq!(actual.url, ef["url"].as_str().unwrap(), "{name}[{i}]: url");
+                if let Some(ext) = ef.get("ext") {
+                    assert_eq!(actual.ext.as_deref(), ext.as_str(), "{name}[{i}]: ext");
+                }
+                if let Some(size) = ef.get("size_bytes") {
+                    assert_eq!(actual.size_bytes, size.as_u64(), "{name}[{i}]: size_bytes");
+                }
+                if let Some(exact) = ef.get("exact_size") {
+                    assert_eq!(actual.exact_size, exact.as_u64(), "{name}[{i}]: exact_size");
+                }
+                if let Some(dr) = ef.get("dynamic_range") {
+                    assert_eq!(actual.dynamic_range.as_deref(), dr.as_str(), "{name}[{i}]: dynamic_range");
+                }
+                if let Some(w) = ef.get("width") {
+                    assert_eq!(actual.width, w.as_i64(), "{name}[{i}]: width");
+                }
+                if let Some(h) = ef.get("height") {
+                    assert_eq!(actual.height, h.as_i64(), "{name}[{i}]: height");
+                }
+                if let Some(fps) = ef.get("fps") {
+                    assert_eq!(actual.fps, fps.as_f64(), "{name}[{i}]: fps");
+                }
+                if let Some(tbr) = ef.get("bitrate_kbps") {
+                    assert_eq!(actual.bitrate_kbps, tbr.as_f64(), "{name}[{i}]: bitrate_kbps");
+                }
+                if let Some(abr) = ef.get("audio_bitrate_kbps") {
+                    assert_eq!(actual.audio_bitrate_kbps, abr.as_f64(), "{name}[{i}]: audio_bitrate_kbps");
+                }
+                let exp_frags: Vec<&str> =
+                    ef["fragments"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+                assert_eq!(actual.fragments, exp_frags, "{name}[{i}]: fragments");
+                assert_eq!(
+                    actual.is_savable_stream(),
+                    ef["is_savable_stream"].as_bool().unwrap(),
+                    "{name}[{i}]: is_savable_stream"
+                );
+                assert_eq!(
+                    actual.is_loudness_compressed(),
+                    ef["is_loudness_compressed"].as_bool().unwrap(),
+                    "{name}[{i}]: is_loudness_compressed"
+                );
+                assert_eq!(
+                    actual.is_standard_range(),
+                    ef["is_standard_range"].as_bool().unwrap(),
+                    "{name}[{i}]: is_standard_range"
+                );
+                let exp_headers: BTreeMap<String, String> = ef["headers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| (h["name"].as_str().unwrap().to_string(), h["value"].as_str().unwrap().to_string()))
+                    .collect();
+                assert_eq!(actual.headers, exp_headers, "{name}[{i}]: headers");
+            }
+
+            let exp_items = exp["items"].as_array().expect("expected items");
+            assert_eq!(media.items.len(), exp_items.len(), "{name}: items len");
+            for (i, (actual, ei)) in media.items.iter().zip(exp_items).enumerate() {
+                assert_eq!(actual.url, ei["url"].as_str().unwrap(), "{name} item[{i}]: url");
+                assert_eq!(actual.is_video, ei["is_video"].as_bool().unwrap(), "{name} item[{i}]: is_video");
+                assert_eq!(actual.ext, ei["ext"].as_str().unwrap(), "{name} item[{i}]: ext");
+                let exp_headers: BTreeMap<String, String> = ei["headers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| (h["name"].as_str().unwrap().to_string(), h["value"].as_str().unwrap().to_string()))
+                    .collect();
+                assert_eq!(actual.headers, exp_headers, "{name} item[{i}]: headers");
+            }
+
+            let exp_subs = exp["subtitles"].as_array().expect("expected subtitles");
+            assert_eq!(media.subtitles.len(), exp_subs.len(), "{name}: subtitles len");
+            for (i, (actual, es)) in media.subtitles.iter().zip(exp_subs).enumerate() {
+                assert_eq!(actual.language, es["language"].as_str().unwrap(), "{name} sub[{i}]: language");
+                assert_eq!(actual.url, es["url"].as_str().unwrap(), "{name} sub[{i}]: url");
+                assert_eq!(actual.automatic, es["automatic"].as_bool().unwrap(), "{name} sub[{i}]: automatic");
+            }
         }
     }
 }

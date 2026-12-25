@@ -536,4 +536,31 @@ mod tests {
             Media { formats: vec![Format { fragments: Vec::new(), ..dash_listed }], ..dash_media };
         assert!(fresh(&unsavable_dash_media, &task, NEVER, true).is_none());
     }
+
+    #[test]
+    fn parsed_float_and_negative_filesizes_align_same_track_identity() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/media-parity.json")).unwrap();
+        let cases = &fixture["relookup"];
+
+        let initial = parse(&serde_json::to_string(&cases["float_exact_size_initial"]).unwrap()).unwrap();
+        let fresh_int = parse(&serde_json::to_string(&cases["float_exact_size_fresh"]).unwrap()).unwrap();
+        let initial_src = source_of(&initial.formats[0]);
+        let fresh_src = source_of(&fresh_int.formats[0]);
+        assert_eq!(initial_src.exact_size, Some(1_048_576));
+        assert_eq!(fresh_src.exact_size, Some(1_048_576));
+        assert!(initial_src.same_track(&fresh_src), "integer-valued float filesize must match integer filesize");
+
+        let fractional = parse(&serde_json::to_string(&cases["fractional_float_size"]).unwrap()).unwrap();
+        let frac_src = source_of(&fractional.formats[0]);
+        assert_eq!(frac_src.exact_size, None);
+        assert_eq!(frac_src.expected_size, Some(1_048_576));
+        assert!(!frac_src.same_track(&fresh_src), "fractional float filesize must not match exact identity");
+
+        let negative = parse(&serde_json::to_string(&cases["negative_size_with_approx"]).unwrap()).unwrap();
+        let neg_src = source_of(&negative.formats[0]);
+        assert_eq!(neg_src.exact_size, None);
+        assert_eq!(neg_src.expected_size, Some(5_000));
+        assert!(!neg_src.same_track(&neg_src), "negative filesize has no exact identity");
+    }
 }

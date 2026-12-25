@@ -1019,4 +1019,36 @@ mod tests {
         assert_eq!(found.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Audio only"]);
         assert!(found.more_later);
     }
+
+    #[test]
+    fn parsed_parity_fixture_aligns_choices_and_saved_as() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/media-parity.json")).unwrap();
+        let cases = &fixture["format_selection"];
+
+        // Blank DASH fragments are unsavable: joinable VP9 WebM beats them.
+        let dash_vs_webm = parse(&serde_json::to_string(&cases["blank_dash_fragments_vs_webm"]).unwrap()).unwrap();
+        let picked = choices(&dash_vs_webm, ALWAYS);
+        assert_eq!(picked[0].file.id, "248");
+        assert_eq!(picked[0].audio_to_merge.as_ref().map(|a| a.id.as_str()), Some("251"));
+        assert_eq!(picked[0].saved_as(), Some("webm"));
+
+        // Blank DASH fragments alone keep raw ext instead of normalizing to "mp4".
+        let dash_alone = parse(&serde_json::to_string(&cases["blank_dash_fragments_alone"]).unwrap()).unwrap();
+        let alone_choice = choices(&dash_alone, NEVER);
+        assert_eq!(alone_choice[0].file.id, "dash-blank");
+        assert_eq!(alone_choice[0].saved_as(), Some("m4v"));
+
+        // Missing format_id on a -drc URL hashes instead of using the raw URL, so it is not penalized as DRC.
+        let drc_audio = parse(&serde_json::to_string(&cases["missing_id_drc_url_audio"]).unwrap()).unwrap();
+        let audio_choice = choices(&drc_audio, NEVER);
+        assert_eq!(audio_choice.len(), 1);
+        assert_eq!(audio_choice[0].file.url, "https://cdn.example/audio/251-drc");
+        assert_eq!(audio_choice[0].file.id, "179609992");
+
+        // Non-string dynamic_range (false) is ignored so the higher-bitrate SDR/unknown track wins.
+        let dynamic_range = parse(&serde_json::to_string(&cases["non_string_dynamic_range"]).unwrap()).unwrap();
+        let dr_choice = choices(&dynamic_range, NEVER);
+        assert_eq!(ids(&dr_choice), ["high"]);
+    }
 }
