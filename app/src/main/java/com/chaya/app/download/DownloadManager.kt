@@ -52,6 +52,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.OutputStream
 import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
@@ -737,6 +738,58 @@ class DownloadManager(
             append(task)
         }
         return task.id
+    }
+
+    /** How saving a file that arrived some other way than a transfer ended ([saveReceived]). */
+    enum class Received { SAVED, NO_ROOM, FAILED }
+
+    /**
+     * Saves a file a page made itself, which no server has: [write] writes its [sizeBytes], and then it is in the
+     * Library as any finished download is. It is listed only once it is whole: it cannot be paused or asked for again.
+     */
+    suspend fun saveReceived(
+        fileName: String,
+        mimeType: String?,
+        pageUrl: String?,
+        sizeBytes: Long,
+        write: suspend (OutputStream) -> Unit,
+    ): Received = withContext(Dispatchers.IO) {
+        ready.await()
+        if (freeBytes(saveDir) < sizeBytes + MIN_FREE_BYTES_TO_START) return@withContext Received.NO_ROOM
+        val file = reserveFileName(sanitizeKeepingExtension(fileName))
+        val arriving = File("${file.path}$SAVING_SUFFIX")
+        try {
+            arriving.outputStream().buffered().use { write(it) }
+            if (arriving.length() != sizeBytes || !arriving.renameTo(file)) return@withContext Received.FAILED
+            val now = System.currentTimeMillis()
+            val task = DownloadTask(
+                id = nextId(),
+                // Not an address to fetch: the file was in the page
+                url = "blob:${pageUrl.orEmpty()}",
+                pageUrl = pageUrl,
+                fileName = file.name,
+                mimeType = mimeType,
+                filePath = file.absolutePath,
+                downloadedBytes = sizeBytes,
+                totalBytes = sizeBytes,
+                state = DownloadState.COMPLETED,
+                createdAt = now,
+                updatedAt = now,
+            )
+            dao.insert(DownloadEntity.fromTask(task))
+            synchronized(lockOf(task.id)) { append(task) }
+            launchGalleryExport(task.id)
+            Received.SAVED
+        } catch (e: CancellationException) {
+            // A page that stopped answering ends its own wait this way too
+            if (!coroutineContext.isActive) throw e
+            Received.FAILED
+        } catch (_: IOException) {
+            Received.FAILED
+        } finally {
+            arriving.delete()
+            releaseReservedPath(file)
+        }
     }
 
     /**
@@ -2787,6 +2840,8 @@ class DownloadManager(
             val path = url.substringBefore("?").substringBefore("#")
             val segments = path.split("/")
             val last = segments.lastOrNull { it.isNotBlank() }
+
+            media.fileName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
 
             // A title chosen in the media sheet beats any URL-derived name.
             media.suggestedName?.trim()?.takeIf { it.isNotEmpty() }?.let { base ->

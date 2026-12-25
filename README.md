@@ -66,7 +66,7 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
 
 | | |
 |---|---|
-| **Browse** | A full browser: tabs, address bar, back/forward, fullscreen video, a session that survives leaving the page |
+| **Browse** | A full browser: tabs, address bar, back/forward, fullscreen video, a session that survives leaving the page; a site's own Download button saves into the Library |
 | **Find** | Network sniffing and an injected page scanner (Shadow DOM, iframes, fetch/XHR) run together; extensionless media is checked only when you ask |
 | **Make sense of it** | The page's main video comes first with its title; likely ads are folded away; stream pieces are hidden; one entry per quality |
 | **Video sites** | Paste, share or browse a YouTube, Instagram, TikTok, X or Pinterest link: yt-dlp, running on the phone, finds the qualities; picture and sound are joined into one MP4. Instagram and X posts with pictures and Pinterest pins (gallery-dl) save every photo, GIF and video |

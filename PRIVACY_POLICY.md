@@ -26,6 +26,9 @@ Store account, no third-party SDKs.
   anywhere and makes no request of its own. It cannot reach the app; the page's detector passes its
   findings on, and Chaya keeps only addresses the browser really loaded. A file from such a player
   is downloaded naming the player's page as the referrer, as the player's own requests do.
+- **Files a page saves.** A small script of Chaya's runs in each page and tells Chaya the name on a Download link that is
+  tapped, and keeps hold of a file the page made itself until it is saved. Chaya takes such a file only when the
+  browser says the page is saving it, and it goes from the page to your phone's storage and nowhere else.
 - **Storage.** Downloads are saved to app-private storage; on Android 10 and newer, each finished
   download is also copied to your phone's public media folders (Movies, Music, Pictures, Downloads), where
   other apps can see it. Download history (addresses, file names, progress) is kept in

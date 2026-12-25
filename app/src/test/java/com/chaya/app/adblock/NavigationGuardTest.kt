@@ -54,6 +54,30 @@ class NavigationGuardTest {
     }
 
     @Test
+    fun `a Download button's script may go to a video or sound file on another site`() {
+        tap("")
+        assertEquals(ALLOW, go("https://cdn-files.example/v/Clip.MP4?token=1"))
+        tap("")
+        assertEquals(ALLOW, guard.window("https://cdn-files.example/song.mp3", page, userGesture = true, listed = false))
+        tap("")
+        assertEquals("an app is no video", BLOCK_AND_OFFER, go("https://win-a-prize.example/get.apk"))
+        assertEquals("nothing was tapped", BLOCK_AND_OFFER, go("https://other-files.example/clip.mp4", hasGesture = false))
+        assertEquals("the lists name it", BLOCK_AND_OFFER, go("https://ads.example/clip.mp4", listed = true))
+    }
+
+    @Test
+    fun `what a page does counts as the person's only soon after they touched it or opened an address`() {
+        assertFalse(guard.personActedWithin(15_000))
+        guard.fingerOnPage()
+        now += 14_000
+        assertTrue(guard.personActedWithin(15_000))
+        now += 2_000
+        assertFalse(guard.personActedWithin(15_000))
+        guard.personNavigated()
+        assertTrue(guard.personActedWithin(15_000))
+    }
+
+    @Test
     fun `a page sending itself to another site long after anything was asked for is stopped`() {
         assertEquals(BLOCK_AND_OFFER, go("https://redirect-ad.example/", hasGesture = false))
         assertEquals(

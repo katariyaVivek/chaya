@@ -109,6 +109,28 @@ class HttpDownloaderIntegrationTest {
     }
 
     @Test
+    fun `a web page sent where the file should be is not saved as the file`() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8")
+            .setBody("\n<!DOCTYPE html><html><body>This link was already used</body></html>"))
+        val result = awaitCompletion(CountDownLatch(1))
+        assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
+        assertEquals(DownloadError.WebPageInstead, DownloadError.from(result.exceptionOrNull()!!))
+        assertFalse(saveFile("out.bin").exists())
+    }
+
+    @Test
+    fun `a file its server calls a web page is still saved, and so is a web page asked for`() {
+        val payload = fixtureBytes(2048)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody(Buffer().write(payload)))
+        assertEquals(payload.toList(), awaitCompletion(CountDownLatch(1)).getOrThrow().readBytes().toList())
+
+        val page = "<!doctype html><title>Kept</title>"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html")
+            .setHeader("Content-Disposition", "attachment; filename=\"receipt.html\"").setBody(page))
+        assertEquals(page, awaitCompletion(CountDownLatch(1)).getOrThrow().readText())
+    }
+
+    @Test
     fun `resume sends correct Range header and reassembles file without gaps`() {
         val payload = fixtureBytes(8192)
         val partial = 3000L

@@ -10,6 +10,11 @@ These are deliberate scope decisions, not open bugs.
   when the MP4 container can take it, which covers nearly every stream; otherwise it is
   re-encoded and the download says so. A stream that cannot be saved, or there is no room to
   save, stays in Chaya's cache, where it still plays, with *Save as MP4* to try again.
+- **A site's own Download button** (the phone): what the browser itself would save, Chaya saves, of any kind, a file the
+  page makes included, and lists it with the other downloads. A file a page saves without a tap is offered first. Chaya
+  asks for the file again by its address, as Android's browsers do, so a button that works only once, or that sends a
+  form to get the file, can answer with a web page: the download then says so and nothing is saved. A file the page
+  made is listed when it is whole, cannot be paused, and needs its page open until then.
 - **Extensionless endpoints** whose server reports a media `Content-Type`, after you tap *Scan more
   thoroughly* (same-origin only, at most ten checks, no redirects followed).
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on

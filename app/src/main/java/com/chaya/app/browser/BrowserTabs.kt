@@ -197,6 +197,7 @@ internal fun backgroundCallbacks(
     nextGeneration: () -> Long,
     onChanged: () -> Unit,
     onOpenInNewTab: (String) -> Unit,
+    onDownload: (PageDownload) -> Unit = {},
 ) = RetainedWebViewCallbackState(
     onNavigationInvalidated = {},
     onPageStarted = { url ->
@@ -224,4 +225,5 @@ internal fun backgroundCallbacks(
     onEnterFullscreen = { _, callback -> callback.onCustomViewHidden() },
     onExitFullscreen = {},
     onOpenInNewTab = onOpenInNewTab,
+    onDownload = onDownload,
 )

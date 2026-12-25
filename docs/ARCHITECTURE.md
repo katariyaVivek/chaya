@@ -34,6 +34,15 @@ Two layers run in parallel and merge by normalized URL:
   capability issued per navigation and given only to the top-level document, so cross-origin
   iframes cannot call native code. Detection state is scoped to a navigation generation, so a
   late callback from an old page cannot touch the new one.
+- **Files a page saves** (its own Download button): WebView's `DownloadListener`, set in `createChayaWebView` and on the
+  throwaway popup, reports a `PageDownload` (`browser/PageFiles.kt`). `BrowserScreen` queues them, offers rather than
+  saves one that came without a recent touch or typed address (`AdBlockSession.personActedWithin`), and closes a tab
+  that was opened only for the file. A file on a server becomes a `DetectedMedia` with a `fileName` and goes through
+  `DownloadManager` like any other. WebView does not say a link's `download` name, and a `blob:` file is only in the
+  page, so `assets/detection/chaya_page_files.js` runs at every document's start: it offers the name of a clicked link
+  and holds the file behind it (the page may revoke its address at once), over a `WebMessageListener`. `PageFiles`
+  takes such a file 1 MB at a time, only for an address WebView reported, and `DownloadManager.saveReceived` lists it
+  once whole. `HttpDownloader` refuses a web page that comes in place of a file (`DownloadError.WebPageInstead`).
 - **Frames from other servers:** `assets/detection/chaya_frame_agent.js` runs at the start of every
   embedded frame's document (`WebViewCompat.addDocumentStartJavaScript`, origin rule `*`), never in
   the page itself. It reports video/audio elements and its player's fetch/XHR answers that are media
@@ -111,6 +120,8 @@ and video ads emptied on every site.
   counts as a redirect page (t.co's) only within a second of its document starting (`documentStarted`, from
   `onPageStarted`); an ad's timer, or a meta refresh, that fires later is stopped. A sign-in page is let through
   while the page is still on its way from what the person asked for.
+  A video or sound file on another site (by its extension) may be gone to on any tap, unless the lists name its host:
+  a Download button's script does that, and it is no ad's page.
 - `CosmeticRules` turns element-hiding rules into CSS. Rules for the site, and the few rules for
   every site that have no class or id to look up, go in the page script. The rest (about 13,000
   `.ad-banner`-style rules) are handed out by the classes and ids the page actually has: the script
