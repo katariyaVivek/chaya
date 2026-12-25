@@ -35,6 +35,7 @@ use chaya_core::library;
 use chaya_core::links::{self, Link};
 use chaya_core::lookup::{Lookup, SignIn};
 use chaya_core::media::{Failure, FailureKind, Format, LookupFrom, Media};
+use chaya_core::risk::{self, Risk};
 use chaya_core::session::{self, CookieFile, SessionCookie};
 use chaya_core::subtitles::{self, Track};
 use chaya_core::video::Videos;
@@ -599,10 +600,44 @@ async fn sign_in_for_stream(app: &AppHandle, url: &str) -> Option<CookieFile> {
     .flatten()
 }
 
-/// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere).
+/// The download the person was last told is a program, and when: opening it again after that opens it.
+#[derive(Default)]
+struct Warned(Mutex<Option<(u64, Instant)>>);
+
+impl Warned {
+    /// What to say before download `id`, which is a `risk`, is opened at `now`; `None` when it was said long enough ago to
+    /// have been read (the second click of a double click is no answer).
+    fn before_opening(&self, id: u64, risk: Risk, now: Instant) -> Option<&'static str> {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|(warned, at)| warned == id && now.duration_since(at) >= Duration::from_secs(1)) {
+            *last = None;
+            return None;
+        }
+        *last = Some((id, now));
+        Some(match risk {
+            Risk::Program => {
+                "This is a program, not a video, a picture or a document. Chaya can't tell whether it is safe. Open it again if you trust where it came from."
+            }
+            Risk::Disguised => {
+                "This file is not what it says: it is a program under the name of something else, which is how harmful files are passed on. It is best deleted. Open it again only if you are sure."
+            }
+        })
+    }
+}
+
+/// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere). A
+/// program is opened the second time it is asked for.
 #[tauri::command]
-fn open_download(id: u64, app: AppHandle, downloads: State<'_, Downloads>) -> Result<(), String> {
+fn open_download(
+    id: u64,
+    app: AppHandle,
+    downloads: State<'_, Downloads>,
+    warned: State<'_, Warned>,
+) -> Result<(), String> {
     let task = downloads.manager.get(id).ok_or("This download is gone.")?;
+    if let Some(warning) = risk::of(&task.path).and_then(|risk| warned.before_opening(id, risk, Instant::now())) {
+        return Err(warning.into());
+    }
     app.opener()
         .open_path(task.path.to_string_lossy(), None::<&str>)
         .map_err(|_| "Windows couldn't open the file.".into())
@@ -686,6 +721,7 @@ pub fn run() {
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
             app.manage(files::FileSearch::default());
+            app.manage(Warned::default());
             app.manage(export::Exporting::default());
             app.manage(fix::Fixes::default());
             tauri::async_runtime::spawn(export::Exporting::work(app.handle().clone()));
@@ -843,6 +879,21 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_program_is_opened_when_asked_for_again_once_its_warning_could_be_read() {
+        let (warned, start) = (Warned::default(), Instant::now());
+        let at = |millis| start + Duration::from_millis(millis);
+        assert!(warned.before_opening(1, Risk::Program, at(0)).unwrap().starts_with("This is a program"));
+        assert!(warned.before_opening(1, Risk::Program, at(300)).is_some(), "a double click is no answer");
+        assert_eq!(warned.before_opening(1, Risk::Program, at(2000)), None);
+        assert!(warned.before_opening(1, Risk::Program, at(4000)).is_some(), "said each time");
+        assert!(warned.before_opening(2, Risk::Disguised, at(6000)).unwrap().contains("not what it says"));
+        assert!(
+            warned.before_opening(1, Risk::Program, at(8000)).is_some(),
+            "another file's warning is not this one's"
+        );
+    }
 
     struct TestDir(PathBuf);
 

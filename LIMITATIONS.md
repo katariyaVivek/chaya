@@ -101,8 +101,10 @@ These are deliberate scope decisions, not open bugs.
 ## What Chaya does not do
 
 - **Vouching for the files it finds.** *Find files* lists what strangers' servers offer under a name. Chaya checks that
-  a file is still there, not what is in it: it can be mislabelled, broken or harmful, and an app from an unknown
-  server is best left alone. On Windows such a file is marked as coming from the internet, so Windows checks an app
+  a file is still there, not what is in it: it can be mislabelled, broken or harmful. Before it opens a saved file in
+  another app, Chaya says when that file is a program, above all one under the name of something else ("Film.mp4.exe", or
+  a "Film.mp4" that is a program inside). It is no virus scanner: it does not know a harmful program from a good one, or a
+  document or video made to attack the app that opens it, and it says nothing when you open the file outside Chaya. On Windows such a file is marked as coming from the internet, so Windows checks an app
   before it runs. Whether you may save and use a file is for you to judge, as with any link.
 - **Downloading torrents on Windows and Android 8.** There Chaya finds them and hands their links to your torrent app.
 - **Going on sharing a torrent.** Chaya gives others the parts it has only while the torrent downloads, at most 100 KB a
