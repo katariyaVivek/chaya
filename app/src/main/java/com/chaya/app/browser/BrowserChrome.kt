@@ -113,6 +113,8 @@ internal fun AddressBar(
     /** Bookmarks and history matching what is typed, shown under the field while it has focus. */
     suggestions: List<com.chaya.app.history.Suggestion> = emptyList(),
     onSuggestion: (String) -> Unit = {},
+    /** Looks for files named like the words typed, offered over the suggestions; null where it is not offered. */
+    onFindFiles: ((String) -> Unit)? = null,
     /** A fresh tab asks for its field ready to type in, keyboard up; [onFocused] says that was done, once. */
     focusNow: Boolean = false,
     onFocused: () -> Unit = {},
@@ -237,11 +239,20 @@ internal fun AddressBar(
                 unfocusedBorderColor = Color.Transparent
             )
         )
-        if (focused && suggestions.isNotEmpty()) {
-            SuggestionList(suggestions) { url ->
-                onSuggestion(url)
-                leave()
-            }
+        val words = input.trim().takeIf { onFindFiles != null && isWords(it) }
+        if (focused && (suggestions.isNotEmpty() || words != null)) {
+            SuggestionList(
+                suggestions = suggestions,
+                words = words,
+                onFindFiles = {
+                    leave()
+                    onFindFiles?.invoke(it)
+                },
+                onPick = { url ->
+                    onSuggestion(url)
+                    leave()
+                },
+            )
         } else if (!homeVisible && onOpenBookmarks != null && onOpenHistory != null) {
             // On a page the field shows only while its address is edited
             /** Leaves the field, as picking a suggestion does, then goes. */
@@ -312,9 +323,14 @@ private fun PasteChip(onClick: () -> Unit) {
     }
 }
 
-/** Bookmarks first, then pages from history, as the person types; tapping one opens it. */
+/** The file search for [words], then bookmarks, then pages from history, as the person types; tapping one opens it. */
 @Composable
-private fun SuggestionList(suggestions: List<com.chaya.app.history.Suggestion>, onPick: (String) -> Unit) {
+private fun SuggestionList(
+    suggestions: List<com.chaya.app.history.Suggestion>,
+    words: String?,
+    onFindFiles: (String) -> Unit,
+    onPick: (String) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -323,6 +339,31 @@ private fun SuggestionList(suggestions: List<com.chaya.app.history.Suggestion>, 
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(vertical = 4.dp)
     ) {
+        if (words != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = MinTouchTarget)
+                    .clickable { onFindFiles(words) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = ChayaIcons.Document,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Find files named “$words”",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         suggestions.forEach { suggestion ->
             val host = MediaUrlClassifier.hostOf(suggestion.url)?.removePrefix("www.") ?: suggestion.url
             Row(
@@ -492,6 +533,7 @@ internal fun NewTabPage(
     bookmarks: List<QuickSite> = emptyList(),
     onOpenBookmarks: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    onFindFiles: () -> Unit = {},
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -528,6 +570,7 @@ internal fun NewTabPage(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HomeChip(ChayaIcons.StarFilled, "Bookmarks", onOpenBookmarks)
                     HomeChip(ChayaIcons.History, "History", onOpenHistory)
+                    HomeChip(ChayaIcons.Search, "Find files", onFindFiles)
                 }
 
                 // First-run hint: part of the page itself, no overlay, no carousel.

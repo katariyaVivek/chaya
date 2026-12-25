@@ -7,6 +7,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.chaya.app.LiveNetwork
+import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.SearchKind
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -61,6 +63,34 @@ class EngineOnDeviceTest {
         assertTrue("the solver provider is not registered", status.getBoolean("provider_registered"))
         assertTrue(status.getString("gallery_dl").isNotEmpty())
         assertTrue("gallery-dl does not know post links", status.getBoolean("post_links_known"))
+    }
+
+    @Test
+    fun aFileIsFoundByItsNameThroughTheEnginesSearch() {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = if (request.path.orEmpty().startsWith("/eyedex")) {
+                    MockResponse().setHeader("Content-Type", "text/html").setBody(eyedexPage(server.url("/music/Beethoven%20Symphony%205.mp3").toString()))
+                } else {
+                    MockResponse().setResponseCode(206).setHeader("Content-Type", "audio/mpeg")
+                        .setHeader("Content-Range", "bytes 0-0/2048").setBody("x")
+                }
+            }
+            val search = python().getModule("chaya_engine.search")
+            val address = search["EYEDEX"]
+            val onTheInternet = search["_on_the_internet"]
+            try {
+                search.put("EYEDEX", server.url("/eyedex").toString())
+                // The search never asks a server on this device, which this one is
+                search.put("_on_the_internet", python().builtins["bool"])
+                val found = runBlocking { PlatformEngine(context).find(FileSource.EYEDEX, "beethovn symphony", SearchKind.AUDIO) }
+                assertEquals(listOf("Beethoven Symphony 5.mp3"), found.map { it.name })
+                assertEquals(2048L, found.single().sizeBytes)
+            } finally {
+                search.put("EYEDEX", address)
+                search.put("_on_the_internet", onTheInternet)
+            }
+        }
     }
 
     @Test
@@ -163,6 +193,11 @@ class EngineOnDeviceTest {
         // Generous: tells a hung engine from a slow one. The number itself is what we want to see.
         assertTrue("took ${result.getLong("millis")} ms", result.getLong("millis") < 180_000)
     }
+
+    /** Eyedex's table of results, listing the file at [address]. */
+    private fun eyedexPage(address: String): String =
+        "<table><tr><th>File</th></tr><tr><td></td><th scope=\"row\"><a href='/groups/1'>server</a></th>" +
+            "<td><a href='${address.substringBeforeLast('/')}'>folder</a></td><td><a href='$address'>file</a></td><td>1 MB</td></tr></table>"
 
     private companion object {
         const val TAG = "ChayaDevice"

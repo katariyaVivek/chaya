@@ -71,6 +71,13 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.downloads.DownloadsMenu
+import com.chaya.app.filesearch.FileSearchContent
+import com.chaya.app.filesearch.FileSearchRun
+import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.FoundFile
+import com.chaya.app.filesearch.SearchKind
+import com.chaya.app.filesearch.SearchProblem
+import com.chaya.app.filesearch.SourceAnswer
 import com.chaya.app.history.HistoryContent
 import com.chaya.app.home.HomeContent
 import com.chaya.app.model.DetectedMedia
@@ -235,6 +242,30 @@ class ScreenPicturesTest {
                 AddressBar("", homeVisible = true, input = "", onInputChange = {}, onGo = {}, onPaste = {}, onReload = {}, modifier = Modifier.padding(horizontal = PageMargin))
                 NewTabPage(visible = true, showOnboardingHint = true, onDismissOnboardingHint = {}, onSelectUrl = {})
             }
+        },
+        "find-files" to { _ ->
+            fun file(name: String, source: FileSource, score: Int, kind: SearchKind, host: String, bytes: Long) = FoundFile(
+                name = name, url = "https://$host/$name", source = source, kind = kind, score = score, host = host, sizeBytes = bytes,
+            )
+            val found = listOf(
+                file("Night of the Living Dead.mp4", FileSource.ARCHIVE, 100, SearchKind.VIDEO, "archive.org", 851_500_000),
+                file("night_of_the_living_dead_1968_restored_full_feature.mkv", FileSource.ODCRAWLER, 94, SearchKind.VIDEO, "films.example.org", 2_410_000_000),
+                file("Night of the Living Dead (script).pdf", FileSource.ODCRAWLER, 90, SearchKind.DOCUMENT, "papers.example.org", 1_240_000),
+            )
+            FileSearchContent(
+                initialWords = "nigth of the livng dead",
+                initialKind = null,
+                run = FileSearchRun(
+                    1, "nigth of the livng dead", null,
+                    mapOf(
+                        FileSource.ODCRAWLER to SourceAnswer.Found(found.filter { it.source == FileSource.ODCRAWLER }),
+                        FileSource.ARCHIVE to SourceAnswer.Found(found.filter { it.source == FileSource.ARCHIVE }),
+                        FileSource.EYEDEX to SourceAnswer.Failed(SearchProblem.NETWORK),
+                        FileSource.SITES to SourceAnswer.Looking,
+                    ),
+                ),
+                saved = setOf(found[0].url), onSearch = { _, _ -> }, onTryAgain = {}, onSave = {}, onOpenPage = {}, onOpenLink = {}, onNavigateBack = {},
+            )
         },
         "sheet-video" to { _ ->
             PlatformSheet(foundVideo, onDismiss = {}, onRetry = {}, onRetryWithSignIn = {}, onChooseWithSubtitles = { _, _ -> })

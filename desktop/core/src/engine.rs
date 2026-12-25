@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::download::archive::{ListRequest, Listed};
 use crate::download::error::DownloadError;
+use crate::files::{self, FileKind, FoundFile, Place, Problem};
 use crate::links::Platform;
 use crate::media::{self, Failure, FailureKind, Media};
 use crate::program::program_blocking;
@@ -147,6 +148,10 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long listing an account may take. gallery-dl goes at the site's pace, and a big account takes many minutes;
 /// a pause stops it sooner (`ListRequest::stop` and `ListRequest::cancel`).
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// How long one place may take to search for files. Each request it makes gives up sooner; the slowest place seen took
+/// 17 s.
+pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Engine {
@@ -277,6 +282,29 @@ impl Engine {
                 _ => DownloadError::CouldNotList,
             }),
         }
+    }
+
+    /// Asks one place for files named like `words`, only of `kind` when one is given (`search.search`). Stopped as soon
+    /// as `cancel` says so: the person has searched for something else, or closed the search.
+    pub fn search_files(
+        &self,
+        place: Place,
+        words: &str,
+        kind: Option<FileKind>,
+        cancel: &CancelFlag,
+    ) -> Result<Vec<FoundFile>, Problem> {
+        let mut args: Vec<OsString> =
+            vec!["search".into(), place.id().into(), "--cache".into(), self.cache_dir.clone().into()];
+        if let Some(kind) = kind {
+            args.extend(["--kind".into(), kind.id().into()]);
+        }
+        // After "--", so words that start with a dash are still words.
+        args.extend(["--".into(), words.into()]);
+        let line = self.run_for(&args, self.timeout.min(SEARCH_TIMEOUT), cancel).map_err(|f| match f.kind {
+            FailureKind::Network => Problem::Network,
+            _ => Problem::Unavailable,
+        })?;
+        files::parse(&line)
     }
 
     /// The engine's versions and whether its pieces fit together, without using the network.
@@ -510,6 +538,49 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
             engine.js_runtime.as_ref().unwrap().display()
         );
         assert_eq!(media.title, expected);
+    }
+
+    #[test]
+    fn a_file_search_names_its_place_and_kind_and_keeps_the_words_apart() {
+        let Some((engine, _dir)) = fake_engine(
+            r#"
+import json, sys
+print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://files.example/x"}]}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let cache = engine.cache_dir.display().to_string();
+        let asked =
+            |kind| engine.search_files(Place::Odcrawler, "-rf moon", kind, &cancel_flag()).unwrap().remove(0).name;
+        assert_eq!(asked(None), format!("search|odcrawler|--cache|{cache}|--|-rf moon"));
+        assert_eq!(
+            asked(Some(FileKind::Picture)),
+            format!("search|odcrawler|--cache|{cache}|--kind|picture|--|-rf moon")
+        );
+    }
+
+    #[test]
+    fn a_file_search_nobody_waits_for_is_stopped_and_a_broken_engine_is_no_answer() {
+        let Some((slow, _dir)) = fake_engine("import time; time.sleep(30)", LOOKUP_TIMEOUT) else {
+            return;
+        };
+        let started = Instant::now();
+        let cancel = cancel_flag();
+        let stop = CancelOnDrop::new(cancel.clone());
+        let stopping = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(stop);
+        });
+        assert!(slow.search_files(Place::Archive, "moon", None, &cancel).is_err());
+        stopping.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped, not waited for");
+
+        let Some((broken, _dir)) = fake_engine("raise SystemExit(3)", LOOKUP_TIMEOUT) else {
+            return;
+        };
+        assert_eq!(broken.search_files(Place::Archive, "moon", None, &cancel_flag()), Err(Problem::Unavailable));
     }
 
     #[test]

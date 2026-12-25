@@ -37,6 +37,12 @@ These are deliberate scope decisions, not open bugs.
   yt-dlp, its YouTube solver scripts (yt-dlp-ejs) and gallery-dl, and uses them from the next start
   once they pass a check, so a site's change is usually handled within days of yt-dlp's fix, without
   a new APK. It can be turned off under Home › Settings › Diagnostics.
+- **Files on the internet by name** (*Find files*: on the new tab page and above the address bar's suggestions; on
+  Windows, in the address bar while it holds words). A name spelled roughly is enough. Chaya asks four places at once
+  and shows what each finds as it comes: ODCrawler's index of open directories (28 million files), the Internet
+  Archive, Eyedex (another index of open directories, 3 million files) and YouTube (SoundCloud too, for *Audio*). All
+  are free and need no key. Any kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc
+  images and apps.
 - Pause, resume and retry, with a reason shown when something fails.
 - **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
   Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),
@@ -76,6 +82,14 @@ These are deliberate scope decisions, not open bugs.
 
 ## What Chaya does not do
 
+- **Vouching for the files it finds.** *Find files* lists what strangers' servers offer under a name. Chaya checks that
+  a file is still there, not what is in it: it can be mislabelled, broken or harmful, and an app from an unknown
+  server is best left alone. On Windows such a file is marked as coming from the internet, so Windows checks an app
+  before it runs. Whether you may save and use a file is for you to judge, as with any link.
+- **Finding every file.** ODCrawler has listed nothing new since 2023, and about two in three of its links no longer
+  answer; Chaya leaves those out, so a search can find less than the index holds, or nothing. Misspellings are forgiven
+  a letter or two at a time, not a different word. Each place is somebody else's free service: one that changes, is
+  busy or goes away is named under the results, and the others still answer.
 - **DRM-protected content** (Netflix and other services using Encrypted Media Extensions /
   Widevine). It cannot and must not be captured.
 - **Players fed only through `MediaSource`** on other sites, where no file or manifest ever

@@ -7,10 +7,12 @@ Python with this module instead, and reads one line of JSON from what it prints:
                                  [--referer PAGE]
     python -I run.py selftest [--js-runtime QJS]
     python -I run.py profile SITE USERNAME --cache DIR --out LIST --stop FILE [--cookies FILE]
+    python -I run.py search SOURCE --cache DIR [--kind KIND] -- WORDS
 
 `extract` prints what `extract.extract` returns. `profile` lists an account's pictures and videos into LIST for a ZIP
-(`profiles.list_profile`, one JSON object a line) and prints its summary; creating FILE stops it. `selftest` prints `selftest.status`, plus what yt-dlp makes
-of the QuickJS program when one is given. Both exit 0 with an answer; any other exit, or a last line that is
+(`profiles.list_profile`, one JSON object a line) and prints its summary; creating FILE stops it. `search` asks one
+source for files named like WORDS (`search.search`). `selftest` prints `selftest.status`, plus what yt-dlp makes
+of the QuickJS program when one is given. All exit 0 with an answer; any other exit, or a last line that is
 not JSON, means the engine itself is broken.
 """
 import argparse
@@ -45,6 +47,12 @@ def main(argv=None):
     profile_command.add_argument('--stop', required=True, help='a file whose appearance stops the listing')
     profile_command.add_argument('--cookies', help='a Netscape cookie file, only when the person chose a sign-in')
 
+    search_command = commands.add_parser('search', help='Find files on the internet by name.')
+    search_command.add_argument('source', choices=('odcrawler', 'archive', 'eyedex', 'sites'))
+    search_command.add_argument('words')
+    search_command.add_argument('--cache', required=True, help="yt-dlp's cache folder")
+    search_command.add_argument('--kind', choices=('video', 'audio', 'picture', 'document', 'archive'))
+
     selftest_command = commands.add_parser('selftest', help='Check the engine without using the network.')
     selftest_command.add_argument('--js-runtime', help='a QuickJS program to check as well')
 
@@ -58,6 +66,10 @@ def main(argv=None):
         from .profiles import list_profile
 
         print(list_profile(args.site, args.username, args.cache, args.cookies, args.out, args.stop))
+    elif args.command == 'search':
+        from .search import search
+
+        print(search(args.source, args.words, args.kind, args.cache))
     else:
         print(selftest(args.js_runtime))
     sys.stdout.flush()

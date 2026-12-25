@@ -46,6 +46,7 @@ before installing:
 | | |
 |---|---|
 | **Save from a link** | Paste a YouTube, Instagram, TikTok, X or Pinterest link and pick a quality, up to 4K, or the sound alone. Picture and sound that arrive apart are joined into one MP4. A whole Instagram or X account saves as one ZIP |
+| **Find files by name** | Type a file's name, misspelled or not, and Chaya looks in ODCrawler, the Internet Archive, Eyedex and YouTube at once, then saves what you pick |
 | **Browse** | A built-in browser with tabs. What a page's players load is found and named, the main video first, each with its own Download; HLS and DASH streams are saved as MP4. Ads and trackers are blocked on the PC |
 | **Downloads** | Up to three at once, with pause, resume and retry; one that is interrupted carries on where it stopped |
 | **Library** | Everything saved, as a list or a grid, by day: videos, pictures, posts, sounds and ZIPs. Your own videos on the PC can join it, left where they are |
@@ -69,6 +70,7 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
 | **Find** | Network sniffing and an injected page scanner (Shadow DOM, iframes, fetch/XHR) run together; extensionless media is checked only when you ask |
 | **Make sense of it** | The page's main video comes first with its title; likely ads are folded away; stream pieces are hidden; one entry per quality |
 | **Video sites** | Paste, share or browse a YouTube, Instagram, TikTok, X or Pinterest link: yt-dlp, running on the phone, finds the qualities; picture and sound are joined into one MP4. Instagram and X posts with pictures and Pinterest pins (gallery-dl) save every photo, GIF and video |
+| **Find files by name** | Type a file's name, misspelled or not, and Chaya looks in ODCrawler, the Internet Archive, Eyedex and YouTube at once, then saves what you pick |
 | **Block ads** | EasyList, EasyPrivacy, uBlock Origin's, Peter Lowe's and AdGuard's lists block ad and tracker requests, hide ad boxes and run uBlock's scriptlets; Chaya's own guard stops pop-ups and redirects you did not tap for, and video ads are emptied before a player reads them; off for any site with one switch |
 | **Download** | Files over OkHttp with `Range` resume; HLS/DASH through Media3; a foreground service with progress, pause and cancel |
 | **Keep** | Download history in Room with explicit migrations; finished files appear in your Movies, Music, Pictures or Downloads |

@@ -1574,6 +1574,27 @@ body.browsing .urlbar__field .kbd { display: none; }
 .found__more:hover { color: var(--text); }
 body.showing-downloads .found { display: none !important; }
 
+/* ── Files found on the internet by name (files.js): Home's, in place of the video and the shelf until closed ── */
+
+.urlbar__files { flex: none; }
+.urlbar__files[hidden] { display: none; }
+/* The offer takes the key hint's place */
+.urlbar__files:not([hidden]) + .kbd { display: none; }
+.files { display: grid; gap: var(--space-1); }
+.files[hidden], body.browsing .files, body.showing-downloads .files { display: none; }
+body.finding-files :is(.hero, .shelf) { display: none; }
+.files__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.files__title { min-width: 0; overflow-wrap: anywhere; }
+.files__kinds { display: flex; flex-wrap: wrap; gap: var(--space-half); }
+.files__says { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.files__says:empty { display: none; }
+.files__list { display: grid; gap: var(--space-half); margin: 0; padding: 0; list-style: none; }
+.files__list:empty { display: none; }
+.files__list .found__action { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); }
+.files__looking:empty { display: none; }
+.files__failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0; color: var(--muted); font-size: var(--text-md); line-height: var(--leading-md); }
+.files__failed[hidden] { display: none; }
+
 /* ── Tabs: the title bar's row, as in any browser, whenever a tab is open ───────────────────────────────────── */
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }

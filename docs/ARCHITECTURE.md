@@ -4,19 +4,21 @@ How Chaya is put together. One Gradle module (`:app`), package `com.chaya.app`, 
 Compose, with a small Python engine for video sites. Library versions live in
 `gradle/libs.versions.toml`; this document avoids repeating them.
 
-## The three ways media gets in
+## The ways media gets in
 
 ```
  Browsing a page ──► detection/ ──► ranked media sheet ──┐
  A YouTube/Instagram/TikTok/X link ──► platform/ ──► platform sheet ──┼──► download/ ──► Downloads screen
  "Share › Chaya" from another app ──► (same as a link) ──┘
+ A file's name ──► filesearch/ ──► found files ──► download/ (a video's page ──► platform/)
 ```
 
 1. **A page you browse.** Media flowing through the WebView is detected, ranked and named, and shown
    in one sheet with the page's main video first.
 2. **A link to a supported site** (YouTube, Instagram, TikTok, X, Pinterest), from the page you are on, the Paste
    chip, or Share. The on-device engine looks it up and offers one choice per quality.
-3. Either way, the choice becomes a download task owned by `DownloadManager`.
+3. **A file's name.** The engine asks free indexes for files called something like it (`filesearch/`).
+4. Whichever way, the choice becomes a download task owned by `DownloadManager`.
 
 ## Detection (`detection/`)
 
@@ -160,6 +162,24 @@ and video ads emptied on every site.
   retried silently.
 - `WebViewSignIn` offers, never applies by itself, the browser's existing sign-in for a site. The
   cookies are written to a temporary file for yt-dlp and deleted right after the lookup.
+
+### Finding files by name (`filesearch/`, `chaya_engine/search.py`)
+
+- `search.search(source, words, kind)` asks one place: `odcrawler` (ODCrawler's Elasticsearch, its own fuzzy query on
+  names and addresses), `archive` (the Internet Archive's search with `~`, then the files inside each item), `eyedex`
+  (its results page; it forgives no typo, so words it does not know are asked again as ODCrawler's names spell them) or
+  `sites` (yt-dlp's `ytsearch` and `scsearch`). It answers JSON: results, or why there are none.
+- Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
+  a number as a longer word), so results of different places sort together.
+- `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
+  waited for once. `_is_public` refuses addresses on the person's own network, redirects included, and the connection goes to the very
+  address that was judged (`_PublicOnly`), so a name cannot answer differently the second time: anyone can put an
+  address in an index.
+- `FileSearch` asks all the places at once and shows each answer as it comes. Python cannot be stopped halfway, so an
+  answer to a search already left is dropped by its number. A file is saved by `DownloadManager` as any link is; a
+  video's page is handed to `SharedLinks`, as a shared link is.
+- Tested in Python against a local server (typos, dead links, redirects, private addresses, each place's failures), in
+  Kotlin (parsing, late answers, *Try again*, the screen), and on a device through Chaquopy (`EngineOnDeviceTest`).
 
 ### How the engine stays current
 
@@ -659,6 +679,12 @@ and search. [`../desktop/README.md`](../desktop/README.md) has the layout.
   are found instead; at most 200 lines come back with the ranges matched, in UTF-16
   units. Tested in the core (folding, words, marks, order, the cap, the refresh) and with Node (marks into pieces,
   grouping, the heading).
+- **Finding files by name** (`chaya-core`'s `files`, `desktop/app/src-tauri/src/files.rs`, `desktop/app/ui/files.js`):
+  the phone's search (`chaya_engine/search.py`), one engine process for each place. `find_files` stops the processes of
+  a search left for another (`Engine::search_files`'s `CancelFlag`), and `save_found_file` saves only a file the search on
+  show listed. A document, ZIP or app is `Kind::File`, and is marked as from the internet (`Zone.Identifier`) before it
+  is listed as saved. The window lists the answers on Home in place of the hero and the shelf. Tested in the core
+  (answers, names, stopping) and with Node (what counts as words, merging, what is said).
 - **Chapters** (`chaya-core`'s `chapters`, `desktop/app/ui/chapters.js`): the engine lists a video's chapters with its
   subtitles (`--subtitles`, which both apps use); `chapters::read` puts them in order and inside the video,
   `Videos::keep_chapters` keeps them in `videos/ID.json` when a link's video is saved, and the window draws them on the

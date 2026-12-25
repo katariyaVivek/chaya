@@ -13,6 +13,8 @@ import androidx.room.Room
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.DownloadDao
+import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.FoundFile
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.streaming.StreamDownloader
@@ -363,6 +365,69 @@ class EngineCookieIsolationTest {
         assertTrue(awaitUntil { manager.downloads.value.singleOrNull()?.state == DownloadState.COMPLETED })
         assertEquals(setOf("/video.mp4", "/audio.m4a"), seenCookies.map { it.first }.toSet())
         assertTrue("WebView cookie leaked on split tracks: $seenCookies", seenCookies.all { it.second == null })
+    }
+
+    /** A file found by name is on a stranger's server: started, resumed, tried again or resumed after a restart. */
+    @Test
+    fun foundFileNeverSendsWebViewCookiesAcrossAllEntryPaths() {
+        val seenCookies = CopyOnWriteArrayList<Pair<String, String?>>()
+        val failNext = AtomicBoolean(false)
+        val holdFirst = AtomicBoolean(true)
+        val firstAsked = CountDownLatch(1)
+        val pauseGate = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seenCookies += request.path.orEmpty() to request.getHeader("Cookie")
+                if (failNext.getAndSet(false)) return MockResponse().setResponseCode(500)
+                if (holdFirst.getAndSet(false)) {
+                    firstAsked.countDown()
+                    pauseGate.await(5, TimeUnit.SECONDS)
+                }
+                return MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(ByteArray(4096) { 7 }))
+            }
+        }
+        server.start()
+        val url = server.url("/films/Clip.mp4").toString()
+        CookieManager.getInstance().setCookie(url, "sessionid=secret-webview-cookie")
+        CookieManager.getInstance().flush()
+        val request = FoundFile(name = "Clip.mp4", url = url, source = FileSource.ODCRAWLER, kind = null, score = 90)
+            .toDownload()
+
+        val manager = newManager()
+        manager.startDownload(request)
+        assertTrue(firstAsked.await(5, TimeUnit.SECONDS))
+        val id = manager.downloads.value.single().id
+        manager.pauseDownload(id)
+        pauseGate.countDown()
+        assertTrue(awaitUntil { manager.downloads.value.single().state == DownloadState.PAUSED })
+
+        failNext.set(true)
+        manager.resumeDownload(id)
+        assertTrue(awaitUntil { manager.downloads.value.single().state == DownloadState.FAILED })
+        val askedBeforeTryAgain = seenCookies.size
+        manager.resumeDownload(id)
+        assertTrue(awaitUntil { manager.downloads.value.single().state == DownloadState.COMPLETED })
+        assertTrue("Try again asks the server", seenCookies.size > askedBeforeTryAgain)
+
+        // The app is closed mid-download and opened again.
+        val interrupted = DownloadTask(
+            id = 99L,
+            url = url,
+            pageUrl = null,
+            fileName = "AfterRestart.mp4",
+            mimeType = "video/mp4",
+            state = DownloadState.DOWNLOADING,
+            requestHeaders = request.headers,
+        )
+        runBlocking { dao.insert(com.chaya.app.database.DownloadEntity.fromTask(interrupted)) }
+        val restarted = newManager()
+        assertTrue(awaitUntil { restarted.downloads.value.any { it.id == 99L && it.state == DownloadState.PAUSED } })
+        val askedBeforeRestart = seenCookies.size
+        restarted.resumeDownload(99L)
+        assertTrue(awaitUntil { restarted.downloads.value.any { it.id == 99L && it.state == DownloadState.COMPLETED } })
+        assertTrue("the resume after a restart asks the server", seenCookies.size > askedBeforeRestart)
+
+        assertTrue("a stranger's server got the browser's cookie: $seenCookies", seenCookies.all { it.second == null })
     }
 
     @Test

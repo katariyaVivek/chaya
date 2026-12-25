@@ -5,6 +5,12 @@ import com.chaquo.python.Kwarg
 import com.chaquo.python.PyException
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import com.chaya.app.filesearch.FileFinder
+import com.chaya.app.filesearch.FileSearchException
+import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.FoundFile
+import com.chaya.app.filesearch.SearchKind
+import com.chaya.app.filesearch.SearchProblem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,7 +24,7 @@ import java.io.File
  * [sets] chooses between the copy of yt-dlp in the app and newer ones [EngineUpdater] fetched; the choice is
  * made once, when Python starts, before anything imports yt-dlp. Without it the app's copy is used.
  */
-class PlatformEngine(context: Context, private val sets: EngineSets? = null) : LinkFinder, ProfileListing {
+class PlatformEngine(context: Context, private val sets: EngineSets? = null) : LinkFinder, ProfileListing, FileFinder {
     private val appContext = context.applicationContext
 
     override suspend fun find(url: String, cookieFile: File?): PlatformMedia = extract(url, cookieFile)
@@ -61,6 +67,24 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) : L
                     ENGINE_FAILED
                 }
             }
+        }
+
+    // A search left for another cannot be stopped in Python; its threads are bounded so a few of them do not pile up.
+    private val searches = Dispatchers.IO.limitedParallelism(2 * FileSource.entries.size)
+
+    /** Asks one source for files named like [words] (`chaya_engine.search`). */
+    override suspend fun find(source: FileSource, words: String, kind: SearchKind?): List<FoundFile> =
+        withContext(searches) {
+            val answer = try {
+                python().getModule("chaya_engine.search")
+                    .callAttr("search", source.id, words, kind?.id, cacheDir().absolutePath)
+                    .toString()
+            } catch (e: PyException) {
+                throw FileSearchException(SearchProblem.UNAVAILABLE, e)
+            } catch (e: LinkageError) {
+                throw FileSearchException(SearchProblem.UNAVAILABLE, e)
+            }
+            FoundFile.parse(source, answer)
         }
 
     private fun cacheDir() = File(appContext.cacheDir, "yt-dlp").apply { mkdirs() }

@@ -203,6 +203,11 @@ glass, so the field's blur softens it into light under glass. The field's edge a
 `--focus`, so focus is visible without the glow. Like Raycast's command bar, this field is the
 keyboard's home: Ctrl+L focuses it, paste a link, Enter starts the download.
 
+While the field holds words, not a link, a chip at its end offers *Find files*, in the key hint's place. The files
+found by name are Home's, in place of the video and the shelf until closed: kinds as chips, then rows as *Found on this
+page* has them (icon, name, one line of facts), each with *Open folder* and *Save*, or *Look it up* for a video's page.
+The *Looking in …* pill stands under what is already found.
+
 ### d. Download row
 
 ```html

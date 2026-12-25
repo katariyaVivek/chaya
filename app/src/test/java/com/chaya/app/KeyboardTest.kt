@@ -7,11 +7,11 @@ import java.io.File
 /**
  * Chaya draws edge to edge, so the window no longer shrinks for the keyboard: a screen or sheet with a text field
  * must make room for it itself (`imePadding`), or the field is typed into unseen under the keyboard, as Settings ›
- * AI model's model name was. The fields at the top of their screens (the address bar, the History and tab searches)
+ * AI model's model name was. The fields at the top of their screens (the address bar, the History, tab and file searches)
  * never meet the keyboard.
  */
 class KeyboardTest {
-    private val atTheTop = setOf("BrowserChrome.kt", "HistoryScreen.kt", "TabGrid.kt")
+    private val atTheTop = setOf("BrowserChrome.kt", "FileSearchScreen.kt", "HistoryScreen.kt", "TabGrid.kt")
 
     @Test
     fun `every screen or sheet with a text field below the top makes room for the keyboard`() {

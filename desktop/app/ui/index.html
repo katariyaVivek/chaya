@@ -16,6 +16,7 @@
   <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></symbol>
   <symbol id="i-post" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9.5" cy="9.5" r="1.6" fill="currentColor"/><path d="M5 17l4.5-4.5 3 3 2.5-2.5L19 17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
   <symbol id="i-account" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L18.5 8.5V18a2.5 2.5 0 0 1-2.5 2.5H7.5A2.5 2.5 0 0 1 5 18V6a2.5 2.5 0 0 1 2-2.5zM13.5 3.5v5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
   <symbol id="i-page" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5z" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -219,6 +220,8 @@
     <div class="urlbar__field glass">
       <svg class="urlbar__icon" aria-hidden="true"><use href="#i-link"/></svg>
       <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
+      <!-- Offered while the field holds words, not a link (files.js) -->
+      <button class="chip pressable urlbar__files" type="button" id="find-files" title="Find files on the internet with this name. ODCrawler, the Internet Archive, Eyedex and YouTube receive the words." hidden>Find files</button>
       <span class="kbd" id="address-hint">Ctrl L</span>
       <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
            between it and the page -->
@@ -257,6 +260,19 @@
   <section class="found" id="found" aria-label="Found on this page" hidden>
     <ul class="found__list"></ul>
     <button class="found__more" type="button" hidden></button>
+  </section>
+
+  <!-- Files found on the internet by name, on Home in place of the video and the shelf until closed (files.js) -->
+  <section class="files" id="files" aria-labelledby="files-title" hidden>
+    <div class="files__head">
+      <h2 class="shelf__title files__title" id="files-title"></h2>
+      <button class="icon-btn pressable files__close" type="button" aria-label="Close the search" title="Close the search"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="files__kinds" role="group" aria-label="Show only"></div>
+    <p class="files__says" role="status"></p>
+    <ul class="files__list" aria-labelledby="files-title"></ul>
+    <div class="files__looking"></div>
+    <p class="files__failed" role="status" hidden><span></span></p>
   </section>
 
   <!-- Home (Stage): the video to carry on with, or the newest saved, filling the top (main.js, showHome) -->

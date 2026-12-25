@@ -57,6 +57,8 @@ pub enum Kind {
     Picture,
     /// Everything an account has posted, as one ZIP.
     Archive,
+    /// Any other file, found by name (`files`): a document, a ZIP, an app.
+    File,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -781,6 +783,9 @@ impl Manager {
             // Whole, even if a pause came at the last moment: a finished file is finished.
             Ok(Outcome::Done) => match self.finish_file(&part, &task.path) {
                 Ok(path) => {
+                    if task.kind == Kind::File {
+                        mark_from_the_web(&path);
+                    }
                     if self.commit_completed(&task, &path).await {
                         if let Some(from) = task.subtitles.clone() {
                             let manager = self.clone();
@@ -1612,6 +1617,16 @@ fn finish(part: &Path, path: &Path) -> Result<PathBuf, DownloadError> {
     };
     std::fs::rename(part, &target).map_err(|e| DownloadError::from_io(&e))?;
     Ok(target)
+}
+
+/// Tells Windows the file came from the internet, as browsers do, so it checks an app or a document before opening it.
+/// Only the zone is written, not the address. A disk that cannot hold the mark (FAT) keeps the file without it.
+fn mark_from_the_web(path: &Path) {
+    if cfg!(windows) {
+        let mut mark = path.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        let _ = std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
 }
 
 /// Speed over the last few seconds, reported at most every `PROGRESS_EVERY`.
@@ -2598,6 +2613,18 @@ mod tests {
         again.retry(task.id);
         assert_eq!(again.get(task.id).unwrap().state, State::Completed);
         assert_eq!(std::fs::read(&path).unwrap(), body(12_345));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_found_file_is_marked_as_from_the_internet() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("setup.exe");
+        std::fs::write(&file, b"MZ").unwrap();
+        mark_from_the_web(&file);
+        let mark = std::fs::read_to_string(format!("{}:Zone.Identifier", file.display())).unwrap();
+        assert!(mark.contains("ZoneId=3"), "{mark}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"MZ");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 package com.chaya.app.ui.navigation
 
+import android.net.Uri
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.chaya.app.ui.theme.ChayaIcons
 
@@ -29,6 +30,7 @@ sealed class Screen(
     data object Diagnostics : Screen("diagnostics", "Diagnostics", ChayaIcons.Document)
     data object History : Screen("history", "History", ChayaIcons.History)
     data object Bookmarks : Screen("bookmarks", "Bookmarks", ChayaIcons.StarFilled)
+    data object FindFiles : Screen("find-files?words={words}", "Find files", ChayaIcons.Search)
     data object AiModel : Screen("ai-model", "AI model", ChayaIcons.Sparkle)
     data object Settings : Screen("settings", "Settings", ChayaIcons.Settings)
 
@@ -36,11 +38,15 @@ sealed class Screen(
         const val PLAYER_ARGS = "taskId"
         /** Where the player starts, in milliseconds; left out, where the video was left. */
         const val PLAYER_AT = "at"
+        /** What to look for at once; left out, the person types it. */
+        const val FIND_WORDS = "words"
         const val VIEWER_TASK_ID = "taskId"
         const val VIEWER_MODE = "mode"
         const val VIEWER_INDEX = "index"
 
         fun playerRoute(taskId: Long, atMs: Long? = null) = if (atMs == null) "player/$taskId" else "player/$taskId?at=$atMs"
+
+        fun findFilesRoute(words: String = ""): String = "find-files?words=${Uri.encode(words)}"
 
         fun pictureViewerRoute(taskId: Long, post: Boolean = false): String {
             val mode = if (post) PictureViewerMode.POST else PictureViewerMode.SINGLE
