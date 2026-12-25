@@ -519,6 +519,73 @@ test('selected timeline chips, hero hover buttons, and full-window player contro
   assert.ok(playerRatio >= 4.5, `player off-state toggle and chapter contrast over --screen-shade on white is ${playerRatio.toFixed(2)}:1`);
 });
 
+test('home hero copy paints a --screen-shade dark-glass backdrop so eyebrow, title, and details keep 4.5:1+ contrast over a white poster', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const cleanTokens = tokensCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rootStart = cleanTokens.indexOf(':root {');
+  assert.notEqual(rootStart, -1);
+  let depth = 0;
+  let open = -1;
+  let rootBody = '';
+  for (let i = rootStart; i < cleanTokens.length; i++) {
+    if (cleanTokens[i] === '{') {
+      if (depth++ === 0) open = i;
+    } else if (cleanTokens[i] === '}' && --depth === 0) {
+      rootBody = cleanTokens.slice(open + 1, i);
+      break;
+    }
+  }
+  const tokens = new Map();
+  for (const m of rootBody.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) tokens.set(m[1], m[2].trim());
+
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const rgbAlpha = (v) => {
+    const m = v.match(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/);
+    assert.ok(m, `expected rgb(... / alpha), got ${v}`);
+    return { rgb: [m[1], m[2], m[3]].map(Number), alpha: Number(m[4]) };
+  };
+  const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i] * (1 - alpha));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  const hero = rule('.hero') ?? '';
+  const heroCopy = rule('.hero__copy') ?? '';
+  const heroEyebrow = rule('.hero__eyebrow') ?? '';
+  const heroTitle = rule('.hero__title') ?? '';
+  const heroMeta = rule('.hero__meta') ?? '';
+
+  assert.match(hero, /color:\s*var\(--subtitle-text\)/, '.hero must set white text via --subtitle-text');
+  assert.match(hero, /height:\s*max-content/, '.hero must expand to max-content so wrapped copy never clips at 200% zoom');
+  assert.doesNotMatch(heroTitle, /(?:^|;)\s*color\s*:/, '.hero__title inherits --subtitle-text from .hero');
+  assert.match(heroEyebrow, /color:\s*var\(--screen-text-muted\)/);
+  assert.match(heroMeta, /color:\s*var\(--screen-text-muted\)/);
+
+  const bgMatch = heroCopy.match(/background:\s*var\((--[\w-]+)\)/);
+  assert.ok(bgMatch, '.hero__copy must paint a dark-glass backdrop token');
+  assert.equal(bgMatch[1], '--screen-shade');
+  assert.match(heroCopy, /backdrop-filter:\s*blur\(var\(--surface-blur\)\)/);
+  assert.match(heroCopy, /box-sizing:\s*border-box/);
+
+  const white = [255, 255, 255];
+  const backdropOverWhite = over(rgbAlpha(tokens.get(bgMatch[1])), white);
+  const mutedOnBackdrop = over(rgbAlpha(tokens.get('--screen-text-muted')), backdropOverWhite);
+  const titleColor = hex(tokens.get('--subtitle-text'));
+
+  const mutedRatio = contrast(mutedOnBackdrop, backdropOverWhite);
+  const titleRatio = contrast(titleColor, backdropOverWhite);
+  assert.ok(mutedRatio >= 4.5, `.hero__eyebrow and .hero__meta contrast over ${bgMatch[1]} on white is ${mutedRatio.toFixed(2)}:1`);
+  assert.ok(titleRatio >= 4.5, `.hero__title contrast over ${bgMatch[1]} on white is ${titleRatio.toFixed(2)}:1`);
+});
+
 test('Browse page notices stay reachable on Tab/Ctrl+L focus, hide only while editing #address, and are not wrapped in <label>', () => {
   const main = read('main.js');
 
