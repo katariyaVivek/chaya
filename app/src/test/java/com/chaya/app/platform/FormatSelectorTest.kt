@@ -716,6 +716,66 @@ class FormatSelectorTest {
     }
 
     @Test
+    fun `unsized stream fallback prefers savable HLS or listed-fragment DASH over higher-bitrate unsavable DASH`() {
+        val unsavableDash = PlatformFormatFixtures.format(
+            id = "dash-unsavable", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/manifest.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 3000.0,
+        )
+        val savableHls = PlatformFormatFixtures.format(
+            id = "hls-savable", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 1200.0,
+        )
+        val savableDash = PlatformFormatFixtures.format(
+            id = "dash-listed", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/listed.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 1500.0,
+            fragments = listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"),
+        )
+
+        val hlsVsDash = FormatSelector.choices(media(unsavableDash, savableHls), canMerge = false)
+        assertEquals(listOf("Video"), hlsVsDash.map { it.label })
+        assertEquals("hls-savable", hlsVsDash.single().file.id)
+
+        val listedVsUnsavable = FormatSelector.choices(media(unsavableDash, savableDash), canMerge = false)
+        assertEquals(listOf("Video"), listedVsUnsavable.map { it.label })
+        assertEquals("dash-listed", listedVsUnsavable.single().file.id)
+
+        // Unsavable unsized DASH alone still falls back as a last-resort Video choice.
+        val unsavableAlone = FormatSelector.choices(media(unsavableDash), canMerge = false)
+        assertEquals(listOf("Video"), unsavableAlone.map { it.label })
+        assertEquals("dash-unsavable", unsavableAlone.single().file.id)
+    }
+
+    @Test
+    fun `audio-only streams offer only savable streams and exclude unsavable DASH audio`() {
+        val unsavableDashAudio = PlatformFormatFixtures.format(
+            id = "dash-audio-unsavable", ext = "m4a", protocol = "http_dash_segments",
+            url = "https://cdn.example/audio.mpd", vcodec = "none", acodec = "mp4a.40.2", abr = 256.0,
+        )
+        val savableHlsAudio = PlatformFormatFixtures.format(
+            id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2", abr = 96.0,
+        )
+        val savableDashAudio = PlatformFormatFixtures.format(
+            id = "dash-audio-listed", ext = "m4a", protocol = "http_dash_segments",
+            url = "https://cdn.example/listed-audio.mpd", vcodec = "none", acodec = "mp4a.40.2", abr = 128.0,
+            fragments = listOf("https://cdn.example/a-init.mp4", "https://cdn.example/a-1.m4s"),
+        )
+
+        // Savable HLS audio beats higher-bitrate unsavable DASH audio.
+        val hlsWins = FormatSelector.choices(media(unsavableDashAudio, savableHlsAudio), canMerge = false)
+        assertEquals(listOf("Audio only"), hlsWins.map { it.label })
+        assertEquals("hls-audio", hlsWins.single().file.id)
+
+        // Savable listed-fragment DASH audio beats higher-bitrate unsavable DASH audio.
+        val listedWins = FormatSelector.choices(media(unsavableDashAudio, savableDashAudio), canMerge = false)
+        assertEquals(listOf("Audio only"), listedWins.map { it.label })
+        assertEquals("dash-audio-listed", listedWins.single().file.id)
+
+        // Unsavable DASH audio alone offers no choice.
+        assertTrue(FormatSelector.choices(media(unsavableDashAudio), canMerge = false).isEmpty())
+    }
+
+    @Test
     fun `parsed parity fixture aligns choices and savedAs`() {
         val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
 
