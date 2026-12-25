@@ -8,9 +8,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +63,7 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
+import com.chaya.app.ui.theme.isLargeText
 import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +99,7 @@ fun ClipsButton(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) 
  * Lines chosen in the transcript: how many and their span, *Clip* to make them one, *Put right* for one line, and ×.
  * Tapping more lines in the transcript takes the choice to them.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (() -> Unit)?, onCancel: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
@@ -104,14 +109,33 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
         shadowElevation = 2.dp,
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
-        Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
-                Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
+        if (isLargeText()) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, bottom = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                        Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                        Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) { Icon(ChayaIcons.Close, contentDescription = "Stop choosing", tint = NightMuted) }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (onFix != null) TextButton(onClick = onFix, modifier = Modifier.heightIn(min = 48.dp)) { Text("Put right", color = NightMuted) }
+                    TextButton(onClick = onClip, modifier = Modifier.heightIn(min = 48.dp)) { Text("Clip", color = NightInk, style = MaterialTheme.typography.titleSmall) }
+                }
             }
-            if (onFix != null) TextButton(onClick = onFix) { Text("Put right", color = NightMuted) }
-            TextButton(onClick = onClip) { Text("Clip", color = NightInk, style = MaterialTheme.typography.titleSmall) }
-            IconButton(onClick = onCancel) { Icon(ChayaIcons.Close, contentDescription = "Stop choosing", tint = NightMuted) }
+        } else {
+            Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                    Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
+                }
+                if (onFix != null) TextButton(onClick = onFix) { Text("Put right", color = NightMuted) }
+                TextButton(onClick = onClip) { Text("Clip", color = NightInk, style = MaterialTheme.typography.titleSmall) }
+                IconButton(onClick = onCancel) { Icon(ChayaIcons.Close, contentDescription = "Stop choosing", tint = NightMuted) }
+            }
         }
     }
 }
