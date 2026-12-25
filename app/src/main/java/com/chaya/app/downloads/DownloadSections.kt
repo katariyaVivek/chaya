@@ -165,6 +165,11 @@ internal fun progressOf(task: DownloadTask): CardProgress {
         // Which half of a quality whose picture and sound come apart is on its way, as Chaya for Windows says it.
         DownloadStep.FetchingPicture -> transfer(task, "Picture")
         DownloadStep.FetchingSound -> transfer(task, "Sound")
+        // How far it had got stays in sight: nobody sharing it for a while is not a start from nothing.
+        DownloadStep.FindingPeople ->
+            CardProgress(task.progressFraction.takeIf { it > 0f }, "Finding people who share it", size)
+        is DownloadStep.FromPeople ->
+            transfer(task, if (step.people == 1) "From 1 person" else "From ${step.people} people")
         null -> transfer(task, null)
     }
 }

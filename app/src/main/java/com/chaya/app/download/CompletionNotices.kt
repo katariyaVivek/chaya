@@ -24,7 +24,8 @@ class CompletionNotices(private val appStartedAt: Long) {
                     announced -= task.id
                 }
                 DownloadState.COMPLETED -> {
-                    val new = task.id in running || task.updatedAt >= appStartedAt
+                    // A torrent's other files appear finished: the torrent is announced once, not each of them.
+                    val new = task.id in running || (task.updatedAt >= appStartedAt && !task.isTorrent)
                     if (new && announced.add(task.id)) finished += task
                     running -= task.id
                 }

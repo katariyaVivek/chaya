@@ -284,6 +284,16 @@ faster than APKs ship, so the app fetches newer releases itself.
   connection or server still failing after that fails the archive for a later retry, and any other
   file still failing is skipped like a gone one, so one bad file never holds up the rest. The card
   counts files ("40 of 120 files"); those counts are not stored.
+- **Torrents** (`startTorrent`, `torrent/`) are the fifth kind, on Android 9 and newer. `LibtorrentDownloader` runs
+  libtorrent through libtorrent4j. Its session, which others can reach, exists only while a torrent downloads, and the
+  native library is first loaded then, never as the app starts. Files arrive in `<name>.items/files/`, with what is needed
+  to go on in `<name>.items/resume`; they stay there when whole, since moving them could be cut short: the task becomes
+  the first file and the others are inserted as finished tasks, in one transaction. More than 100 files are packed by
+  the archives' packer. The one session has each torrent once, so a second tap goes on with the one that is there. Alerts of
+  the library are freed when their handler returns: read them inside it. The library also replaces the handler of
+  SIGSEGV; Android's runtime keeps its own first, and the unit tests load Java's `libjsig` for the same. Tests:
+  `LibtorrentDownloaderTest` (a real torrent from a second session on the same computer, `Sharer`),
+  `DownloadManagerTorrentTest`, `BrowserPageDownloadTest`, and `TorrentOnDeviceTest` on a device.
 - `DownloadService` is the foreground service with progress and Pause/Cancel actions.
 - Finished files are copied to public storage (Movies/Music/Pictures/Downloads) through MediaStore.
 
@@ -518,7 +528,7 @@ not another flag beside it.
 |---|---|---|---|
 | A download's life | `QUEUED → DOWNLOADING ⇄ PAUSED → COMPLETED \| FAILED \| CANCELLED` | `download/DownloadState` (its diagram and `isActive`, `isUnfinished`, `canResume`) | One enum, stored |
 | What a running download is doing | picture → sound → join; list → files → ZIP; Media3 pieces → *Saving as MP4* | `DownloadManager.runTracks`, `runArchive`, `startSavingAsFile` | Worked out from files on disk, so a killed app resumes |
-| What its card says it is doing | `FetchingPicture`, `FetchingSound`, `Joining`; `FindingPosts`, `FetchingFiles` (then *Making the ZIP*); `SavingAsMp4` | `download/DownloadStep`, `DownloadTask.step`; the card's text from `progressOf` | Sealed type, in memory only; dropped whenever the task stops running |
+| What its card says it is doing | `FetchingPicture`, `FetchingSound`, `Joining`; `FindingPosts`, `FetchingFiles` (then *Making the ZIP*); `FindingPeople`, `FromPeople`; `SavingAsMp4` | `download/DownloadStep`, `DownloadTask.step`; the card's text from `progressOf` | Sealed type, in memory only; dropped whenever the task stops running |
 | The sheet over the page | none, media, link, account, a stream's qualities, the ad blocker, the notification question (with its `AskedDownload`) | `browser/BrowserSheet`, `BrowserUiState.sheet` | One value: one sheet at a time, closed together on home or a tab switch, and on a new page except the ad blocker's (`forNewDocument`) |
 | Android's notification question | asked (the sentence), then waiting for Android's answer | `BrowserSheet.Notifications`, then `BrowserScreen`'s `awaitingPermission` | One value at each step; the answer is taken once (`answerNotifications`) |
 | A page | start screen, loading, loaded | `BrowserUiState.startedPage` / `finishedPage`, keyed by `navigationGeneration` | Pure functions; a late callback from an older document changes nothing |

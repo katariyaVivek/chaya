@@ -22,3 +22,6 @@
 # sherpa-onnx's JNI library finds its Kotlin classes and reads their fields by name (src/main/java/com/k2fsa/sherpa/onnx):
 # kept whole, so R8 renames nothing it looks up.
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+
+# libtorrent's library calls back into this class by name, and into the swig classes that extend its own.
+-keep class org.libtorrent4j.swig.** { *; }

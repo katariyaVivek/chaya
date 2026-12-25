@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.chaya.app.ChayaApplication
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.torrent.TorrentLink
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -59,6 +60,7 @@ class FileSearchViewModel @JvmOverloads constructor(
 
     fun tryAgain() = fileSearch.tryAgain(mySites())
     fun save(file: FoundFile) = app.downloadManager.startDownload(file.toDownload())
+    fun startTorrent(magnet: String, name: String?) = app.downloadManager.startTorrent(magnet, name)
 
     private companion object {
         // Not "words", which is the screen's own argument (Screen.FIND_WORDS)
@@ -81,6 +83,7 @@ class MySitesViewModel(application: Application) : AndroidViewModel(application)
     fun readSites() = sites.read()
 }
 
-/** The addresses in [tasks] that are saved or on their way, so a file is not offered twice. */
+/** The addresses in [tasks], and which torrents, that are saved or on their way, so a file is not offered twice. */
 internal fun savedAddresses(tasks: List<DownloadTask>): Set<String> =
-    tasks.filter { it.state != DownloadState.FAILED && it.state != DownloadState.CANCELLED }.mapTo(HashSet()) { it.url }
+    tasks.filter { it.state != DownloadState.FAILED && it.state != DownloadState.CANCELLED }
+        .flatMapTo(HashSet()) { listOfNotNull(it.url, TorrentLink.idOf(it.url)) }

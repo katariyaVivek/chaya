@@ -2,6 +2,7 @@ package com.chaya.app.filesearch
 
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadRequest
+import com.chaya.app.torrent.TorrentLink
 import com.chaya.app.ui.player.clockOf
 import org.json.JSONException
 import org.json.JSONObject
@@ -43,7 +44,7 @@ enum class FoundAs {
     /** A page to read, of one of the person's sites. */
     PAGE,
 
-    /** A magnet link, which the person's torrent app opens; Chaya downloads no torrents. */
+    /** A magnet link: the file comes from the people who share it. */
     TORRENT,
 }
 
@@ -111,11 +112,9 @@ data class FoundFile(
 
     /** Which torrent a magnet link is of, however else two sources write it; null for anything else. */
     internal val torrent: String?
-        get() = if (foundAs == FoundAs.TORRENT) INFOHASH.find(url)?.groupValues?.get(1)?.lowercase() else null
+        get() = TorrentLink.idOf(url)
 
     companion object {
-        private val INFOHASH = Regex("[?&]xt=urn:btih:(\\w+)", RegexOption.IGNORE_CASE)
-
         /** Where the server a result is on says more than the source's name does. */
         private val SHOWS_HOST = setOf(FileSource.MINE, FileSource.ODCRAWLER, FileSource.EYEDEX)
 

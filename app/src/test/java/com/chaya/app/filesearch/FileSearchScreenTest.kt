@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.isWords
+import com.chaya.app.download.DownloadTask
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
 import androidx.lifecycle.SavedStateHandle
@@ -67,7 +68,7 @@ class FileSearchScreenTest {
                 onSave = { events += "save ${it.name}" },
                 onOpenPage = { events += "page $it" },
                 onOpenLink = { events += "link $it" },
-                onOpenTorrent = { events += "torrent ${it.url}" },
+                onTorrent = { events += "torrent ${it.url}" },
                 onManageSites = { events += "sites" },
                 onNavigateBack = {},
             )
@@ -111,14 +112,19 @@ class FileSearchScreenTest {
     }
 
     @Test
-    fun `a page opens in the browser and a torrent in the torrent app`() {
+    fun `a page opens in the browser, and a torrent is saved until it is in the Library`() {
         val page = film.copy(name = "A story", url = "https://a.example/story", source = FileSource.MINE, foundAs = FoundAs.PAGE)
         val torrent = film.copy(name = "Ubuntu", url = "magnet:?xt=urn:btih:aa", source = FileSource.TORRENTS, foundAs = FoundAs.TORRENT, seeds = 4)
-        show(run(FileSource.MINE to SourceAnswer.Found(listOf(page)), FileSource.TORRENTS to SourceAnswer.Found(listOf(torrent))))
+        val here = torrent.copy(name = "Debian", url = "magnet:?dn=Debian&xt=urn:btih:BB")
+        val saved = savedAddresses(listOf(DownloadTask(id = 1, url = "magnet:?xt=urn:btih:bb&tr=x", pageUrl = null, fileName = "Debian", mimeType = null)))
+        show(run(FileSource.MINE to SourceAnswer.Found(listOf(page)), FileSource.TORRENTS to SourceAnswer.Found(listOf(torrent, here))), saved)
         composeRule.onNodeWithText("A story").performClick()
         composeRule.onNodeWithContentDescription("Open A story").performClick()
-        composeRule.onNodeWithContentDescription("Open Ubuntu in your torrent app").performClick()
-        assertEquals(listOf("page https://a.example/story", "page https://a.example/story", "torrent magnet:?xt=urn:btih:aa"), events)
+        composeRule.onNodeWithContentDescription("Save Ubuntu").performClick()
+        composeRule.onNodeWithText("Ubuntu").performClick()
+        composeRule.onNodeWithContentDescription("Debian is in the Library").assertIsNotEnabled()
+        composeRule.onNodeWithText("Debian").performClick()
+        assertEquals(listOf("page https://a.example/story", "page https://a.example/story", "torrent ${torrent.url}", "torrent ${torrent.url}"), events)
     }
 
     @Test
