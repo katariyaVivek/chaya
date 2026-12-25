@@ -204,6 +204,7 @@ body.showing-downloads .main { padding-top: var(--space-4); }
   flex-direction: column;
   justify-content: flex-end;
   min-height: clamp(280px, 44vh, 440px);
+  height: max-content;
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--screen);
@@ -218,10 +219,21 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(90deg, rgb(0 0 0 / 0.8), rgb(0 0 0 / 0.45) 42%, transparent 72%),
-    linear-gradient(0deg, rgb(0 0 0 / 0.55), transparent 48%);
+    linear-gradient(90deg, rgb(0 0 0 / 0.55), transparent 65%),
+    linear-gradient(0deg, rgb(0 0 0 / 0.45), transparent 50%);
 }
-.hero__copy { position: relative; display: grid; gap: var(--space-1); max-width: 620px; padding: var(--space-5) var(--space-5) var(--space-4); }
+.hero__copy {
+  position: relative;
+  display: grid;
+  gap: var(--space-1);
+  max-width: 620px;
+  margin: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--screen-shade);
+  backdrop-filter: blur(var(--surface-blur));
+  box-sizing: border-box;
+}
 .hero__eyebrow { margin: 0; font: 600 var(--text-sm) / var(--leading-sm) var(--font-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--screen-text-muted); }
 .hero__title { margin: 0; font: 700 clamp(1.875rem, 4vw, 3.25rem) / 1.05 var(--font-ui); letter-spacing: -0.035em; overflow-wrap: anywhere; }
 .hero__meta { margin: 0; color: var(--screen-text-muted); font: var(--text-md) / var(--leading-md) var(--font-ui); }
