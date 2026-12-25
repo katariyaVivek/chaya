@@ -30,6 +30,10 @@ import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
+import com.chaya.app.torrent.TorrentDownloader
+import com.chaya.app.torrent.TorrentException
+import com.chaya.app.torrent.TorrentFiles
+import com.chaya.app.torrent.TorrentLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -104,6 +108,8 @@ class DownloadManager(
     private val relookup: Relookup? = null,
     /** Process-scoped connectivity monitor for auto-resume; null in tests that do not exercise network recovery. */
     private val networkMonitor: NetworkMonitor? = null,
+    /** Fetches torrents; null where Chaya can't. */
+    private val torrents: TorrentDownloader? = null,
     /** Monotonic clock in milliseconds for transfer speed sampling; replaced in tests. */
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
     /** Copies finished files to public storage (MediaStore); replaced in tests. */
@@ -283,6 +289,7 @@ class DownloadManager(
             monitor.isOnline.collect { online ->
                 if (!online) {
                     pauseOfflineArchiveRetries()
+                    stopOfflineTorrents()
                 } else if (!wasOnline) {
                     resumeWaitingTasks()
                 }
@@ -332,7 +339,7 @@ class DownloadManager(
         for (task in _downloads.value) {
             if (task.id !in alreadyFinished || task.state != DownloadState.COMPLETED || task.isOwn) continue
             val path = task.filePath ?: continue
-            cleanWorkFiles(path, isArchive = task.isArchive)
+            if (task.isTorrent) tidyTorrent(task) else cleanWorkFiles(path, isArchive = task.isArchive)
             if (task.exportedUri == null && File(path).isFile) {
                 launchGalleryExport(task.id)
             }
@@ -534,6 +541,52 @@ class DownloadManager(
         }
     }
 
+    /**
+     * Fetches the torrent of the link [magnet] from the people who share it; it is called [name] until its files say what
+     * they are called. One that is here already and unfinished goes on instead: two of it would share one set of people.
+     */
+    fun startTorrent(magnet: String, name: String? = null) {
+        val which = TorrentLink.idOf(magnet) ?: return
+        scope.launch {
+            torrentStarts.withLock {
+                ready.await()
+                val same = _downloads.value.firstOrNull {
+                    it.isTorrent && it.state != DownloadState.COMPLETED && TorrentLink.idOf(it.url) == which
+                }
+                if (same != null) {
+                    resumeDownload(same.id)
+                    return@launch
+                }
+                val id = nextId()
+                val title = name ?: TorrentLink.nameIn(magnet)
+                // Its files go in a folder beside this name; nothing is ever written to the name itself
+                val place = reserveFileName(sanitize(title ?: "Torrent"))
+                try {
+                    val task = DownloadTask(
+                        id = id,
+                        url = magnet,
+                        pageUrl = null,
+                        fileName = place.name,
+                        mimeType = null,
+                        filePath = place.absolutePath,
+                        state = DownloadState.DOWNLOADING,
+                        title = title,
+                        step = DownloadStep.FindingPeople,
+                    )
+                    if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
+                        val failed = task.copy(state = DownloadState.FAILED, step = null, error = DownloadError.StorageFull)
+                        dao.insert(DownloadEntity.fromTask(failed))
+                        synchronized(lockOf(id)) { append(failed) }
+                        return@launch
+                    }
+                    storeThenStart(task) { runTorrent(id, runOf(id)) }
+                } finally {
+                    releaseReservedPath(place)
+                }
+            }
+        }
+    }
+
     fun pauseDownload(id: Long) {
         val before = find(id) ?: return
         if (before.state != DownloadState.DOWNLOADING && before.state != DownloadState.WAITING_FOR_NETWORK) return
@@ -546,7 +599,7 @@ class DownloadManager(
                 return@synchronized null
             }
             newRun(id)
-            if (isStream(current.url, current.mimeType)) {
+            if (current.isStream) {
                 val paused = current.copy(
                     state = DownloadState.PAUSED,
                     bytesPerSecond = 0L,
@@ -559,7 +612,14 @@ class DownloadManager(
             }
         } ?: return
 
-        if (t.isArchive) {
+        if (t.isTorrent) {
+            changeNow(id) {
+                if (it.state != DownloadState.DOWNLOADING && it.state != DownloadState.WAITING_FOR_NETWORK) it
+                else it.copy(state = DownloadState.PAUSED)
+            }
+            torrents?.stop(id)
+            scope.launch { persist(id) }
+        } else if (t.isArchive) {
             // Paused before the listing is told to stop: a listing that ends sees the pause and does not restart.
             changeNow(id) {
                 if (it.state != DownloadState.DOWNLOADING && it.state != DownloadState.WAITING_FOR_NETWORK) it
@@ -567,7 +627,7 @@ class DownloadManager(
             }
             stopArchive(t)
             scope.launch { persist(id) }
-        } else if (isStream(t.url, t.mimeType)) {
+        } else if (t.isStream) {
             obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).pauseStream(id)
             scope.launch { persist(id) }
         } else {
@@ -601,7 +661,17 @@ class DownloadManager(
             val t = find(id) ?: return@launch
             if (!checkStorageForResume(t)) return@launch
 
-            if (t.isArchive) {
+            if (t.isTorrent) {
+                beforeResumeTakes(id)
+                val resumed = synchronized(lockOf(id)) {
+                    if (runOf(id) != startRun) return@synchronized false
+                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    apply(current.copy(state = DownloadState.DOWNLOADING, error = null, step = DownloadStep.FindingPeople))
+                    runTorrent(id, newRun(id))
+                    true
+                }
+                if (resumed) scope.launch { persist(id) }
+            } else if (t.isArchive) {
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -613,12 +683,12 @@ class DownloadManager(
                     true
                 }
                 if (resumed) scope.launch { persist(id) }
-            } else if (isStream(t.url, t.mimeType) && t0.state == DownloadState.FAILED && t.lookup != null &&
+            } else if (t.isStream && t0.state == DownloadState.FAILED && t.lookup != null &&
                 t.error?.isDenied == true
             ) {
                 // Tried again after the site refused a looked-up stream: its address has expired, so look it up first.
                 retryDeniedStream(t)
-            } else if (isStream(t.url, t.mimeType)) {
+            } else if (t.isStream) {
                 val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
                 val fallbackUa = userAgent()
                 beforeResumeTakes(id)
@@ -708,8 +778,8 @@ class DownloadManager(
             scope.launch { persist(id) }
             return
         }
-        downloader.cancel(id)
-        if (isStream(t.url, t.mimeType)) obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).stopStream(id)
+        if (t.isTorrent) torrents?.stop(id) else downloader.cancel(id)
+        if (t.isStream) obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).stopStream(id)
 
         // As with a pause, the task as it is once the transfer is stopped.
         changeNow(id) {
@@ -827,8 +897,12 @@ class DownloadManager(
             _downloads.update { list -> list.filterNot { it.id == id } }
             latest
         }
+        if (current != null && current.isTorrent) {
+            deleteTorrent(current)
+            return
+        }
         downloader.cancel(id)
-        if (current != null && isStream(current.url, current.mimeType)) {
+        if (current != null && current.isStream) {
             obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
         } else if (current != null) {
             existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
@@ -850,6 +924,25 @@ class DownloadManager(
             }
         }
         scope.launch { dao.delete(id) }
+    }
+
+    /**
+     * Stops torrent [t] and deletes its files; one file of a torrent that is whole is deleted alone, and the folder with
+     * the last of them.
+     */
+    private fun deleteTorrent(t: DownloadTask) {
+        val folder = torrentFolder(t)
+        val stopped = torrents?.stop(t.id)
+        t.exportedUri?.let(galleryExporter::delete)
+        scope.launch {
+            // After a storing of the finished torrent that is under way, which would put the row back
+            rowWrites.withLock { dao.delete(t.id) }
+            // What it still has in memory is written as it stops
+            stopped?.join()
+            if (t.state == DownloadState.COMPLETED) t.filePath?.let { File(it).delete() }
+            val others = _downloads.value.any { it.filePath?.startsWith("${folder.path}/") == true }
+            if (!others) folder.deleteRecursively()
+        }
     }
 
     /** Removes any `*.saving` partial files associated with [t] (whether or not `filePath` was assigned yet). */
@@ -906,7 +999,7 @@ class DownloadManager(
     /** Returns cache-aware playback for a stream task, or null for plain files. */
     fun streamPlaybackFor(taskId: Long): StreamPlayback? {
         val t = find(taskId) ?: return null
-        if (!isStream(t.url, t.mimeType)) return null
+        if (!t.isStream) return null
         val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
         val headers = streamHeadersFor(t)
         return StreamPlayback(
@@ -1020,6 +1113,104 @@ class DownloadManager(
                 referer = headers.referer,
                 streamKeys = streamKeys
             )
+        }
+    }
+
+    // ------------------------------------------------------------------ //
+    // Torrents
+    // ------------------------------------------------------------------ //
+
+    /** Held while a torrent is looked for among the downloads and added, so two taps of one link add it once. */
+    private val torrentStarts = Mutex()
+
+    /** Where torrent [t] keeps its files, which stay there once it is whole. */
+    private fun torrentFolder(t: DownloadTask): File {
+        val path = File(t.filePath ?: File(saveDir, t.fileName).path)
+        return if (t.state != DownloadState.COMPLETED) File("${path.path}$ITEMS_SUFFIX")
+        else generateSequence(path) { it.parentFile }.firstOrNull { it.parentFile == saveDir } ?: path
+    }
+
+    /** Begins torrent [id], or goes on with it, for [run]. Called under its lock, once it is DOWNLOADING. */
+    private fun runTorrent(id: Long, run: Long) {
+        val t = find(id) ?: return
+        val torrents = torrents ?: return failRun(id, run, TorrentException("Torrents can't be downloaded here"))
+        // It would only look for people it cannot reach
+        if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(id, run)
+        torrents.start(id, t.url, torrentFolder(t), object : TorrentDownloader.Listener {
+            override fun found(name: String, totalBytes: Long, hereBytes: Long) {
+                val here = find(id) ?: return
+                if (freeBytes(saveDir) < totalBytes - hereBytes + MIN_FREE_BYTES_TO_START) {
+                    throw IOException("No space left on device")
+                }
+                if (here.title == null) {
+                    withRun(id, run) { find(id)?.let { apply(it.copy(title = name.ifBlank { null })) } }
+                }
+            }
+
+            override fun progress(downloadedBytes: Long, totalBytes: Long?, people: Int) {
+                withRun(id, run) {
+                    setStep(id, if (people == 0) DownloadStep.FindingPeople else DownloadStep.FromPeople(people))
+                    this@DownloadManager.progress(id, downloadedBytes, totalBytes ?: find(id)?.totalBytes)
+                }
+            }
+
+            override fun finished() = torrentFinished(id, run)
+
+            override fun failed(error: Throwable) = failRun(id, run, error)
+        })
+    }
+
+    /** Torrent [id] is whole: its files are finished downloads from here on, all of them at once. */
+    private fun torrentFinished(id: Long, run: Long) {
+        val folder = torrentFolder(find(id) ?: return)
+        val inside = TorrentDownloader.filesIn(folder)
+        val files = TorrentFiles.wholeIn(inside)
+        if (files.isEmpty()) return failRun(id, run, TorrentException("There was nothing to save"))
+        if (TorrentFiles.needZip(files)) {
+            withRun(id, run) {
+                setStep(id, DownloadStep.FetchingFiles(saved = files.size, found = files.size))
+                val name = find(id)?.fileName ?: return@withRun
+                packArchive(id, run, inside, files.map { it.relativeTo(inside).path }, File(folder, "$name.zip"))
+            }
+            return
+        }
+        val ids = files.indices.map { if (it == 0) id else idCounter.incrementAndGet() }
+        val committed = withRun(id, run) {
+            val task = find(id) ?: return@withRun
+            val tasks = TorrentFiles.asTasks(task, files, ids, ::mimeTypeOf, System.currentTimeMillis())
+            commitCompletedLocked(id) { tasks.first() }
+            tasks.drop(1).forEach(::append)
+        }
+        if (!committed) return
+        scope.launch {
+            // As they are now: one removed meanwhile is not stored
+            rowWrites.withLock { dao.insertAll(ids.mapNotNull(::find).map(DownloadEntity::fromTask)) }
+            find(id)?.let(::tidyTorrent)
+            ids.forEach(::launchGalleryExport)
+        }
+    }
+
+    /** Deletes what only an unfinished torrent needs, beside the files of [t]. */
+    private fun tidyTorrent(t: DownloadTask) {
+        val folder = torrentFolder(t)
+        TorrentDownloader.resumeFileIn(folder).delete()
+        // The files are in the ZIP
+        if (t.filePath?.let { File(it).parentFile } == folder) TorrentDownloader.filesIn(folder).deleteRecursively()
+    }
+
+    private fun mimeTypeOf(name: String): String? =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+
+    /** Torrents wait for the connection when the phone has lost it, and go on with the rest when it is back. */
+    private fun stopOfflineTorrents() {
+        for (t in _downloads.value) {
+            if (!t.isTorrent || t.state != DownloadState.DOWNLOADING) continue
+            synchronized(lockOf(t.id)) {
+                // Not one whose files are all here and only being packed
+                if (find(t.id)?.step is DownloadStep.FetchingFiles) return@synchronized
+                waitForNetwork(t.id)
+                torrents?.stop(t.id)
+            }
         }
     }
 
@@ -1645,7 +1836,7 @@ class DownloadManager(
             val done = entries.count { File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() }
             val next = entries.firstOrNull { !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() }
             setStep(id, DownloadStep.FetchingFiles(saved = done, found = entries.size))
-            if (next == null) packArchive(id, run, folder, entries) else fetchArchiveEntry(t, run, folder, next)
+            if (next == null) packArchive(id, run, folder, entries.map { it.name }) else fetchArchiveEntry(t, run, folder, next)
         }
     }
 
@@ -1802,9 +1993,10 @@ class DownloadManager(
      * Packs every fetched file into the ZIP, names the ones that could not be fetched, tidies up, and completes.
      * Like [joinTracks], only one packer writes `<output>.zipping` at a time: a pause and resume while packing
      * adopts the active [Pack] instead of launching a second writer, and a pause, cancel, or delete takes effect
-     * when the packer finishes by discarding `<output>.zipping` while keeping `.items/` intact.
+     * when the packer finishes by discarding `<output>.zipping` while keeping `.items/` intact. The ZIP is [into], or else
+     * the download's own file.
      */
-    private fun packArchive(id: Long, run: Long, folder: File, entries: List<ArchiveEntry>) {
+    private fun packArchive(id: Long, run: Long, folder: File, names: List<String>, into: File? = null) {
         synchronized(lockOf(id)) {
             if (!stillRunning(id, run)) return
             packs[id]?.let {
@@ -1813,13 +2005,13 @@ class DownloadManager(
             }
             val pack = Pack(askedBy = run)
             packs[id] = pack
-            scope.launch { packNow(id, pack, folder, entries) }
+            scope.launch { packNow(id, pack, folder, names, into) }
         }
     }
 
-    private suspend fun packNow(id: Long, pack: Pack, folder: File, entries: List<ArchiveEntry>) {
+    private suspend fun packNow(id: Long, pack: Pack, folder: File, names: List<String>, into: File?) {
         val output = synchronized(lockOf(id)) {
-            val file = if (stillRunning(id, pack.askedBy)) find(id)?.filePath?.let(::File) else null
+            val file = if (stillRunning(id, pack.askedBy)) into ?: find(id)?.filePath?.let(::File) else null
             if (file == null) packs.remove(id, pack)
             file
         } ?: return
@@ -1830,13 +2022,13 @@ class DownloadManager(
                 // Pictures and videos are compressed already; storing them as they are is faster and no bigger.
                 zip.setLevel(Deflater.NO_COMPRESSION)
                 val missing = mutableListOf<String>()
-                for (entry in entries) {
-                    val file = File(folder, entry.name)
+                for (name in names) {
+                    val file = File(folder, name)
                     if (!file.exists()) {
-                        missing += entry.name
+                        missing += name
                         continue
                     }
-                    zip.putNextEntry(ZipEntry(entry.name).apply { time = file.lastModified() })
+                    zip.putNextEntry(ZipEntry(name).apply { time = file.lastModified() })
                     file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
@@ -1874,7 +2066,15 @@ class DownloadManager(
                     output.delete()
                     if (packing.renameTo(output)) {
                         val length = output.length()
-                        commitCompletedLocked(id) { it.copy(downloadedBytes = length, totalBytes = length) }
+                        commitCompletedLocked(id) {
+                            it.copy(
+                                fileName = output.name,
+                                filePath = output.absolutePath,
+                                mimeType = ARCHIVE_MIME,
+                                downloadedBytes = length,
+                                totalBytes = length,
+                            )
+                        }
                     } else {
                         packing.delete()
                         failRun(id, pack.askedBy, IOException("Couldn't keep the archive"))
@@ -1886,6 +2086,7 @@ class DownloadManager(
         if (committed) {
             persist(id)
             folder.deleteRecursively()
+            find(id)?.takeIf { it.isTorrent }?.let(::tidyTorrent)
             launchGalleryExport(id)
         }
     }
@@ -2457,7 +2658,9 @@ class DownloadManager(
         DownloadStep.FetchingPicture,
         DownloadStep.FetchingSound -> true
         is DownloadStep.FetchingFiles -> !step.packing
+        is DownloadStep.FromPeople -> true
         is DownloadStep.FindingPosts,
+        DownloadStep.FindingPeople,
         DownloadStep.Joining,
         is DownloadStep.SavingAsMp4 -> false
     }
@@ -2548,6 +2751,7 @@ class DownloadManager(
     /** Bytes already on disk for a partial HTTP download; for a picture-plus-sound task, across both files. */
     private fun partialBytes(t: DownloadTask): Long {
         val path = t.filePath ?: return 0L
+        if (t.isTorrent) return t.downloadedBytes // Its pieces arrive in any order: only the downloader knows
         if (t.isArchive) return File("$path$ITEMS_SUFFIX").takeIf { it.isDirectory }?.let(::folderBytes) ?: 0L
         // A file fetched several pieces at a time has gaps until it is whole: count what its piece record says.
         return if (t.audioUrl != null) trackFiles(path).sumOf(PieceLog::bytesOnDisk) else PieceLog.bytesOnDisk(File(path))

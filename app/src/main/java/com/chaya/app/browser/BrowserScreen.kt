@@ -118,6 +118,8 @@ import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.torrent.TorrentLink
+import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
@@ -191,6 +193,7 @@ fun BrowserScreen(
     val linkState by viewModel.linkState.collectAsState()
     var urlInput by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
+    val startTorrent = rememberTorrentStarter(snackbarHostState, viewModel::startTorrent)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -623,6 +626,7 @@ fun BrowserScreen(
     fun navigateToUrl(rawInput: String) {
         val query = rawInput.trim()
         if (query.isEmpty()) return
+        TorrentLink.inText(query)?.let { return startTorrent(it, null) }
 
         val targetUrl = addressFor(query)
         urlInput = targetUrl
@@ -707,6 +711,7 @@ fun BrowserScreen(
             text.isEmpty() -> scope.launch {
                 snackbarHostState.showSnackbar("Your clipboard is empty", duration = SnackbarDuration.Short)
             }
+            TorrentLink.inText(text) != null -> navigateToUrl(text)
             // A link to a video or supported site opens its download sheet; non-media http(s) links fall back to the browser.
             viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = false) -> Unit
             text.startsWith("http://") || text.startsWith("https://") -> navigateToUrl(text)
@@ -757,10 +762,14 @@ fun BrowserScreen(
 
     /**
      * Opens a new tab, on the start screen or at [url]; past the limit, [url] opens in the tab shown instead and this
-     * is false. The tab remembers how it came to be open ([from]), and the tab shown when that has a page: Back returns
+     * is false, as for a torrent's link, which opens nothing. The tab remembers how it came to be open ([from]), and the tab shown when that has a page: Back returns
      * there ([BackStep]). Not when [overShown] is false: the person was on Home or in the Library, not on that page.
      */
     fun openNewTab(url: String?, from: TabFrom, overShown: Boolean = true): Boolean {
+        if (url != null && TorrentLink.isOne(url)) {
+            startTorrent(url, null)
+            return false
+        }
         if (!tabs.canOpenMore) {
             showMessage("Close a tab to open another (up to ${tabs.maxTabs})")
             if (url != null) navigateToUrl(url)
@@ -797,6 +806,7 @@ fun BrowserScreen(
                 openNewTab(null, TabFrom.START, overShown = false)
                 showMessage("Nothing is copied yet. Type or paste a link here")
             }
+            TorrentLink.inText(text) != null -> navigateToUrl(text)
             viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = true) -> Unit
             text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text, TabFrom.OUTSIDE, overShown = false)
             else -> {
@@ -1047,7 +1057,9 @@ fun BrowserScreen(
     LaunchedEffect(sharedText) {
         val text = sharedText ?: return@LaunchedEffect
         SharedLinks.consume(text)
-        if (!viewModel.openLink(text, allowOther = true, fallbackToBrowser = false)) {
+        if (TorrentLink.inText(text) != null) {
+            navigateToUrl(text)
+        } else if (!viewModel.openLink(text, allowOther = true, fallbackToBrowser = false)) {
             showMessage("No web link was found in what you shared.")
         }
         if (arriving && openedOverResults()) {
@@ -1618,6 +1630,10 @@ internal fun createChayaWebView(
             val route = ExternalLinks.route(url, hasGesture, isRedirect, lastTapAt?.let { now - it })
             if (route == ExternalLinks.Route.WEB) return false
             if (route == ExternalLinks.Route.BLOCK) return true
+            if (TorrentLink.isOne(url)) {
+                callbacks.onOpenInNewTab(url)
+                return true
+            }
             // A tap on the page that sends the person to the Play Store, not a link they tapped: an ad's doing.
             if (!adBlock.appLinkAsked(url, isRedirect)) return true
             val opened = ExternalLinks.intentFor(url)?.let { intent ->

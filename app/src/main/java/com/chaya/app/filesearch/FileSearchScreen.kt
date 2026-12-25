@@ -1,10 +1,6 @@
 package com.chaya.app.filesearch
 
 import android.Manifest
-import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -74,9 +69,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.IconEdge
 import com.chaya.app.ui.components.MinTouchTarget
@@ -125,19 +120,7 @@ fun FileSearchScreen(
         waiting = null
     }
 
-    fun openTorrent(torrent: FoundFile) {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, torrent.url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } catch (_: ActivityNotFoundException) {
-            scope.launch {
-                val answer = snackbarHostState.showSnackbar("No app on this phone opens torrents", actionLabel = "Copy link")
-                if (answer == SnackbarResult.ActionPerformed) {
-                    context.getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText("Torrent", torrent.url))
-                }
-            }
-        }
-    }
+    val startTorrent = rememberTorrentStarter(snackbarHostState, viewModel::startTorrent)
 
     var managing by rememberSaveable { mutableStateOf(false) }
     if (managing) {
@@ -165,7 +148,7 @@ fun FileSearchScreen(
         },
         onOpenPage = onOpenPage,
         onOpenLink = onOpenLink,
-        onOpenTorrent = ::openTorrent,
+        onTorrent = { startTorrent(it.url, it.name) },
         onManageSites = { managing = true },
         onNavigateBack = onNavigateBack,
         snackbarHostState = snackbarHostState,
@@ -183,7 +166,7 @@ internal fun FileSearchContent(
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenTorrent: (FoundFile) -> Unit,
+    onTorrent: (FoundFile) -> Unit,
     onManageSites: () -> Unit,
     onNavigateBack: () -> Unit,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -250,7 +233,7 @@ internal fun FileSearchContent(
                         "each is still there. Add sites of your own to search them too."
                 )
             } else {
-                Results(run, saved, onTryAgain, onSave, onOpenPage, onOpenLink, onOpenTorrent)
+                Results(run, saved, onTryAgain, onSave, onOpenPage, onOpenLink, onTorrent)
             }
         }
     }
@@ -309,7 +292,7 @@ private fun Results(
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenTorrent: (FoundFile) -> Unit,
+    onTorrent: (FoundFile) -> Unit,
 ) {
     val looking = run.lookingWords
     val failed = run.failedWords
@@ -336,16 +319,17 @@ private fun Results(
             }
         }
         items(run.files, key = { it.url }) { file ->
+            val inLibrary = file.url in saved || file.torrent in saved
             FileRow(
                 file = file,
-                saved = file.url in saved,
+                saved = inLibrary,
                 onSave = { onSave(file) },
                 onOpen = {
                     when (file.foundAs) {
                         FoundAs.FILE -> onOpenPage(file.folder ?: file.url)
                         FoundAs.VIDEO_PAGE -> onOpenLink(file.url)
                         FoundAs.PAGE -> onOpenPage(file.url)
-                        FoundAs.TORRENT -> onOpenTorrent(file)
+                        FoundAs.TORRENT -> if (!inLibrary) onTorrent(file)
                     }
                 },
                 modifier = Modifier.animateItem(),
@@ -402,7 +386,7 @@ private fun FileRow(file: FoundFile, saved: Boolean, onSave: () -> Unit, onOpen:
             )
         }
         when (file.foundAs) {
-            FoundAs.FILE -> IconButton(onClick = onSave, enabled = !saved) {
+            FoundAs.FILE, FoundAs.TORRENT -> IconButton(onClick = if (file.foundAs == FoundAs.FILE) onSave else onOpen, enabled = !saved) {
                 Icon(
                     imageVector = if (saved) ChayaIcons.Done else ChayaIcons.Download,
                     contentDescription = if (saved) "${file.name} is in the Library" else "Save ${file.name}",
@@ -415,13 +399,6 @@ private fun FileRow(file: FoundFile, saved: Boolean, onSave: () -> Unit, onOpen:
             FoundAs.PAGE -> IconButton(onClick = onOpen) {
                 Icon(ChayaIcons.OpenInNew, contentDescription = "Open ${file.name}", tint = MaterialTheme.colorScheme.onSurface)
             }
-            FoundAs.TORRENT -> IconButton(onClick = onOpen) {
-                Icon(
-                    ChayaIcons.OpenInNew,
-                    contentDescription = "Open ${file.name} in your torrent app",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
         }
     }
 }
@@ -430,7 +407,7 @@ private fun opensAs(foundAs: FoundAs): String = when (foundAs) {
     FoundAs.FILE -> "Open its folder"
     FoundAs.VIDEO_PAGE -> "See its qualities"
     FoundAs.PAGE -> "Open the page"
-    FoundAs.TORRENT -> "Open in your torrent app"
+    FoundAs.TORRENT -> "Save it"
 }
 
 /** The result's picture; its kind's icon underneath shows through until it loads, or without one. */

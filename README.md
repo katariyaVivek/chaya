@@ -169,6 +169,8 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
   (MIT), each built from its pinned release by the scripts in `desktop/engine/`, with its licence and the way to its
   source in the installer's `engine/licenses/`.
+- On Android, [libtorrent](https://libtorrent.org/) (BSD) through
+  [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), which downloads torrents.
 - The ad lists in `app/src/main/assets/adblock/` are [EasyList and EasyPrivacy](https://easylist.to/), by The
   EasyList authors, used under the
   [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) licence.

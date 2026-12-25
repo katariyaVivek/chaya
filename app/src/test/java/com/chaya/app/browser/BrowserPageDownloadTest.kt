@@ -1,11 +1,18 @@
 package com.chaya.app.browser
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,12 +23,14 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import androidx.room.Room
 import com.chaya.app.ChayaApplication
+import com.chaya.app.SharedLinks
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.home.Place
+import com.chaya.app.torrent.FakeTorrents
 import com.chaya.app.ui.navigation.ChayaNavHost
 import com.chaya.app.ui.navigation.goTo
 import com.chaya.app.ui.theme.ChayaTheme
@@ -56,6 +65,7 @@ class BrowserPageDownloadTest {
     private lateinit var nav: NavHostController
     private lateinit var database: ChayaDatabase
     private lateinit var downloads: DownloadManager
+    private val torrents = FakeTorrents()
 
     @Before
     fun start() {
@@ -65,8 +75,9 @@ class BrowserPageDownloadTest {
         server.start()
         allowNotifications(true)
         val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("chaya_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         database = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
-        downloads = DownloadManager(context, database.downloadDao())
+        downloads = DownloadManager(context, database.downloadDao(), torrents = torrents)
         runBlocking { downloads.restore() }
         // AndroidX gives every view model the first application it was given, which here is the first test's
         val app = ViewModelProvider(rule.activity)[BrowserViewModel::class.java].getApplication<ChayaApplication>()
@@ -222,5 +233,86 @@ class BrowserPageDownloadTest {
         assertEquals("Invoice.pdf", named("attachment"))
         assertEquals("Invoice.pdf", named(null))
         assertEquals("Server.pdf", named("attachment; filename=\"Server.pdf\""))
+    }
+
+    /** A link to [url] on the page shown, tapped, or followed by the page alone. */
+    private fun follows(url: String, tapped: Boolean): Boolean {
+        val request = object : WebResourceRequest {
+            override fun getUrl(): Uri = Uri.parse(url)
+            override fun isForMainFrame() = true
+            override fun isRedirect() = false
+            override fun hasGesture() = tapped
+            override fun getMethod() = "GET"
+            override fun getRequestHeaders() = emptyMap<String, String>()
+        }
+        return rule.runOnUiThread<Boolean> { shownWebView().let { it.webViewClient.shouldOverrideUrlLoading(it, request) } }
+            .also { rule.waitForIdle() }
+    }
+
+    private fun torrentsStarted(count: Int) = rule.waitUntil(10_000) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+        torrents.runs.size == count
+    }
+
+    @Test
+    fun `a page's torrent link is explained once, and then downloaded`() {
+        load("https://site.example/films")
+        assertTrue(follows(TORRENT, tapped = true))
+        rule.onNodeWithText("Before your first torrent").assertExists()
+        rule.onNodeWithText("Cancel").performClick()
+        runBlocking { downloads.drainBackgroundWork() }
+        assertTrue("not before the person agreed", torrents.runs.isEmpty())
+
+        follows(TORRENT, tapped = true)
+        rule.onNodeWithText("Download").performClick()
+        torrentsStarted(1)
+        assertEquals(TORRENT, torrents.runs.single().magnet)
+
+        follows(TORRENT.replace("ab", "cd"), tapped = true)
+        rule.onNodeWithText("Before your first torrent").assertDoesNotExist()
+        torrentsStarted(2)
+        rule.onNodeWithContentDescription("Tabs (1)").assertExists()
+        assertEquals("https://site.example/films", rule.runOnIdle { shownWebView().url })
+    }
+
+    @Test
+    fun `a page cannot start a torrent by itself`() {
+        load("https://site.example/films")
+        assertTrue(follows(TORRENT, tapped = false))
+        rule.onNodeWithText("Before your first torrent").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a torrent link typed or shared to Chaya is downloaded, not searched for`() {
+        rule.runOnIdle { PagesToOpen.open(TORRENT) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Download").performClick()
+        torrentsStarted(1)
+        rule.runOnIdle { SharedLinks.offer("See this: ${TORRENT.replace("ab", "cd")}") }
+        rule.waitForIdle()
+        torrentsStarted(2)
+        rule.onNodeWithText("History").assertExists()
+    }
+
+    @Test
+    fun `a torrent waits for the notification question, whatever its answer`() {
+        allowNotifications(false)
+        rule.runOnIdle { PagesToOpen.open(TORRENT) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Download").performClick()
+        rule.waitForIdle()
+        val asked = shadowOf(rule.activity).lastRequestedPermission
+        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), asked.requestedPermissions.toList())
+        rule.runOnUiThread {
+            val answer = Intent()
+                .putExtra(RequestMultiplePermissions.EXTRA_PERMISSIONS, asked.requestedPermissions)
+                .putExtra(RequestMultiplePermissions.EXTRA_PERMISSION_GRANT_RESULTS, intArrayOf(PackageManager.PERMISSION_DENIED))
+            rule.activity.activityResultRegistry.dispatchResult(asked.requestCode, Activity.RESULT_OK, answer)
+        }
+        torrentsStarted(1)
+    }
+
+    private companion object {
+        val TORRENT = "magnet:?xt=urn:btih:${"ab".repeat(20)}&dn=A+Film"
     }
 }

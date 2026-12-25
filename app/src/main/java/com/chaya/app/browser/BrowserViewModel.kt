@@ -678,6 +678,8 @@ class BrowserViewModel @JvmOverloads constructor(
         )
     }
 
+    internal fun startTorrent(magnet: String, name: String?) = downloadManager.startTorrent(magnet, name)
+
     /** Saves a file the page made itself, out of the page, and [say]s how that goes. */
     internal fun savePageFile(download: PageDownload, say: (String) -> Unit) {
         viewModelScope.launch {

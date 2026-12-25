@@ -115,6 +115,12 @@ Chaya talks only to the sites involved in what you do:
   the file's first byte, so those servers see your IP address, as they would if you opened the link. Chaya never asks
   an address on your own network this way. Chaya keeps no list of what you searched for; what a
   search found is held in memory for five minutes, so the same search does not ask again;
+- for a torrent, only when you download one: the people who share it, and the servers that bring them together (the
+  trackers its link names, and the public directory of torrents called DHT, reached first through dht.libtorrent.org and
+  the like). All of them can see your IP address and which torrent it is, and while it downloads Chaya gives the people
+  sharing it the parts of its files that you already have. It ends as soon as the download is done, paused or removed.
+  Chaya explains this before your first torrent, does not tell them which app you use, and gives them none of your
+  other files;
 - for the sites you list under *Your sites*, only when you list them, open that list or search: Chaya asks each site for
   its pages from your phone, with no cookies, and for sites with a search box of their own sends it the words you typed. The list, and
   what Chaya remembers of each site (titles, addresses, dates, the addresses of pictures), stay on your phone, and what

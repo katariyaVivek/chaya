@@ -92,6 +92,8 @@ android {
         getByName("androidTest") {
             assets.srcDir("../desktop/core/tests/fixtures")
         }
+        // What the unit tests and the on-device tests both use
+        listOf("test", "androidTest").forEach { getByName(it).kotlin.srcDir("src/sharedTest/java") }
     }
 
     // Release signing (Phase 5.1): credentials never live in the repo.
@@ -205,6 +207,11 @@ dependencies {
     // QuickJS: runs yt-dlp's YouTube challenge solver inside the app (no separate JS runtime to ship).
     implementation(libs.quickjs.kt)
 
+    // libtorrent: downloads torrents. Each native library is an artifact of its own.
+    implementation(libs.libtorrent4j)
+    implementation(libs.libtorrent4j.android.arm64)
+    implementation(libs.libtorrent4j.android.x8664)
+
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
 
@@ -231,6 +238,8 @@ dependencies {
     testImplementation(libs.turbine)
     testImplementation(libs.robolectric)
     testImplementation(libs.mockwebserver)
+    // The same torrent library for the computer the tests run on, so two of them can share a file there.
+    testRuntimeOnly(libs.libtorrent4j.linux)
     testImplementation(libs.androidx.room.testing)
     // Compose test APIs resolve via the BOM; ui-test-manifest supplies the
     // required test activity for createComposeRule under Robolectric.
@@ -324,6 +333,10 @@ tasks.withType<Test>().configureEach {
     inputs.dir(rootProject.file("desktop/core/tests/fixtures"))
         .withPropertyName("sharedFixtures")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // libtorrent puts its own handler of SIGSEGV in the place of Java's, which stops its threads with that signal, so
+    // the tests would crash at some garbage collection. Java's libjsig keeps both. Android's runtime does so by itself.
+    listOf("lib/libjsig.so", "lib/server/libjsig.so").map { File(System.getProperty("java.home"), it) }
+        .firstOrNull(File::isFile)?.let { environment("LD_PRELOAD", it.path) }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
