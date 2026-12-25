@@ -29,11 +29,12 @@ sealed class DownloadError(
         userMessage = when (code) {
             401, 403 -> "Access denied — the link may have expired"
             404 -> "File not found on the server"
+            416 -> "Couldn't resume the download — try again"
             429 -> "Too many requests — try again shortly"
             in 500..599 -> "Server error — try again shortly"
             else -> "Download failed (HTTP $code)"
         },
-        retryable = code == 429 || code >= 500,
+        retryable = code == 416 || code == 429 || code >= 500,
     ) {
         override val isDenied: Boolean get() = code == 401 || code == 403
     }

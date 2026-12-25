@@ -111,6 +111,14 @@ class DownloadsActionsTest {
     }
 
     @Test
+    fun `HTTP 416 failure shows Try again`() {
+        val fired = render(DownloadState.FAILED, DownloadError.HttpStatus(416))
+        composeRule.onNodeWithContentDescription("Try again").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Try again").performClick()
+        assertEquals(listOf("resume"), fired)
+    }
+
+    @Test
     fun `fatal failure hides retry but keeps delete in the menu`() {
         val fired = render(DownloadState.FAILED, DownloadError.HttpStatus(404))
         assertEquals(0, composeRule.onAllNodesWithContentDescription("Try again").fetchSemanticsNodes().size)

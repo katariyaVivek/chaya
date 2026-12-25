@@ -644,7 +644,12 @@ class DownloadManager(
                     val hadFilePath = current.filePath != null
                     val f = ensureFileFor(current)
                     try {
-                        val bytes = partialBytes(current)
+                        val bytes = if (current.isHttp416Failure()) {
+                            clearPartialFiles(current, f)
+                            0L
+                        } else {
+                            partialBytes(current)
+                        }
                         val run = newRun(id)
                         apply(
                             current.copy(
@@ -1054,8 +1059,12 @@ class DownloadManager(
                 val hadFilePath = t.filePath != null
                 val file = ensureFileFor(t)
                 try {
+                    val is416Retry = t.isHttp416Failure()
+                    if (is416Retry) {
+                        clearPartialFiles(t, file)
+                    }
                     val resumed = t.copy(state = DownloadState.DOWNLOADING, filePath = file.absolutePath, error = null)
-                        .let { it.copy(downloadedBytes = partialBytes(it)) }
+                        .let { it.copy(downloadedBytes = if (is416Retry) 0L else partialBytes(it)) }
                     apply(resumed)
                     // Asked again by the person: a denial after this one gets its own automatic refresh again.
                     val nextRun = newRun(t.id)
@@ -1371,6 +1380,17 @@ class DownloadManager(
         val leftovers = listOf(file, record, File(record.path + ".tmp"))
         leftovers.forEach { it.delete() }
         return leftovers.none { it.exists() }
+    }
+
+    private fun DownloadTask.isHttp416Failure(): Boolean =
+        state == DownloadState.FAILED && error == DownloadError.HttpStatus(416)
+
+    private fun clearPartialFiles(t: DownloadTask, file: File) {
+        if (t.audioUrl != null) {
+            trackSets.merge(t.id, 1L, Long::plus)
+            trackFiles(file.absolutePath).forEach(::discard)
+        }
+        discard(file)
     }
 
     /**
