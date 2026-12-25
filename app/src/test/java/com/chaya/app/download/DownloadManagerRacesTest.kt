@@ -12,6 +12,9 @@ import com.chaya.app.subtitles.SubtitlePipelineStage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -80,6 +83,8 @@ class DownloadManagerRacesTest {
         freeBytes: (File) -> Long = { Long.MAX_VALUE },
         relookup: Relookup? = null,
         galleryExporter: GalleryExporter = gallery,
+        networkMonitor: NetworkMonitor? = null,
+        archiveLister: ArchiveLister? = null,
     ) =
         DownloadManager(
             context,
@@ -87,7 +92,9 @@ class DownloadManagerRacesTest {
             downloader,
             freeBytes = freeBytes,
             merger = merger,
+            archiveLister = archiveLister,
             relookup = relookup,
+            networkMonitor = networkMonitor,
             galleryExporter = galleryExporter,
         )
             .also { managers += it }
@@ -346,23 +353,20 @@ class DownloadManagerRacesTest {
     // ---- what Room holds when fresh addresses are handed over ---- //
 
     /**
-     * Two taps of Resume on a paused download, both made before either goes on; the second is held after it has
-     * waited for a hand-over and before it takes the download. The first resumes, is refused, and its refresh hands
-     * the fresh address over in memory while Room's writes are held; then the person pauses and the second tap goes on.
+     * A download is resumed, refused, and its refresh hands the fresh address over in memory while Room's writes are
+     * held; the person pauses and then taps Resume again while the handover is still storing. The post-pause Resume
+     * waits for Room to hold the fresh address before starting the transfer.
      */
     @Test
     fun `two taps of Resume do not fetch a fresh address before Room holds it`() = runBlocking {
-        val taps = TwoTaps()
-        val resumed = newManager(freeBytes = taps.space, relookup = { _, _ -> FRESH_ONE })
+        val resumed = newManager(relookup = { _, _ -> FRESH_ONE })
         resumed.restore()
         resumed.startDownload(request(withSound = false))
         awaitStart(1)
         resumed.pauseDownload(1)
         awaitRow { it.state == DownloadState.PAUSED }
 
-        resumed.beforeResumeTakes = taps.holdSecond
-        taps.tapTwice { resumed.resumeDownload(1) }
-        taps.awaitSecondHeld()
+        resumed.resumeDownload(1)
         val expired = awaitStart(2)
         assertEquals(VIDEO_URL, expired.url)
 
@@ -371,32 +375,28 @@ class DownloadManagerRacesTest {
         awaitTask(resumed) { it.url == FRESH_ONE.picture.url }
         dao.awaitUpdateHeld()
         resumed.pauseDownload(1)
-        taps.releaseSecond()
-        taps.awaitSecondExited()
+        resumed.resumeDownload(1)
         dao.releaseUpdates()
 
         val fresh = awaitStart(3)
         assertEquals(FRESH_ONE.picture.url, fresh.url)
-        assertTrue("second tap should have looped back to wait on handover", taps.takesCount >= 3)
         assertEquals("fetched before Room held its address; a restart resumes these bytes from the old one", fresh.url, fresh.stored)
     }
 
     /**
-     * The same with Try again: the first tap's lookup hands the fresh address over, the person pauses, and the second
-     * tap's own lookup finds nothing, so it goes on with the address the download has.
+     * The same with Try again: the first tap's lookup hands the fresh address over while Room's writes are held, the
+     * person pauses, and a post-pause Resume waits for Room to hold the fresh address before fetching.
      */
     @Test
     fun `two taps of Try again do not fetch a fresh address before Room holds it`() = runBlocking {
-        val taps = TwoTaps()
         val lookups = AtomicInteger()
         val retried = newManager(
-            freeBytes = taps.space,
             relookup = { _, _ ->
                 // First call fails the automatic 403 refresh so the task reaches FAILED (403);
-                // the first Try again tap's lookup answers once the second tap is past its wait for a hand-over.
+                // the Try again tap's lookup returns the fresh address.
                 when (lookups.incrementAndGet()) {
                     1 -> null
-                    2 -> FRESH_ONE.also { taps.awaitSecondHeld() }
+                    2 -> FRESH_ONE
                     else -> null
                 }
             },
@@ -406,20 +406,16 @@ class DownloadManagerRacesTest {
         awaitStart(1).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
         awaitRow { it.state == DownloadState.FAILED }
 
-        retried.beforeResumeTakes = taps.holdSecond
         dao.holdUpdates { true }
-        taps.tapTwice { retried.resumeDownload(1) }
-        taps.awaitSecondHeld()
+        retried.resumeDownload(1)
         awaitTask(retried) { it.url == FRESH_ONE.picture.url }
         dao.awaitUpdateHeld()
         retried.pauseDownload(1)
-        taps.releaseSecond()
-        taps.awaitSecondExited()
+        retried.resumeDownload(1)
         dao.releaseUpdates()
 
         val fresh = awaitStart(2)
         assertEquals(FRESH_ONE.picture.url, fresh.url)
-        assertTrue("second tap should have looped back to wait on handover", taps.takesCount >= 3)
         assertEquals("fetched before Room held its address; a restart resumes these bytes from the old one", fresh.url, fresh.stored)
     }
 
@@ -1088,6 +1084,380 @@ class DownloadManagerRacesTest {
             restarted.downloads.value.single().subtitlePipeline?.stage,
         )
         awaitRow { it.url == FRESH_ONE.picture.url && it.subtitleStage == SubtitlePipelineStage.TRANSLATING.name }
+    }
+
+    // ---- startRun guards, atomic pause/cancel, low-disk pre-flight, and fetchTrack failRun ---- //
+
+    @Test
+    fun `pre-pause double-tap Resume on engine download does not resurrect after pause or cancel`() = runBlocking {
+        for (stopState in listOf(DownloadState.PAUSED, DownloadState.CANCELLED)) {
+            rows.delete(1)
+            downloader.starts.clear()
+            downloader.events.clear()
+            val taps = TwoTaps()
+            val mgr = newManager(freeBytes = taps.space, relookup = { _, _ -> FRESH_ONE })
+            mgr.restore()
+            mgr.startDownload(request(withSound = false))
+            awaitStart(1)
+            mgr.pauseDownload(1)
+            awaitRow { it.state == DownloadState.PAUSED }
+
+            mgr.beforeResumeTakes = taps.holdSecond
+            taps.tapTwice { mgr.resumeDownload(1) }
+            taps.awaitSecondHeld()
+            awaitStart(2)
+
+            if (stopState == DownloadState.PAUSED) mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            awaitTask(mgr) { it.state == stopState }
+            taps.releaseSecond()
+            taps.awaitSecondExited()
+            mgr.drainBackgroundWork()
+
+            assertEquals("stale pre-pause tap must not resurrect $stopState", stopState, mgr.downloads.value.single().state)
+            assertEquals("no third transfer should start after $stopState", 2, downloader.starts.size)
+        }
+    }
+
+    @Test
+    fun `pre-pause double-tap Try again on engine download does not resurrect after pause or cancel`() = runBlocking {
+        for (stopState in listOf(DownloadState.PAUSED, DownloadState.CANCELLED)) {
+            rows.delete(1)
+            downloader.starts.clear()
+            downloader.events.clear()
+            val taps = TwoTaps()
+            val lookups = AtomicInteger()
+            val mgr = newManager(
+                freeBytes = taps.space,
+                relookup = { _, _ ->
+                    when (lookups.incrementAndGet()) {
+                        1 -> null // fail initial automatic refresh -> FAILED(403)
+                        2 -> FRESH_ONE.also { taps.awaitSecondHeld() }
+                        else -> FRESH_ONE
+                    }
+                },
+            )
+            mgr.restore()
+            mgr.startDownload(request(withSound = false))
+            awaitStart(1).onComplete(Result.failure(IOException("HTTP 403: Forbidden")))
+            awaitRow { it.state == DownloadState.FAILED }
+
+            mgr.beforeResumeTakes = taps.holdSecond
+            taps.tapTwice { mgr.resumeDownload(1) }
+            taps.awaitSecondHeld()
+            awaitStart(2)
+
+            if (stopState == DownloadState.PAUSED) mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            awaitTask(mgr) { it.state == stopState }
+            taps.releaseSecond()
+            taps.awaitSecondExited()
+            mgr.drainBackgroundWork()
+
+            assertEquals("stale Try again tap must not resurrect $stopState", stopState, mgr.downloads.value.single().state)
+            assertEquals("no third transfer should start after $stopState", 2, downloader.starts.size)
+        }
+    }
+
+    @Test
+    fun `stale retryDeniedStream tap does not resurrect a paused or cancelled stream`() = runBlocking {
+        for (stopState in listOf(DownloadState.PAUSED, DownloadState.CANCELLED)) {
+            rows.delete(1)
+            val lookups = AtomicInteger()
+            val lookupStarted = CompletableDeferred<Unit>()
+            val lookupGate = CompletableDeferred<FreshTracks?>()
+            val checks = AtomicInteger()
+            val secondInSpaceCheck = CountDownLatch(1)
+            val releaseSecond = CountDownLatch(1)
+            val mgr = newManager(
+                freeBytes = {
+                    if (checks.incrementAndGet() == 2) {
+                        secondInSpaceCheck.countDown()
+                        releaseSecond.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    }
+                    Long.MAX_VALUE
+                },
+                relookup = { _, _ ->
+                    lookups.incrementAndGet()
+                    lookupStarted.complete(Unit)
+                    lookupGate.await()
+                },
+            )
+            rows.insert(
+                DownloadEntity.fromTask(
+                    DownloadTask(
+                        id = 1,
+                        url = "https://cdn.example/live/master.m3u8",
+                        pageUrl = PAGE,
+                        fileName = "Stream.mp4",
+                        mimeType = "application/x-mpegURL",
+                        state = DownloadState.FAILED,
+                        error = DownloadError.HttpStatus(403),
+                        lookup = LookupSource(PAGE),
+                    ),
+                ),
+            )
+            mgr.restore()
+
+            mgr.resumeDownload(1)
+            mgr.resumeDownload(1)
+            lookupStarted.await()
+            assertTrue("second tap never reached storage check", secondInSpaceCheck.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            if (stopState == DownloadState.PAUSED) mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            awaitTask(mgr) { it.state == stopState }
+            lookupGate.complete(null)
+            releaseSecond.countDown()
+            mgr.drainBackgroundWork()
+
+            assertEquals("stale retryDeniedStream tap must not resurrect $stopState", stopState, mgr.downloads.value.single().state)
+            assertEquals("stale retryDeniedStream tap must not call relookup again", 1, lookups.get())
+        }
+    }
+
+    @Test
+    fun `low-disk checkStorageForResume racing with pause or cancel does not overwrite with StorageFull`() = runBlocking {
+        for (stopState in listOf(DownloadState.PAUSED, DownloadState.CANCELLED)) {
+            rows.delete(1)
+            downloader.starts.clear()
+            val enteredFreeBytes = CountDownLatch(1)
+            val releaseFreeBytes = CountDownLatch(1)
+            val armed = AtomicBoolean(false)
+            val mgr = newManager(
+                freeBytes = {
+                    if (armed.get()) {
+                        enteredFreeBytes.countDown()
+                        releaseFreeBytes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        0L
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                },
+            )
+            mgr.restore()
+            mgr.startDownload(request(withSound = false))
+            awaitStart(1)
+            mgr.waitForNetwork(1)
+            awaitTask(mgr) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+            armed.set(true)
+            mgr.resumeDownload(1)
+            assertTrue("resume never reached freeBytes", enteredFreeBytes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            if (stopState == DownloadState.PAUSED) mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            awaitTask(mgr) { it.state == stopState }
+
+            releaseFreeBytes.countDown()
+            mgr.drainBackgroundWork()
+
+            val task = mgr.downloads.value.single()
+            assertEquals("low-disk check must not overwrite $stopState with FAILED", stopState, task.state)
+            assertNull("error must remain null after $stopState", task.error)
+        }
+    }
+
+    @Test
+    fun `pause and cancel during WAITING_FOR_NETWORK commit atomically and never clobber a newer resume`() = runBlocking {
+        for (stopAction in listOf("pause", "cancel")) {
+            rows.delete(1)
+            downloader.starts.clear()
+            downloader.events.clear()
+            val mgr = newManager()
+            mgr.restore()
+            mgr.startDownload(request(withSound = false))
+            awaitStart(1)
+            mgr.waitForNetwork(1)
+            awaitTask(mgr) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+            val observedStateInCancel = AtomicBoolean(false)
+            val expectedStopState = if (stopAction == "pause") DownloadState.PAUSED else DownloadState.CANCELLED
+            downloader.onCancel = {
+                observedStateInCancel.set(mgr.downloads.value.single().state == expectedStopState)
+                mgr.resumeDownload(1)
+                runBlocking { awaitStart(2) }
+            }
+
+            if (stopAction == "pause") mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            mgr.drainBackgroundWork()
+
+            assertTrue(
+                "$stopAction must commit $expectedStopState inside lockOf before downloader.cancel",
+                observedStateInCancel.get(),
+            )
+            assertEquals(
+                "$stopAction must not clobber a newer run started while stopping",
+                DownloadState.DOWNLOADING,
+                mgr.downloads.value.single().state,
+            )
+            assertEquals(2, downloader.starts.size)
+        }
+    }
+
+    @Test
+    fun `pause and cancel during DOWNLOADING commit atomically before stopping the transfer`() = runBlocking {
+        for (stopAction in listOf("pause", "cancel")) {
+            rows.delete(1)
+            downloader.starts.clear()
+            downloader.events.clear()
+            val mgr = newManager()
+            mgr.restore()
+            mgr.startDownload(DetectedMedia(url = VIDEO_URL, pageUrl = PAGE, mimeType = "video/mp4", source = DetectionSource.NETWORK))
+            awaitStart(1)
+
+            val observedStateInCancel = AtomicBoolean(false)
+            val expectedStopState = if (stopAction == "pause") DownloadState.PAUSED else DownloadState.CANCELLED
+            downloader.onCancel = {
+                observedStateInCancel.set(mgr.downloads.value.single().state == expectedStopState)
+                mgr.resumeDownload(1)
+                runBlocking { awaitStart(2) }
+            }
+
+            if (stopAction == "pause") mgr.pauseDownload(1) else mgr.cancelDownload(1)
+            mgr.drainBackgroundWork()
+
+            assertTrue(
+                "$stopAction must commit $expectedStopState before downloader.cancel",
+                observedStateInCancel.get(),
+            )
+            assertEquals(
+                "$stopAction must not overwrite a newer run started during downloader.cancel",
+                DownloadState.DOWNLOADING,
+                mgr.downloads.value.single().state,
+            )
+            assertEquals(2, downloader.starts.size)
+        }
+    }
+
+    @Test
+    fun `auto-resume on reconnect racing with pause or cancel never resurrects engine, plain HTTP, archive, or stream`() = runBlocking {
+        class SimpleNetworkMonitor(initialOnline: Boolean) : NetworkMonitor {
+            private val _online = MutableStateFlow(initialOnline)
+            override val isOnline: StateFlow<Boolean> = _online.asStateFlow()
+            fun setOnline(v: Boolean) {
+                _online.value = v
+            }
+        }
+
+        val archiveLister = object : ArchiveLister {
+            override suspend fun list(source: String, list: File, stop: File, onFound: (Int) -> Unit) {
+                list.writeText("""{"name": "a.jpg", "url": "$VIDEO_URL", "http_headers": {}}""")
+                onFound(1)
+            }
+        }
+
+        // Verify across engine, plain HTTP, archive, and stream: pause/cancel on WAITING_FOR_NETWORK commits
+        // atomically before stop, and a reconnect firing on low disk or during stop never resurrects or fails it.
+        for (kind in listOf("engine", "http", "archive", "stream")) {
+            for (stopState in listOf(DownloadState.PAUSED, DownloadState.CANCELLED)) {
+                rows.delete(1)
+                downloader.starts.clear()
+                downloader.events.clear()
+                val monitor = SimpleNetworkMonitor(initialOnline = false)
+                val enteredFreeBytes = CountDownLatch(1)
+                val releaseFreeBytes = CountDownLatch(1)
+                val armed = AtomicBoolean(false)
+                val mgr = newManager(
+                    freeBytes = {
+                        if (armed.get()) {
+                            enteredFreeBytes.countDown()
+                            releaseFreeBytes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                            0L
+                        } else {
+                            Long.MAX_VALUE
+                        }
+                    },
+                    networkMonitor = monitor,
+                    archiveLister = archiveLister,
+                )
+                val entity = when (kind) {
+                    "engine" -> DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 1,
+                            url = VIDEO_URL,
+                            pageUrl = PAGE,
+                            fileName = "engine.mp4",
+                            mimeType = "video/mp4",
+                            requestHeaders = mapOf("User-Agent" to "UA"),
+                            state = DownloadState.WAITING_FOR_NETWORK,
+                            lookup = LookupSource(PAGE),
+                        ),
+                    )
+                    "http" -> DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 1,
+                            url = VIDEO_URL,
+                            pageUrl = PAGE,
+                            fileName = "plain.mp4",
+                            mimeType = "video/mp4",
+                            state = DownloadState.WAITING_FOR_NETWORK,
+                        ),
+                    )
+                    "archive" -> DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 1,
+                            url = "https://example.com/gallery",
+                            pageUrl = "https://example.com/gallery",
+                            fileName = "gallery.zip",
+                            mimeType = "application/zip",
+                            state = DownloadState.WAITING_FOR_NETWORK,
+                        ),
+                    )
+                    else -> DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 1,
+                            url = "https://cdn.example/live/master.m3u8",
+                            pageUrl = PAGE,
+                            fileName = "stream.mp4",
+                            mimeType = "application/x-mpegURL",
+                            state = DownloadState.WAITING_FOR_NETWORK,
+                        ),
+                    )
+                }
+                rows.insert(entity)
+                mgr.restore()
+                awaitTask(mgr) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+                armed.set(true)
+                monitor.setOnline(true)
+                assertTrue("$kind reconnect never reached freeBytes", enteredFreeBytes.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+                if (stopState == DownloadState.PAUSED) mgr.pauseDownload(1) else mgr.cancelDownload(1)
+                awaitTask(mgr) { it.state == stopState }
+                releaseFreeBytes.countDown()
+                mgr.drainBackgroundWork()
+
+                val finalTask = mgr.downloads.value.single()
+                assertEquals("$kind reconnect must not overwrite $stopState", stopState, finalTask.state)
+                assertNull("$kind reconnect must not leave an error after $stopState", finalTask.error)
+                assertTrue("$kind reconnect must not start any transfer after $stopState", downloader.starts.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `fetchTrack rename failure uses failRun synchronously so a newer run is not clobbered`() = runBlocking {
+        manager.restore()
+        manager.startDownload(request(withSound = true))
+        val pic = awaitStart(1)
+        // Do not write pic.saveFile (.part), so part.renameTo(whole) fails.
+        assertFalse(pic.saveFile.exists())
+
+        pic.onComplete(Result.success(pic.saveFile))
+        // With failRun, the failure commits synchronously inside withRun(t.id, run) before onComplete returns,
+        // rather than launching an unguarded async failTask coroutine that could clobber a later resume.
+        assertEquals(
+            "fetchTrack rename failure must commit FAILED synchronously inside withRun",
+            DownloadState.FAILED,
+            manager.downloads.value.single().state,
+        )
+
+        // Immediately resuming starts a fresh run that must stay DOWNLOADING once background work drains.
+        manager.resumeDownload(1)
+        awaitStart(2)
+        manager.drainBackgroundWork()
+        assertEquals(
+            "newer run started after rename failure must not be overwritten by a stale async failTask",
+            DownloadState.DOWNLOADING,
+            manager.downloads.value.single().state,
+        )
     }
 
     /**
