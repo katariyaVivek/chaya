@@ -79,11 +79,15 @@ private val Place.route: String
 /**
  * Brings [place] forward (Stage): Home first; Browse over it; the Library over the browser's page when the browser is
  * open, so Back from it is that page, else over Home. Which is shown is the back stack's top, never a flag kept beside
- * it.
+ * it. The browser opened from *Find files* opens over it, keeping the results as they were for Back.
  */
 internal fun NavController.goTo(place: Place) {
     fun onStack(route: String) = runCatching { getBackStackEntry(route) }.isSuccess
     val route = place.route
+    if (place == Place.BROWSE && currentDestination?.route == Screen.FindFiles.route) {
+        navigate(route)
+        return
+    }
     when (PlaceStep.of(shown = currentDestination?.route == route, onStack = onStack(route))) {
         PlaceStep.STAY -> Unit
         PlaceStep.GO_BACK -> popBackStack(route, inclusive = false)
@@ -173,6 +177,8 @@ fun ChayaNavHost(navController: NavHostController) {
                     onNavigateToHistory = { navController.navigate(Screen.History.route) },
                     onNavigateToBookmarks = { navController.navigate(Screen.Bookmarks.route) },
                     onFindFiles = { words -> navController.navigate(Screen.findFilesRoute(words)) { launchSingleTop = true } },
+                    openedOverResults = { navController.previousBackStackEntry?.destination?.route == Screen.FindFiles.route },
+                    onBackToResults = { navController.popBackStack() },
                     onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
                     viewModel = viewModel(viewModelStoreOwner = activityOwner),
                 )
@@ -306,7 +312,7 @@ fun ChayaNavHost(navController: NavHostController) {
                     onNavigateBack = { navController.popBackStack() },
                     onOpenPage = PagesToOpen::openInNewTab,
                     onOpenLink = SharedLinks::offer,
-                    // Opening a result brings the browser forward and this screen goes; its results wait for the next look
+                    // The results outlive this screen, which leaves with Back: they wait for the next look
                     viewModel = viewModel(viewModelStoreOwner = activityOwner),
                 )
             }
