@@ -218,10 +218,10 @@ body {
   animation: var(--anim-glow) 2s var(--ease-out) infinite;
 }
 
-/* Paused: the ring stops where it is and dims to half */
-.dl[data-state="paused"] .dl__svg { opacity: 0.5; }
+/* Paused: the ring stops where it is and switches to opaque muted */
 .dl[data-state="paused"] .dl__pct { color: var(--muted); }
 .dl[data-state="paused"] .dl__arc {
+  stroke: var(--muted);
   animation: var(--anim-glow) 2s var(--ease-out) infinite paused;
   transition: none;
 }
@@ -380,7 +380,7 @@ body {
   box-shadow: 0 0 8px rgb(var(--accent-rgb) / 0.6);
   transition: width var(--dur-enter) var(--ease-out);
 }
-.row[data-state="paused"] .row__bar > span { opacity: 0.5; box-shadow: none; }
+.row[data-state="paused"] .row__bar > span { background: var(--muted); box-shadow: none; }
 
 .row__pct { min-width: 4ch; text-align: right; font-size: var(--text-sm); color: var(--muted); }
 
