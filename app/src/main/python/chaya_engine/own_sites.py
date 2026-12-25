@@ -303,7 +303,8 @@ def _merged(known, entry, now):
     if known.get('on') and known['round'] == now:
         merged.update({'on': known['on'], 'from': known['from']})  # the page nearest what was listed says best what it is
     if known.get('titled') and not entry.get('titled'):
-        merged.update(name=known['name'], picture=known.get('picture') or entry.get('picture'))
+        merged.update(name=known['name'], picture=known.get('picture') or entry.get('picture'),
+                      kind=known['kind'] if entry['kind'] == 'other' else entry['kind'])
     return merged
 
 
@@ -618,7 +619,7 @@ class _Parser(HTMLParser):
             address = _address(self.url, form['action'] or self.url)
             if name and address and _same_site(address, self.url):
                 more = ''.join(f'&{quote(key)}={quote_plus(value)}' for key, value in form['more'])
-                return f"{address.split('?')[0].replace('%', '%25')}?{quote(name)}=%s{more.replace('%s', '')}"
+                return f"{address.split('?')[0].replace('%s', '%25s')}?{quote(name)}=%s{more.replace('%s', '')}"
         return None
 
 

@@ -325,6 +325,21 @@ def test_an_address_that_leads_elsewhere_is_read_where_it_ends(web, monkeypatch)
     assert not web.asked_for('/other')
 
 
+def test_a_page_that_says_it_is_a_video_stays_one_when_only_its_link_is_met_again(web, monkeypatch):
+    page(web, '/', '<a href="/moon-walk">Moon walk</a>')
+    page(web, '/moon-walk', '', 'Moon walk', '<meta property="og:type" content="video.other">')
+    assert names(found(web, 'moon walk', kind='video')) == ['Moon walk']
+    later(web, monkeypatch, 20 * 60)  # the front page alone is read again
+    status(web)
+    assert names(found(web, 'moon walk', kind='video')) == ['Moon walk']
+
+
+def test_a_search_box_whose_address_has_escapes_is_asked_at_it(web):
+    page(web, '/', '<form action="/my%20search/%s"><input type="search" name="q"></form>')
+    parsed = web.own._parsed(web.own._Page(web.address + '/', 'text/html', web.pages['/'][2]))
+    assert parsed.search_box().replace('%s', 'moon') == web.address + '/my%20search/%25s?q=moon'
+
+
 def test_the_tracks_of_a_sound_site_are_sounds(web, monkeypatch):
     for account, kind in (('https://soundcloud.com/someone', 'audio'), ('https://someone.bandcamp.com/music', 'audio'),
                           ('https://vimeo.com/channels/staffpicks', 'video')):
