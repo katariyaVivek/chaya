@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +56,7 @@ import com.chaya.app.detection.RankedMedia
 import com.chaya.app.model.MediaKind
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.pressScale
@@ -375,11 +377,16 @@ private fun MediaThumbnail(
 
 @Composable
 private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = ChayaMotion.tweenShort(),
-        label = "adsChevron",
-    )
+    val targetRotation = if (expanded) 180f else 0f
+    val rotation = if (LocalReducedMotion.current) {
+        targetRotation
+    } else {
+        animateFloatAsState(
+            targetValue = targetRotation,
+            animationSpec = ChayaMotion.tweenShort(),
+            label = "adsChevron",
+        ).value
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -399,7 +406,7 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
             imageVector = ChayaIcons.ChevronDown,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.rotate(rotation),
+            modifier = Modifier.rotate(rotation).testTag("adsChevron"),
         )
     }
 }

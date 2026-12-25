@@ -7,8 +7,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -16,6 +18,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -47,12 +50,17 @@ internal class ScrollBars(private val threshold: Float) {
     }
 
     @Composable
-    fun visibleFraction(): State<Float> = animateFloatAsState(
-        targetValue = if (hidden) 0f else 1f,
-        animationSpec = if (hidden) tween(420, easing = ChayaMotion.EasingExit)
-            else tween(ChayaMotion.DurationMedium, easing = LinearOutSlowInEasing),
-        label = "scrollBars"
-    )
+    fun visibleFraction(): State<Float> {
+        if (LocalReducedMotion.current) {
+            return remember(this) { derivedStateOf { if (hidden) 0f else 1f } }
+        }
+        return animateFloatAsState(
+            targetValue = if (hidden) 0f else 1f,
+            animationSpec = if (hidden) tween(420, easing = ChayaMotion.EasingExit)
+                else tween(ChayaMotion.DurationMedium, easing = LinearOutSlowInEasing),
+            label = "scrollBars"
+        )
+    }
 }
 
 /** Attach before the moving layout. Observe the drag without consuming WebView or lazy list input. */
