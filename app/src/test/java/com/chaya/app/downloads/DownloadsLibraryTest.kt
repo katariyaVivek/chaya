@@ -219,13 +219,13 @@ class DownloadsLibraryTest {
         // A title is near: it is listed as a guess
         composeRule.onNode(hasSetTextAction()).performTextReplacement("sunste")
         composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
-        composeRule.onNodeWithContentDescription("Me at the zoo").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").assertExists()
+        composeRule.onNodeWithContentDescription("Me at the zoo, YouTube").assertDoesNotExist()
 
         // Spelt right: no guess, among the titles or in what is said
         composeRule.onNode(hasSetTextAction()).performTextReplacement("sunset")
         composeRule.onNodeWithText("No exact match. These are the closest.").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").assertExists()
         composeRule.waitUntil(5_000) { reaches.lastOrNull() == LineSearch.Reach.AS_TYPED }
     }
 
@@ -241,7 +241,7 @@ class DownloadsLibraryTest {
         // The grid shows what is saved, not the download still running that holds the word as typed
         composeRule.onNodeWithContentDescription("Search downloads").performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput("medison")
-        composeRule.onNodeWithContentDescription("Madison").assertExists()
+        composeRule.onNodeWithContentDescription("Madison, YouTube").assertExists()
         composeRule.waitUntil(5_000) { reaches == listOf(LineSearch.Reach.CLOSEST) }
         composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
 
@@ -327,10 +327,10 @@ class DownloadsLibraryTest {
         composeRule.onNodeWithContentDescription("More in the Library").performClick()
         composeRule.onNodeWithText("Show as grid").performClick()
 
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
-        composeRule.onNodeWithContentDescription("Dog").assertExists()
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").assertExists()
+        composeRule.onNodeWithContentDescription("Dog, X").assertExists()
         // What is still downloading stays in the list; the grid points to it.
-        composeRule.onAllNodesWithContentDescription("Still going").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Still going, YouTube").assertCountEquals(0)
         composeRule.onNodeWithText("1 still downloading · Show list").performClick()
 
         composeRule.onNodeWithText("Still going").assertExists()
@@ -342,19 +342,19 @@ class DownloadsLibraryTest {
         show()
 
         composeRule.onNodeWithText("Pictures").performClick()
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").assertExists()
-        composeRule.onAllNodesWithContentDescription("Me at the zoo").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").assertExists()
+        composeRule.onAllNodesWithContentDescription("Me at the zoo, YouTube").assertCountEquals(0)
 
         composeRule.onNodeWithText("X").performScrollTo().performClick()
-        composeRule.onNodeWithContentDescription("Cat").assertExists()
-        composeRule.onAllNodesWithContentDescription("Sunset, 3 files").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription("Cat, X").assertExists()
+        composeRule.onAllNodesWithContentDescription("Sunset, Instagram · 3 files").assertCountEquals(0)
 
         composeRule.onNodeWithText("Pictures").performClick()
         composeRule.onNodeWithText("X").performScrollTo().performClick()
         composeRule.onNodeWithContentDescription("Search downloads").performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput("zoo")
-        composeRule.onNodeWithContentDescription("Me at the zoo").assertExists()
-        composeRule.onAllNodesWithContentDescription("Dog").assertCountEquals(0)
+        composeRule.onNodeWithContentDescription("Me at the zoo, YouTube").assertExists()
+        composeRule.onAllNodesWithContentDescription("Dog, X").assertCountEquals(0)
 
         composeRule.onNode(hasSetTextAction()).performTextInput("nothing")
         composeRule.onNodeWithText("Nothing matches").assertExists()
@@ -364,7 +364,7 @@ class DownloadsLibraryTest {
     fun `a post's tile routes to the picture viewer in post mode`() {
         show()
 
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").performClick()
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").performClick()
 
         assertEquals(listOf("pictures 2 post=true"), events)
     }
@@ -373,7 +373,7 @@ class DownloadsLibraryTest {
     fun `a picture on its own routes to the picture viewer in single mode`() {
         show()
 
-        composeRule.onNodeWithContentDescription("Cat").performClick()
+        composeRule.onNodeWithContentDescription("Cat, X").performClick()
 
         assertEquals(listOf("pictures 5 post=false"), events)
     }
@@ -382,7 +382,7 @@ class DownloadsLibraryTest {
     fun `a video plays in Chaya's player`() {
         show()
 
-        composeRule.onNodeWithContentDescription("Me at the zoo").performClick()
+        composeRule.onNodeWithContentDescription("Me at the zoo, YouTube").performClick()
 
         assertEquals(listOf("play 1"), events)
     }
@@ -414,10 +414,10 @@ class DownloadsLibraryTest {
     fun `a long press chooses, taps add more, and the chosen are shared or deleted together`() {
         show()
 
-        composeRule.onNodeWithContentDescription("Dog").performTouchInput { longClick() }
+        composeRule.onNodeWithContentDescription("Dog, X").performTouchInput { longClick() }
         composeRule.onNodeWithText("1 chosen").assertExists()
-        composeRule.onNodeWithContentDescription("Dog").assertIsSelected()
-        composeRule.onNodeWithContentDescription("Sunset, 3 files").performClick()
+        composeRule.onNodeWithContentDescription("Dog, X").assertIsSelected()
+        composeRule.onNodeWithContentDescription("Sunset, Instagram · 3 files").performClick()
         composeRule.onNodeWithText("2 chosen").assertExists()
 
         composeRule.onNodeWithContentDescription("Share chosen").performClick()
@@ -431,7 +431,7 @@ class DownloadsLibraryTest {
     fun `an account's ZIP in the grid routes to the ZIP viewer`() {
         show()
 
-        composeRule.onNodeWithContentDescription("Everything @someone posted").performClick()
+        composeRule.onNodeWithContentDescription("Everything @someone posted, X").performClick()
 
         assertEquals(listOf("zip 7"), events)
     }

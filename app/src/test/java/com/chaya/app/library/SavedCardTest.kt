@@ -48,7 +48,7 @@ class SavedCardTest {
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         composeRule.runOnUiThread { Canvas(bitmap).apply { drawPaint(Paint().apply { color = Color.WHITE }) }.let(view::draw) }
         val scale = composeRule.density.density
-        val foot = (composeRule.onNodeWithContentDescription("Clip").getUnclippedBoundsInRoot().bottom.value * scale).toInt()
+        val foot = (composeRule.onNodeWithContentDescription(tileLabel(item)).getUnclippedBoundsInRoot().bottom.value * scale).toInt()
         val inked = (foot - (16 * scale).toInt() until foot).count { y ->
             (0 until (4 * scale).toInt()).any { x -> Color.luminance(bitmap.getPixel(x, y)) < 0.6f }
         }
