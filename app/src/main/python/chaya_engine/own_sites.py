@@ -125,7 +125,7 @@ def addresses(sites):
         except ValueError:
             named = False
         if named:
-            site = s._escaped(site if parts.path else site + '/')
+            site = s._escaped((parts if parts.path else parts._replace(path='/')).geturl())
             if site not in full:
                 full.append(site)
     return full[:MOST_SITES]
@@ -402,7 +402,7 @@ def _entries_of(page, index, first):
     parsed = _parsed(page)
     own = None if parsed.is_listing or _A_LIST.search(page.url) else parsed.entry()
     entries, pages = _found_on(parsed, index['at'])
-    if urlsplit(page.url).path != '/':
+    if urlsplit(page.url).path != '/' or urlsplit(page.url).query:
         if own:
             for entry in entries.values():
                 if entry['what'] == 'file':

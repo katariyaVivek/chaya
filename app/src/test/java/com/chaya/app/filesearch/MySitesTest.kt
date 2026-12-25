@@ -45,6 +45,7 @@ class MySitesTest {
     fun `an address is taken as it is typed, and anything else refused`() {
         assertEquals("https://example.org/films", MySites.addressOf("  example.org/films "))
         assertEquals("https://example.org/", MySites.addressOf("example.org"))
+        assertEquals("https://example.org/?album=7", MySites.addressOf("example.org?album=7"))
         assertEquals("http://example.org/", MySites.addressOf("http://example.org#top"))
         assertEquals("https://example.org/f%C3%AAte/", MySites.addressOf("example.org/fête/"))
         listOf("", "films", "two words.org", "ftp://example.org", "javascript:1", "https://").forEach { assertNull(it, MySites.addressOf(it)) }

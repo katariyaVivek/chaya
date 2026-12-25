@@ -117,6 +117,7 @@ test('a date is a day while it is recent, then a month', () => {
 test('a site is taken as it is typed, listed once, and said to be known or why not', () => {
   assert.equal(siteAddress(' example.org/films '), 'https://example.org/films');
   assert.equal(siteAddress('example.org#top'), 'https://example.org/');
+  assert.equal(siteAddress('example.org?album=7'), 'https://example.org/?album=7');
   for (const other of ['', 'films', 'two words.org', 'ftp://example.org', 'javascript:1', 'https://']) assert.equal(siteAddress(other), null, other);
   assert.equal(siteRefused(null, []), "That is not a site's address.");
   assert.equal(siteRefused('https://a.example/', ['https://a.example/']), 'That site is listed already.');

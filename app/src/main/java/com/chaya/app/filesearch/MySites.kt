@@ -60,7 +60,10 @@ class MySites(private val prefs: SharedPreferences) {
             val address = if ("://" in said) said else "https://$said"
             val uri = runCatching { URI(address) }.getOrNull() ?: return null
             val isSite = uri.scheme.lowercase() in setOf("http", "https") && uri.host?.contains('.') == true
-            return if (!isSite) null else if (uri.rawPath.isNullOrEmpty()) address.substringBefore('?') + "/" else uri.toASCIIString()
+            if (!isSite) return null
+            if (uri.rawPath.isNotEmpty()) return uri.toASCIIString()
+            val query = if (uri.rawQuery == null) "" else "?" + uri.rawQuery
+            return URI(address.substringBefore('?') + "/" + query).toASCIIString()
         }
     }
 }

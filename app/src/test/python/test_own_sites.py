@@ -259,6 +259,14 @@ def test_a_picture_on_the_persons_own_network_is_not_shown(web, monkeypatch):
 def test_an_address_is_taken_as_it_is_typed(web):
     typed = 'example.org/films\n  https://a.example/#top\n\nftp://a.example\nnot a site\nexample.org/films'
     assert web.own.addresses(typed) == ['https://example.org/films', 'https://a.example/']
+    assert web.own.addresses('example.org?album=7') == ['https://example.org/?album=7']
+
+
+def test_an_album_named_after_the_question_mark_is_one_too(web):
+    web.pages['/'] = lambda request: (200, HTML, b'<title>Summer trip</title><a href="/files/001.pdf">1</a>'
+                                      if 'album' in request['query'] else b'<title>Front</title>')
+    web.pages['/files/001.pdf'] = (200, {'Content-Type': 'application/pdf'}, b'%PDF')
+    assert sorted(names(found(web, 'summer trip', site=web.address + '?album=7'))) == ['001.pdf', 'Summer trip']
 
 
 def test_a_channel_is_listed_and_searched_through_yt_dlp(web, monkeypatch):
