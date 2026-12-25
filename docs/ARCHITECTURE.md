@@ -403,7 +403,7 @@ Progress is kept in memory and only state changes are written.
 All on the device: an event log (500-entry ring plus rotating files, URLs stripped of query and
 fragment before they are logged), a crash reporter that writes a file and chains to the default
 handler, and opt-in local insights. Nothing is uploaded; a report leaves the phone only through
-Share. Reached from Settings on Home (Home › Settings › Diagnostics).
+Share. Reached from Settings (Settings › Diagnostics), which opens from Home and from the Library's menu.
 
 ## UI (`ui/`, `browser/`, `downloads/`)
 
