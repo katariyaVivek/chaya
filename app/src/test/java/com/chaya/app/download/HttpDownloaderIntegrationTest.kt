@@ -23,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -129,6 +130,14 @@ class HttpDownloaderIntegrationTest {
         assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
         assertEquals("bytes=3000-", server.takeRequest().getHeader("Range"))
         assertEquals(saved.toList(), file.readBytes().toList())
+    }
+
+    @Test
+    fun `a connection lost while the start of the answer is looked at is told, not waited on for ever`() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("x".repeat(400))
+            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        val result = awaitCompletion(CountDownLatch(1))
+        assertTrue("got $result", result.exceptionOrNull() is IOException)
     }
 
     @Test

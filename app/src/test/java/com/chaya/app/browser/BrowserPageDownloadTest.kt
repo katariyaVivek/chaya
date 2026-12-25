@@ -186,6 +186,7 @@ class BrowserPageDownloadTest {
         rule.onNodeWithContentDescription("Tabs (2)").assertExists()
         saves(server.url("/clip.mp4").toString())
         assertEquals("clip.mp4", finished(1).single().fileName)
+        assertEquals("asked for from the page with the link", "https://site.example/watch", server.takeRequest().getHeader("Referer"))
         rule.onNodeWithContentDescription("Tabs (1)").assertExists()
         assertEquals("https://site.example/watch", rule.runOnIdle { shownWebView().url })
     }
@@ -196,6 +197,7 @@ class BrowserPageDownloadTest {
         rule.waitForIdle()
         saves(server.url("/clip.mp4").toString())
         finished(1)
+        assertEquals(null, server.takeRequest().getHeader("Referer"))
         rule.onNodeWithText("History").assertExists()
         rule.onNodeWithContentDescription("Tabs (1)").assertExists()
     }

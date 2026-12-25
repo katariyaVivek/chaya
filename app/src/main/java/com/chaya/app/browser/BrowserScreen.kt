@@ -950,7 +950,12 @@ fun BrowserScreen(
     }
 
     /** A file a page saves: its Download button, or a link that is a file. */
-    fun takePageDownload(tabId: Long, download: PageDownload) {
+    fun takePageDownload(tabId: Long, reported: PageDownload) {
+        // A tab opened only for the file never had a page: the file is asked for from the page with the link
+        val download = if (reported.pageUrl != null) reported else reported.copy(
+            pageUrl = tabs.all.firstOrNull { it.id == tabId && it.from == TabFrom.PAGE }
+                ?.let(tabs::openerOf)?.saved?.url?.takeIf { it.isNotEmpty() },
+        )
         scope.launch {
             if (!download.asked) {
                 val site = download.pageUrl?.let(MediaUrlClassifier::hostOf)?.removePrefix("www.") ?: "This page"
