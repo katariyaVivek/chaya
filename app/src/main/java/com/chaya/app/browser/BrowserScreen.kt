@@ -999,7 +999,7 @@ fun BrowserScreen(
             showMessage("No web link was found in what you shared.")
         }
         if (arriving && openedOverResults()) {
-            fromResults = FromResults.Link(tabs.activeId, viewModel.uiState.value.navigationGeneration)
+            fromResults = FromResults.Link(tabs.activeId, viewModel.uiState.value.shownAddress)
         }
         arriving = false
     }
@@ -1474,15 +1474,15 @@ internal fun addressFor(input: String): String {
 }
 
 /** Keeps what was opened from the file search while Android has the screen away; null saves as nothing. */
-private val FromResultsSaver = Saver<FromResults?, LongArray>(
+internal val FromResultsSaver = Saver<FromResults?, ArrayList<String>>(
     save = { opened ->
         when (opened) {
-            is FromResults.Page -> longArrayOf(opened.tabId)
-            is FromResults.Link -> longArrayOf(opened.tabId, opened.generation)
+            is FromResults.Page -> arrayListOf("${opened.tabId}")
+            is FromResults.Link -> arrayListOf("${opened.tabId}", opened.address)
             null -> null
         }
     },
-    restore = { saved -> if (saved.size == 1) FromResults.Page(saved[0]) else FromResults.Link(saved[0], saved[1]) },
+    restore = { saved -> if (saved.size == 1) FromResults.Page(saved[0].toLong()) else FromResults.Link(saved[0].toLong(), saved[1]) },
 )
 
 /** A new tab's state when it opens for [url]: that page, loading, never the start screen. */

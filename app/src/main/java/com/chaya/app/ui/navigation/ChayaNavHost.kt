@@ -312,8 +312,8 @@ fun ChayaNavHost(navController: NavHostController) {
                     onNavigateBack = { navController.popBackStack() },
                     onOpenPage = PagesToOpen::openInNewTab,
                     onOpenLink = SharedLinks::offer,
-                    // The results outlive this screen, which leaves with Back: they wait for the next look
-                    viewModel = viewModel(viewModelStoreOwner = activityOwner),
+                    // The search is this entry's own: another Find files, opened from a result's page, can be over it
+                    sites = viewModel(viewModelStoreOwner = activityOwner),
                 )
             }
             composable(Screen.AiModel.route) {

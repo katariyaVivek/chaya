@@ -139,7 +139,8 @@ class FileSearchTest {
 
     private val sources = Sources()
     private var time = 1_000L
-    private fun TestScope.search() = FileSearch(backgroundScope, sources) { time }
+    private val memory = SearchMemory()
+    private fun TestScope.search() = FileSearch(backgroundScope, sources, memory) { time }
     private val everywhere = FileQuery("bunny").sources
 
     /** What every source but [but] finds: nothing. */
@@ -274,6 +275,25 @@ class FileSearchTest {
         search.search(query)
         runCurrent()
         assertEquals("too long ago", query.sources, sources.asked.map { it.first })
+    }
+
+    @Test
+    fun `a search made on another screen leaves this one's results, and a new screen goes on from the last`() = runTest {
+        nothingFound("bunny", FileSource.ARCHIVE)
+        sources.answer(FileSource.ARCHIVE, "bunny").complete(listOf(file("a", FileSource.ARCHIVE, 90)))
+        val first = search()
+        first.search(FileQuery("bunny"))
+        runCurrent()
+        val second = search()
+        second.search(FileQuery("moon", newest = true))
+        runCurrent()
+
+        assertEquals("bunny" to listOf("a"), first.run.value!!.let { run -> run.query.words to run.files.map { it.name } })
+        first.takeUpLast()
+        assertEquals("it has its own", "bunny", first.run.value!!.query.words)
+        val third = search()
+        third.takeUpLast()
+        assertEquals(FileQuery("moon", newest = true), third.run.value!!.query)
     }
 
     @Test

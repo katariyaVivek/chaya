@@ -185,7 +185,8 @@ and video ads emptied on every site.
   address that was judged (`_PublicOnly`), so a name cannot answer differently the second time: anyone can put an
   address in an index.
 - `FileSearch` asks all the places at once and shows each answer as it comes. Python cannot be stopped halfway, so an
-  answer to a search already left is dropped by its number. Answers serve the same search again for five minutes (on
+  answer to a search already left is dropped by its number. Each *Find files* on the back stack has its own search
+  (`FileSearchViewModel`); the five minutes' memory below and the last search asked are shared (`SearchMemory`). Answers serve the same search again for five minutes (on
   Windows, in `files.rs`), all but those of the person's sites, of which every search knows more. A file is saved by `DownloadManager` as any link is; a
   video's page is handed to `SharedLinks`, as a shared link is.
 - Tested in Python against a local server (typos, dead links, redirects, private addresses, each place's failures), in

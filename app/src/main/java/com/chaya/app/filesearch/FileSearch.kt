@@ -85,13 +85,25 @@ data class FileSearchRun(
 }
 
 /**
- * Searches every source at once and shows each one's files as they come. One search at a time: another replaces it, and
- * what a source answers to a search already left is dropped. What was found is kept for five minutes, in memory only, so
- * going back to a search, or between the closest and the newest, asks nobody again.
+ * What every search screen knows, in memory only: what was found in the last five minutes, so going back to a search, or
+ * between the closest and the newest, asks nobody again; and the last search made, which a screen opened without words
+ * shows. Used from the main thread only.
+ */
+class SearchMemory {
+    internal class Kept(val at: Long, val files: List<FoundFile>)
+
+    internal val kept = mutableMapOf<Pair<FileSource, FileQuery>, Kept>()
+    internal var last: FileQuery? = null
+}
+
+/**
+ * One screen's search. Asks every source at once and shows each one's files as they come. One search at a time: another
+ * replaces it, and what a source answers to a search already left is dropped.
  */
 class FileSearch(
     private val scope: CoroutineScope,
     private val finder: FileFinder,
+    private val memory: SearchMemory,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val _run = MutableStateFlow<FileSearchRun?>(null)
@@ -102,13 +114,18 @@ class FileSearch(
     private var started = 0
     private val jobs = mutableListOf<Job>()
 
-    private class Kept(val at: Long, val files: List<FoundFile>)
-    private val kept = mutableMapOf<Pair<FileSource, FileQuery>, Kept>()
+    private val kept get() = memory.kept
+
+    /** Shows the last search made on any screen, when this one has made none; what it found is still known for a while. */
+    fun takeUpLast() {
+        if (_run.value == null) memory.last?.let(::search)
+    }
 
     fun search(query: FileQuery) {
         val asked = query.copy(words = query.words.trim())
         if (asked.words.isEmpty()) return
         stop()
+        memory.last = asked
         kept.values.removeAll { now() - it.at !in 0..<KEPT_FOR_MS }
         val run = FileSearchRun(++started, asked, asked.sources.associateWith { source ->
             kept[keyOf(source, asked)]?.let { SourceAnswer.Found(it.files) } ?: SourceAnswer.Looking
@@ -141,7 +158,7 @@ class FileSearch(
             }
             // More of the person's own sites is known at every search, so those are asked each time
             if (answer is SourceAnswer.Found && source != FileSource.MINE) {
-                kept[keyOf(source, run.query)] = Kept(now(), answer.files)
+                kept[keyOf(source, run.query)] = SearchMemory.Kept(now(), answer.files)
             }
             // Python cannot be stopped halfway, so an old search's answer can still arrive
             _run.update { now -> if (now?.number == run.number) now.copy(answers = now.answers + (source to answer)) else now }

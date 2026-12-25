@@ -1,5 +1,6 @@
 package com.chaya.app.browser
 
+import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -57,9 +58,20 @@ class BackStepTest {
 
     @Test
     fun `a video's sheet closed goes back to the results, until the page under it moves on`() {
-        val sheet = FromResults.Link(tabId = 7, generation = 5)
+        val sheet = FromResults.Link(tabId = 7, address = "https://news.example/")
         assertEquals("not to the older page under the sheet", BackStep.RESULTS, step(laterPage, results = sheet))
-        assertEquals(BackStep.PAGE, step(laterPage.copy(navigationGeneration = 6), results = sheet))
+        assertEquals(BackStep.PAGE, step(laterPage.copy(movedTo = "https://news.example/next"), results = sheet))
         assertEquals(BackStep.PAGE, step(laterPage, results = sheet.copy(tabId = 8)))
+        assertEquals("over a tab's start page", BackStep.RESULTS, step(startPage, results = FromResults.Link(7, "")))
+    }
+
+    @Test
+    fun `what was opened from the results is known again after Android closed the app, when pages are numbered anew`() {
+        val sheet = FromResults.Link(tabId = 7, address = "https://news.example/")
+        for (opened in listOf(sheet, FromResults.Page(7), FromResults.Link(7, ""))) {
+            val saved = with(FromResultsSaver) { SaverScope { true }.save(opened) }!!
+            assertEquals(opened, FromResultsSaver.restore(saved))
+        }
+        assertEquals(BackStep.RESULTS, step(laterPage.copy(navigationGeneration = 1), results = sheet))
     }
 }

@@ -28,9 +28,15 @@ internal sealed interface FromResults {
     /** A result's page, in the tab [tabId] opened for it: Back goes through the page's history first. */
     data class Page(override val tabId: Long) : FromResults
 
-    /** A video's sheet, over whatever page the tab [tabId] had, which [generation] names: Back is the results at once. */
-    data class Link(override val tabId: Long, val generation: Long) : FromResults
+    /**
+     * A video's sheet, over whatever page the tab [tabId] had, at [address] (empty for the start page): while it is
+     * there, Back is the results at once. An address, unlike a page's number, is the same after Android closed the app.
+     */
+    data class Link(override val tabId: Long, val address: String) : FromResults
 }
+
+/** The address of the page on screen; empty on the start page. */
+internal val BrowserUiState.shownAddress: String get() = if (homeVisible) "" else address
 
 /** What Back does in the browser, for the phone's Back and the bar's arrow alike. */
 internal enum class BackStep {
@@ -55,7 +61,7 @@ internal enum class BackStep {
          * null when the browser was not opened from there. [tabId] and [page] are the tab shown and its page.
          */
         fun of(tabId: Long, page: BrowserUiState, from: TabFrom, openerOpen: Boolean, results: FromResults?): BackStep = when {
-            results is FromResults.Link && results.tabId == tabId && results.generation == page.navigationGeneration -> RESULTS
+            results is FromResults.Link && results.tabId == tabId && results.address == page.shownAddress -> RESULTS
             page.canGoBack -> PAGE
             results is FromResults.Page && results.tabId == tabId -> RESULTS
             openerOpen && (page.homeVisible || from == TabFrom.PAGE) -> OPENER

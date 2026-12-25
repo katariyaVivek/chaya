@@ -11,9 +11,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import com.chaya.app.SharedLinks
+import com.chaya.app.filesearch.FileSearchViewModel
 import com.chaya.app.history.PagesToOpen
 import com.chaya.app.home.Place
 import com.chaya.app.ui.navigation.ChayaNavHost
@@ -137,10 +139,28 @@ class BrowserBackTest {
         if (page == null) rule.onNodeWithText("History").assertExists() else rule.onNodeWithText("History").assertDoesNotExist()
     }
 
-    private fun openResults() {
-        rule.runOnIdle { nav.navigate(Screen.findFilesRoute()) }
+    private fun openResults(words: String = "") {
+        rule.runOnIdle { nav.navigate(Screen.findFilesRoute(words)) }
         rule.waitForIdle()
         assertShown(Screen.FindFiles)
+    }
+
+    @Test
+    fun `a search made from a result's page leaves the results that page came from`() {
+        openResults("lecture")
+        openInNewTab("https://files.example/lectures/")
+        openResults("moon")
+        assertEquals("moon", searchedFor())
+        back()
+        assertShown(Screen.Browser, page = "https://files.example/lectures/")
+        back()
+        assertShown(Screen.FindFiles)
+        assertEquals("lecture", searchedFor())
+    }
+
+    /** What the search screen shown has results for. */
+    private fun searchedFor(): String? = rule.runOnIdle {
+        ViewModelProvider(nav.currentBackStackEntry!!)[FileSearchViewModel::class.java].run.value?.query?.words
     }
 
     @Test

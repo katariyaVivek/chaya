@@ -55,6 +55,9 @@ class ChayaApplication : Application() {
     /** yt-dlp and gallery-dl running on the phone; one for the whole app, so lookups take turns. */
     val platformEngine: PlatformEngine by lazy { PlatformEngine(this, engineSets) }
 
+    /** What the file searches found lately and last asked, for every search screen. */
+    val searchMemory = com.chaya.app.filesearch.SearchMemory()
+
     /** Fetches newer yt-dlp, yt-dlp-ejs and gallery-dl from PyPI, about once a day. */
     val engineUpdater: EngineUpdater by lazy {
         EngineUpdater(engineSets, compile = platformEngine::compileWheel, installedVersion = platformEngine::installedVersion)
