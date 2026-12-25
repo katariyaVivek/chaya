@@ -18,13 +18,22 @@ registerHooks({
 
 const htmlSource = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
 const realSetTimeout = globalThis.setTimeout;
-const tick = (ms = 25) => new Promise((r) => realSetTimeout(r, ms));
+let activeFlush = null;
+const flushMicrotasks = async (rounds = 8) => {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+};
+const tick = async () => {
+  if (activeFlush) await activeFlush();
+  else await flushMicrotasks();
+};
 /** Waits until `ready` holds, however slow the machine: a set wait is too short on a busy one. */
 const until = async (ready, what) => {
   const deadline = performance.now() + 10_000;
   while (!ready()) {
     assert.ok(performance.now() < deadline, `waited too long for ${what}`);
-    await tick(5);
+    if (activeFlush) await activeFlush();
+    if (ready()) break;
+    await new Promise((r) => realSetTimeout(r, 5));
   }
 };
 /** Opens the video on Home's big card and waits for its `lines` transcript lines. */
@@ -809,17 +818,40 @@ async function bootApp({ tasks = [], tracks = [], invokeOverrides = {} } = {}) {
       this.value = value;
     }
   };
-  globalThis.requestAnimationFrame = (fn) => globalThis.setTimeout(() => fn(performance.now()), 16);
-  globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
+  let nextFrameId = 1;
+  const rafQueue = new Map();
+  let frameTime = 0;
+  globalThis.requestAnimationFrame = (fn) => {
+    const id = nextFrameId++;
+    rafQueue.set(id, fn);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    rafQueue.delete(id);
+  };
   globalThis.matchMedia = fakeWindow.matchMedia;
   globalThis.getComputedStyle = fakeWindow.getComputedStyle;
 
+  async function flush(maxPasses = 20) {
+    await flushMicrotasks();
+    for (let pass = 0; pass < maxPasses && rafQueue.size > 0; pass++) {
+      const pending = [...rafQueue.entries()];
+      rafQueue.clear();
+      frameTime += 16;
+      for (const [, fn] of pending) fn(frameTime);
+      await flushMicrotasks();
+    }
+  }
+  activeFlush = flush;
+
   const url = new URL(`../ui/main.js?boot=${Date.now()}-${Math.random()}`, import.meta.url);
   await import(url.href);
-  // Flush initial list_downloads / arrange / showHome microtasks and RAFs.
-  await new Promise((r) => prevGlobals.setTimeout(r, 80));
+  // Flush initial list_downloads / arrange / showHome microtasks and RAFs deterministically.
+  await flush();
 
   function restore() {
+    if (activeFlush === flush) activeFlush = null;
+    rafQueue.clear();
     for (const id of intervals) clearInterval(id);
     for (const id of timeouts) prevGlobals.clearTimeout(id);
     timeouts.clear();
@@ -833,7 +865,7 @@ async function bootApp({ tasks = [], tracks = [], invokeOverrides = {} } = {}) {
     for (const fn of eventListeners.get(name) ?? []) fn({ payload });
   }
 
-  return { doc, makeEvent, invokeCalls, storage, emit, restore };
+  return { doc, makeEvent, invokeCalls, storage, emit, flush, restore };
 }
 
 function makeTask(id, overrides = {}) {
