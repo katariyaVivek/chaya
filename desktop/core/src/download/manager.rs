@@ -298,6 +298,9 @@ pub struct Fresh {
 pub enum Event {
     /// Boxed: a task is large next to the other events, which come many times a second.
     Changed(Box<Task>),
+    /// Fires once per completed download after site subtitle handling settles (immediately when there are no site
+    /// subtitles, or after `save_subtitles` finishes when there are). Never fires for a cancelled or removed download.
+    SubtitlesSettled(Box<Task>),
     Progress {
         id: u64,
         done: u64,
@@ -492,11 +495,19 @@ impl Manager {
                 subtitles: None,
             },
             Some(new.account),
+            |_| {},
         )
     }
 
     pub fn add(&self, new: NewDownload) -> Task {
-        self.add_task(new, None)
+        self.add_with_setup(new, |_| {})
+    }
+
+    /// Adds `new` to the queue, running `before_start` with its assigned download ID before the task enters the queue
+    /// or can be started by `pump`. Callers use this to persist per-video metadata (chapters, subtitle pipeline) so a
+    /// fast download can never complete before that metadata is on disk.
+    pub fn add_with_setup(&self, new: NewDownload, before_start: impl FnOnce(u64)) -> Task {
+        self.add_task(new, None, before_start)
     }
 
     fn next_id(&self) -> u64 {
@@ -544,7 +555,9 @@ impl Manager {
         (task, true)
     }
 
-    fn add_task(&self, new: NewDownload, account: Option<Account>) -> Task {
+    fn add_task(&self, new: NewDownload, account: Option<Account>, before_start: impl FnOnce(u64)) -> Task {
+        let id = self.next_id();
+        before_start(id);
         let task = {
             let mut tasks = lock(&self.inner.tasks);
             let taken: HashSet<String> = tasks
@@ -553,7 +566,7 @@ impl Manager {
                 .filter_map(|t| t.path.file_name()?.to_str().map(str::to_lowercase))
                 .collect();
             let task = Task {
-                id: self.next_id(),
+                id,
                 title: new.title,
                 page_url: new.page_url,
                 lookup_from: new.lookup_from,
@@ -789,10 +802,14 @@ impl Manager {
                     if self.commit_completed(&task, &path).await {
                         if let Some(from) = task.subtitles.clone() {
                             let manager = self.clone();
+                            let id = task.id;
                             let source_url = task.source.url.clone();
                             self.inner.runtime.spawn(async move {
                                 manager.save_subtitles(&from, &source_url, &path).await;
+                                manager.notify_subtitles_settled(id);
                             });
+                        } else {
+                            self.notify_subtitles_settled(task.id);
                         }
                     } else {
                         let _ = std::fs::remove_file(&path);
@@ -1417,6 +1434,12 @@ impl Manager {
     fn notify_changed(&self, id: u64) {
         if let Some(task) = self.get(id) {
             (self.inner.listener)(Event::Changed(Box::new(task)));
+        }
+    }
+
+    fn notify_subtitles_settled(&self, id: u64) {
+        if let Some(task) = self.get(id).filter(|t| t.state == State::Completed) {
+            (self.inner.listener)(Event::SubtitlesSettled(Box::new(task)));
         }
     }
 
@@ -7147,5 +7170,626 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, first.id))
             .await
             .expect("pause_all must stop active listing within 3 s");
+    }
+
+    async fn wait_for_settled(events: &Arc<Mutex<Vec<Event>>>, id: u64) -> Task {
+        for _ in 0..400 {
+            if let Some(task) = events.lock().unwrap().iter().find_map(|e| match e {
+                Event::SubtitlesSettled(t) if t.id == id => Some((**t).clone()),
+                _ => None,
+            }) {
+                return task;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for Event::SubtitlesSettled for task {id}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn translate_only_pipeline_waits_for_delayed_site_subtitles_without_blocking_completion() {
+        use crate::pipeline::{next_action_for_video, PipelineAction, SubtitlePipeline};
+        use crate::video::Videos;
+
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHola mundo.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(
+            vec![("/first.mp4".into(), body(20_000)), ("/second.mp4".into(), body(20_000))],
+            Behaviour::default(),
+        );
+        let sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(500), ..Behaviour::default() },
+        );
+
+        let folder = tempfile::tempdir().unwrap();
+        let videos = Arc::new(Videos::in_folder(folder.path().join("data").join("videos")));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let action_on_completed = Arc::new(Mutex::new(HashMap::<u64, PipelineAction>::new()));
+        let action_on_settled = Arc::new(Mutex::new(HashMap::<u64, PipelineAction>::new()));
+
+        let ev = events.clone();
+        let vids = videos.clone();
+        let on_comp = action_on_completed.clone();
+        let on_set = action_on_settled.clone();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                match &event {
+                    Event::Changed(task) if task.state == State::Completed => {
+                        if let Some(plan) = vids.load_metadata(task.id).pipeline {
+                            on_comp.lock().unwrap().insert(task.id, next_action_for_video(&plan, &task.path));
+                        }
+                    }
+                    Event::SubtitlesSettled(task) => {
+                        if let Some(plan) = vids.load_metadata(task.id).pipeline {
+                            on_set.lock().unwrap().insert(task.id, next_action_for_video(&plan, &task.path));
+                        }
+                    }
+                    _ => {}
+                }
+                ev.lock().unwrap().push(event);
+            }),
+            1,
+        );
+
+        let translate_only = SubtitlePipeline::new(false, Some("en".into()));
+        let vids_setup = videos.clone();
+        let first = manager.add_with_setup(
+            NewDownload {
+                title: "First".into(),
+                page_url: String::new(),
+                lookup_from: None,
+                choice: "720p".into(),
+                kind: Kind::Video,
+                file_name: "First.mp4".into(),
+                folder: folder.path().join("Downloads"),
+                source: Source { url: video_server.url("/first.mp4"), ..Source::default() },
+                sound: None,
+                thumbnail: None,
+                group: None,
+                subtitles: Some(FromSite {
+                    language: "es".into(),
+                    url: sub_server.url("/subs.vtt"),
+                    headers: Default::default(),
+                }),
+            },
+            |id| {
+                vids_setup.set_pipeline(id, Some(translate_only.clone())).unwrap();
+            },
+        );
+        let second = manager.add(NewDownload {
+            title: "Second".into(),
+            page_url: String::new(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            file_name: "Second.mp4".into(),
+            folder: folder.path().join("Downloads"),
+            source: Source { url: video_server.url("/second.mp4"), ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: None,
+        });
+
+        // Slot must be released immediately so the second download completes before the 500ms subtitle delay.
+        let started = Instant::now();
+        let second_done = wait_for(&manager, second.id, |st| *st == State::Completed).await;
+        assert_eq!(second_done.state, State::Completed);
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "second download waited {:?} for first download's slow subtitle fetch",
+            started.elapsed()
+        );
+
+        // Second download has no site subtitles, so SubtitlesSettled fires immediately.
+        let second_settled = wait_for_settled(&events, second.id).await;
+        assert_eq!(second_settled.state, State::Completed);
+
+        // First download's SubtitlesSettled fires once after the delayed site subtitle file lands.
+        let first_settled = wait_for_settled(&events, first.id).await;
+        assert_eq!(first_settled.state, State::Completed);
+        assert!(first_settled.path.with_file_name("First.es.srt").exists());
+
+        // Without the fix (acting on Changed(Completed)), translate-only fails because .srt hadn't landed yet.
+        assert_eq!(
+            action_on_completed.lock().unwrap().get(&first.id),
+            Some(&PipelineAction::Fail("This video has no subtitles to translate.".into()))
+        );
+        // With the fix (acting on SubtitlesSettled), translate-only translates the fetched site track.
+        assert_eq!(
+            action_on_settled.lock().unwrap().get(&first.id),
+            Some(&PipelineAction::Translate { from: Some("es".into()), to: "en".into() })
+        );
+
+        let settled_count = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Event::SubtitlesSettled(t) if t.id == first.id))
+            .count();
+        assert_eq!(settled_count, 1, "SubtitlesSettled must fire exactly once per completed download");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn make_plus_translate_pipeline_skips_transcription_when_delayed_site_subtitles_land() {
+        use crate::pipeline::{next_action_for_video, PipelineAction, SubtitlePipeline};
+        use crate::video::Videos;
+
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nBonjour le monde.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(vec![("/video.mp4".into(), body(20_000))], Behaviour::default());
+        let sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(350), ..Behaviour::default() },
+        );
+
+        let folder = tempfile::tempdir().unwrap();
+        let videos = Arc::new(Videos::in_folder(folder.path().join("data").join("videos")));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let action_on_completed = Arc::new(Mutex::new(None::<PipelineAction>));
+        let action_on_settled = Arc::new(Mutex::new(None::<PipelineAction>));
+
+        let ev = events.clone();
+        let vids = videos.clone();
+        let on_comp = action_on_completed.clone();
+        let on_set = action_on_settled.clone();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                match &event {
+                    Event::Changed(task) if task.state == State::Completed => {
+                        if let Some(plan) = vids.load_metadata(task.id).pipeline {
+                            *on_comp.lock().unwrap() = Some(next_action_for_video(&plan, &task.path));
+                        }
+                    }
+                    Event::SubtitlesSettled(task) => {
+                        if let Some(plan) = vids.load_metadata(task.id).pipeline {
+                            *on_set.lock().unwrap() = Some(next_action_for_video(&plan, &task.path));
+                        }
+                    }
+                    _ => {}
+                }
+                ev.lock().unwrap().push(event);
+            }),
+            AT_ONCE,
+        );
+
+        let plan = SubtitlePipeline::new(true, Some("en".into()));
+        let vids_setup = videos.clone();
+        let task = manager.add_with_setup(
+            NewDownload {
+                title: "MakeAndTranslate".into(),
+                page_url: String::new(),
+                lookup_from: None,
+                choice: "720p".into(),
+                kind: Kind::Video,
+                file_name: "MakeAndTranslate.mp4".into(),
+                folder: folder.path().join("Downloads"),
+                source: Source { url: video_server.url("/video.mp4"), ..Source::default() },
+                sound: None,
+                thumbnail: None,
+                group: None,
+                subtitles: Some(FromSite {
+                    language: "fr".into(),
+                    url: sub_server.url("/subs.vtt"),
+                    headers: Default::default(),
+                }),
+            },
+            |id| {
+                vids_setup.set_pipeline(id, Some(plan.clone())).unwrap();
+            },
+        );
+
+        wait_for_settled(&events, task.id).await;
+        // Without the fix, Changed(Completed) would redundantly queue Transcribe.
+        assert_eq!(*action_on_completed.lock().unwrap(), Some(PipelineAction::Transcribe));
+        // With the fix, SubtitlesSettled skips transcription and translates the site track directly.
+        assert_eq!(
+            *action_on_settled.lock().unwrap(),
+            Some(PipelineAction::Translate { from: Some("fr".into()), to: "en".into() })
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_download_skips_transcription_when_delayed_subtitles_land_and_runs_when_fetch_fails() {
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nSite captions.\n".as_bytes().to_vec();
+        let video_server = TestServer::with_files(
+            vec![
+                ("/ok.mp4".into(), body(15_000)),
+                ("/fail_sub.mp4".into(), body(15_000)),
+                ("/no_sub.mp4".into(), body(15_000)),
+            ],
+            Behaviour::default(),
+        );
+        let ok_sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(300), ..Behaviour::default() },
+        );
+        let fail_sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), Vec::new())],
+            Behaviour { status: Some(500), response_delay: Duration::from_millis(150), ..Behaviour::default() },
+        );
+
+        let folder = tempfile::tempdir().unwrap();
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let would_transcribe_on_completed = Arc::new(Mutex::new(HashMap::<u64, bool>::new()));
+        let would_transcribe_on_settled = Arc::new(Mutex::new(HashMap::<u64, bool>::new()));
+
+        let ev = events.clone();
+        let on_comp = would_transcribe_on_completed.clone();
+        let on_set = would_transcribe_on_settled.clone();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                match &event {
+                    Event::Changed(task) if task.state == State::Completed => {
+                        on_comp.lock().unwrap().insert(task.id, subtitles::files_for(&task.path).is_empty());
+                    }
+                    Event::SubtitlesSettled(task) => {
+                        on_set.lock().unwrap().insert(task.id, subtitles::files_for(&task.path).is_empty());
+                    }
+                    _ => {}
+                }
+                ev.lock().unwrap().push(event);
+            }),
+            AT_ONCE,
+        );
+
+        let mk = |name: &str, url: String, subs: Option<FromSite>| NewDownload {
+            title: name.into(),
+            page_url: String::new(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            file_name: format!("{name}.mp4"),
+            folder: folder.path().join("Downloads"),
+            source: Source { url, ..Source::default() },
+            sound: None,
+            thumbnail: None,
+            group: None,
+            subtitles: subs,
+        };
+
+        let with_ok_sub = manager.add(mk(
+            "WithSub",
+            video_server.url("/ok.mp4"),
+            Some(FromSite { language: "en".into(), url: ok_sub_server.url("/subs.vtt"), headers: Default::default() }),
+        ));
+        let with_failed_sub = manager.add(mk(
+            "FailedSub",
+            video_server.url("/fail_sub.mp4"),
+            Some(FromSite {
+                language: "en".into(),
+                url: fail_sub_server.url("/subs.vtt"),
+                headers: Default::default(),
+            }),
+        ));
+        let without_sub = manager.add(mk("NoSub", video_server.url("/no_sub.mp4"), None));
+
+        wait_for_settled(&events, with_ok_sub.id).await;
+        wait_for_settled(&events, with_failed_sub.id).await;
+        wait_for_settled(&events, without_sub.id).await;
+
+        // Without the fix, Changed(Completed) saw no files and would have transcribed WithSub unnecessarily.
+        assert_eq!(would_transcribe_on_completed.lock().unwrap().get(&with_ok_sub.id), Some(&true));
+        // With the fix, SubtitlesSettled skips transcription when site subtitles landed, and runs it when they
+        // failed or were absent.
+        assert_eq!(would_transcribe_on_settled.lock().unwrap().get(&with_ok_sub.id), Some(&false));
+        assert_eq!(would_transcribe_on_settled.lock().unwrap().get(&with_failed_sub.id), Some(&true));
+        assert_eq!(would_transcribe_on_settled.lock().unwrap().get(&without_sub.id), Some(&true));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_with_setup_persists_chapters_and_pipeline_before_transfer_can_start() {
+        use crate::chapters::Chapter;
+        use crate::pipeline::SubtitlePipeline;
+        use crate::video::Videos;
+
+        let server = TestServer::with_files(
+            vec![("/paste.mp4".into(), body(1024)), ("/browser.mp4".into(), body(1024))],
+            Behaviour::default(),
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let videos = Arc::new(Videos::in_folder(folder.path().join("data").join("videos")));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let seen_metadata = Arc::new(Mutex::new(Vec::<(u64, &'static str, usize, bool)>::new()));
+
+        let ev = events.clone();
+        let vids = videos.clone();
+        let seen = seen_metadata.clone();
+        let manager = Manager::with_limit(
+            folder.path().join("data").join("downloads.json"),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| {
+                match &event {
+                    Event::Changed(task) => {
+                        let meta = vids.load_metadata(task.id);
+                        let label = match task.state {
+                            State::Queued => "queued",
+                            State::Downloading => "downloading",
+                            State::Completed => "completed",
+                            _ => "other",
+                        };
+                        seen.lock().unwrap().push((task.id, label, meta.chapters.len(), meta.pipeline.is_some()));
+                    }
+                    Event::SubtitlesSettled(task) => {
+                        let meta = vids.load_metadata(task.id);
+                        seen.lock().unwrap().push((task.id, "settled", meta.chapters.len(), meta.pipeline.is_some()));
+                    }
+                    _ => {}
+                }
+                ev.lock().unwrap().push(event);
+            }),
+            AT_ONCE,
+        );
+
+        let chapters = vec![
+            Chapter { title: "Intro".into(), start: 0, end: 10_000 },
+            Chapter { title: "Main".into(), start: 10_000, end: 30_000 },
+        ];
+        let plan = SubtitlePipeline::new(true, Some("es".into()));
+
+        // Paste-time and browser-initiated flows both persist chapters and pipeline via add_with_setup.
+        for (name, path) in [("PasteFast.mp4", "/paste.mp4"), ("BrowserFast.mp4", "/browser.mp4")] {
+            let vids_setup = videos.clone();
+            let ch = chapters.clone();
+            let pl = plan.clone();
+            let task = manager.add_with_setup(
+                NewDownload {
+                    title: name.into(),
+                    page_url: String::new(),
+                    lookup_from: None,
+                    choice: "720p".into(),
+                    kind: Kind::Video,
+                    file_name: name.into(),
+                    folder: folder.path().join("Downloads"),
+                    source: Source { url: server.url(path), ..Source::default() },
+                    sound: None,
+                    thumbnail: None,
+                    group: None,
+                    subtitles: None,
+                },
+                |id| {
+                    vids_setup.keep_chapters(id, &ch).unwrap();
+                    vids_setup.set_pipeline(id, Some(pl)).unwrap();
+                },
+            );
+            wait_for_settled(&events, task.id).await;
+        }
+
+        let observations = seen_metadata.lock().unwrap();
+        assert!(observations.len() >= 6, "expected Queued, Completed, and SubtitlesSettled observations");
+        for &(id, stage, chapter_count, has_pipeline) in observations.iter() {
+            assert_eq!(chapter_count, 2, "task {id} missing chapters at stage {stage}");
+            assert!(has_pipeline, "task {id} missing pipeline plan at stage {stage}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subtitles_settled_never_fires_for_cancelled_or_removed_downloads() {
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nLate subtitle.\n".as_bytes().to_vec();
+        let slow_video = TestServer::start(
+            body(500_000),
+            Behaviour { chunk_delay: Duration::from_millis(20), ..Behaviour::default() },
+        );
+        let fast_video = TestServer::with_files(
+            vec![("/cancel_sub.mp4".into(), body(15_000)), ("/remove_sub.mp4".into(), body(15_000))],
+            Behaviour::default(),
+        );
+        let sub_server = TestServer::with_files(
+            vec![("/cancel.vtt".into(), vtt.clone()), ("/remove.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(450), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+
+        // 1. Cancelled mid-transfer.
+        let mid = s.manager.add(new_download(&s, &slow_video, "CancelMid.mp4"));
+        wait_for(&s.manager, mid.id, |st| *st == State::Downloading).await;
+        s.manager.cancel(mid.id);
+        wait_until_not_running(&s.manager, mid.id).await;
+
+        // 2. Cancelled while slow save_subtitles is in flight (with file removed).
+        let cancel_during_sub = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            source: Source { url: fast_video.url("/cancel_sub.mp4"), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_server.url("/cancel.vtt"),
+                headers: Default::default(),
+            }),
+            ..new_download(&s, &fast_video, "CancelDuringSub.mp4")
+        });
+
+        // 3. Removed via remove() while slow save_subtitles is in flight.
+        let remove_during_sub = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            source: Source { url: fast_video.url("/remove_sub.mp4"), ..Source::default() },
+            subtitles: Some(FromSite {
+                language: "en".into(),
+                url: sub_server.url("/remove.vtt"),
+                headers: Default::default(),
+            }),
+            ..new_download(&s, &fast_video, "RemoveDuringSub.mp4")
+        });
+
+        // Wait until both slow subtitle requests have reached the server.
+        for _ in 0..200 {
+            let reqs = sub_server.requests();
+            if reqs.iter().any(|r| r.contains("/cancel.vtt")) && reqs.iter().any(|r| r.contains("/remove.vtt")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        s.manager.cancel(cancel_during_sub.id);
+        let _ = std::fs::remove_file(&cancel_during_sub.path);
+        s.manager.remove(remove_during_sub.id);
+
+        // Wait past the slow subtitle response delay.
+        tokio::time::sleep(Duration::from_millis(650)).await;
+
+        let settled_ids: Vec<u64> = s
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::SubtitlesSettled(t) => Some(t.id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            settled_ids.is_empty(),
+            "cancelled or removed downloads must never emit SubtitlesSettled: {settled_ids:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subtitles_settled_fires_once_through_resume_retry_and_restart_restore() {
+        use crate::pipeline::{next_action_for_video, PipelineAction, SubtitlePipeline};
+        use crate::video::Videos;
+
+        let vtt = "WEBVTT\n\n00:00.500 --> 00:02.000\nHola otra vez.\n".as_bytes().to_vec();
+        let resume_server = TestServer::with_files(
+            vec![("/resume.mp4".into(), body(200_000))],
+            Behaviour { chunk_delay: Duration::from_millis(15), ..Behaviour::default() },
+        );
+        let retry_server = TestServer::with_files(
+            vec![("/retry.mp4".into(), body(20_000))],
+            Behaviour { path_status: HashMap::from([("/retry.mp4".into(), (404, Some(1)))]), ..Behaviour::default() },
+        );
+        let sub_server = TestServer::with_files(
+            vec![("/subs.vtt".into(), vtt)],
+            Behaviour { response_delay: Duration::from_millis(250), ..Behaviour::default() },
+        );
+
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        let videos = Arc::new(Videos::in_folder(folder.path().join("data").join("videos")));
+        let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+
+        let ev = events.clone();
+        let manager = Manager::with_limit(
+            store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| ev.lock().unwrap().push(event)),
+            AT_ONCE,
+        );
+
+        let plan = SubtitlePipeline::new(false, Some("en".into()));
+
+        // 1. Pause -> Resume flow.
+        let vids_r = videos.clone();
+        let resumed = manager.add_with_setup(
+            NewDownload {
+                title: "Resumed".into(),
+                page_url: String::new(),
+                lookup_from: None,
+                choice: "720p".into(),
+                kind: Kind::Video,
+                file_name: "Resumed.mp4".into(),
+                folder: folder.path().join("Downloads"),
+                source: Source { url: resume_server.url("/resume.mp4"), ..Source::default() },
+                sound: None,
+                thumbnail: None,
+                group: None,
+                subtitles: Some(FromSite {
+                    language: "es".into(),
+                    url: sub_server.url("/subs.vtt"),
+                    headers: Default::default(),
+                }),
+            },
+            |id| {
+                vids_r.set_pipeline(id, Some(plan.clone())).unwrap();
+            },
+        );
+        wait_for(&manager, resumed.id, |st| *st == State::Downloading).await;
+        manager.pause(resumed.id);
+        wait_until_not_running(&manager, resumed.id).await;
+        assert!(
+            !events.lock().unwrap().iter().any(|e| matches!(e, Event::SubtitlesSettled(t) if t.id == resumed.id)),
+            "paused download must not emit SubtitlesSettled"
+        );
+        manager.resume(resumed.id);
+        let resumed_settled = wait_for_settled(&events, resumed.id).await;
+        assert_eq!(
+            next_action_for_video(&videos.load_metadata(resumed.id).pipeline.unwrap(), &resumed_settled.path),
+            PipelineAction::Translate { from: Some("es".into()), to: "en".into() }
+        );
+
+        // 2. Fail -> Retry ("Try again") flow.
+        let vids_t = videos.clone();
+        let retried = manager.add_with_setup(
+            NewDownload {
+                title: "Retried".into(),
+                page_url: String::new(),
+                lookup_from: None,
+                choice: "720p".into(),
+                kind: Kind::Video,
+                file_name: "Retried.mp4".into(),
+                folder: folder.path().join("Downloads"),
+                source: Source { url: retry_server.url("/retry.mp4"), ..Source::default() },
+                sound: None,
+                thumbnail: None,
+                group: None,
+                subtitles: Some(FromSite {
+                    language: "es".into(),
+                    url: sub_server.url("/subs.vtt"),
+                    headers: Default::default(),
+                }),
+            },
+            |id| {
+                vids_t.set_pipeline(id, Some(plan.clone())).unwrap();
+            },
+        );
+        wait_for(&manager, retried.id, |st| matches!(st, State::Failed(_))).await;
+        assert!(
+            !events.lock().unwrap().iter().any(|e| matches!(e, Event::SubtitlesSettled(t) if t.id == retried.id)),
+            "failed download must not emit SubtitlesSettled"
+        );
+        manager.retry(retried.id);
+        let retried_settled = wait_for_settled(&events, retried.id).await;
+        assert_eq!(
+            next_action_for_video(&videos.load_metadata(retried.id).pipeline.unwrap(), &retried_settled.path),
+            PipelineAction::Translate { from: Some("es".into()), to: "en".into() }
+        );
+
+        for id in [resumed.id, retried.id] {
+            let count =
+                events.lock().unwrap().iter().filter(|e| matches!(e, Event::SubtitlesSettled(t) if t.id == id)).count();
+            assert_eq!(count, 1, "task {id} must emit SubtitlesSettled exactly once");
+        }
+
+        // 3. App restart (Pipeline::restore path): reopening downloads.json must not re-emit SubtitlesSettled,
+        // and active persisted plans resume directly from on-disk subtitle tracks.
+        let reopen_events = Arc::new(Mutex::new(Vec::<Event>::new()));
+        let rev = reopen_events.clone();
+        let reopened = Manager::with_limit(
+            store,
+            Client::new(),
+            Handle::current(),
+            Box::new(move |event| rev.lock().unwrap().push(event)),
+            AT_ONCE,
+        );
+        assert!(
+            !reopen_events.lock().unwrap().iter().any(|e| matches!(e, Event::SubtitlesSettled(_))),
+            "reopening downloads.json must not emit SubtitlesSettled for already-completed downloads"
+        );
+        for id in [resumed.id, retried.id] {
+            let restored = reopened.get(id).expect("completed task must survive restart");
+            assert_eq!(restored.state, State::Completed);
+            let active_plan = videos.load_metadata(id).pipeline.expect("pipeline must survive restart");
+            assert!(active_plan.stage.is_active());
+            assert_eq!(
+                next_action_for_video(&active_plan, &restored.path),
+                PipelineAction::Translate { from: Some("es".into()), to: "en".into() }
+            );
+        }
     }
 }
