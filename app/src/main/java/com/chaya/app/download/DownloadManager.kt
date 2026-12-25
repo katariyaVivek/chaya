@@ -1929,7 +1929,12 @@ class DownloadManager(
         }
         val currentJob = coroutineContext[Job]
         val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        var audioTarget: File? = null
+        val reserved = mutableListOf(output)
+        // Once each: a name given back may be another download's a moment later
+        fun giveNamesBack() {
+            reserved.forEach(::releaseReservedPath)
+            reserved.clear()
+        }
         try {
             val partial = File("${output.path}$SAVING_SUFFIX")
             apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
@@ -1954,6 +1959,8 @@ class DownloadManager(
                         ).take(600),
                     ),
                 )
+                // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
+                giveNamesBack()
                 keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
                 return
             }
@@ -1973,7 +1980,7 @@ class DownloadManager(
                 val target = if (result.hasVideo) {
                     output
                 } else {
-                    reserveFileName(output.nameWithoutExtension + ".m4a").also { audioTarget = it }
+                    reserveFileName(output.nameWithoutExtension + ".m4a").also { reserved += it }
                 }
                 if (!partial.renameTo(target)) {
                     partial.delete()
@@ -1995,12 +2002,12 @@ class DownloadManager(
                 ok
             }
             if (!committed) {
+                giveNamesBack()
                 if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
                 return
             }
         } finally {
-            releaseReservedPath(output)
-            audioTarget?.let(::releaseReservedPath)
+            giveNamesBack()
         }
         // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
         withContext(NonCancellable) {
