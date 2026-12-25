@@ -9,15 +9,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import com.chaya.app.ui.theme.LocalReducedMotion
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -81,4 +93,61 @@ class SharedCoverTest {
     @Test
     fun `not when the phone asks for less motion`() =
         assertFalse(carried(Screen.Home.route, Screen.Home.route, reducedMotion = true))
+
+    /** Goes to the player and back, and gives [watch] each frame of the way back. */
+    private fun goBack(card: @Composable () -> Unit, picture: @Composable () -> Unit, watch: () -> Unit) {
+        lateinit var nav: NavHostController
+        composeRule.setContent {
+            CoverFlights {
+                val scope = this
+                nav = rememberNavController()
+                NavHost(
+                    nav,
+                    startDestination = "cards",
+                    enterTransition = { chayaNavEnterTransition(reducedMotion = false, toPlayer = true) },
+                    exitTransition = { chayaNavExitTransition() },
+                    popEnterTransition = { chayaNavPopEnterTransition },
+                    popExitTransition = { chayaNavExitTransition() },
+                ) {
+                    composable("cards") { scope.CoversOf("cards", this) { Box(Modifier.fillMaxSize()) { card() } } }
+                    composable("player") { scope.CoversOf("cards", this) { Box(Modifier.fillMaxSize()) { picture() } } }
+                }
+            }
+        }
+        composeRule.runOnUiThread { nav.navigate("player") }
+        composeRule.waitForIdle()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread { nav.popBackStack() }
+        Snapshot.sendApplyNotifications()
+        repeat(30) {
+            composeRule.mainClock.advanceTimeByFrame()
+            watch()
+        }
+    }
+
+    @Test
+    fun `on the way back the picture arriving is the size of the one leaving, not stretched to it`() {
+        var arriving = IntSize.Zero
+        var leaving = IntSize.Zero
+        val seen = mutableSetOf<IntSize>()
+        goBack(
+            card = { Box(Modifier.offset(20.dp, 300.dp).width(150.dp).sharedCover(1).coverShape { 16f / 10f }.onSizeChanged { arriving = it }) },
+            picture = { Box(Modifier.sharedCover(1).size(300.dp, 169.dp).onSizeChanged { leaving = it }) },
+        ) {
+            if (seen.add(arriving) && seen.size in 3..8) {
+                assertEquals("wide", leaving.width.toFloat(), arriving.width.toFloat(), 1f)
+                assertEquals("tall", leaving.height.toFloat(), arriving.height.toFloat(), 1f)
+            }
+        }
+        assertTrue("It got smaller a little at a time: $seen", seen.size > 8)
+    }
+
+    @Test
+    fun `going back, the screen under is in its place from the first frame`() {
+        val places = mutableSetOf<Rect>()
+        goBack(card = { Box(Modifier.offset(20.dp, 300.dp).size(150.dp).testTag("row")) }, picture = {}) {
+            composeRule.onAllNodesWithTag("row").fetchSemanticsNodes().forEach { places += it.boundsInRoot }
+        }
+        assertEquals("Everywhere it was seen: $places", 1, places.size)
+    }
 }
