@@ -17,7 +17,7 @@ import com.chaya.app.R
 /**
  * Chaya's name: the two suns (res/drawable/chaya_mark.xml, written from the mark's constants) and the word beside them,
  * always this size and this close; the suns grow with the word
- * when the phone's text is larger. On Home's header, and at the foot of Settings.
+ * when the phone's text is larger. Floating at the top of Home, and at the foot of Settings.
  */
 @Composable
 fun ChayaName(modifier: Modifier = Modifier) {

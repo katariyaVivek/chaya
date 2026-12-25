@@ -2,17 +2,28 @@ package com.chaya.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.HardwareRenderer
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
 import android.graphics.Shader
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
 import android.os.Looper
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,13 +31,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
@@ -58,9 +80,16 @@ import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.settings.SettingsContent
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.PlatformSheet
+import com.chaya.app.ui.navigation.CoverFlights
+import com.chaya.app.ui.navigation.CoversOf
+import com.chaya.app.ui.navigation.chayaNavEnterTransition
+import com.chaya.app.ui.navigation.chayaNavExitTransition
+import com.chaya.app.ui.navigation.chayaNavPopEnterTransition
+import com.chaya.app.ui.player.PlayerPoster
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.PlayerBackdrop
 import com.chaya.app.ui.theme.ThemeMode
 import java.io.File
 import java.io.IOException
@@ -167,6 +196,8 @@ class ScreenPicturesTest {
                 files = null, onPlace = {}, onPlay = {},
             )
         },
+        // A shorter phone, its page moved up a little
+        "home-scrolled" to { _ -> Box(Modifier.height(620.dp)) { HomeContent(HomeShelf.of(tasks), files = null, onPlace = {}, onPlay = {}) } },
         "library-grid" to { _ -> Library(tasks, grid = true) },
         "library-list" to { _ -> Library(tasks + saving, grid = false) },
         "settings" to { look ->
@@ -234,9 +265,7 @@ class ScreenPicturesTest {
     )
 
     @OptIn(DelicateCoilApi::class)
-    @Test
-    fun `every screen, drawn`() {
-        assumeTrue("Set CHAYA_SCREENS to a folder to draw the screens", out != null)
+    private fun showPictures() {
         // The thumbnails are at hand and shown at once, on whatever thread asks: nothing to wait for before drawing
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
@@ -252,6 +281,74 @@ class ScreenPicturesTest {
                 }
                 .build(),
         )
+    }
+
+    /**
+     * A video's picture on its way back from the player to its card, a frame at a time: `back-<screen>-<ms>.png`. The
+     * player is a stand-in of its picture's size and place, with the real poster.
+     */
+    @OptIn(ExperimentalSharedTransitionApi::class)
+    @Test
+    fun `going back from the player, drawn`() {
+        assumeTrue("Set CHAYA_SCREENS to a folder to draw the screens", out != null)
+        showPictures()
+        val cards = listOf<Pair<String, @Composable () -> Unit>>(
+            "home" to { HomeContent(HomeShelf.of(tasks), files = null, onPlace = {}, onPlay = {}) },
+            "grid" to { Library(tasks, grid = true) },
+            "list" to { Library(tasks, grid = false) },
+        )
+        var screen by mutableStateOf(cards.first())
+        lateinit var navigator: NavHostController
+        composeRule.setContent {
+            ChayaTheme(darkTheme = false) {
+                key(screen.first) {
+                    CoverFlights {
+                        val scope = this
+                        val nav = rememberNavController().also { navigator = it }
+                        NavHost(
+                            nav,
+                            startDestination = "cards",
+                            enterTransition = { chayaNavEnterTransition(reducedMotion = false, toPlayer = true) },
+                            exitTransition = { chayaNavExitTransition() },
+                            popEnterTransition = { chayaNavPopEnterTransition },
+                            popExitTransition = { chayaNavExitTransition() },
+                        ) {
+                            composable("cards") { scope.CoversOf("cards", this) { screen.second() } }
+                            composable("player") {
+                                scope.CoversOf("cards", this) {
+                                    Column(Modifier.fillMaxSize().background(PlayerBackdrop).padding(top = 60.dp, start = PageMargin, end = PageMargin)) {
+                                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(18.dp))) {
+                                            PlayerPoster(tasks[0], null, started = true, Modifier.matchParentSize())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out!!.mkdirs()
+        cards.forEach { shown ->
+            composeRule.mainClock.autoAdvance = true
+            screen = shown
+            draw(File(out, "back-${shown.first}-end.png"), layers = true)
+            composeRule.runOnUiThread { navigator.navigate("player") }
+            draw(File(out, "back-${shown.first}-start.png"), layers = true)
+            composeRule.mainClock.autoAdvance = false
+            composeRule.runOnUiThread { navigator.popBackStack() }
+            Snapshot.sendApplyNotifications()
+            repeat(9) { frame ->
+                repeat(3) { composeRule.mainClock.advanceTimeByFrame() }
+                draw(File(out, "back-${shown.first}-${(frame + 1) * 48}.png"), settle = false, layers = true)
+            }
+        }
+    }
+
+    @Test
+    fun `every screen, drawn`() {
+        assumeTrue("Set CHAYA_SCREENS to a folder to draw the screens", out != null)
+        showPictures()
         var shown by mutableStateOf(screens.first() to looks.first())
         composeRule.setContent {
             val (screen, look) = shown
@@ -267,22 +364,49 @@ class ScreenPicturesTest {
             // A sheet's own window takes the phone's text size and width, not a look's
             looks.filterNot { screen.first.startsWith("sheet") && it.fontScale > 1f }.forEach { look ->
                 shown = screen to look
+                if (screen.first == "home-scrolled") {
+                    composeRule.waitForIdle()
+                    composeRule.onNodeWithText("Play").performScrollTo().performTouchInput { swipeUp(startY = bottom, endY = bottom - 170.dp.toPx()) }
+                }
                 draw(File(out, "${screen.first}-${look.name}.png"))
             }
         }
     }
 
-    private fun draw(file: File) {
+    private fun draw(file: File, settle: Boolean = true, layers: Boolean = false) {
         // The pictures load off the main thread
-        repeat(12) {
+        if (settle) repeat(12) {
             Thread.sleep(40)
             shadowOf(Looper.getMainLooper()).idle()
             composeRule.waitForIdle()
         }
+        // What is on its way between screens is drawn on layers, which only the phone's own renderer draws
+        if (layers) return file.outputStream().use { drawnByRenderer().compress(Bitmap.CompressFormat.PNG, 100, it) }
         // A sheet is a window of its own over the screen
         val views = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes().map { (it.root as ViewRootForTest).view }.sortedByDescending { it.height }
         val bitmap = Bitmap.createBitmap(views.first().width, views.first().height, Bitmap.Config.ARGB_8888)
         composeRule.runOnUiThread { views.forEach { it.draw(Canvas(bitmap)) } }
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun drawnByRenderer(): Bitmap {
+        val view = (composeRule.onRoot().fetchSemanticsNode().root as ViewRootForTest).view
+        ImageReader.newInstance(view.width, view.height, PixelFormat.RGBA_8888, 1, HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_READ_OFTEN).use { reader ->
+            val renderer = HardwareRenderer()
+            composeRule.runOnUiThread {
+                val node = RenderNode("screen").apply { setPosition(0, 0, view.width, view.height) }
+                view.draw(node.beginRecording())
+                node.endRecording()
+                renderer.setSurface(reader.surface)
+                renderer.setContentRoot(node)
+                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            }
+            reader.acquireNextImage().use { image ->
+                val plane = image.planes[0]
+                val wide = plane.rowStride / plane.pixelStride
+                return Bitmap.createBitmap(wide, view.height, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(plane.buffer) }
+                    .also { renderer.destroy() }
+            }
+        }
     }
 }

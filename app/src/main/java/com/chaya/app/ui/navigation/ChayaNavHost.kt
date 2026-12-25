@@ -1,6 +1,7 @@
 package com.chaya.app.ui.navigation
 
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -53,9 +54,18 @@ import kotlinx.coroutines.flow.StateFlow
 private fun <T> enterTween() = tween<T>(ChayaMotion.DurationMedium, easing = ChayaMotion.EasingStandard)
 private fun exitTween() = tween<Float>(ChayaMotion.DurationShort, easing = ChayaMotion.EasingExit)
 
-internal fun chayaNavEnterTransition(reducedMotion: Boolean): EnterTransition =
-    if (reducedMotion) fadeIn(enterTween())
+internal fun chayaNavEnterTransition(reducedMotion: Boolean, toPlayer: Boolean = false): EnterTransition =
+    // The player's picture comes from the card tapped; the screen growing as well would pull it off its way
+    if (reducedMotion || toPlayer) fadeIn(enterTween())
     else fadeIn(enterTween()) + scaleIn(initialScale = 0.965f, animationSpec = enterTween())
+
+/**
+ * Going back, the screen under is there already, whole and in its place, and what covered it fades. Growing into place
+ * as a new screen does, it had the player's black showing round its edges.
+ */
+internal val chayaNavPopEnterTransition: EnterTransition = EnterTransition.None
+
+internal fun chayaNavExitTransition(): ExitTransition = fadeOut(exitTween())
 
 /** The screen each of Chaya's places is. */
 private val Place.route: String
@@ -139,10 +149,10 @@ fun ChayaNavHost(navController: NavHostController) {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            enterTransition = { chayaNavEnterTransition(reducedMotion) },
-            exitTransition = { fadeOut(exitTween()) },
-            popEnterTransition = { chayaNavEnterTransition(reducedMotion) },
-            popExitTransition = { fadeOut(exitTween()) }
+            enterTransition = { chayaNavEnterTransition(reducedMotion, toPlayer = targetState.destination.route == Screen.Player.route) },
+            exitTransition = { chayaNavExitTransition() },
+            popEnterTransition = { chayaNavPopEnterTransition },
+            popExitTransition = { chayaNavExitTransition() }
         ) {
             composable(Screen.Home.route) {
                 CoversOf(Screen.Home.route, this) {
