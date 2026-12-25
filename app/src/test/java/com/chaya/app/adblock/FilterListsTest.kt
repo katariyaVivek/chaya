@@ -2,11 +2,14 @@ package com.chaya.app.adblock
 
 import android.content.SharedPreferences
 import com.chaya.app.adblock.engine.RequestType
+import com.chaya.app.download.LocalHttpsTestHelper
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,7 +51,7 @@ class FilterListsTest {
         dir.deleteRecursively()
     }
 
-    private fun lists() = FilterLists(
+    private fun lists(requireHttps: Boolean = false) = FilterLists(
         dir = dir,
         openBundled = { name -> (if (name == "ads.txt") list("||bundled-ads.example^") else list("||bundled-trackers.example^")).byteInputStream() },
         prefs = prefs,
@@ -57,6 +60,7 @@ class FilterListsTest {
             FilterLists.Source("Ads", "ads.txt", server.url("/ads.txt").toString()),
             FilterLists.Source("Trackers", "trackers.txt", server.url("/trackers.txt").toString()),
         ),
+        requireHttps = requireHttps,
     )
 
     /** A list as the sites serve it: the header, then enough rules to be believed. */
@@ -82,6 +86,7 @@ class FilterListsTest {
             FilterLists.Source("Trackers", "trackers.txt", server.url("/trackers.txt").toString()),
             FilterLists.Source("uBlock", "ublock.txt", server.url("/ublock.txt").toString(), bundled = false, minRules = 2),
         ),
+        requireHttps = false,
     )
 
     /** Routes MockWebServer responses by request path so concurrent fetches stay deterministic. */
@@ -194,6 +199,7 @@ class FilterListsTest {
             FilterLists.Source("Trackers", "trackers.txt", server.url("/trackers.txt").toString()),
             FilterLists.Source("uBlock", "ublock.txt", server.url("/filters/filters.txt").toString(), bundled = false, minRules = 2, trusted = true),
         ),
+        requireHttps = false,
     )
 
     @Test
@@ -416,6 +422,7 @@ class FilterListsTest {
             prefs = prefs,
             clock = { now },
             sources = sources,
+            requireHttps = false,
         )
 
         assertTrue(lists.updateIfDue())
@@ -441,6 +448,248 @@ class FilterListsTest {
                 assertTrue("blocks after-$i", engine.shouldBlock("https://after-$i.example/a.js", RequestType.SCRIPT, page))
             }
         }
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+    }
+
+    private fun startHttpsServer(handler: (RecordedRequest) -> MockResponse): MockWebServer =
+        MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = handler(request)
+            }
+            start()
+        }
+
+    private fun httpsClient(followRedirects: Boolean = true): OkHttpClient =
+        LocalHttpsTestHelper.clientBuilder()
+            .followRedirects(followRedirects)
+            .followSslRedirects(followRedirects)
+            .build()
+
+    @Test
+    fun `cleartext http URLs are refused when requireHttps is true and keep active lists`() = runBlocking {
+        serveFiles(
+            mapOf(
+                "/ads.txt" to MockResponse().setBody(list("||fresh-ads.example^")),
+                "/trackers.txt" to MockResponse().setBody(list("||fresh-trackers.example^")),
+            ),
+        )
+        val lists = lists(requireHttps = true)
+
+        assertFalse(lists.updateIfDue())
+        assertEquals("cleartext URLs must be rejected before connecting", 0, server.requestCount)
+        assertTrue(blocks(lists, "https://bundled-ads.example/a.js"))
+        assertFalse(blocks(lists, "https://fresh-ads.example/a.js"))
+        assertNull(lists.lastUpdated())
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+    }
+
+    @Test
+    fun `https to http downgrade redirect is refused on primary list and sub-list`() = runBlocking {
+        serveFiles(
+            mapOf(
+                "/ads.txt" to MockResponse().setBody(list("||downgraded-ads.example^")),
+                "/sub.txt" to MockResponse().setBody("! Title: Sub\n||downgraded-sub.example^\n"),
+            ),
+        )
+        val httpsServer = startHttpsServer { request ->
+            when (request.path) {
+                "/ads.txt" -> MockResponse().setResponseCode(302).setHeader("Location", server.url("/ads.txt").toString())
+                "/trackers.txt" -> MockResponse().setBody(list("||fresh-trackers.example^"))
+                "/filters/filters.txt" -> MockResponse().setBody(
+                    "! Title: uBlock\n||main.example^\n!#include sub.txt\n||after.example^\n",
+                )
+                "/filters/sub.txt" -> MockResponse().setResponseCode(302).setHeader("Location", server.url("/sub.txt").toString())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            // Even when an injected OkHttpClient has redirects enabled, FilterLists must refuse the downgrade.
+            val primaryLists = FilterLists(
+                dir = dir,
+                openBundled = { name -> (if (name == "ads.txt") list("||bundled-ads.example^") else list("||bundled-trackers.example^")).byteInputStream() },
+                prefs = prefs,
+                client = httpsClient(followRedirects = true),
+                clock = { now },
+                sources = listOf(
+                    FilterLists.Source("Ads", "ads.txt", httpsServer.url("/ads.txt").toString()),
+                    FilterLists.Source("Trackers", "trackers.txt", httpsServer.url("/trackers.txt").toString()),
+                ),
+            )
+            assertFalse(primaryLists.updateIfDue())
+            assertEquals("cleartext redirect target must never be contacted", 0, server.requestCount)
+            assertTrue(blocks(primaryLists, "https://bundled-ads.example/a.js"))
+            assertFalse(blocks(primaryLists, "https://downgraded-ads.example/a.js"))
+            assertNull(primaryLists.lastUpdated())
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+
+            now += FilterLists.RETRY_AFTER_MILLIS
+            val subLists = FilterLists(
+                dir = dir,
+                openBundled = { list("||bundled-ads.example^").byteInputStream() },
+                prefs = prefs,
+                client = httpsClient(followRedirects = true),
+                clock = { now },
+                sources = listOf(
+                    FilterLists.Source("uBlock", "ublock.txt", httpsServer.url("/filters/filters.txt").toString(), bundled = false, minRules = 2, trusted = true),
+                ),
+            )
+            assertFalse(subLists.updateIfDue())
+            assertEquals("cleartext sub-list redirect target must never be contacted", 0, server.requestCount)
+            assertFalse(blocks(subLists, "https://downgraded-sub.example/a.js"))
+            assertNull(subLists.lastUpdated())
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `https redirects within five hops succeed across servers`() = runBlocking {
+        val cdnServer = startHttpsServer { request ->
+            when (request.path) {
+                "/cdn/ads.txt" -> MockResponse().setBody(list("||cdn-ads.example^"))
+                "/cdn/trackers.txt" -> MockResponse().setBody(list("||cdn-trackers.example^"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val originServer = startHttpsServer { request ->
+            when (request.path) {
+                "/ads.txt" -> MockResponse().setResponseCode(301).setHeader("Location", "/hop-1")
+                "/hop-1" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-2")
+                "/hop-2" -> MockResponse().setResponseCode(303).setHeader("Location", "/hop-3")
+                "/hop-3" -> MockResponse().setResponseCode(307).setHeader("Location", "/hop-4")
+                "/hop-4" -> MockResponse().setResponseCode(308).setHeader("Location", cdnServer.url("/cdn/ads.txt").toString())
+                "/trackers.txt" -> MockResponse().setResponseCode(302).setHeader("Location", cdnServer.url("/cdn/trackers.txt").toString())
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val lists = FilterLists(
+                dir = dir,
+                openBundled = { name -> (if (name == "ads.txt") list("||bundled-ads.example^") else list("||bundled-trackers.example^")).byteInputStream() },
+                prefs = prefs,
+                client = httpsClient(followRedirects = true),
+                clock = { now },
+                sources = listOf(
+                    FilterLists.Source("Ads", "ads.txt", originServer.url("/ads.txt").toString()),
+                    FilterLists.Source("Trackers", "trackers.txt", originServer.url("/trackers.txt").toString()),
+                ),
+            )
+            assertTrue(lists.updateIfDue())
+            assertTrue(blocks(lists, "https://cdn-ads.example/a.js"))
+            assertTrue(blocks(lists, "https://cdn-trackers.example/t.js"))
+            assertFalse(blocks(lists, "https://bundled-ads.example/a.js"))
+            assertEquals(now, lists.lastUpdated())
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+        } finally {
+            originServer.shutdown()
+            cdnServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `redirect chains over five hops fail cleanly on primary list and sub-list`() = runBlocking {
+        val httpsServer = startHttpsServer { request ->
+            when (request.path) {
+                "/ads.txt" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-1")
+                "/hop-1" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-2")
+                "/hop-2" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-3")
+                "/hop-3" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-4")
+                "/hop-4" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-5")
+                "/hop-5" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-6")
+                "/hop-6" -> MockResponse().setBody(list("||too-many-hops.example^"))
+                "/filters/filters.txt" -> MockResponse().setBody(
+                    "! Title: uBlock\n||main.example^\n!#include sub.txt\n||after.example^\n",
+                )
+                "/filters/sub.txt" -> MockResponse().setResponseCode(302).setHeader("Location", "/hop-1")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            val primaryLists = FilterLists(
+                dir = dir,
+                openBundled = { list("||bundled-ads.example^").byteInputStream() },
+                prefs = prefs,
+                client = httpsClient(followRedirects = true),
+                clock = { now },
+                sources = listOf(
+                    FilterLists.Source("Ads", "ads.txt", httpsServer.url("/ads.txt").toString()),
+                ),
+            )
+            assertFalse(primaryLists.updateIfDue())
+            assertTrue(blocks(primaryLists, "https://bundled-ads.example/a.js"))
+            assertFalse(blocks(primaryLists, "https://too-many-hops.example/a.js"))
+            assertNull(primaryLists.lastUpdated())
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+
+            now += FilterLists.RETRY_AFTER_MILLIS
+            val subLists = FilterLists(
+                dir = dir,
+                openBundled = { list("||bundled-ads.example^").byteInputStream() },
+                prefs = prefs,
+                client = httpsClient(followRedirects = true),
+                clock = { now },
+                sources = listOf(
+                    FilterLists.Source("uBlock", "ublock.txt", httpsServer.url("/filters/filters.txt").toString(), bundled = false, minRules = 2, trusted = true),
+                ),
+            )
+            assertFalse(subLists.updateIfDue())
+            assertFalse(blocks(subLists, "https://main.example/a.js"))
+            assertNull(subLists.lastUpdated())
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `responses over 32 MiB fail cleanly during streaming, delete temp files, and retain active lists`() = runBlocking {
+        fun oversizedBuffer(): Buffer {
+            val buffer = Buffer()
+            val header = "[Adblock Plus 2.0]\n".toByteArray()
+            buffer.write(header)
+            val chunk = ByteArray(64 * 1024) { 'a'.code.toByte() }
+            var remaining = FilterLists.MAX_BYTES + 1 - header.size
+            while (remaining > 0) {
+                val writeNow = minOf(remaining, chunk.size.toLong()).toInt()
+                buffer.write(chunk, 0, writeNow)
+                remaining -= writeNow
+            }
+            return buffer
+        }
+
+        // Chunked body omits Content-Length so the streaming byte cap in download() is exercised.
+        serveFiles(
+            mapOf(
+                "/ads.txt" to MockResponse().setChunkedBody(oversizedBuffer(), 64 * 1024),
+                "/trackers.txt" to MockResponse().setBody(list("||fresh-trackers.example^")),
+            ),
+        )
+        val primaryLists = lists(requireHttps = false)
+        assertFalse(primaryLists.updateIfDue())
+        assertTrue(blocks(primaryLists, "https://bundled-ads.example/a.js"))
+        assertFalse(blocks(primaryLists, "https://fresh-trackers.example/t.js"))
+        assertNull(primaryLists.lastUpdated())
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
+
+        // Oversized sub-list also fails cleanly and leaves no temp files behind.
+        now += FilterLists.RETRY_AFTER_MILLIS
+        serveFiles(
+            mapOf(
+                "/ads.txt" to MockResponse().setBody(list("||fresh-ads.example^")),
+                "/trackers.txt" to MockResponse().setBody(list("||fresh-trackers.example^")),
+                "/filters/filters.txt" to MockResponse().setBody(
+                    "! Title: uBlock\n||main.example^\n!#include big.txt\n||after.example^\n",
+                ),
+                "/filters/big.txt" to MockResponse().setChunkedBody(oversizedBuffer(), 64 * 1024),
+            ),
+        )
+        val subLists = listsWithUblock()
+        assertFalse(subLists.updateIfDue())
+        assertTrue(blocks(subLists, "https://bundled-ads.example/a.js"))
+        assertFalse(blocks(subLists, "https://fresh-ads.example/a.js"))
+        assertNull(subLists.lastUpdated())
         assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".download") || it.name.endsWith(".joined") })
     }
 }

@@ -27,8 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
@@ -38,10 +38,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.Density
@@ -215,6 +218,8 @@ class ScreenPicturesTest {
         "sheet-home-idle" to { _ -> Home(tasks.filter { it.id == 4L }) },
         "library-grid" to { _ -> Library(tasks, grid = true) },
         "library-list" to { _ -> Library(tasks + saving, grid = false) },
+        // A search with a slip in it: the nearest title, said to be a guess
+        "library-closest" to { _ -> Library(tasks, grid = true) },
         "settings" to { look ->
             SettingsContent(
                 if (look.dark) ThemeMode.DARK else ThemeMode.LIGHT, SnackbarHostState(), onNavigateBack = {}, onAppearance = {},
@@ -439,6 +444,10 @@ class ScreenPicturesTest {
                 }
                 if (screen.first.startsWith("sheet-home")) {
                     composeRule.onNode(hasContentDescription("saving", substring = true)).performClick()
+                }
+                if (screen.first == "library-closest") {
+                    composeRule.onNodeWithContentDescription("Search downloads").performClick()
+                    composeRule.onNode(hasSetTextAction()).performTextInput("evning flats")
                 }
                 draw(File(out, "${screen.first}-${look.name}.png"))
             }

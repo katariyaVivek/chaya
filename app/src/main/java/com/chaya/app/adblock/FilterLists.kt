@@ -48,10 +48,20 @@ class FilterLists(
     /** Opens the copy shipped in the app, by file name. */
     private val openBundled: (String) -> InputStream,
     private val prefs: SharedPreferences,
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient = defaultClient(),
     private val clock: () -> Long = System::currentTimeMillis,
     val sources: List<Source> = DEFAULT_SOURCES,
+    /** Requires HTTPS for list and sub-list URLs and redirects; disable only in tests against a local cleartext server. */
+    private val requireHttps: Boolean = true,
 ) {
+    private val httpClient: OkHttpClient = if (!client.followRedirects && !client.followSslRedirects) {
+        client
+    } else {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
     /**
      * One list: [fileName] in [dir], fetched from [url], and in the app's assets under `adblock/` when [bundled].
      * A fetched copy has at least [minRules] lines. A [trusted] list (uBlock Origin's own) may use the scriptlets
@@ -195,34 +205,86 @@ class FilterLists(
     }
 
     private suspend fun download(url: String, into: File, semaphore: Semaphore) {
+        var currentUrl = url.toHttpUrlOrNull() ?: throw IOException("Invalid URL: $url")
+        if (requireHttps && !currentUrl.isHttps) {
+            throw IOException("Refused cleartext URL: ${currentUrl.scheme}://${currentUrl.host}")
+        }
         semaphore.withPermit {
-            val request = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
-            val call = client.newCall(request)
-            val response = suspendCancellableCoroutine { cont ->
-                cont.invokeOnCancellation { call.cancel() }
-                call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
+            var redirects = 0
+            while (true) {
+                val request = Request.Builder().url(currentUrl).header("Cache-Control", "no-cache").build()
+                val call = httpClient.newCall(request)
+                val response = suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
 
-                    override fun onResponse(call: Call, response: Response) {
-                        if (cont.isActive) {
-                            cont.resume(response) { _, res, _ -> res.close() }
+                        override fun onResponse(call: Call, response: Response) {
+                            if (cont.isActive) {
+                                cont.resume(response) { _, res, _ -> res.close() }
+                            } else {
+                                response.close()
+                            }
+                        }
+                    })
+                }
+                val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
+                val nextUrl = try {
+                    response.use { res ->
+                        if (res.code in REDIRECT_CODES) {
+                            val location = res.header("Location")?.trim()
+                            if (location.isNullOrEmpty()) {
+                                throw IOException("HTTP ${res.code} without Location for $currentUrl")
+                            }
+                            if (redirects >= MAX_REDIRECTS) {
+                                throw IOException("Too many redirects (exceeded $MAX_REDIRECTS) for $url")
+                            }
+                            val target = currentUrl.resolve(location)
+                                ?: throw IOException("Blocked redirect to invalid URL for $url")
+                            if ((requireHttps && !target.isHttps) || (currentUrl.isHttps && !target.isHttps)) {
+                                throw IOException("Blocked insecure redirect to ${target.scheme}://${target.host}")
+                            }
+                            target
                         } else {
-                            response.close()
+                            if (!res.isSuccessful) throw IOException("HTTP ${res.code} for $currentUrl")
+                            if (requireHttps && !res.request.url.isHttps) {
+                                throw IOException("Refused non-HTTPS response for $url")
+                            }
+                            val body = res.body ?: throw IOException("Empty response for $currentUrl")
+                            if (body.contentLength() > MAX_BYTES) {
+                                throw IOException("Response exceeded $MAX_BYTES bytes for $currentUrl")
+                            }
+                            try {
+                                var total = 0L
+                                body.byteStream().use { input ->
+                                    into.outputStream().use { output ->
+                                        val buffer = ByteArray(64 * 1024)
+                                        while (true) {
+                                            val read = input.read(buffer)
+                                            if (read < 0) break
+                                            total += read
+                                            if (total > MAX_BYTES) {
+                                                throw IOException("Response exceeded $MAX_BYTES bytes for $currentUrl")
+                                            }
+                                            output.write(buffer, 0, read)
+                                        }
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                into.delete()
+                                throw e
+                            }
+                            null
                         }
                     }
-                })
-            }
-            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-            try {
-                response.use { res ->
-                    if (!res.isSuccessful) throw IOException("HTTP ${res.code} for $url")
-                    res.body?.byteStream()?.use { input -> into.outputStream().use { input.copyTo(it) } }
-                        ?: throw IOException("Empty response for $url")
+                } finally {
+                    handle?.dispose()
                 }
-            } finally {
-                handle?.dispose()
+                if (nextUrl == null) return@withPermit
+                currentUrl = nextUrl
+                redirects++
             }
         }
     }
@@ -237,6 +299,14 @@ class FilterLists(
 
         /** Most filter list and sub-list requests kept in flight at once during an update. */
         internal const val MAX_CONCURRENCY = 6
+
+        /** A list bigger than this is not one (EasyList is about 2 MB). */
+        internal const val MAX_BYTES = 32L * 1024 * 1024
+
+        /** Most redirect hops followed for one list or sub-list request. */
+        internal const val MAX_REDIRECTS = 5
+
+        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
         /** More sub-lists than this in one list means something other than uBlock Origin's lists. */
         private const val MAX_INCLUDES = 32
@@ -295,6 +365,8 @@ class FilterLists(
             .dispatcher(Dispatcher().apply { maxRequestsPerHost = MAX_CONCURRENCY })
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 }

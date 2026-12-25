@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /** One of the Python packages the engine is made of: its name on PyPI and the module it is imported as. */
 data class EnginePackage(val name: String, val module: String)
@@ -221,17 +222,31 @@ class EngineSets(
         state.sets.any { it.id == idOf(versions) && it.status != Status.BAD && isCompatible(it) }
 
     @Synchronized
-    internal fun isSkipped(versions: Map<String, String>): Boolean = idOf(versions) in state.skipped
+    internal fun isSkipped(versions: Map<String, String>): Boolean =
+        idOf(versions) in state.skipped ||
+            UNIT_KEYS.any { name ->
+                versions[name]?.let { unitSkipKey(name, it) in state.skipped } == true
+            }
+
+    @Synchronized
+    internal fun isUnitSkipped(name: String, version: String): Boolean =
+        unitSkipKey(name, version) in state.skipped
 
     @Synchronized
     internal fun skip(versions: Map<String, String>) =
         update { it.copy(skipped = (it.skipped - idOf(versions) + idOf(versions)).takeLast(MAX_SKIPPED)) }
 
+    @Synchronized
+    internal fun skipUnit(name: String, version: String) {
+        val key = unitSkipKey(name, version)
+        update { it.copy(skipped = (it.skipped - key + key).takeLast(MAX_SKIPPED)) }
+    }
+
     /** A compiled package already kept for [name] at [version], to use again in a new set. */
     @Synchronized
     internal fun fileFor(name: String, version: String): String? =
         state.sets.firstOrNull {
-            isCompatible(it) && it.pythonVersion == pythonVersion &&
+            it.status != Status.BAD && isCompatible(it) && it.pythonVersion == pythonVersion &&
                 it.versions[name] == version && it.files[name] != null && File(dir, it.files[name]!!).isFile
         }?.files?.get(name)
 
@@ -239,11 +254,33 @@ class EngineSets(
     @Synchronized
     internal fun newest(): EngineSet? = state.sets.filter { it.status != Status.BAD && isCompatible(it) }.maxByOrNull { it.addedAt }
 
-    /** Adds a set fetched from PyPI; it is checked and used from the next start. */
+    /** Adds a set fetched from PyPI; promotes any [staged] `.zip.tmp` files before pruning. */
     @Synchronized
-    internal fun add(set: EngineSet) {
-        val stamped = if (set.pythonVersion == null) set.copy(pythonVersion = pythonVersion) else set
-        update { s -> pruned(s.copy(sets = s.sets.filter { it.id != stamped.id } + stamped)) }
+    internal fun add(set: EngineSet, staged: Map<String, File> = emptyMap()) {
+        val promoted = ArrayList<File>(staged.size)
+        try {
+            for ((name, tmp) in staged) {
+                val targetName = set.files[name]
+                    ?: throw IOException("No target filename for staged package $name")
+                val target = File(dir, targetName)
+                if (!tmp.isFile) throw IOException("Staged package $targetName is missing")
+                if (!tmp.renameTo(target)) {
+                    if (target.exists() && target.delete() && tmp.renameTo(target)) {
+                        promoted += target
+                    } else {
+                        throw IOException("Could not move staged package into place: $targetName")
+                    }
+                } else {
+                    promoted += target
+                }
+            }
+            val stamped = if (set.pythonVersion == null) set.copy(pythonVersion = pythonVersion) else set
+            update { s -> pruned(s.copy(sets = s.sets.filter { it.id != stamped.id } + stamped)) }
+        } catch (e: Exception) {
+            val referenced = state.sets.flatMap { it.files.values }.toSet()
+            promoted.filter { it.name !in referenced }.forEach { it.delete() }
+            throw e
+        }
     }
 
     /** Removes any sets no longer compatible with the app's bundled versions and Python, and their unused files. */
@@ -344,6 +381,7 @@ class EngineSets(
         val kept = state.sets.filter { it in trusted || it == fresh || it == inUse }
         val keptFiles = kept.flatMap { it.files.values }.toSet()
         (state.sets - kept.toSet()).flatMap { it.files.values }.filter { it !in keptFiles }.forEach { File(dir, it).delete() }
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".zip") && f.name !in keptFiles }?.forEach { it.delete() }
         return state.copy(sets = kept)
     }
 
@@ -478,8 +516,11 @@ class EngineSets(
         const val FAILURES_BEFORE_FALLBACK = 2
         const val KEPT_TRUSTED = 2
         const val MAX_SKIPPED = 20
+        private val UNIT_KEYS = listOf("yt-dlp", "gallery-dl")
 
         fun idOf(versions: Map<String, String>) = ENGINE_PACKAGES.joinToString(", ") { "${it.name} ${versions[it.name]}" }
+
+        fun unitSkipKey(name: String, version: String) = "$name $version"
 
         /** Reads the app's pins, `yt-dlp==2026.8.19,yt-dlp-ejs==0.8.0,…`, as BuildConfig carries them. */
         fun parsePins(pins: String): Map<String, String> =

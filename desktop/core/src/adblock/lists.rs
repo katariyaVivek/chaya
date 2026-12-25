@@ -27,8 +27,20 @@ pub const MIN_RULES: usize = 1_000;
 pub(crate) const MAX_CONCURRENCY: usize = 6;
 /// A list bigger than this is not one (EasyList is about 2 MB).
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Most redirect hops followed for one list or sub-list request.
+pub(crate) const MAX_REDIRECTS: usize = 5;
 /// More sub-lists than this in one list means something other than uBlock Origin's lists.
 const MAX_INCLUDES: usize = 32;
+
+/// Builds a dedicated HTTP client for adblock list fetches with automatic redirects disabled,
+/// so [`Lists::update_if_due`] validates each redirect hop and its scheme itself.
+pub fn http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
 
 /// Where uBlock Origin publishes its lists, as its own updater fetches them.
 const UBLOCK: &str = "https://ublockorigin.github.io/uAssets/filters";
@@ -86,11 +98,19 @@ pub struct Lists {
     /// Fetched copies, used instead of the app's; and when they were fetched.
     dir: PathBuf,
     sources: Vec<Source>,
+    /// Requires HTTPS for list and sub-list URLs and redirects; disabled only in tests against a local cleartext server.
+    require_https: bool,
 }
 
 impl Lists {
     pub fn new(bundled: PathBuf, dir: PathBuf, sources: Vec<Source>) -> Lists {
-        Lists { bundled, dir, sources }
+        Lists { bundled, dir, sources, require_https: true }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_http_for_tests(mut self) -> Lists {
+        self.require_https = false;
+        self
     }
 
     /// Reads every list, the fetched copy where there is one, into a new engine; a list the app does not carry and
@@ -159,8 +179,9 @@ impl Lists {
         // disagree about their exceptions.
         let semaphore = Semaphore::new(MAX_CONCURRENCY);
         let sem = &semaphore;
+        let require_https = self.require_https;
         let Ok(lists) = try_join_all(self.sources.iter().map(|source| async move {
-            let body = fetch_with_includes(client, source, sem).await.ok_or(())?;
+            let body = fetch_with_includes(client, source, sem, require_https).await.ok_or(())?;
             Ok::<_, ()>((source, body))
         }))
         .await
@@ -177,8 +198,13 @@ impl Lists {
 }
 
 /// `source` with the sub-lists it includes put in place of the lines naming them, or None when any of it fails.
-async fn fetch_with_includes(client: &reqwest::Client, source: &Source, semaphore: &Semaphore) -> Option<Vec<u8>> {
-    let body = fetch(client, &source.url, source.min_rules, semaphore).await?;
+async fn fetch_with_includes(
+    client: &reqwest::Client,
+    source: &Source,
+    semaphore: &Semaphore,
+    require_https: bool,
+) -> Option<Vec<u8>> {
+    let body = fetch(client, &source.url, source.min_rules, semaphore, require_https).await?;
     let text = String::from_utf8_lossy(&body);
     let mut names: Vec<&str> = text.lines().filter_map(include_of).collect();
     if names.is_empty() {
@@ -199,7 +225,7 @@ async fn fetch_with_includes(client: &reqwest::Client, source: &Source, semaphor
         })
         .collect::<Option<Vec<_>>>()?;
     let parts: HashMap<&str, Vec<u8>> = try_join_all(resolved.into_iter().map(|(name, url)| async move {
-        let part = fetch(client, url.as_str(), 1, semaphore).await.ok_or(())?;
+        let part = fetch(client, url.as_str(), 1, semaphore, require_https).await.ok_or(())?;
         Ok::<_, ()>((name, part))
     }))
     .await
@@ -238,10 +264,55 @@ pub(crate) fn include_of(line: &str) -> Option<&str> {
     (plain && name.ends_with(".txt")).then_some(name)
 }
 
-/// A list from `url`, or None when the server fails or sends something else.
-async fn fetch(client: &reqwest::Client, url: &str, min_rules: usize, semaphore: &Semaphore) -> Option<Vec<u8>> {
+/// Resolves a redirect `location` against `current`, refusing cleartext downgrades and non-HTTP(S) schemes.
+pub(crate) fn resolve_redirect(current: &reqwest::Url, location: &str, require_https: bool) -> Option<reqwest::Url> {
+    let location = location.trim();
+    if location.is_empty() {
+        return None;
+    }
+    let target = current.join(location).ok()?;
+    if require_https || current.scheme() == "https" {
+        if target.scheme() != "https" {
+            return None;
+        }
+    } else if !matches!(target.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(target)
+}
+
+/// A list from `url`, or None when the server fails, exceeds [`MAX_REDIRECTS`], downgrades off HTTPS, or sends
+/// something else.
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    min_rules: usize,
+    semaphore: &Semaphore,
+    require_https: bool,
+) -> Option<Vec<u8>> {
     let _permit = semaphore.acquire().await.ok()?;
-    let mut response = client.get(url).header(reqwest::header::CACHE_CONTROL, "no-cache").send().await.ok()?;
+    let mut current = reqwest::Url::parse(url).ok()?;
+    if require_https && current.scheme() != "https" {
+        return None;
+    }
+    let mut redirects = 0usize;
+    let mut response = loop {
+        let response =
+            client.get(current.clone()).header(reqwest::header::CACHE_CONTROL, "no-cache").send().await.ok()?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if redirects >= MAX_REDIRECTS {
+                return None;
+            }
+            let location = response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+            current = resolve_redirect(&current, location, require_https)?;
+            redirects += 1;
+            continue;
+        }
+        break response;
+    };
+    if require_https && response.url().scheme() != "https" {
+        return None;
+    }
     if !response.status().is_success() {
         return None;
     }

@@ -131,13 +131,8 @@ class BrowsingQueryPlanAndBenchmarkTest {
     }
 
     private suspend fun unindexedSuggestions(query: String): List<com.chaya.app.history.Suggestion> {
-        val starred = unindexedDb.bookmarkDao().matching(query, BrowsingRecord.SUGGESTIONS)
-            .map { com.chaya.app.history.Suggestion(it.url, it.title, bookmarked = true) }
-        val seen = starred.map { it.url }.toSet()
-        val pages = BrowsingRecord.rank(unindexedDb.historyDao().matching(query, 50), baseTime)
-            .filter { it.url !in seen }
-            .map { com.chaya.app.history.Suggestion(it.url, it.title, bookmarked = false) }
-        return (starred + pages).take(BrowsingRecord.SUGGESTIONS)
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("unindexed-prefs", Context.MODE_PRIVATE)
+        return BrowsingRecord(unindexedDb.historyDao(), unindexedDb.bookmarkDao(), prefs, clock = { baseTime }).suggestions(query)
     }
 
     @Test

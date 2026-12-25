@@ -110,6 +110,12 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 | [#154](https://github.com/katariyaVivek/chaya/pull/154), [#156](https://github.com/katariyaVivek/chaya/pull/156) | *Editor project*: the clips chosen as one file for Final Cut Pro or DaVinci Resolve (FCPXML), or for Premiere Pro (xmeml, with its captions as an SRT), nothing re-encoded |
 | [#155](https://github.com/katariyaVivek/chaya/pull/155) | Burned-in subtitles that follow the words: Highlight, Karaoke, Pop and One at a time |
 
+## Merged since, not yet released
+
+- **Search that forgives** (both apps): the Library, what is said in videos, and on the phone history, bookmarks, tabs and
+  the address bar's suggestions find words in any order and across a hyphen, and when nothing holds them, the nearest
+  spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md).
+
 ## Next
 
 Both apps are level again (Android 0.5.0, Windows 0.3.0). Merged since, on both: *Find files*, which finds files on the
@@ -121,8 +127,9 @@ too, Eyedex is the only index of open directories left and another is worth look
   with subtitles drawn on, so Highlight, Karaoke, Pop and One at a time can follow (#155).
 - **Opening an editor project in the editors themselves.** The files are checked as XML and by the Windows tour, but
   not yet imported into Final Cut Pro, Resolve or Premiere Pro.
-- **Signing the Windows installer**, once SignPath can be reached: setting `WINDOWS_SIGN_COMMAND` signs every build
-  from then on, with nothing else to change.
+- **Signing the Windows installer.** The SignPath application is in; `desktop.yml` is ready to sign the program and
+  the installer once `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_API_TOKEN` are set (docs/BUILD_AND_TEST.md), tried
+  first with a test-signing run.
 - From the Windows plan's *Later, perhaps*: who is speaking, and listening without downloading.
 
 The six-part plan after v0.4.0 has shipped (#34 to #39); it is in

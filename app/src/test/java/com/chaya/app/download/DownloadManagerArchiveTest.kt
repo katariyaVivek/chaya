@@ -345,6 +345,29 @@ class DownloadManagerArchiveTest {
     }
 
     @Test
+    fun `tidying up after a start leaves an archive that finishes meanwhile its working folder until it is stored`() = runBlocking {
+        lister.entries = listOf("a.jpg" to "https://cdn/a")
+        val tidying = CompletableDeferred<Unit>()
+        manager.onRecoveringCompleted = { tidying.await() }
+        manager.restore()
+        dao.holdCompleted()
+
+        manager.startArchive(request)
+        val committed = awaitTask { it.state == DownloadState.COMPLETED }
+        dao.awaitHeld()
+        val itemsFolder = File("${committed.filePath!!}.items")
+        tidying.complete(Unit)
+        repeat(25) {
+            assertTrue("working folder deleted before COMPLETED was stored", itemsFolder.isDirectory)
+            delay(20)
+        }
+
+        dao.release()
+        manager.drainBackgroundWork()
+        assertFalse("the working folder is removed once stored", itemsFolder.exists())
+    }
+
+    @Test
     fun `pause and resume during packArchive adopts the active pack on first start, resume, Try again, and post-restart`() = runBlocking {
         // 1. First start
         verifyPauseResumeDuringPack(entryPath = "first start") { target ->

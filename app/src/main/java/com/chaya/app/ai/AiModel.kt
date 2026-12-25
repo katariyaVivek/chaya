@@ -98,7 +98,7 @@ data class AiSettings(
     companion object {
         fun fromJson(text: String?): AiSettings {
             val json = text?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return AiSettings()
-            fun field(name: String) = json.optString(name).takeIf { json.has(name) && it.isNotEmpty() }
+            fun field(name: String) = json.stringOrNull(name)?.takeIf { it.isNotEmpty() }
             return AiSettings(field("service"), field("address"), field("model"))
         }
     }
@@ -160,7 +160,12 @@ sealed class AiResult<out T> {
 }
 
 /** A service as it is reached: how, where (ending in `/`), and with which key. */
-class Endpoint private constructor(val protocol: Protocol, val address: String, val key: String?) {
+class Endpoint private constructor(
+    val protocol: Protocol,
+    val address: String,
+    val key: String?,
+    val local: Boolean,
+) {
     /** `path` under the service's address. */
     fun at(path: String): String = address + path
 
@@ -175,7 +180,7 @@ class Endpoint private constructor(val protocol: Protocol, val address: String, 
             if (!(url.scheme == "https" || (url.scheme == "http" && local))) return AiResult.Failed(AiError.BadAddress)
             val usable = key?.takeIf { it.isNotBlank() }
             if (service.key && service.id != AiService.CUSTOM && usable == null) return AiResult.Failed(AiError.NoKey)
-            return AiResult.Done(Endpoint(service.protocol, "$address/", usable))
+            return AiResult.Done(Endpoint(service.protocol, "$address/", usable, local))
         }
 
         /** `host` is this phone or the local network: "localhost", a name ending in .local, or a private address. */
@@ -238,9 +243,9 @@ internal fun failure(status: Int, retryAfter: String?, body: String): AiError {
     }
     // OpenAI's {"error": {"message"}}, Anthropic's {"error": {"type", "message"}}, or a bare {"error": "..."}.
     val said = (json as? JSONObject)?.let { obj ->
-        (obj.opt("error") as? JSONObject)?.optString("message")?.takeIf { it.isNotEmpty() }
-            ?: (obj.opt("error") as? String)
-            ?: obj.optString("message")
+        (obj.opt("error") as? JSONObject)?.stringOrNull("message")?.takeIf { it.isNotEmpty() }
+            ?: obj.stringOrNull("error")
+            ?: obj.stringOrNull("message")
     }.orEmpty()
     val lower = said.lowercase()
     return when {
@@ -260,7 +265,7 @@ internal fun openAiText(answer: JSONObject): String? {
     val message = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message") ?: return null
     val content: Any? = message.opt("content")
     if (content is String) return content
-    if (content is JSONArray) return (0 until content.length()).mapNotNull { content.optJSONObject(it)?.optString("text") }.joinToString("")
+    if (content is JSONArray) return (0 until content.length()).mapNotNull { content.optJSONObject(it)?.stringOrNull("text") }.joinToString("")
     return null
 }
 
@@ -268,16 +273,20 @@ internal fun openAiText(answer: JSONObject): String? {
 internal fun anthropicText(answer: JSONObject): String {
     val parts = answer.optJSONArray("content") ?: return ""
     return (0 until parts.length()).mapNotNull { parts.optJSONObject(it) }
-        .filter { it.optString("type") == "text" }
-        .joinToString("") { it.optString("text") }
+        .filter { it.stringOrNull("type") == "text" }
+        .mapNotNull { it.stringOrNull("text") }
+        .joinToString("")
 }
 
 /** The models in a `/models` answer that are for text, without Gemini's `models/` prefix, sorted. */
 internal fun chatModels(listed: JSONObject): List<String> {
     val data = listed.optJSONArray("data") ?: return emptyList()
-    return (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id")?.takeIf(String::isNotEmpty) }
+    return (0 until data.length()).mapNotNull { data.optJSONObject(it)?.stringOrNull("id")?.takeIf(String::isNotEmpty) }
         .map { it.removePrefix("models/") }
         .filter { id -> NOT_FOR_CHAT.none { it in id } }
         .distinct()
         .sorted()
 }
+
+/** The string value at [name], or null when absent, JSON null, or another JSON type. */
+private fun JSONObject.stringOrNull(name: String): String? = opt(name) as? String

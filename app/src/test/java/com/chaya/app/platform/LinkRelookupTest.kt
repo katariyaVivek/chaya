@@ -252,4 +252,184 @@ class LinkRelookupTest {
         assertEquals(av1.url, freshAv1.picture.url)
         assertEquals(sound.url, freshAv1.sound?.url)
     }
+
+    @Test
+    fun `ID-matched refresh rejects manifest formats and mismatched track kinds`() = runBlocking {
+        val hlsVideo = picture.copy(
+            id = "137", formatId = "137", protocol = "m3u8_native",
+            url = "https://cdn.example/137/index.m3u8", audioCodec = "mp4a.40.2",
+        )
+        val hlsAudio = sound.copy(
+            id = "140", formatId = "140", protocol = "m3u8_native",
+            url = "https://cdn.example/140/index.m3u8",
+        )
+        val videoSource = LookupSource(page, choice = "1080p", picture = picture.identity(), sound = sound.identity())
+        val singleVideoSource = LookupSource(page, choice = "1080p", picture = picture.identity())
+        val audioSource = LookupSource(page, choice = "Audio only", picture = sound.identity())
+
+        // Reject manifest on picture or sound.
+        assertNull(relookup(Finder { media(hlsVideo) }).find(singleVideoSource, wantSound = false))
+        assertNull(relookup(Finder { media(hlsVideo, sound) }).find(videoSource, wantSound = true))
+        assertNull(relookup(Finder { media(picture, hlsAudio) }).find(videoSource, wantSound = true))
+        assertNull(relookup(Finder { media(hlsAudio) }).find(audioSource, wantSound = false))
+
+        // Reject mismatched isAudioOnly when wantSound is false.
+        val audioWithVideoId = sound.copy(id = "137", formatId = "137")
+        val videoWithAudioId = picture.copy(id = "140", formatId = "140", audioCodec = "mp4a.40.2")
+        assertNull(relookup(Finder { media(audioWithVideoId) }).find(singleVideoSource, wantSound = false))
+        assertNull(relookup(Finder { media(videoWithAudioId) }).find(audioSource, wantSound = false))
+
+        // Reject mismatched isAudioOnly when wantSound is true.
+        assertNull(relookup(Finder { media(audioWithVideoId, sound) }).find(videoSource, wantSound = true))
+        assertNull(relookup(Finder { media(picture, videoWithAudioId) }).find(videoSource, wantSound = true))
+
+        // Valid direct audio-only ID match still succeeds.
+        val foundAudio = relookup(Finder { media(sound) }).find(audioSource, wantSound = false)
+        assertNotNull(foundAudio)
+        assertEquals(sound.url, foundAudio!!.picture.url)
+    }
+
+    @Test
+    fun `a stream's refresh finds the same stream by id or label and never a plain file`() = runBlocking {
+        val hls = PlatformFormatFixtures.format(
+            id = "hls-720", formatId = "hls-720", ext = "mp4", protocol = "m3u8_native", width = 1280, height = 720,
+            url = "https://cdn.example/fresh/720.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val unsized = PlatformFormatFixtures.format(
+            id = "hls", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/fresh/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val audioHls = PlatformFormatFixtures.format(
+            id = "hls-audio", formatId = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/fresh/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2",
+        )
+        val direct = PlatformFormatFixtures.format(
+            id = "hls-720", formatId = "hls-720", ext = "mp4", width = 1280, height = 720,
+            url = "https://cdn.example/fresh/720.mp4", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val byId = LookupSource(page, choice = "720p", picture = TrackIdentity(formatId = "hls-720"))
+
+        assertEquals(hls.url, relookup(Finder { media(hls) }).findStream(byId)?.picture?.url)
+        assertEquals(hls.url, relookup(Finder { media(hls) }).findStream(LookupSource(page, choice = "720p"))?.picture?.url)
+        assertEquals(unsized.url, relookup(Finder { media(unsized) }).findStream(LookupSource(page, choice = "Video"))?.picture?.url)
+        assertEquals(
+            audioHls.url,
+            relookup(Finder { media(audioHls) }).findStream(LookupSource(page, choice = "Audio only", picture = audioHls.identity()))?.picture?.url,
+        )
+
+        assertNull(relookup(Finder { media(direct) }).findStream(byId))
+        assertNull(relookup(Finder { media(direct) }).findStream(LookupSource(page, choice = "720p")))
+        assertNull(relookup(Finder { media(audioHls.copy(id = "hls-720", formatId = "hls-720")) }).findStream(byId))
+    }
+
+    @Test
+    fun `label-matched refresh rejects manifest formats and mismatched track kinds`() = runBlocking {
+        val unsizedHls = PlatformFormatFixtures.format(
+            id = "hls-unsized", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val sizedHls = PlatformFormatFixtures.format(
+            id = "hls-720", ext = "mp4", protocol = "m3u8_native", width = 1280, height = 720,
+            url = "https://cdn.example/720.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2",
+        )
+        val audioHls = PlatformFormatFixtures.format(
+            id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2",
+        )
+
+        assertNull(relookup(Finder { media(unsizedHls) }).find(LookupSource(page, choice = "Video"), wantSound = false))
+        assertNull(relookup(Finder { media(sizedHls) }).find(LookupSource(page, choice = "720p"), wantSound = false))
+        assertNull(relookup(Finder { media(audioHls) }).find(LookupSource(page, choice = "Audio only"), wantSound = false))
+        assertNull(relookup(Finder { media(sound.copy(formatId = null)) }).find(LookupSource(page, choice = "Audio only"), wantSound = true))
+
+        // Valid direct audio-only label match still succeeds.
+        val directAudio = sound.copy(formatId = null, exactSize = null)
+        val foundAudio = relookup(Finder { media(directAudio) }).find(LookupSource(page, choice = "Audio only"), wantSound = false)
+        assertNotNull(foundAudio)
+        assertEquals(directAudio.url, foundAudio!!.picture.url)
+    }
+
+    @Test
+    fun `auto 403 refresh and Try again never hand a refreshed manifest to the HTTP downloader`() = runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.chaya.app.database.ChayaDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                requestedPaths += request.path.orEmpty()
+                return okhttp3.mockwebserver.MockResponse().setResponseCode(403)
+            }
+        }
+        server.start()
+        val manifestUrl = server.url("/refreshed.m3u8").toString()
+        val manifestFormat = PlatformFormatFixtures.format(
+            id = "18", formatId = "18", ext = "mp4", protocol = "m3u8_native",
+            url = manifestUrl, width = 640, height = 360,
+            vcodec = "avc1.42001E", acodec = "mp4a.40.2",
+        )
+        val lookupCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val finder = Finder {
+            lookupCount.incrementAndGet()
+            media(manifestFormat)
+        }
+        val manager = com.chaya.app.download.DownloadManager(
+            context = context,
+            dao = db.downloadDao(),
+            downloader = com.chaya.app.download.HttpDownloader(chunkBytesFor = { null }),
+            relookup = LinkRelookup(finder, canJoin = { true }),
+        )
+        try {
+            manager.restore()
+            val expiredUrl = server.url("/expired-18.mp4").toString()
+            val lookup = LookupSource(
+                url = page,
+                choice = "360p",
+                picture = TrackIdentity(formatId = "18"),
+            )
+            manager.startDownload(
+                com.chaya.app.download.DownloadRequest(
+                    url = expiredUrl,
+                    pageUrl = page,
+                    title = "Guarded Clip",
+                    fileName = "Guarded Clip.mp4",
+                    mimeType = "video/mp4",
+                    lookup = lookup,
+                ),
+            )
+            // First start hits 403 -> automatic relookup rejects the manifest -> task fails without requesting manifest URL.
+            var waited = 0
+            while (manager.downloads.value.firstOrNull()?.state != com.chaya.app.download.DownloadState.FAILED && waited < 200) {
+                kotlinx.coroutines.delay(25)
+                waited++
+            }
+            val failed = manager.downloads.value.single()
+            assertEquals(com.chaya.app.download.DownloadState.FAILED, failed.state)
+            assertEquals(1, lookupCount.get())
+            assertEquals(listOf("/expired-18.mp4"), requestedPaths)
+
+            // Try again after 403 -> eager relookup rejects the manifest -> falls back to original URL, never the manifest URL.
+            manager.resumeDownload(failed.id)
+            waited = 0
+            while (lookupCount.get() < 2 && waited < 200) {
+                kotlinx.coroutines.delay(25)
+                waited++
+            }
+            while (manager.downloads.value.firstOrNull()?.state != com.chaya.app.download.DownloadState.FAILED && waited < 400) {
+                kotlinx.coroutines.delay(25)
+                waited++
+            }
+            assertEquals(com.chaya.app.download.DownloadState.FAILED, manager.downloads.value.single().state)
+            assertTrue("expected Try again relookup to run: ${lookupCount.get()}", lookupCount.get() >= 2)
+            assertTrue("manifest URL must never reach HttpDownloader: $requestedPaths", requestedPaths.none { it.endsWith(".m3u8") })
+        } finally {
+            manager.drainBackgroundWork()
+            server.shutdown()
+            db.close()
+            File(context.filesDir, "downloads").deleteRecursively()
+        }
+    }
 }

@@ -112,7 +112,7 @@ Chaya talks only to the sites involved in what you do:
   shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
   easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
   parts they include; pgl.yoyo.org, for Peter Lowe's list; and filters.adtidy.org, for AdGuard's Mobile Ads and
-  Popups lists. The requests carry no cookies and nothing about you
+  Popups lists (and any server they redirect to over HTTPS to serve the list file). The requests carry no cookies and nothing about you
   or the pages you visit; the lists are then used on your phone. Blocked requests never leave the phone at all, and
   neither does the link you tapped, which the blocker keeps in memory for a few seconds to tell a link you chose
   from a pop-up or redirect a page made on its own.
@@ -250,7 +250,8 @@ Chaya for Windows keeps the same promises, with these differences:
   the sites you let show ads) stay on your PC. About once a week (and the first time the browser opens, for the lists
   not shipped in the app) it fetches fresh lists: EasyList and EasyPrivacy from easylist.to, IndianList from
   easylist-downloads.adblockplus.org, uBlock Origin's lists and the parts they include from ublockorigin.github.io,
-  Peter Lowe's list from pgl.yoyo.org, and AdGuard's Popups list from filters.adtidy.org, with no cookies
+  Peter Lowe's list from pgl.yoyo.org, and AdGuard's Popups list from filters.adtidy.org (and any server they
+  redirect to over HTTPS to serve the list file), with no cookies
   and nothing about you or the pages you visit. Blocked requests never leave your PC. To hide a page's ad boxes, a
   script of Chaya's in the page notes the names of the page's elements for Chaya to read; they go nowhere else.
   Chaya's scriptlets in each page ask Chaya which of them apply, and report the link you clicked, with a request to

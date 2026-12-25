@@ -683,6 +683,11 @@ async function bootApp({ tasks = [], tracks = [], invokeOverrides = {} } = {}) {
       case 'list_exports': return [];
       case 'list_tabs': return { tabs: [], active: null };
       case 'download_sections': return [];
+      // The app's core finds names (`core::find`): enough of it for these tests
+      case 'find_downloads': return {
+        ids: tasks.filter((t) => t.title.toLowerCase().includes(args.query.trim().toLowerCase())).map((t) => t.id),
+        closest: false,
+      };
       case 'continue_watching': return null;
       case 'video_subtitles': return tracks;
       case 'video_player_state': return { start: 0, chapters: [], made: null, highlights: null, clips: [] };
@@ -1171,7 +1176,7 @@ test('all five self-hiding inline buttons transfer focus before hiding', async (
     findInput.value = 'zzznomatch';
     findInput.dispatchEvent(app.makeEvent('input'));
     const narrowClear = app.doc.getElementById('narrow-clear');
-    assert.equal(app.doc.getElementById('downloads-none').hidden, false);
+    await until(() => !app.doc.getElementById('downloads-none').hidden, 'nothing matches');
     narrowClear.focus();
     assertSameEl(app.doc.activeElement, narrowClear, '#narrow-clear should be focused');
     narrowClear.click();
@@ -1609,6 +1614,71 @@ test('chips() and showSources() preserve focus on toggle-on, toggle-off, and fal
     assert.equal(sources.hidden, true, '#side-sources should hide when fewer than two sources remain');
     assertSameEl(app.doc.activeElement, app.doc.getElementById('place-library'), 'showSources() should fall back to #place-library when group hides');
     await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('the find box asks only about the downloads the view shows, again when the view changes', async () => {
+  const tasks = [
+    makeTask(1, { kind: 'video', site: 'youtube', title: 'Madison' }),
+    makeTask(2, { kind: 'video', site: 'youtube', title: 'Medison', state: 'downloading' }),
+  ];
+  const app = await bootApp({ tasks });
+  const asked = (cmd = 'find_downloads') => app.invokeCalls.filter((c) => c.cmd === cmd).map((c) => c.args.among);
+
+  try {
+    app.doc.getElementById('place-library').click();
+    const box = app.doc.getElementById('downloads-find');
+    box.value = 'medison';
+    box.dispatchEvent(app.makeEvent('input'));
+    await until(() => asked().length === 1, 'the names asked for');
+    assert.equal(asked()[0], null, 'the list shows every download');
+    await until(() => asked('search_lines').length === 1, 'the lines asked for');
+
+    const views = app.doc.getElementById('downloads-view');
+    views.querySelector('[data-view="grid"]').click();
+    await until(() => asked().length === 2, 'the names asked for again in the grid');
+    assert.deepEqual(asked()[1], [1], 'the grid holds only what is saved');
+    assert.deepEqual(asked('search_lines'), [null, [1]], 'and so do the lines, by whose names they may be guessed at');
+
+    // One saved meanwhile joins it
+    app.emit('download', { type: 'changed', task: { ...tasks[1], state: 'completed' } });
+    await until(() => asked().length === 3, 'the names asked for again once saved');
+    assert.deepEqual([...asked()[2]].sort(), [1, 2]);
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('the lines are searched again when a download leaves the list or is renamed, keeping the focus on a line', async () => {
+  const tasks = [makeTask(1, { title: 'Medison' }), makeTask(2, { title: 'Madison' })];
+  const line = (start, text) => ({ id: 2, title: 'Madison', start, language: 'en', text, marks: [] });
+  let hits = [line(1000, 'Madison one'), line(2000, 'Madison two')];
+  const app = await bootApp({ tasks, invokeOverrides: { search_lines: () => ({ hits, total: hits.length, closest: true }) } });
+  const asked = () => app.invokeCalls.filter((c) => c.cmd === 'search_lines').length;
+
+  try {
+    app.doc.getElementById('place-library').click();
+    const box = app.doc.getElementById('downloads-find');
+    box.value = 'medison';
+    box.dispatchEvent(app.makeEvent('input'));
+    const shown = () => app.doc.getElementById('downloads-lines').querySelectorAll('.lines__line');
+    await until(() => shown().length === 2, 'the lines');
+    const second = shown()[1];
+    second.focus();
+
+    // The lines nearest to the words depend on the names, so a name that changes asks for them again
+    app.emit('download', { type: 'changed', task: { ...tasks[0], title: 'Another' } });
+    await until(() => asked() === 2, 'the lines asked for again once renamed');
+    await tick();
+    assertSameEl(app.doc.activeElement, second, 'the same answer leaves the lines as they are');
+
+    hits = [line(500, 'Madison before'), ...hits];
+    app.emit('download', { type: 'removed', id: 1 });
+    await until(() => shown().length === 3, 'the lines asked for again once removed');
+    assertSameEl(app.doc.activeElement, shown()[2], 'the focus stays on its line');
   } finally {
     app.restore();
   }

@@ -247,11 +247,13 @@ class DownloadManager(
                     .reconcileAndResume(reconcileAction)
             }
         }
+        val alreadyFinished = tasks.filter { it.state == DownloadState.COMPLETED }.map { it.id }.toSet()
         ready.complete(Unit)
         _restored.value = true
         scope.launch(Dispatchers.IO) {
+            onRecoveringCompleted()
             reattachMissingFiles()
-            recoverCompletedTasks()
+            recoverCompletedTasks(alreadyFinished)
         }
 
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
@@ -322,11 +324,12 @@ class DownloadManager(
     /**
      * Finishes post-commit housekeeping for already-completed rows after a restart: deletes any leftover work files
      * (from a process kill between persisting COMPLETED and cleaning up) and launches background gallery export for
-     * finished files that have not reached MediaStore yet.
+     * finished files that have not reached MediaStore yet. Only those [alreadyFinished] when the app started: this runs
+     * beside new downloads, and one that finishes meanwhile keeps its work files until its own row is stored.
      */
-    private fun recoverCompletedTasks() {
+    private fun recoverCompletedTasks(alreadyFinished: Set<Long>) {
         for (task in _downloads.value) {
-            if (task.state != DownloadState.COMPLETED || task.isOwn) continue
+            if (task.id !in alreadyFinished || task.state != DownloadState.COMPLETED || task.isOwn) continue
             val path = task.filePath ?: continue
             cleanWorkFiles(path, isArchive = task.isArchive)
             if (task.exportedUri == null && File(path).isFile) {
@@ -334,6 +337,10 @@ class DownloadManager(
             }
         }
     }
+
+    /** Called before the tidying of finished downloads that follows [restore]; tests hold it here to run it late. */
+    @VisibleForTesting
+    internal var onRecoveringCompleted: suspend () -> Unit = {}
 
     /** Deletes intermediate work files beside a finished file at [path]. */
     private fun cleanWorkFiles(path: String, isArchive: Boolean) {
@@ -450,7 +457,9 @@ class DownloadManager(
         scope.launch {
             val id = nextId()
             val saveFile = reserveFileName(sanitizeKeepingExtension(request.fileName))
-            try {
+            // One that does not fit takes no file, so it is listed only after its name is given back: a start on seeing
+            // it then gets the plain name.
+            val failed = try {
                 val task = DownloadTask(
                     id = id,
                     url = request.url,
@@ -474,22 +483,18 @@ class DownloadManager(
                 val copies = if (request.audioUrl != null) 2 else 1
                 val needed = (request.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
                 if (freeBytes(saveDir) < needed) {
-                    val failed = task.copy(
-                        state = DownloadState.FAILED,
-                        error = DownloadError.StorageFull,
-                        filePath = null,
-                    )
-                    dao.insert(DownloadEntity.fromTask(failed))
-                    append(failed)
-                    return@launch
+                    task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull, filePath = null)
+                } else {
+                    storeThenStart(task) { transfer(task) }
+                    keepSubtitles(id, request.subtitles)
+                    keepChapters(id, request.chapters)
+                    null
                 }
-
-                storeThenStart(task) { transfer(task) }
-                keepSubtitles(id, request.subtitles)
-                keepChapters(id, request.chapters)
             } finally {
                 releaseReservedPath(saveFile)
-            }
+            } ?: return@launch
+            dao.insert(DownloadEntity.fromTask(failed))
+            append(failed)
         }
     }
 
@@ -1161,7 +1166,7 @@ class DownloadManager(
             newRun(t.id)
         }
         val fresh = try {
-            relookup?.find(source, wantSound = false)
+            relookup?.findStream(source)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1987,6 +1992,8 @@ class DownloadManager(
                     renameFailed = true
                     return@synchronized false
                 }
+                // Before it shows as saved: the MP4 name was not needed, and nothing is left under it
+                if (target != output && reserved.remove(output)) releaseReservedPath(output)
                 val length = target.length()
                 val ok = commitCompletedLocked(id) {
                     it.copy(

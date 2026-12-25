@@ -234,12 +234,14 @@ faster than APKs ship, so the app fetches newer releases itself.
   registered, so cancel reaches them all.
 - A `DownloadRequest` from the engine carries its own headers and optionally a separate sound. Such
   a task fetches the picture, then the sound (each into `<name>.part`, renamed when whole), then
-  `MediaMerger` (`Mp4Merger`, `MediaMuxer`) joins them losslessly. What is left to do is decided
+  `MediaMerger` (`Mp4Merger`, using Media3's `Mp4Muxer` for MP4 and Android's `MediaMuxer` for
+  WebM) joins them losslessly. What is left to do is decided
   from which files exist, so pause, resume, a killed app and a retried join all work. A join cannot
   be stopped halfway, so a pause or cancel during it takes effect when it ends: the joined file is
   thrown away and both tracks kept, and a resume while it still runs lets it finish instead of
   starting a second. The card says which half is on its way (*Picture*, *Sound*), then *Joining
-  picture and sound*. Only H.264 pictures are joined for now.
+  picture and sound*. H.264, HEVC, and AV1 pictures with AAC sound are joined into MP4; VP8 and
+  VP9 pictures with Opus or Vorbis sound are joined into WebM.
 - A download looked up from a link keeps a `LookupSource` (the link, whether the lookup used the sign-in, the choice
   made, and per track a `TrackIdentity`: yt-dlp's `format_id`, exact `filesize`, and a googlevideo address's `lmt`;
   an invented id or an estimated size is absent). After a first 401/403 (or on *Try again*) `DownloadManager`
@@ -314,6 +316,11 @@ faster than APKs ship, so the app fetches newer releases itself.
   every answer; `Chapters.read` puts them right (in order, none overlapping or past the end, fewer than two are none),
   and `SubtitleStore` keeps them beside the subtitles as "12.chapters". The player draws the seek bar in pieces, one a
   chapter (`ChapterTrack`), names the chapter playing, and lists them in a sheet (`ChapterSheet`).
+- **Finding by words** (`find/Find.kt`, a port of `chaya-core`'s `find`, both held to
+  `desktop/core/tests/fixtures/find.json`): every word typed in any order, case and accents aside; the nearest spellings
+  only when nothing holds them, and then `Kept.closest` is set and the screen shows `ClosestNote`. The Library, history,
+  bookmarks, tabs, the address bar's suggestions and `LineSearch` all ask `FindQuery`. [`FIND.md`](FIND.md) has the rules
+  and what they were chosen from.
 - **Search across every line said** (`subtitles/LineSearch.kt`, a port of `chaya-core`'s `search`): every finished
   video's subtitle lines in memory (`ChayaApplication.lineSearch`), folded for case and accents, a file read again only
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
@@ -401,8 +408,10 @@ Settings › AI model is `AiModelScreen`, from Home's Settings; messages give th
 
 ## Storage (`database/`)
 
-Room, currently schema version 8. Every version change has an explicit migration; destructive
-migration is never used. Progress is kept in memory and only state changes are written.
+Room, currently schema version 10. Every version change has an explicit migration (most recently
+`MIGRATION_8_9` for history and bookmark timestamp indexes and `MIGRATION_9_10` for the
+post-download subtitle pipeline columns on `downloads`); destructive migration is never used.
+Progress is kept in memory and only state changes are written.
 
 - `downloads`: one row per download. Since v7, `group_key` (the post's address and title) ties the
   files saved from one post together, so the library shows them as one tile; older rows stay
@@ -411,15 +420,16 @@ migration is never used. Progress is kept in memory and only state changes are w
   loading in any tab updates its history row (title, time, visit count) in one transaction
   (`HistoryDao.recordVisit`). `history/BrowsingRecord` wraps both: it records only http(s) pages
   and only while the *Save history* switch is on (SharedPreferences), stars and unstars, clears a
-  span, and builds the address bar's suggestions (bookmarks first, then history ranked by visits
-  divided by one plus the days since the last one).
+  span, and builds the address bar's suggestions from every bookmark and the 5,000 pages visited last (`FindQuery`):
+  bookmarks first, then pages with a word beginning with what was typed, then by visits divided by one plus the days
+  since the last one.
 
 ## Diagnostics (`diagnostics/`)
 
 All on the device: an event log (500-entry ring plus rotating files, URLs stripped of query and
 fragment before they are logged), a crash reporter that writes a file and chains to the default
 handler, and opt-in local insights. Nothing is uploaded; a report leaves the phone only through
-Share. Reached from the Downloads screen's menu.
+Share. Reached from Settings (Settings › Diagnostics), which opens from Home and from the Library's menu.
 
 ## UI (`ui/`, `browser/`, `downloads/`)
 
@@ -505,10 +515,10 @@ not another flag beside it.
 | Windows: the panel open | none, Settings, the ad blocker's shield, what the page holds | `desktop/app/ui/panels.js` (`onePanel`), used by `main.js` | One value: opening a panel closes the one open; Escape or its ✕ closes it. Each is the one side sheet (`app.css`, `.sheet`), in one place at the window's right edge, which the page steps aside for |
 | Windows: "Found on this page" offered | the one address it last opened itself for, or was kept closed at (`''` with none) | `desktop/app/ui/found.js` (`offerFound`), kept in `main.js` as `foundOfferedFor` | It opens itself once per address with something to save on it, only with no other panel open and room for the page beside it (else the pill lights); closed, it stays closed there; leaving the page forgets it. Beside the page, which steps aside for it (`pageBounds`), never over it |
 | Windows: the player editing a clip | the clip chosen (`playing.cut`), or none | `desktop/app/ui/main.js` (`showEditing`, from `cutClip()`) | Not a state of its own: the player is the clip's editor while a clip is chosen (`player--editing`), and back or Esc lets the clip go first, then the player |
-| Phone: the place shown | `Home` (first), `Browse` (the browser), `Library` (Downloads), each over Home | `ui/navigation/ChayaNavHost.kt` (`go`), `home/HomeScreen.kt` (`Place`, `PlacesBar`) | The back stack's top, never a flag; Back from Browse is Home, and from the Library it is the browser's page when the Library was opened from the browser (`Place.opensOver`), else Home. A shared link, a page from History or Bookmarks, or Home's "+" brings Browse forward (`PlaceStep`: kept if shown, so the browser handling a link is not swapped for a new one; gone back to if behind; opened if not there); its pages live in `WebViewHolder`, and the page state of the tab shown in a `BrowserViewModel` scoped to the activity, not the browser's screen, so they are as they were left even after the screen leaves the back stack. The browser's bar has Home (Chaya's, not its start page, which is a new tab's) and the Library, which opens over the page; out of sight its pages are paused (`WebView.onPause`) |
+| Phone: the place shown | `Home` (first), `Browse` (the browser), `Library` (Downloads), each over Home | `ui/navigation/ChayaNavHost.kt` (`go`), `home/Place.kt` (`Place`, `PlaceStep`), `home/ChayaBar.kt` (`ChayaBar`) | The back stack's top, never a flag; Back from Browse is Home, and from the Library it is the browser's page when the Library was opened from the browser (`Place.opensOver`), else Home. A shared link, a page from History or Bookmarks, or Home's "+" brings Browse forward (`PlaceStep`: kept if shown, so the browser handling a link is not swapped for a new one; gone back to if behind; opened if not there); its pages live in `WebViewHolder`, and the page state of the tab shown in a `BrowserViewModel` scoped to the activity, not the browser's screen, so they are as they were left even after the screen leaves the back stack. The browser's bar has Home (Chaya's, not its start page, which is a new tab's) and the Library, which opens over the page; out of sight its pages are paused (`WebView.onPause`) |
 | Phone: Home's deck | the cards dealt for the day, the one in hand, and the one just laid on it (`Deck`) | `home/Deck.kt` (pure, `DeckTest`), shown by `home/DeckView.kt` | Dealt once a day from what is saved and where videos were left (`Deck.deal`), then only kept up (`keepUp`): deleted cards go, newly saved ones land on the card in hand. Saved with the screen, so the card in hand survives the player and the app being closed; never while a finger is on it |
 | Phone: Chaya's mark on Home | `IDLE`, `SAVING` (with progress), `UNKNOWN` (a stream), `PAUSED` | `home/Saving.kt` (`SavingNow.mark`, from all the downloads), drawn by `ui/components/ChayaMark.kt` | One value, worked out each time the downloads change, as on Windows; its numbers are written from `chaya-mark.js` (`MarkGeometry.kt`), and `ChayaMarkTest` holds its motion to that file's frames |
-| Phone: the player's layout | `UPRIGHT` (picture, name, lines, controls under), `ACROSS` (picture filling the screen, a slim row of controls over it that steps aside while playing) | `ui/player/PlayerLayout.kt`, used by `PlayerScreen` | From the screen's orientation, never stored; its full-screen button turns the phone (`turnTo`), and leaving the player lets it turn freely again. The activity handles rotation itself (`configChanges`), so turning does not restart the video |
+| Phone: the player's layout | `UPRIGHT` (picture, name, lines, controls under), `ACROSS` (phone turned, picture filling the screen), `TALL` (a tall video filling the upright screen; in both full-screen layouts, a slim row of controls over the picture steps aside while playing) | `ui/player/PlayerLayout.kt`, used by `PlayerScreen` | From the screen's shape and whether a tall video was put full screen, never stored; its full-screen button turns the phone (`turnTo`) or toggles `TALL`, and leaving the player lets it turn freely again. The activity handles rotation itself (`configChanges`), so turning does not restart the video |
 | Windows: the sidebar's place | `home`, `browse` (offered while any tab is open), `library` | `desktop/app/ui/shell.js` (`placeOf`, from `browsing` and `showing-downloads`; `railed` only for `browse`) | Worked out from the views, never stored; the Library comes first, over Home or a page; the player and viewer are layers over a place, not places. The sidebar is the one way between places: only pages are tabs, and the strip shows only for `browse` (`stripShown`) |
 | Windows: Chaya's mark | `idle`, `saving` (with progress), `unknown` (a stream), `paused`, `offline`; a rise in `saved` settles it | `desktop/app/ui/mark-state.js` (`markState`, from all the downloads), drawn by `desktop/design/chaya-mark.js` | One value, worked out from the downloads each time they change; the drawing eases between states as a pure function of time |
 
@@ -534,9 +544,10 @@ Kept apart on purpose, because they are layers rather than one state:
 
 ## Chaya for Windows (`desktop/`)
 
-A Tauri 2 app, early: the window, its themes, recognising links, looking them up, and downloading:
-plain files, qualities whose picture and sound are joined by a cut-down ffmpeg, HLS and DASH streams, and
-a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layout.
+A released Tauri 2 app: the window, its themes, recognising links, looking them up, downloading (plain
+files, qualities whose picture and sound are joined by a cut-down ffmpeg, and HLS and DASH streams), a
+built-in browser with ad blocking, and the player with subtitles, translation, highlights, clips, chapters
+and search. [`../desktop/README.md`](../desktop/README.md) has the layout.
 
 - `desktop/core` (`chaya-core`) is plain Rust with no window in it, the desktop's equivalent of the
   phone's Android-free Kotlin. `links` recognises links with the phone's rules and test table.
@@ -557,8 +568,8 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   for a link's lookup when the person taps *Use my sign-in* (the phone's `WebViewSignIn`). The engine runs
   with yt-dlp's plugins off.
 - **Joining** (`download/join.rs`) runs the ffmpeg in the engine folder, built by
-  `desktop/engine/build_ffmpeg.sh` (it copies tracks as they are when joining), where the phone uses `MediaMuxer`
-  for H.264 only. The same ffmpeg exports clips (`export.rs`: libass, the scaler, Windows' `h264_mf`, MPEG-4 and
+  `desktop/engine/build_ffmpeg.sh` (it copies tracks as they are when joining), where the phone uses Media3's
+  `Mp4Muxer` for H.264, HEVC, and AV1 into MP4 and Android's `MediaMuxer` for VP8 or VP9 into WebM. The same ffmpeg exports clips (`export.rs`: libass, the scaler, Windows' `h264_mf`, MPEG-4 and
   AAC; see below). **Pieces** (`download/pieces.rs`) port the phone's 10 MB, three-at-a-time fetching of
   YouTube's files and its log of whole pieces.
 - **Streams** (`download/stream.rs`) are fetched by the app itself, not by Media3 as on the phone nor by
@@ -602,7 +613,11 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   of which line shows when, which the window draws over the video itself (not `<track>`, so two languages can
   stack later); it also picks which of a site's subtitles a video's download saves beside it as
   "name.en.srt" (the engine lists them with `--subtitles`). `video` keeps what only Chaya needs about a saved
-  video, one JSON file per download in `videos/`: for now where playback stopped.
+  video in `videos/`: compact metadata per download in `videos/ID.json` (where playback stopped, speech
+  metadata, highlights, clips, chapters, written subtitle names, and any subtitle pipeline plan), with
+  sidecars beside it for the full transcript (`videos/ID.transcript.json`), translations
+  (`videos/ID.translations.json`), poster (`videos/ID.jpg`), sound peaks (`videos/ID.peaks`), and a compact
+  playback index (`videos/playback.json`).
 - **Subtitles made on the PC** (`chaya-core`'s `speech`, `desktop/app/src-tauri/src/speech.rs`): whisper.cpp's
   command-line program, built by `desktop/engine/build_whisper.sh` as ffmpeg is (cross-compiled with mingw-w64,
   static; a second build with Vulkan runs on the graphics card, tried first where Windows has Vulkan, the
@@ -651,22 +666,27 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   opened from Rust, so the window has no dialog permission) is checked (there, a file, a video or sound by its
   extension, not listed already) and listed as a finished task pointing at it, its source the file's own `file:///`
   address. Everything that works from a download's number then works on it; removing it keeps the file.
+- **Finding by words** (`chaya-core`'s `find`, `library::named`, the `find_downloads` command, `desktop/app/ui/find.js`):
+  the Library's find box keeps the downloads whose title or file name holds every word typed, or, when none does, the
+  nearest, and says so. The window asks the core, so one set of rules serves the names, the lines and the phone
+  ([`FIND.md`](FIND.md)).
 - **Search across every line** (`chaya-core`'s `search`, `desktop/app/src-tauri/src/search.rs`,
   `desktop/app/ui/search.js`): an in-memory index of every finished video's subtitle files (`subtitles::belongs_to`
   names them), each track folded once (case, accents; `unicode-normalization`) into one string with its lines'
   offsets. Before a search the app looks again only when the list changed or a second has passed, listing each folder
   once and re-reading a file only when its size or time changed. A search finds the longest word across a track at
-  once and checks the others in each line found; at most 200 lines come back with the ranges matched, in UTF-16
+  once, split words too ("spiderman" in "Spider-Man"), and checks the others in each line found; when no line holds them (and no name does, `Reach`), the nearest lines
+  are found instead; at most 200 lines come back with the ranges matched, in UTF-16
   units. Tested in the core (folding, words, marks, order, the cap, the refresh) and with Node (marks into pieces,
   grouping, the heading).
 - **Finding files by name** (`chaya-core`'s `files`, `desktop/app/src-tauri/src/files.rs`, `desktop/app/ui/files.js`):
   the phone's search (`chaya_engine/search.py`), one engine process for each place. `find_files` stops the processes of
-  a search left for another (`Engine::search_files`'s `wanted`), and `save_found_file` saves only a file the search on
+  a search left for another (`Engine::search_files`'s `CancelFlag`), and `save_found_file` saves only a file the search on
   show listed. A document, ZIP or app is `Kind::File`, and is marked as from the internet (`Zone.Identifier`) before it
   is listed as saved. The window lists the answers on Home in place of the hero and the shelf. Tested in the core
   (answers, names, stopping) and with Node (what counts as words, merging, what is said).
 - **Chapters** (`chaya-core`'s `chapters`, `desktop/app/ui/chapters.js`): the engine lists a video's chapters with its
-  subtitles (`--subtitles`; the phone asks for the subtitles but does not use the chapters yet); `chapters::read` puts them in order and inside the video,
+  subtitles (`--subtitles`, which both apps use); `chapters::read` puts them in order and inside the video,
   `Videos::keep_chapters` keeps them in `videos/ID.json` when a link's video is saved, and the window draws them on the
   seek bar and the timeline, where clip edges snap to them (`snapEdges`). Tested in the core, the engine and with Node.
 - **Copied links** (`chaya-core`'s `copied`, `desktop/app/src-tauri/src/copied.rs`): an opt-in Ctrl+Alt+D, Windows'

@@ -76,6 +76,9 @@ class ChayaApplicationTeardownTest {
     @Test
     fun `closeAndResetForTests closes open database, clears singleton, and is idempotent`() {
         val app = RuntimeEnvironment.getApplication() as ChayaApplication
+        // The app reads its downloads as it starts, and a query under way while a database closes opens it again (about one
+        // time in three): with the app's own work stopped, the next database is this test's alone.
+        app.onTerminate()
         val first = ChayaDatabase.getInstance(app)
         runBlocking { first.downloadDao().getAllOnce() }
         assertTrue("database should be open after query", first.isOpen)

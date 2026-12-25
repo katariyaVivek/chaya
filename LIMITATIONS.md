@@ -14,7 +14,7 @@ These are deliberate scope decisions, not open bugs.
   thoroughly* (same-origin only, at most ten checks, no redirects followed).
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on
   the phone, with one choice per quality. Where a site serves picture and sound separately, Chaya
-  downloads both and joins them into one MP4.
+  downloads both and joins them into one MP4 or WebM.
 - **A link to a video on another site**, pasted, shared or typed into the address bar, is looked up by yt-dlp
   too. It works where yt-dlp knows the site; where it does not, a typed or pasted address opens as a page
   instead, and a shared one says no video was found. Only the five sites above are recognised while
@@ -119,10 +119,12 @@ These are deliberate scope decisions, not open bugs.
   and the services to one between them; others wait their turn. Android 15 stops background work of this kind after
   six hours a day; what was heard is kept, and *Resume* picks it up.
 - **Subtitles as good as Windows' (the phone).** A video saved from a link keeps the site's own subtitles in the
-  language spoken, when the site has them. One without can have them made on the phone, but only with whisper.cpp's
-  Tiny or Base model (a phone's memory and battery), which mishear more than Windows' larger ones, and a long video
-  is listened to five minutes at a time, so a word said across the cut can be lost. A stream kept only in the cache
-  is saved as an MP4 first. The phone keeps one language of subtitles per video; translations sit beside them.
+  language spoken, when the site has them. One without can have them made on the phone with whisper.cpp's Tiny or
+  Base model (a phone's memory and battery, which mishear more than Windows' larger ones), with Parakeet
+  (`SpeechModel.PARAKEET`, 25 European languages only), or through a configured cloud speech service (Groq,
+  OpenAI, Gemini Transcribe, or your own); a long video is listened to five minutes at a time, so a word said
+  across the cut can be lost. A stream kept only in the cache is saved as an MP4 first. The phone keeps one
+  language of subtitles per video; translations sit beside them.
 - **Joining split tracks beyond MP4 and WebM.** On the phone, Chaya joins H.264, HEVC, and AV1 pictures with AAC sound
   into MP4 (via Media3's `Mp4Muxer`), and VP8/VP9 pictures with Opus or Vorbis sound into WebM (via Android's
   `MediaMuxer`). Picture-only HLS or DASH manifests are not joined on the phone yet.

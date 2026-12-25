@@ -27,6 +27,24 @@ class ExternalLinksTest {
     }
 
     @Test
+    fun `file and content addresses are always blocked, tapped or redirected`() {
+        val urls = listOf(
+            "file:///data/user/0/com.chaya.app/shared_prefs/prefs.xml",
+            "FILE:///data/user/0/com.chaya.app/files/downloads/video.mp4",
+            "FiLe:///etc/hosts",
+            "content://com.chaya.app.fileprovider/downloads/video.mp4",
+            "CONTENT://com.chaya.app.fileprovider/cache/clip.mp4",
+            "CoNtEnT://media/external/video/media/1",
+        )
+        for (url in urls) {
+            assertEquals("$url (no gesture)", Route.BLOCK, ExternalLinks.route(url, hasGesture = false, isRedirect = false, sinceTapMillis = null))
+            assertEquals("$url (tapped)", Route.BLOCK, ExternalLinks.route(url, hasGesture = true, isRedirect = false, sinceTapMillis = null))
+            assertEquals("$url (redirect after tap)", Route.BLOCK, ExternalLinks.route(url, hasGesture = false, isRedirect = true, sinceTapMillis = 200))
+            assertEquals("$url (tapped redirect)", Route.BLOCK, ExternalLinks.route(url, hasGesture = true, isRedirect = true, sinceTapMillis = 0))
+        }
+    }
+
+    @Test
     fun `an app's link the person tapped opens in its app`() {
         for (url in listOf("tel:+15551234", "mailto:a@b.c", "intent://scan/#Intent;scheme=zxing;end", "market://details?id=a.b", "whatsapp://send?text=hi")) {
             assertEquals(url, Route.APP, ExternalLinks.route(url, hasGesture = true, isRedirect = false, sinceTapMillis = null))

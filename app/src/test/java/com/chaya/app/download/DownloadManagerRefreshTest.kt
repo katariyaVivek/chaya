@@ -606,6 +606,7 @@ class DownloadManagerRefreshTest {
         assertEquals("CouldNotCombine retry must not call Relookup.find", 0, lookups.get())
         assertEquals("tracks must not be re-downloaded on join retry", requestsBeforeRetry, seen.size)
         assertArrayEquals(picture + sound, File(done.filePath!!).readBytes())
+        manager.drainBackgroundWork()
 
         // Entry path 2: restored after restart from FAILED (CouldNotCombine) with both tracks on disk -> Try again
         val restoredFile = File(context.filesDir, "downloads/restored.mp4").also { it.parentFile?.mkdirs() }
@@ -734,6 +735,7 @@ class DownloadManagerRefreshTest {
             assertEquals("first request hits /old with Range before 403 triggers auto-refresh", "/old" to "bytes=1500-", seen.first())
             assertEquals(url("/new"), doneB.url)
             assertArrayEquals(whole, File(doneB.filePath!!).readBytes())
+            managerB.drainBackgroundWork()
         }
     }
 

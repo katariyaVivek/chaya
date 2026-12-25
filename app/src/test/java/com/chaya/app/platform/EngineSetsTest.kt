@@ -426,4 +426,35 @@ class EngineSetsTest {
         assertTrue(upgraded.status.value.fromApp)
         assertEquals(newerBundled, upgraded.status.value.versions)
     }
+
+    @Test
+    fun `fileFor ignores sets marked BAD after runFinished`() {
+        val sets = sets()
+        fetched(sets, 1, "yt-dlp" to "2026.9.1")
+        sets.activate(FakePython(bundled))
+        assertEquals("yt-dlp-2026.9.1.zip", sets.fileFor("yt-dlp", "2026.9.1"))
+
+        sets.runFinished(engineFailed = true)
+        sets.runFinished(engineFailed = true)
+
+        // File stays on disk while active until restart, but fileFor must not reuse it.
+        assertTrue(File(dir, "yt-dlp-2026.9.1.zip").exists())
+        assertNull(sets.fileFor("yt-dlp", "2026.9.1"))
+    }
+
+    @Test
+    fun `pruned deletes unreferenced zip files in dir while keeping referenced zips and staged tmp files`() {
+        val sets = sets()
+        fetched(sets, 1, "yt-dlp" to "2026.9.1")
+        sets.activate(FakePython(bundled))
+
+        val orphan = File(dir, "gallery-dl-1.33.0.zip").apply { writeText("orphan") }
+        val inFlight = File(dir, "gallery-dl-1.34.0.zip.tmp").apply { writeText("staged") }
+
+        sets.pruneSuperseded()
+
+        assertFalse(orphan.exists())
+        assertTrue(File(dir, "yt-dlp-2026.9.1.zip").exists())
+        assertTrue(inFlight.exists())
+    }
 }

@@ -5,6 +5,8 @@ import com.chaya.app.adblock.AdBlockSession
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaUrlClassifier
+import com.chaya.app.find.FindText
+import com.chaya.app.history.pageText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,9 +67,8 @@ data class TabSummary(
 ) {
     val isStartScreen: Boolean get() = url.isEmpty()
 
-    /** Whether [query] is in the title or the address, ignoring case. */
-    fun matches(query: String): Boolean =
-        query.isBlank() || title.contains(query.trim(), ignoreCase = true) || url.contains(query.trim(), ignoreCase = true)
+    /** What the tab is found by: its title and address. */
+    val findText: FindText get() = pageText(url, title)
 
     companion object {
         fun of(id: Long, state: BrowserUiState, thumbnail: File? = null, icon: File? = null): TabSummary {

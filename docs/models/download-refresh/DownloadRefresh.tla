@@ -216,7 +216,7 @@ Callback(c) ==
      THEN /\ state' = "failed" /\ failKind' = "denied" /\ writes' = writes \cup {Now}  \* failRun: RefusedAgain
           /\ UNCHANGED <<refreshes, refreshedRun, retries>>
      ELSE /\ refreshedRun' = c.run
-          /\ refreshes' = refreshes \cup {[run |-> c.run, phase |-> "lookup", retry |-> FALSE, keep |-> No]}
+          /\ refreshes' = refreshes \cup {[run |-> c.run, phase |-> "queued", retry |-> FALSE, keep |-> No, cancelled |-> FALSE]}
           /\ UNCHANGED <<state, failKind, writes, retries>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, done, joining, gen, output, resumers,
                  handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet>>
@@ -229,7 +229,25 @@ RetryContinue(r) == \* archive retry timer / listing continuation: withRun(id, r
                  refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
                  gallery, exported, meta, dbMeta, metaSet>>
 
-(* ---- refreshAddresses(t, run) ---- *)
+(* ---- refreshAddresses(t, run) & Lookups::turn / CancelFlag ---- *)
+AcquireTurn(f) == \* Lookups::answer: check CancelFlag before/after acquiring Lookups::turn
+  /\ f \in refreshes /\ f.phase = "queued"
+  /\ IF f.cancelled
+     THEN \* Cancelled before spawning Python: exit immediately without holding Lookups::turn
+          refreshes' = refreshes \ {f}
+     ELSE /\ ~\E g \in refreshes : g.phase = "lookup"
+          /\ refreshes' = (refreshes \ {f}) \cup {[f EXCEPT !.phase = "lookup"]}
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining,
+                 gen, output, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing,
+                 exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
+
+CancelLookup(f) == \* wait_at_most observes CancelFlag, kills & reaps Python, and releases Lookups::turn
+  /\ f \in refreshes /\ f.phase = "lookup" /\ f.cancelled
+  /\ refreshes' = refreshes \ {f}
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining,
+                 gen, output, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing,
+                 exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
+
 LookupAnswers(f, found) ==   \* the lookup returns; then the stillRunning check and, per track, the byte check
   /\ f \in refreshes /\ f.phase = "lookup"
   /\ IF ~StillRunning(f.run)
@@ -294,9 +312,22 @@ UpdateMeta ==
 (* ---- the person ---- *)
 Pause == /\ Shown /\ state = "downloading"
          /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
-         /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output, refreshes,
+         \* Dropping the refresh future flips CancelOnDrop for in-flight/queued lookups.
+         /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
+         /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output,
                         resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
                         exported, meta, dbMeta, metaSet, retries>>
+
+CancelAll == \* WindowEvent::CloseRequested: pause_all() + ProcessRegistry::cancel_all()
+  /\ Shown /\ run < MaxRun
+  /\ (state = "downloading" \/ \E f \in refreshes : f.phase \in {"queued", "lookup"} /\ ~f.cancelled)
+  /\ IF state = "downloading"
+     THEN /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
+     ELSE UNCHANGED <<run, xfers, state, failKind, writes>>
+  /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output,
+                 resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
+                 exported, meta, dbMeta, metaSet, retries>>
 
 Remove == \* deleteTask: a new run, clear refreshedRun, cancel transfer & gallery export, delete files & row
   /\ Shown /\ state # "removed"
@@ -307,7 +338,8 @@ Remove == \* deleteTask: a new run, clear refreshedRun, cancel transfer & galler
   /\ gallery' = IF exported THEN FALSE ELSE gallery
   /\ exported' = FALSE
   /\ meta' = 0 /\ metaSet' = FALSE
-  /\ UNCHANGED <<mem, db, dbState, dbFailKind, cbs, done, joining, refreshes, resumers, handover, starting, crashes,
+  /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, cbs, done, joining, resumers, handover, starting, crashes,
                  completing, dbMeta, retries>>
 
 TapResume(k) ==  \* engine resumeDownload: canResume checked, a coroutine launched; retry decision deferred to ResumeTake
@@ -365,7 +397,7 @@ ResumeGo(x) ==   \* Gated Try again looks up first; otherwise transfers (or join
   /\ x \in resumers /\ x.phase = "ran"
   /\ resumers' = resumers \ {x}
   /\ IF x.retry
-     THEN /\ refreshes' = refreshes \cup {[run |-> x.myRun, phase |-> "lookup", retry |-> TRUE, keep |-> No]}
+     THEN /\ refreshes' = refreshes \cup {[run |-> x.myRun, phase |-> "queued", retry |-> TRUE, keep |-> No, cancelled |-> ~StillRunning(x.myRun)]}
           /\ NoGo
      ELSE /\ IF StillRunning(x.myRun) THEN Go(x.myRun, mem, whole) ELSE NoGo
           /\ UNCHANGED refreshes
@@ -421,9 +453,9 @@ Step == \/ Insert \/ StartFirst
         \/ ExportFinish
         \/ \E c \in cbs : Callback(c)
         \/ \E r \in retries : RetryContinue(r)
-        \/ \E f \in refreshes : (\E b \in BOOLEAN : LookupAnswers(f, b)) \/ Publish(f) \/ Store(f) \/ StartFresh(f)
+        \/ \E f \in refreshes : AcquireTurn(f) \/ CancelLookup(f) \/ (\E b \in BOOLEAN : LookupAnswers(f, b)) \/ Publish(f) \/ Store(f) \/ StartFresh(f)
         \/ UpdateMeta
-        \/ Pause \/ Remove
+        \/ Pause \/ CancelAll \/ Remove
         \/ \E k \in 1..2 : TapResume(k) \/ TapDirectResume(k)
         \/ \E x \in resumers : ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x) \/ DirectResume(x)
         \/ \E w \in writes : Snap(w) \/ DbWrite(w)
@@ -456,6 +488,12 @@ RefreshedRunValid == refreshedRun = NoRun \/ (refreshedRun >= 0 /\ refreshedRun 
 
 \* Same-run metadata updates (such as subtitlePipeline) survive in-flight refreshes.
 MetaPreserved == (state # "removed" /\ metaSet) => meta = 1
+
+\* At most one refresh holds Lookups::turn at a time.
+AtMostOneLookupTurn == Cardinality({f \in refreshes : f.phase = "lookup"}) <= 1
+
+\* Any refresh whose run is no longer active has its CancelFlag set so it cannot hold Lookups::turn indefinitely.
+NoUnsignaledStaleLookup == \A f \in refreshes : (f.phase \in {"queued", "lookup"} /\ ~StillRunning(f.run)) => f.cancelled
 
 RunBound == run <= MaxRun
 =============================================================================

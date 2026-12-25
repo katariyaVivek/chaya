@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::DownloadError;
+use crate::engine::CancelFlag;
 use crate::links::Platform;
 
 /// The list of what the archive holds, one JSON object a line ({"name", "url", "http_headers"}).
@@ -47,12 +48,13 @@ impl Account {
 }
 
 /// What a listing is asked to do: list `account`'s files into `list` (written as "list.partial" until whole), and
-/// stop when `stop` appears.
+/// stop when `stop` appears or `cancel` turns true.
 #[derive(Clone, Debug)]
 pub struct ListRequest {
     pub account: Account,
     pub list: PathBuf,
     pub stop: PathBuf,
+    pub cancel: CancelFlag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

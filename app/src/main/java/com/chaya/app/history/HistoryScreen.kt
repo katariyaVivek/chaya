@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.HistoryEntity
 import com.chaya.app.detection.MediaUrlClassifier
+import com.chaya.app.find.FindQuery
+import com.chaya.app.find.Kept
+import com.chaya.app.ui.components.ClosestNote
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.IconEdge
 import com.chaya.app.ui.components.MinTouchTarget
@@ -112,6 +115,7 @@ internal fun HistoryScreen(
     var limit by remember(pageSize) { mutableIntStateOf(pageSize) }
     var loadedCount by remember(record) { mutableIntStateOf(0) }
     var days by remember(record) { mutableStateOf(emptyList<Pair<String, List<HistoryEntity>>>()) }
+    var closest by remember(record) { mutableStateOf(false) }
 
     LaunchedEffect(query, pageSize, searchDebounceMillis) {
         val trimmed = query.trim()
@@ -126,21 +130,23 @@ internal fun HistoryScreen(
 
     LaunchedEffect(record, debouncedQuery, limit, now, zone) {
         val flow = if (debouncedQuery.isEmpty()) {
-            record.recentHistory(limit)
+            record.recentHistory(limit).map { Kept(it) }
         } else {
             record.matchingHistory(debouncedQuery, limit)
         }
         flow
-            .map { rows -> rows.size to historyByDay(rows, now, zone) }
+            .map { kept -> kept to historyByDay(kept.items, now, zone) }
             .flowOn(Dispatchers.Default)
-            .collect { (count, grouped) ->
-                loadedCount = count
+            .collect { (kept, grouped) ->
+                loadedCount = kept.items.size
+                closest = kept.closest
                 days = grouped
             }
     }
 
     HistoryScaffold(
         days = days,
+        closest = closest,
         query = query,
         onQueryChange = { query = it },
         recording = recording,
@@ -170,18 +176,12 @@ internal fun HistoryContent(
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
     var query by remember { mutableStateOf("") }
-    val shown = remember(rows, query) {
-        if (query.isBlank()) {
-            rows
-        } else {
-            val needle = query.trim()
-            rows.filter { it.holds(needle) }
-        }
-    }
-    val days = remember(shown, now, zone) { historyByDay(shown, now, zone) }
+    val shown = remember(rows, query) { FindQuery(query).keep(rows) { pageText(it.url, it.title) } }
+    val days = remember(shown, now, zone) { historyByDay(shown.items, now, zone) }
 
     HistoryScaffold(
         days = days,
+        closest = shown.closest,
         query = query,
         onQueryChange = { query = it },
         recording = recording,
@@ -197,6 +197,8 @@ internal fun HistoryContent(
 @Composable
 private fun HistoryScaffold(
     days: List<Pair<String, List<HistoryEntity>>>,
+    /** Whether the pages are only the nearest to the words searched for. */
+    closest: Boolean,
     query: String,
     onQueryChange: (String) -> Unit,
     recording: Boolean,
@@ -275,6 +277,7 @@ private fun HistoryScaffold(
             item(key = "search") {
                 SearchField(query, onChange = onQueryChange, placeholder = "Search history")
             }
+            if (closest) item(key = "closest") { ClosestNote() }
             if (days.isEmpty()) {
                 item(key = "empty") {
                     Empty(if (query.isBlank()) "Pages you open show up here." else "Nothing in history matches “${query.trim()}”")
@@ -429,9 +432,6 @@ internal fun historyByDay(rows: List<HistoryEntity>, now: Long, zone: ZoneId): L
             label to pages
         }
 }
-
-/** Whether the page's address or title holds [query], whatever its case. */
-internal fun HistoryEntity.holds(query: String): Boolean = url.contains(query, true) || title.contains(query, true)
 
 private fun isSortedDescendingByVisitedAt(rows: List<HistoryEntity>): Boolean {
     for (i in 1 until rows.size) {

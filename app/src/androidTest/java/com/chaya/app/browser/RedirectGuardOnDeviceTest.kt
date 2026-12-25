@@ -39,17 +39,20 @@ class RedirectGuardOnDeviceTest {
 
     @Before
     fun setUp() {
+        // Asked for once, here: MockWebServer answers for its port under the lock shutdown() holds while it waits for the
+        // answers under way, so a late request (a page's icon) that asked again left both waiting.
+        server.start()
+        val port = server.port
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 asked += request.path.orEmpty()
                 // The page waits past the moments after it was opened in which a page may send itself on.
                 val page = "<html><head><title>Watch</title><script>" +
-                    "setTimeout(function () { location.href = 'http://localhost:${server.port}/prize'; }, 6500);" +
+                    "setTimeout(function () { location.href = 'http://localhost:$port/prize'; }, 6500);" +
                     "</script></head><body>Video</body></html>"
                 return MockResponse().setHeader("Content-Type", "text/html").setBody(page)
             }
         }
-        server.start()
     }
 
     @After
