@@ -2,6 +2,7 @@ package com.chaya.app.filesearch
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +75,7 @@ internal fun ColumnScope.MySitesContent(
     }
 
     Text(
-        text = "Every search goes through these too: a whole site, a folder of files, a YouTube channel, or a qBittorrent search plugin's .py file on GitHub. Chaya reads them " +
+        text = "Every search goes through these too: a whole site, one album or folder, a YouTube channel, or a qBittorrent search plugin's .py file on GitHub. Chaya reads them " +
             "from this phone and remembers what is on them here, a little more at every search.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -96,6 +98,16 @@ internal fun ColumnScope.MySitesContent(
         keyboardActions = KeyboardActions(onDone = { add() }),
         modifier = Modifier.fillMaxWidth(),
     )
+    MySites.SUGGESTED.filterValues { it !in addresses }.forEach { (name, address) ->
+        TextButton(
+            onClick = {
+                typed = address
+                said = null
+                add()
+            },
+            contentPadding = PaddingValues(0.dp),
+        ) { Text("Suggested plugin: $name") }
+    }
     addresses.forEach { address ->
         Row(
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = MinTouchTarget),
@@ -126,5 +138,12 @@ internal fun ColumnScope.MySitesContent(
 private const val PLUGIN_WARNING = "This is a search plugin: a program that runs inside Chaya and can reach everything Chaya can. " +
     "Add it only if you trust who wrote it. Press add again to add it."
 
-/** A site's address as people say it: "example.org/films". */
-internal fun nameOf(address: String): String = address.substringAfter("://").removePrefix("www.").removeSuffix("/")
+/** A site's address as people say it: "example.org/films"; a plugin by its name and who wrote it: "moonsite, by someone". */
+internal fun nameOf(address: String): String {
+    if (MySites.isPlugin(address)) {
+        val steps = address.substringAfter("://").split('/')
+        return MySites.SUGGESTED.entries.firstOrNull { it.value == address }?.key
+            ?: "${steps.last().substringBefore(".py")}, by ${steps[1]}"
+    }
+    return address.substringAfter("://").removePrefix("www.").removeSuffix("/")
+}

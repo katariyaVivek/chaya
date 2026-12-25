@@ -32,6 +32,16 @@ class MySites(private val prefs: SharedPreferences) {
         /** As many as the engine reads (`own_sites.MOST_SITES`). */
         const val MOST = 20
 
+        /**
+         * Search plugins offered by name, each at the very version whose code was read and run before it was put here, so its
+         * author changing it changes nothing. Desktop has the same (`SUGGESTED` in `files.js`).
+         */
+        val SUGGESTED = mapOf(
+            "Internet Archive torrents" to
+                "https://raw.githubusercontent.com/OyunErbabi/qBittorrent-Internet-Archive-Search-Plugin/" +
+                "3aa532ebdb4692ee3bd34340dc82923b6ad0f182/internetarchive.py",
+        )
+
         fun from(context: Context) = MySites(context.getSharedPreferences("chaya_prefs", Context.MODE_PRIVATE))
 
         /**

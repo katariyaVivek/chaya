@@ -173,6 +173,7 @@ and video ads emptied on every site.
 - `own_sites.py` reads the sites the person lists: front page, feeds, sitemap, then the pages these lead to, a few
   seconds at every search, remembered as one JSON file a site in the cache folder. `status` reads them when the list
   changes, and forgets any site no longer in it: the app's list is the only list.
+  It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
   before it is kept, and run on its own thread with the `helpers` and `novaprinter` modules it expects made for that one
   search. It cannot be stopped, so after 20 seconds its rows are taken and it is left to end at its next request. It is

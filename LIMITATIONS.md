@@ -45,10 +45,11 @@ These are deliberate scope decisions, not open bugs.
   torrents (Torrents.csv and Academic Torrents). All are free and need no key. *Newest first* puts the latest on top. Any
   kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc images and apps. A torrent opens
   in the torrent app you have.
-- **Your own sites, searched too** (*Your sites* in *Find files*): up to 20 addresses, each a whole site, a folder of
-  files, a channel or account, or a qBittorrent search plugin's `.py` file on GitHub. Chaya reads a site from your
+- **Your own sites, searched too** (*Your sites* in *Find files*): up to 20 addresses, each a whole site, an album or
+  folder, a channel or account, or a qBittorrent search plugin's `.py` file on GitHub. Chaya reads a site from your
   device, a little more at every search (up to 2,000 pages), and remembers its titles, addresses, dates and pictures'
-  addresses.
+  addresses. An album's files are found by the album's title too, and the photo or video pages it shows by their
+  pictures are read wherever they are on the same site. A link that has moved is read where it leads.
 - Pause, resume and retry, with a reason shown when something fails.
 - **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or
   Pinterest is fetched from an address the site stops accepting after some hours. When a download is refused (401/403),
@@ -95,8 +96,10 @@ These are deliberate scope decisions, not open bugs.
 - **Downloading torrents.** Chaya finds them and hands their links to your torrent app.
 - **Vouching for a search plugin.** A plugin is a program somebody else wrote. It runs inside Chaya and can reach what
   Chaya can (on Windows, what you can); Chaya says so before one is added and checks only that it is one. Chaya comes
-  with none. It keeps the copy it fetched when you added it; remove it and add it again for a newer one. Android may
+  with none, and suggests one (*Internet Archive torrents*), at the fixed version whose code was read. It keeps the copy it fetched when you added it; remove it and add it again for a newer one. Android may
   clear an app's cache when the phone is short of space, and then Chaya fetches the plugin again.
+- **Following links to other sites.** Of what a listed site links to elsewhere, only files are listed (many sites keep
+  theirs on another server); list the other site too to search it.
 - **Reading every site.** One that shows nothing without a sign-in or its scripts, or that refuses automated reading,
   gives nothing to search, and *Your sites* says so. What a site's `robots.txt` asks programs to leave alone is left.
 - **Finding every file.** ODCrawler has listed nothing new since 2023, and about two in three of its links no longer

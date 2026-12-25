@@ -190,6 +190,13 @@ export function isPlugin(address) {
   return ['github.com', 'www.github.com', 'raw.githubusercontent.com'].includes(url.hostname) && url.pathname.endsWith('.py');
 }
 
+/** Search plugins offered by name, each at the very version whose code was read and run before it was put here, so its
+ * author changing it changes nothing. The phone has the same (`MySites.SUGGESTED`). */
+export const SUGGESTED = {
+  'Internet Archive torrents':
+    'https://raw.githubusercontent.com/OyunErbabi/qBittorrent-Internet-Archive-Search-Plugin/3aa532ebdb4692ee3bd34340dc82923b6ad0f182/internetarchive.py',
+};
+
 /** Said before a plugin is added. */
 const PLUGIN_WARNING =
   'This is a search plugin: a program that runs on this PC and can reach everything you can. Add it only if you trust who wrote it. Press Add again to add it.';
@@ -209,8 +216,15 @@ export function siteWords(known) {
   return `${known.count === 1 ? '1 file or page' : `${known.count.toLocaleString()} files and pages`}${known.whole ? '' : ' so far'}`;
 }
 
-/** A site's address as people say it: "example.org/films". */
-export const siteName = (address) => address.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+/** A site's address as people say it: "example.org/films"; a plugin by its name and author: "moonsite, by someone". */
+export function siteName(address) {
+  if (isPlugin(address)) {
+    const steps = new URL(address).pathname.split('/');
+    const suggested = Object.entries(SUGGESTED).find(([, its]) => its === address)?.[0];
+    return suggested ?? `${steps.at(-1).replace(/\.py$/, '')}, by ${steps[1]}`;
+  }
+  return address.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+}
 
 /**
  * Puts the search in the window. `box` is Home's section, `offer` the address bar's *Find files*, `address` its field.
@@ -385,7 +399,20 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
 
   // The person's own sites: listed here, kept by the window, read by the engine
 
+  const adding = mine.querySelector('form');
+
   function drawSites() {
+    mine.querySelector('.files__suggested').replaceChildren(
+      ...Object.entries(SUGGESTED)
+        .filter(([, address]) => !sites.includes(address))
+        .map(([name, address]) =>
+          pill(`Suggested plugin: ${name}`, () => {
+            mineField.value = address;
+            mineWrong.textContent = '';
+            adding.requestSubmit();
+          }),
+        ),
+    );
     mineList.replaceChildren(
       ...sites.map((address) => {
         const row = document.createElement('li');
@@ -440,7 +467,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     mineField.focus();
   });
   mineField.addEventListener('input', () => (mineWrong.textContent = ''));
-  mine.querySelector('form').addEventListener('submit', (event) => {
+  adding.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!mineField.value.trim()) return;
     const address = siteAddress(mineField.value);

@@ -8,8 +8,10 @@ site's own search box when it has one. `status` reads the sites when they are li
 What is remembered is one JSON file a site, in the engine's cache folder; without it a site is simply read again.
 
 Reading a site: its front page (or folder), its feeds and its sitemap, then the pages these lead to, nearest first,
-never leaving the site or the folder listed. What is kept of a page is its title, address, date and picture, and the
-files it links to; the page itself is not. Pages its robots.txt keeps from everyone are not read.
+never leaving the site or the folder listed, but for one step: the pages an album shows by their pictures are often kept
+elsewhere on its site ("/albums/5" leads to "/photo/123"), so those are read for themselves and lead no further. What is
+kept of a page is its title, address, date and picture, and the files it links to, which are found by the page's title
+too; the page itself is not. Pages its robots.txt keeps from everyone are not read.
 """
 import hashlib
 import json
@@ -67,8 +69,9 @@ def find(query, kind, cache_dir, newest, sites):
             raise requests.ConnectionError('None of the sites could be reached')
         raise s._Refused(429 if 'rate_limited' in problems else 403)
     found.sort(key=lambda result: s.order(result['score'], result['date'], newest))
-    files = s._still_there([result for result in found if not result['link']])
-    return files + [result for result in found if result['link']]
+    # A plugin's site listed its files this moment, all under one name: one slow answer would lose every one of them
+    listed_now = [result for result in found if result['link'] or 'seeds' in result]
+    return listed_now + s._still_there([result for result in found if not result['link'] and 'seeds' not in result])
 
 
 def status(sites, cache_dir):
@@ -162,11 +165,11 @@ def _matching(words, kind, url, entry):
     path = unquote(urlsplit(url).path)
     # A file is as often named for where it is; a page's own words are its title and what its address says
     points = max(s.score(words, named), round((0.85 if is_file else 0.95) * s.score(words, path if is_file else _slug(url))),
-                 entry.get('points') or 0)
+                 round(0.9 * s.score(words, f"{entry['on']} {named}")) if entry.get('on') else 0, entry.get('points') or 0)
     if points < s.LOWEST_SCORE:
         return None
     return s._result(entry['name'], url, 'mine', points, kind=entry['kind'], link=not is_file, page=entry['what'] == 'page',
-                     size=entry.get('size'), duration=entry.get('duration'), date=entry.get('date') or _date_in(url),
+                     size=entry.get('size'), duration=entry.get('duration'), title=entry.get('on'), date=entry.get('date') or _date_in(url),
                      thumbnail=entry.get('picture'), folder=entry.get('from') or (urljoin(url, '.') if is_file else None))
 
 
@@ -188,7 +191,7 @@ def _ask(index, query, cache_dir):
         return {}
     if not page or 'html' not in page.mime:
         return {}
-    entries, _ = _found_on(_parsed(page), index['site'])
+    entries, _ = _found_on(_parsed(page), index['at'])
     return entries
 
 
@@ -270,7 +273,11 @@ def _read_pages(index, until):
                 index['problem'] = None
                 if page is None:
                     continue
-                entries, pages = _entries_of(page, index)
+                if first:
+                    # One that has moved, to another folder or another site, is read where it is now
+                    within = _same_site(page.url, url) and urlsplit(page.url).path.startswith(_folder(url))
+                    index['at'] = url if within else page.url
+                entries, pages = _entries_of(page, index, first)
                 for address, entry in entries.items():
                     known = index['entries'].get(address)
                     if known or len(index['entries']) < MOST_ENTRIES:
@@ -291,6 +298,8 @@ def _merged(known, entry, now):
     if not known:
         return {**entry, 'round': now}
     merged = {**known, **{name: value for name, value in entry.items() if value is not None}, 'round': now}
+    if known.get('on') and known['round'] == now:
+        merged.update({'on': known['on'], 'from': known['from']})  # the page nearest what was listed says best what it is
     if known.get('titled') and not entry.get('titled'):
         merged.update(name=known['name'], picture=known.get('picture') or entry.get('picture'))
     return merged
@@ -371,26 +380,33 @@ def _sitemaps(index):
 # --- What a page holds -----------------------------------------------------------------------------------------------
 
 
-def _entries_of(page, index):
-    """The entries on [page], by address, and the addresses to read after it."""
+def _entries_of(page, index, first):
+    """The entries on [page], by address, and the addresses to read after it. [first] is the page listed."""
     start = page.data[:600].lstrip().lower()
     if b'<urlset' in start or b'<sitemapindex' in start:
         return _in_sitemap(page, index)
     if b'<rss' in start or b'<feed' in start or b'<rdf' in start:
-        return _in_feed(page, index['site']), []
+        return _in_feed(page, index['at']), []
     if 'html' not in page.mime and b'<html' not in start:
         return {}, []
     parsed = _parsed(page)
-    entries, pages = _found_on(parsed, index['site'])
-    if _key(page.url) == _key(index['site']) or not index['form']:
+    own = None if parsed.is_listing or _A_LIST.search(page.url) else parsed.entry()
+    entries, pages = _found_on(parsed, index['at'])
+    if urlsplit(page.url).path != '/':
+        if own:
+            for entry in entries.values():
+                if entry['what'] == 'file':
+                    entry['on'] = own['name']
+            entries[page.url] = own
+        if not first and not _is_to_read(page.url, index['at']):
+            # A step outside the folder: what it holds itself, not the rest of the site it links to
+            return {url: entry for url, entry in entries.items() if entry is own or entry['what'] == 'file'}, []
+    if _key(page.url) == _key(index['at']) or not index['form']:
         index['form'] = parsed.search_box() or index['form']
     for feed in parsed.feeds[:2]:
-        if _same_site(feed, index['site']) and feed not in index['feeds'] and len(index['feeds']) < 3:
+        if _same_site(feed, index['at']) and feed not in index['feeds'] and len(index['feeds']) < 3:
             index['feeds'].append(feed)
             pages.insert(0, feed)
-    own = parsed.entry()
-    if own and not parsed.is_listing and not _A_LIST.search(page.url) and _key(page.url) != _key(index['site']):
-        entries[page.url] = own
     return entries, pages
 
 
@@ -413,7 +429,7 @@ def _found_on(parsed, site):
                 'what': 'file', 'kind': s._KIND_OF[extension], 'name': unquote(path.rsplit('/', 1)[-1]), 'size': size,
                 'date': date, 'picture': picture, 'from': here})
         elif _same_site(url, site) and extension in ('', 'html', 'htm', 'php', 'asp', 'aspx', 'jsp', 'shtml'):
-            if _is_to_read(url, site):
+            if _is_to_read(url, site) or (link.picture and _is_content(url) and not _is_sorted(url)):
                 pages.append(url)
             name = said if 0 < len(said) <= 140 and not _MORE.match(said) else link.alt or _slug(url)
             if parsed.is_listing or not _is_a_title(name, url):
@@ -444,11 +460,11 @@ def _in_sitemap(page, index):
     if '<sitemapindex' in text[:2000]:
         maps = [(s.said(block, 'lastmod') or '', s.said(block, 'loc')) for block in s.blocks(text, 'sitemap')]
         # The latest first: what is new is what a remembered site lacks
-        return {}, [address for _, address in sorted(maps, reverse=True) if address and _same_site(address, index['site'])
+        return {}, [address for _, address in sorted(maps, reverse=True) if address and _same_site(address, index['at'])
                     ][:MOST_SITEMAPS]
     for block in s.blocks(text, 'url'):
         url = _address(page.url, s.said(block, 'loc') or '')
-        if not url or not _same_site(url, index['site']):
+        if not url or not _same_site(url, index['at']):
             continue
         date = s.date_of(s.said(block, 'lastmod') or s.said(block, 'news:publication_date') or s.said(block, 'video:publication_date'))
         extension = s._extension(urlsplit(url).path)
@@ -460,7 +476,7 @@ def _in_sitemap(page, index):
         if _is_a_title(title, url):
             entries[url] = {'what': 'page', 'kind': 'video' if '<video:video' in block else 'other', 'name': title[:200],
                             'date': date, 'picture': s.said(block, 'video:thumbnail_loc') or s.said(block, 'image:loc'), 'from': None}
-        if _is_to_read(url, index['site']):
+        if _is_to_read(url, index['at']):
             pages.append((date or 0, url))
     return entries, [url for _, url in sorted(pages, key=lambda page: -page[0])]
 
@@ -668,10 +684,17 @@ def _is_to_read(url, site):
     """Whether [url] is within what was listed, the folder when it was one, and no endless sorting of the same list."""
     if not _same_site(url, site) or _NOT_CONTENT.search(url):
         return False
-    query = urlsplit(url).query
-    if query and not {name.lower() for name, _ in parse_qsl(query, keep_blank_values=True)} <= _PAGE_NUMBER:
+    if _is_sorted(url):
         return False
-    return urlsplit(url).path.startswith(_folder(site))
+    path, folder = urlsplit(url).path, _folder(site)
+    # "/albums/5/2" is in "/albums/5", as "/albums/5-summer" is; "/albums/51" is another album
+    return path.startswith(folder) and not (folder[-1:].isalnum() and path[len(folder):][:1].isalnum())
+
+
+def _is_sorted(url):
+    """Whether [url] asks for a list in some order or selection, of which there is no end."""
+    query = urlsplit(url).query
+    return bool(query) and not {name.lower() for name, _ in parse_qsl(query, keep_blank_values=True)} <= _PAGE_NUMBER
 
 
 def _folder(site):
@@ -680,8 +703,11 @@ def _folder(site):
 
 
 def _is_a_title(name, url):
-    return len(name) >= 4 and any(c.isalpha() for c in name) and urlsplit(url).path != '/' \
-        and not _NOT_CONTENT.search(url) and not _A_LIST.search(url)
+    return len(name) >= 4 and any(c.isalpha() for c in name) and _is_content(url)
+
+
+def _is_content(url):
+    return urlsplit(url).path != '/' and not _NOT_CONTENT.search(url) and not _A_LIST.search(url)
 
 
 def _date_in(url):
@@ -701,7 +727,8 @@ def _slug(url):
 
 
 def _new(site):
-    return {'format': _FORMAT, 'site': site, 'account': False, 'round': 0, 'began': 0, 'front': 0, 'queue': [], 'seen': [],
+    # `at` is where the site is: its own address, or where that one leads
+    return {'format': _FORMAT, 'site': site, 'at': site, 'account': False, 'round': 0, 'began': 0, 'front': 0, 'queue': [], 'seen': [],
             'feeds': [], 'form': None, 'robots': '', 'entries': {}, 'problem': None}
 
 

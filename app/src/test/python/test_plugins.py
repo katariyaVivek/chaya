@@ -76,13 +76,12 @@ def test_a_plugin_is_asked_as_qbittorrent_asks_it_and_its_rows_are_results(web, 
         {'name': 'Something else', 'link': 'magnet:?xt=urn:btih:cc', 'size': 1, 'seeds': 1},
         {'name': 'Moon with nowhere to go', 'link': 'javascript:1', 'size': 1, 'seeds': 1},
     ])
-    web.file('/get/1.torrent', size=900, mime='application/x-bittorrent')
     results = {result['name']: result for result in ask(web, publish(web), words='moon')['results']}
     assert sorted(results) == ['Moon & stars 1080p', 'Moon page', 'Moon talk.torrent']
     film, file, page = results['Moon & stars 1080p'], results['Moon talk.torrent'], results['Moon page']
     assert (film['link'], film['page'], film['size'], film['seeds'], film['leeches'], film['date'], film['kind'], film['host']) == \
         (True, False, 1610612736, 7, 2, 1700000000, 'video', '127.0.0.1')
-    assert (file['link'], file['size'], file['date'], file['kind']) == (False, 900, None, 'other')
+    assert (file['link'], file['size'], file['date'], file['kind']) == (False, None, None, 'other')
     assert (page['url'], page['page'], page['size'], page['seeds']) == ('https://moon.example/3', True, None, None)
     assert [request['query'] for request in web.asked_for('/api')] == [{'q': ['moon'], 'cat': ['0']}]
     assert capfd.readouterr().out == ''  # what it prints is not the engine's answer
@@ -102,6 +101,12 @@ def test_a_torrent_two_plugins_list_shows_once_with_the_most_seeds(web):
     web.json('/other', [{**rows[0], 'link': f'magnet:?dn=b&xt=urn:btih:{HASH.lower()}', 'seeds': 9}])
     other = publish(web, PLUGIN.replace('moonsite', 'othersite').replace('/api', '/other'), 'othersite')
     assert [result['seeds'] for result in ask(web, publish(web), other)['results']] == [9]
+
+
+def test_a_slow_file_does_not_lose_the_others_of_its_plugin(web):
+    rows = [{'name': f'Moon {n}', 'link': f'http://127.0.0.1:1/{n}.torrent', 'size': 1, 'seeds': 1} for n in range(3)]
+    web.json('/api', rows)
+    assert sorted(names(ask(web, publish(web))['results'])) == ['Moon 0.torrent', 'Moon 1.torrent', 'Moon 2.torrent']
 
 
 def test_a_plugin_is_fetched_once_and_forgotten_with_its_address(web):

@@ -135,6 +135,30 @@ class MySitesTest {
     }
 
     @Test
+    fun `a suggested plugin is warned of as any other, and suggested no more once added`() {
+        val list = MySites(prefs)
+        composeRule.setContent {
+            ChayaTheme { Column { MySitesContent(list.addresses.collectAsState().value, emptyMap(), list::add, list::remove) } }
+        }
+        composeRule.onNodeWithText("Suggested plugin: Internet Archive torrents").performClick()
+        composeRule.onNodeWithText("This is a search plugin: a program", substring = true).assertExists()
+        assertEquals(emptyList<String>(), list.addresses.value)
+        composeRule.onNodeWithContentDescription("Add this site").performClick()
+        assertEquals(MySites.SUGGESTED.values.toList(), list.addresses.value)
+        composeRule.onNodeWithText("Suggested plugin: Internet Archive torrents").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Remove Internet Archive torrents").assertExists()
+    }
+
+    @Test
+    fun `a suggested plugin is a fixed version, and any plugin is called by its name and author`() {
+        MySites.SUGGESTED.values.forEach {
+            assertTrue(it, MySites.isPlugin(it) && MySites.addressOf(it) == it && Regex("/[0-9a-f]{40}/").containsMatchIn(it))
+        }
+        assertEquals("c, by a", nameOf(plugin))
+        assertEquals("b.example/films", nameOf(b))
+    }
+
+    @Test
     fun `the sheet adds a site, says why it cannot, and removes one`() {
         val list = MySites(prefs)
         composeRule.setContent {

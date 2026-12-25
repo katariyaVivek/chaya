@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   again, answered, begin, dateLabel, detailOf, filesOf, lookingWords, looksLikeWords, placesFor, placesIn, problems, siteAddress,
-  isPlugin, siteName, siteRefused, siteWords, summary,
+  isPlugin, SUGGESTED, siteName, siteRefused, siteWords, summary,
 } from '../ui/files.js';
 
 const file = (name, score, more = {}) => ({ name, url: `https://files.example/${name}`, score, link: false, host: 'files.example', kind: 'other', ...more });
@@ -58,6 +58,11 @@ test('only a Python file on GitHub is a search plugin', () => {
   assert.ok(isPlugin(siteAddress('GitHub.com/a/b/blob/main/c.py')) && isPlugin('https://raw.githubusercontent.com/a/b/main/c.py'));
   for (const other of ['https://github.com/a/b', 'https://a.example/github.com/c.py', 'https://github.com.a.example/a/b/blob/main/c.py']) assert.ok(!isPlugin(other), other);
   assert.equal(siteWords({ count: 0, whole: true, plugin: true, problem: null }), 'Search plugin');
+  assert.equal(siteName('https://github.com/a/b/blob/main/c.py'), 'c, by a');
+  for (const [name, address] of Object.entries(SUGGESTED)) {
+    assert.ok(isPlugin(address) && siteAddress(address) === address && /\/[0-9a-f]{40}\//.test(address), 'a fixed version');
+    assert.equal(siteName(address), name);
+  }
   assert.match(siteWords({ count: 0, whole: true, plugin: true, problem: 'not_a_plugin' }), /not a search plugin/);
 });
 

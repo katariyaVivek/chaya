@@ -100,7 +100,8 @@ class EngineOnDeviceTest {
     @Test
     fun aSearchPluginIsRunInsideTheApp() {
         MockWebServer().use { server ->
-            val site = server.url("/").toString()
+            // By number: "localhost" is not a site's address
+            val site = "http://127.0.0.1:${server.port}/"
             val plugin = """
                 from helpers import retrieve_url
                 from novaprinter import prettyPrinter
@@ -119,7 +120,7 @@ class EngineOnDeviceTest {
                 // Plugins come from GitHub alone, which this server is not
                 plugins.put("_raw", python().builtins["str"])
                 val engine = PlatformEngine(context)
-                val address = server.url("/moonsite.py").toString()
+                val address = "${site}moonsite.py"
                 assertEquals(mapOf(address to SiteState.Plugin), runBlocking { engine.read(listOf(address)) })
                 val found = runBlocking { engine.find(FileSource.MINE, FileQuery("moon", sites = listOf(address))) }.single()
                 assertEquals(listOf("Moon & stars", FoundAs.TORRENT, 2048L, 3), listOf(found.name, found.foundAs, found.sizeBytes, found.seeds))

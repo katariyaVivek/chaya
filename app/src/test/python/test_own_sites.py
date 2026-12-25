@@ -226,6 +226,73 @@ def test_a_channel_is_listed_and_searched_through_yt_dlp(web, monkeypatch):
     assert web.asked == []
 
 
+def test_an_album_is_read_with_the_photos_it_leads_to_and_not_the_rest_of_its_site(web):
+    picture = '<a href="{0}"><img src="/thumbs/x.jpg" alt=""></a>'.format
+    page(web, '/albums/539450', f'''<a href="/popular">Popular albums</a> <a href="/"><img src="/logo.png"></a>
+        {picture('/photo/123')} {picture('https://cdn.example/files/002.jpg')} {picture('/login')} <a href="/albums/5394501">Another album</a>
+        <a href="/albums/539450/part-2">Second day</a> <a href="https://elsewhere.example/more">Elsewhere</a>''', 'Summer trip to Norway')
+    page(web, '/albums/539450/part-2', '<a href="/files/clip.mp4">Get</a>', 'Second day in Bergen')
+    page(web, '/photo/123', f'''<video src="/files/fjord.mp4"></video> {picture('/photo/999')} <a href="/deeper">A deeper page</a>''', 'By the water')
+    page(web, '/albums/5394501', '', 'Another album altogether')
+    for path in ('/files/002.jpg', '/files/clip.mp4', '/files/fjord.mp4'):
+        web.file(path)
+    site = web.address + '/albums/539450'
+    state, = status(web, site)
+    assert state['whole'] is True
+    for path in ('/popular', '/login', '/photo/999', '/deeper', '/', '/albums/5394501'):
+        assert not web.asked_for(path), path
+
+    entries = web.own._load(site, web.cache)['entries']
+    assert {url.rsplit('/', 1)[-1]: entry['on'] for url, entry in entries.items() if entry['what'] == 'file'} == {
+        '002.jpg': 'Summer trip to Norway', 'clip.mp4': 'Second day in Bergen', 'fjord.mp4': 'By the water'}
+    album, = found(web, 'summer trip norway', site=site)
+    assert (album['url'], album['page']) == (site, True)  # the CDN is not there, or its picture would be here too
+    film, = [result for result in found(web, 'second day bergen', site=site) if not result['link']]
+    assert (film['name'], film['title'], film['folder']) == ('clip.mp4', 'Second day in Bergen', site + '/part-2')
+    assert 'fjord.mp4' in names(found(web, 'by the water', 'video', site=site))
+
+
+def test_a_file_is_found_by_the_album_it_is_in_and_its_own_name_together(web):
+    page(web, '/albums/7', '<a href="/files/001.jpg">1</a> <a href="/files/002.jpg">2</a>', 'Summer trip')
+    for path in ('/files/001.jpg', '/files/002.jpg'):
+        web.file(path, mime='image/jpeg')
+    site = web.address + '/albums/7'
+    assert names(found(web, 'sumer trip', 'picture', site=site)) == ['001.jpg', '002.jpg']
+    assert names(found(web, 'summer trip 002', 'picture', site=site))[0] == '002.jpg'
+
+
+def test_a_single_video_page_listed_is_found_itself(web, monkeypatch):
+    page(web, '/videos/2829033', '', 'Walking the ridge', '<meta property="og:type" content="video.other"><meta property="og:image" content="https://i.example/r.jpg">')
+    video, = found(web, 'walking ridge', 'video', site=web.address + '/videos/2829033')
+    assert (video['name'], video['page'], video['thumbnail']) == ('Walking the ridge', True, 'https://i.example/r.jpg')
+
+    # And one yt-dlp knows, which it tells of by itself and not as a list
+    def not_asked(url):
+        raise AssertionError(f'{url} was read as a page')
+
+    monkeypatch.setattr(web.own, '_fetch', not_asked)
+    address = 'https://vimeo.com/76979871'
+    known = {'title': 'The new player', 'webpage_url': address, 'url': 'https://cdn.example/x.mp4'}
+    monkeypatch.setattr('yt_dlp.YoutubeDL', type('Fake', (), {
+        '__init__': lambda self, options: None, '__enter__': lambda self: self, '__exit__': lambda self, *args: None,
+        'extract_info': lambda self, asked, download: known}))
+    assert [result['url'] for result in found(web, 'new player', site=address)] == [address]
+
+
+def test_an_address_that_leads_elsewhere_is_read_where_it_ends(web, monkeypatch):
+    # The same server under another name stands for another site
+    monkeypatch.setattr(web.search, '_addresses', lambda host: [web.search.ipaddress.ip_address('127.0.0.1')])
+    moved = web.address.replace('127.0.0.1', 'films.example') + '/new/album/'
+    web.pages['/albums/8'] = (301, {'Location': moved}, b'')
+    page(web, '/new/album/', '<a href="/new/album/fjords">Fjords by boat</a> <a href="/other">Another thing here</a>', 'Moved album')
+    page(web, '/new/album/fjords', '', 'Fjords by boat, whole')
+    web.pages['/other'] = (200, HTML, b'')
+    site = web.address + '/albums/8'
+    assert sorted(names(found(web, 'moved album', site=site))) == ['Moved album']
+    assert names(found(web, 'fjords by boat', site=site)) == ['Fjords by boat, whole']
+    assert not web.asked_for('/other')
+
+
 def test_the_program_reads_the_sites_it_is_given(web, capsys):
     cli = importlib.import_module('chaya_engine.cli')
     page(web, '/', '<a href="/a-story">A story</a>')

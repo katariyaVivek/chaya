@@ -390,7 +390,8 @@ def _entries(ydl, address, query, kind, source='sites'):
 
     words, found = words_of(query), []
     try:
-        entries = list(ydl.extract_info(address, download=False).get('entries') or [])
+        answer = ydl.extract_info(address, download=False)
+        entries = list(answer.get('entries') or ([answer] if answer.get('title') and 'entries' not in answer else []))
     except (YoutubeDLError, ValueError, LookupError, TypeError, AttributeError) as error:
         return [], error  # an extractor whose site has changed fails in its own way
     for place, entry in enumerate(entry for entry in entries if entry):

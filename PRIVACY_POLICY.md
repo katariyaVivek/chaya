@@ -118,7 +118,8 @@ Chaya talks only to the sites involved in what you do:
   is remembered of a site goes when you remove it;
 - a search plugin you add there is fetched from GitHub (raw.githubusercontent.com) once and kept on your phone. It is
   somebody else's program: it is given the words you search for and contacts the site it was written for, and Chaya
-  cannot promise what else it does. Chaya comes with none, and warns you before one is added;
+  cannot promise what else it does. Chaya comes with none, suggests one, and warns you before
+  any is added;
 - for the ad blocker, about once a week (and the first time the browser opens, for the lists not
   shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
   easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
