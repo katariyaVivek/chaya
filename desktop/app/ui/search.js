@@ -1,6 +1,7 @@
 // The search across what is said in every saved video (`search_lines`, `core::search` in the app): typed into the
 // Downloads list's find box, which also narrows the list by name. Below the downloads it matches, the lines that hold
 // every word, by video, each with its time and the words marked; a click opens the video in the player at that line.
+// When no name and no line holds them, the app gives the nearest lines instead, and the heading says so.
 //
 // The rules (`pieces`, `groups`, `summary`) are plain functions, tested with Node (`test/search.test.mjs`); `lineSearch`
 // puts them in the window.
@@ -47,12 +48,16 @@ export function groups(hits) {
   return [...byVideo.values()];
 }
 
-/** What the lines' heading says: "3 lines in 2 videos", or, past what came back, "The first 200 of 312 lines". */
-export function summary({ hits, total }) {
+/** What the lines' heading says: "3 lines in 2 videos", or, past what came back, "The first 200 of 312 lines"; and when
+ * they are only the nearest to the words, that they are. */
+export function summary({ hits, total, closest }) {
   const lines = (n) => `${n} ${n === 1 ? 'line' : 'lines'}`;
-  if (total > hits.length) return `The first ${hits.length} of ${lines(total)}`;
   const videos = new Set(hits.map((h) => h.id)).size;
-  return `${lines(total)} in ${videos} ${videos === 1 ? 'video' : 'videos'}`;
+  const found =
+    total > hits.length
+      ? `The first ${hits.length} of ${lines(total)}`
+      : `${lines(total)} in ${videos} ${videos === 1 ? 'video' : 'videos'}`;
+  return closest ? `No exact match. The closest: ${found[0].toLowerCase()}${found.slice(1)}` : found;
 }
 
 /**
@@ -70,8 +75,13 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
   let shown = 0;
   let failed = false;
   let query = '';
+  /** What is on show, so the same answer again leaves the lines, and the focus on one, as they are. */
+  let drawn = '';
 
   function show(results) {
+    const answer = JSON.stringify(results);
+    if (!failed && answer === drawn) return;
+    drawn = answer;
     failed = false;
     const found = groups(results.hits);
     shown = results.hits.length;
@@ -81,7 +91,10 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
       errorEl.hidden = true;
       errorEl.replaceChildren();
     }
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const video = focused?.closest('.lines__video')?.dataset.id;
     list.replaceChildren(...found.map(videoOf));
+    if (focused) list.querySelector(`[data-id="${video}"] [data-start="${focused.dataset.start}"]`)?.focus();
     changed();
   }
 
@@ -179,6 +192,10 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
       clearTimeout(timer);
       if (!worthSearching(text)) now();
       else timer = setTimeout(now, PAUSE);
+    },
+    /** Searches for the same words again: the list shows other downloads now. */
+    again() {
+      if (worthSearching(query)) now();
     },
     /** How many lines are on show. */
     get shown() {

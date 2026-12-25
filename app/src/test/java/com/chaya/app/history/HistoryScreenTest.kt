@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
@@ -154,6 +155,20 @@ class HistoryScreenTest {
         assertEquals(listOf("Weather today", "Launch story"), days[0].second.map { it.title })
     }
 
+    @Test
+    fun `a misspelt search shows the nearest pages and says so, one spelt right does not`() {
+        showHistory()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("wether")
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
+        composeRule.onNodeWithText("Weather today").assertExists()
+        composeRule.onAllNodesWithText("Launch story").assertCountEquals(0)
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("today weather")
+        composeRule.onNodeWithText("Weather today").assertExists()
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertDoesNotExist()
+    }
+
     // ---- bookmarks ---- //
 
     private fun showBookmarks(bookmarks: List<BookmarkEntity>) {
@@ -187,6 +202,22 @@ class HistoryScreenTest {
         composeRule.onNodeWithContentDescription("Remove Weather from bookmarks").performClick()
 
         assertEquals(listOf("open https://news.example/", "remove https://weather.example/"), events)
+    }
+
+    @Test
+    fun `a misspelt search shows the nearest bookmarks and says so`() {
+        showBookmarks(
+            listOf(
+                BookmarkEntity("https://news.example/", "Daily News", 2),
+                BookmarkEntity("https://weather.example/", "Weather", 1),
+            ),
+        )
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("daliy")
+
+        composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
+        composeRule.onNodeWithText("Daily News").assertExists()
+        composeRule.onAllNodesWithText("Weather").assertCountEquals(0)
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.chaya.app.adblock.FilterLists
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import android.webkit.WebView
+import com.chaya.app.find.FindQuery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -237,11 +238,17 @@ class BrowserTabsTest {
     }
 
     @Test
-    fun `search matches the title or the address`() {
-        val tab = TabSummary(1, "Launch Event 2026", "https://news.example/launch")
-        assertTrue(tab.matches(""))
-        assertTrue(tab.matches("launch event"))
-        assertTrue(tab.matches(" NEWS.example "))
-        assertFalse(tab.matches("weather"))
+    fun `a tab is found by its title or its address`() {
+        val tabs = listOf(
+            TabSummary(1, "Launch Event 2026", "https://news.example/launch"),
+            TabSummary(2, "", ""),
+            TabSummary(3, "Forecast", "https://weather.example/"),
+        )
+        fun found(query: String) = FindQuery(query).keep(tabs) { it.findText }.let { kept -> kept.items.map { it.id } to kept.closest }
+        assertEquals(listOf(1L, 2L, 3L) to false, found(""))
+        assertEquals(listOf(1L) to false, found("event launch"))
+        assertEquals(listOf(1L) to false, found(" NEWS.example "))
+        assertEquals(listOf(3L) to true, found("wether"))
+        assertEquals(emptyList<Long>() to false, found("recipes"))
     }
 }

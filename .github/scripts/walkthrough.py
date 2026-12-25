@@ -42,6 +42,9 @@ HLS_RENDITIONS = (("184p", "328x184", "300k"), ("360p", "640x360", "900k"), ("72
 hls_kb = {}
 ENGINE_URL = f"{HOST_URL}/media/hls/master.m3u8"  # local fixture stream routed through Chaquopy + yt-dlp GenericIE
 
+# How long Android may still kill a new Chaya for the task that was just cleared: a second, and room for a slow emulator.
+OLD_TASK_SECONDS = 4
+
 # Positions as fractions of the screen, used only when a node cannot be found by text.
 FALLBACK = {
     "url_bar": (0.44, 0.065),
@@ -364,6 +367,9 @@ def check_keyboard_closed():
 def launch_fresh():
     sh(f"am force-stop {PKG}")
     sh(f"pm clear {PKG}")
+    # Clearing takes Chaya's task away, and a second later Android kills whatever process the task's app then has ("Destroy
+    # timeout of remove-task"): a Chaya started within that second could die at birth, and `am start -W` wait for it.
+    time.sleep(OLD_TASK_SECONDS)
     sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS")
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)

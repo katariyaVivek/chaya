@@ -1,8 +1,8 @@
 package com.chaya.app.subtitles
 
+import com.chaya.app.find.FindQuery
+import com.chaya.app.find.foldInto
 import java.io.File
-import java.text.Normalizer
-import java.util.Locale
 
 /**
  * A search across what is said in every saved video: the lines of the subtitles kept with each one ([SubtitleStore],
@@ -10,8 +10,9 @@ import java.util.Locale
  * (`desktop/core/src/search.rs`) with its tests.
  *
  * Words are matched ignoring case and accents ("ecole" finds "École", "strasse" finds "Straße"), each anywhere in the
- * line and in any order; a line is found when it holds all of them. What matched is marked, as ranges of the line's
- * own text (a Kotlin string's indices).
+ * line and in any order; a line is found when it holds all of them. When none does, misspellings are forgiven by the
+ * rules names are found by ([FindQuery]), and the nearest lines are given instead, saying so ([Results.closest]). What
+ * matched is marked, as ranges of the line's own text (a Kotlin string's indices).
  *
  * The lines are kept in memory, folded once when read, so a search reads no file: before a search the index looks
  * again at which subtitle files each video has, re-reading only a file whose size or time changed ([keepUp]), with the
@@ -36,8 +37,11 @@ class LineSearch(private val dir: File) {
         val marks: List<IntRange>,
     )
 
-    /** What a search found: at most so many lines, by video in the order given and then by time; how many matched in all. */
-    data class Results(val hits: List<Hit> = emptyList(), val total: Int = 0) {
+    /**
+     * What a search found: at most so many lines, by video in the order given and then by time; how many matched in
+     * all; and whether they are only the nearest to the words, none holding them as typed.
+     */
+    data class Results(val hits: List<Hit> = emptyList(), val total: Int = 0, val closest: Boolean = false) {
         /** How many videos the lines found are in. */
         val videos: Int get() = hits.distinctBy { it.id }.size
     }
@@ -45,7 +49,19 @@ class LineSearch(private val dir: File) {
     /** One subtitles file as it was when read: its name, size and when it was last written. */
     private data class Stamp(val name: String, val size: Long, val modified: Long)
 
-    private class Track(val language: String, val lines: List<SubtitleLine>, val folded: String, val starts: IntArray)
+    /** What a search may give back: only lines that hold every word as typed, or when there are none, the nearest. */
+    enum class Reach { AS_TYPED, CLOSEST }
+
+    /** [folded] is every line folded, one after another with "\n" between, and [starts] where each starts in it. */
+    private class Track(val language: String, val lines: List<SubtitleLine>, val folded: String, val starts: IntArray) {
+        fun folded(line: Int): String =
+            folded.substring(starts[line], if (line + 1 < starts.size) starts[line + 1] - 1 else folded.length)
+    }
+
+    /** A line found, before it is known whether there is room for it. */
+    private class Found(val track: Track, val at: Int) {
+        val line: SubtitleLine get() = track.lines[at]
+    }
 
     private class Indexed(var video: Video, val files: List<Stamp>, val tracks: List<Track>)
 
@@ -89,38 +105,62 @@ class LineSearch(private val dir: File) {
         return read
     }
 
-    /** The lines that hold every word of [query], in the videos [among] (all, when null), at most [most] of them. */
+    /**
+     * The lines that hold every word of [query], in the videos [among] (all, when null), at most [most] of them; when
+     * none does and [reach] allows it, the nearest.
+     */
     @Synchronized
-    fun search(query: String, among: Set<Long>? = null, most: Int = MOST): Results {
-        val words = wordsOf(query)
-        val longest = words.firstOrNull() ?: return Results()
-        val hits = mutableListOf<Hit>()
-        var total = 0
-        for (indexed in videos) {
-            if (among != null && indexed.video.id !in among) continue
-            val found = mutableListOf<Pair<Track, SubtitleLine>>()
-            for (track in indexed.tracks) {
-                var last = -1
-                var from = 0
-                while (true) {
-                    val at = track.folded.indexOf(longest, from)
-                    if (at < 0) break
-                    from = at + longest.length
-                    val line = lineAt(track.starts, at)
-                    if (line == last) continue
-                    last = line
-                    val end = if (line + 1 < track.starts.size) track.starts[line + 1] - 1 else track.folded.length
-                    val text = track.folded.substring(track.starts[line], end)
-                    if (words.drop(1).all { it in text }) found += track to track.lines[line]
-                }
-            }
-            total += found.size
-            found.sortWith(compareBy({ it.second.start }, { it.first.language }))
-            for ((track, line) in found.take((most - hits.size).coerceAtLeast(0))) {
-                hits += Hit(indexed.video.id, indexed.video.title, track.language, line.start, line.end, line.text, marks(line.text, words))
+    fun search(query: String, among: Set<Long>? = null, reach: Reach = Reach.AS_TYPED, most: Int = MOST): Results {
+        val wanted = FindQuery(query)
+        val searched = videos.filter { among == null || it.video.id in among }
+        val found = asTyped(wanted, searched, most)
+        return if (found.total > 0 || reach == Reach.AS_TYPED) found else closest(wanted, searched, most)
+    }
+
+    private fun asTyped(query: FindQuery, searched: List<Indexed>, most: Int): Results {
+        val found = searched.map { indexed ->
+            indexed.tracks.flatMap { track ->
+                query.placesToLook(track.folded).map { lineAt(track.starts, it) }.distinct()
+                    .filter { query.isIn(track.folded(it)) }
+                    .map { Found(track, it) }
             }
         }
-        return Results(hits, total)
+        return results(searched, found, most, query::placesIn)
+    }
+
+    /** The lines nearest to [query], none holding it as typed: every line is looked at. */
+    private fun closest(query: FindQuery, searched: List<Indexed>, most: Int): Results {
+        var least = Int.MAX_VALUE
+        val found = searched.map { mutableListOf<Found>() }
+        searched.forEachIndexed { v, indexed ->
+            for (track in indexed.tracks) {
+                for (line in track.lines.indices) {
+                    val far = query.near(track.folded(line))?.far ?: continue
+                    if (far < least) {
+                        least = far
+                        found.forEach { it.clear() }
+                    }
+                    if (far == least) found[v] += Found(track, line)
+                }
+            }
+        }
+        return results(searched, found, most) { query.near(it)?.at.orEmpty() }.let { it.copy(closest = it.total > 0) }
+    }
+
+    /**
+     * The lines [found] in each of the videos [searched], by time in each, as far as there is room; the rest are
+     * counted. [at] says what of a line's folded text matched.
+     */
+    private fun results(searched: List<Indexed>, found: List<List<Found>>, most: Int, at: (String) -> List<IntRange>): Results {
+        val hits = mutableListOf<Hit>()
+        searched.zip(found) { indexed, lines ->
+            for (it in lines.sortedWith(compareBy({ it.line.start }, { it.track.language })).take((most - hits.size).coerceAtLeast(0))) {
+                val line = it.line
+                val marks = marks(line.text, at(it.track.folded(it.at)))
+                hits += Hit(indexed.video.id, indexed.video.title, it.track.language, line.start, line.end, line.text, marks)
+            }
+        }
+        return Results(hits, found.sumOf { it.size })
     }
 
     /** The subtitle files kept, by download id ("12.en.srt"), each with its size and time, in a fixed order. */
@@ -166,120 +206,23 @@ class LineSearch(private val dir: File) {
             return low
         }
 
-        /**
-         * [text] as it is searched: lower case, without accents, with letters some languages write as two ("ß", "æ")
-         * as two, and any space or line break as one space.
-         */
-        fun fold(text: String): String = StringBuilder(text.length).also { foldInto(text, it) {} }.toString()
-
-        /** Folds [text] onto [out], calling [each] with how many characters each of its code points became. */
-        private fun foldInto(text: String, out: StringBuilder, each: (Int) -> Unit) {
-            var i = 0
-            while (i < text.length) {
-                val point = text.codePointAt(i)
-                val before = out.length
-                when {
-                    point < 0x80 && point != ' '.code && !Subtitles.isSpace(point.toChar()) ->
-                        out.append(point.toChar().lowercaseChar())
-                    point <= 0xFFFF && Subtitles.isSpace(point.toChar()) -> out.append(' ')
-                    else -> foldLetter(String(Character.toChars(point)), out)
-                }
-                each(out.length - before)
-                i += Character.charCount(point)
-            }
-        }
-
-        private fun foldLetter(letter: String, out: StringBuilder) {
-            val lower = letter.lowercase(Locale.ROOT)
-            var i = 0
-            while (i < lower.length) {
-                val point = lower.codePointAt(i)
-                when (point) {
-                    'ß'.code -> out.append("ss")
-                    'æ'.code -> out.append("ae")
-                    'œ'.code -> out.append("oe")
-                    'ø'.code -> out.append('o')
-                    'đ'.code, 'ð'.code -> out.append('d')
-                    'ł'.code -> out.append('l')
-                    'ı'.code -> out.append('i')
-                    'þ'.code -> out.append("th")
-                    0x2018, 0x2019, 0x02BC -> out.append('\'')
-                    else -> {
-                        val parts = Normalizer.normalize(String(Character.toChars(point)), Normalizer.Form.NFD)
-                        var j = 0
-                        while (j < parts.length) {
-                            val part = parts.codePointAt(j)
-                            if (!isAccent(part)) out.appendCodePoint(part)
-                            j += Character.charCount(part)
-                        }
-                    }
-                }
-                i += Character.charCount(point)
-            }
-        }
-
-        /**
-         * An accent, as taking a letter apart leaves it (the "´" of "é"): the combining marks Latin, Greek and Cyrillic
-         * letters are written with. Other scripts' marks (Devanagari's vowel signs) are part of the word, and stay.
-         */
-        private fun isAccent(point: Int): Boolean =
-            point in 0x300..0x36F || point in 0x1AB0..0x1AFF || point in 0x1DC0..0x1DFF ||
-                point in 0x20D0..0x20FF || point in 0xFE20..0xFE2F
-
-        private fun isWordPart(point: Int): Boolean {
-            if (Character.isAlphabetic(point)) return true
-            return when (Character.getType(point).toByte()) {
-                Character.DECIMAL_DIGIT_NUMBER,
-                Character.LETTER_NUMBER,
-                Character.OTHER_NUMBER,
-                -> true
-                else -> false
-            }
-        }
-
-        /** The words of a query, folded, without the punctuation at their ends ("walk," is "walk"), each once, longest first. */
-        internal fun wordsOf(query: String): List<String> {
-            val words = mutableListOf<String>()
-            for (raw in fold(query).split(' ')) {
-                var start = 0
-                var end = raw.length
-                while (start < end && !isWordPart(raw.codePointAt(start))) start += Character.charCount(raw.codePointAt(start))
-                while (end > start && !isWordPart(raw.codePointBefore(end))) end -= Character.charCount(raw.codePointBefore(end))
-                val word = raw.substring(start, end)
-                if (word.isNotEmpty() && word !in words) words += word
-            }
-            return words.sortedByDescending { it.length }
-        }
-
-        /** Where in [text] each of [words] is (every time), in order and joined where they touch or overlap. */
-        internal fun marks(text: String, words: List<String>): List<IntRange> {
+        /** The ranges [places] of [text] folded, as ranges of [text] itself, in order and joined where they touch or overlap. */
+        internal fun marks(text: String, places: List<IntRange>): List<IntRange> {
             // Each character of the folded text, and the range of [text] of the code point it came from.
             val fromStart = mutableListOf<Int>()
             val fromEnd = mutableListOf<Int>()
-            val folded = StringBuilder(text.length)
             var at = 0
-            var i = 0
-            foldInto(text, folded) { added ->
-                val width = Character.charCount(text.codePointAt(i))
+            foldInto(text, StringBuilder(text.length)) { added ->
+                val width = Character.charCount(text.codePointAt(at))
                 repeat(added) {
                     fromStart += at
                     fromEnd += at + width
                 }
                 at += width
-                i += width
             }
-            val found = folded.toString()
-            val ranges = words.flatMap { word ->
-                buildList {
-                    var from = 0
-                    while (true) {
-                        val index = found.indexOf(word, from)
-                        if (index < 0) break
-                        add(fromStart[index] to fromEnd[index + word.length - 1])
-                        from = index + word.length
-                    }
-                }
-            }.sortedWith(compareBy({ it.first }, { it.second }))
+            val ranges = places.filterNot { it.isEmpty() }
+                .map { fromStart[it.first] to fromEnd[it.last] }
+                .sortedWith(compareBy({ it.first }, { it.second }))
             val joined = mutableListOf<Pair<Int, Int>>()
             for (range in ranges) {
                 val last = joined.lastOrNull()

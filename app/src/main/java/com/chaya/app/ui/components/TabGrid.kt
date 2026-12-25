@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.browser.TabSummary
 import com.chaya.app.detection.MediaUrlClassifier
+import com.chaya.app.find.FindQuery
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
 import java.io.File
@@ -138,7 +139,8 @@ fun TabGrid(
         onDismiss()
     }
 
-    val shown = tabs.filter { it.id !in closing && it.matches(query) }
+    val kept = FindQuery(query).keep(tabs.filter { it.id !in closing }) { it.findText }
+    val shown = kept.items
     // Opens at the tab in use, not at the top: new tabs go at the end, so the one shown is often far down.
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = shown.indexOfFirst { it.id == activeId }.coerceAtLeast(0),
@@ -189,6 +191,7 @@ fun TabGrid(
                     ),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin),
                 )
+                if (kept.closest) ClosestNote(Modifier.padding(top = 4.dp))
             }
         },
     ) { padding ->

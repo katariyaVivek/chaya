@@ -54,7 +54,7 @@ before installing:
 | **Highlights** | Your AI model finds the moments that stand on their own; they are marked on the seek bar and become clips in one click |
 | **Clips** | Pick lines in the transcript or drag across a timeline of picture, words, sound and chapters. A clip's edges snap to the words |
 | **Export** | MP4 with the subtitles burned in (Outline, Box, Large, Highlight, Karaoke, Pop, One at a time), fitted into 10, 25 or 50 MB, with even loudness if you like; a GIF; subtitle files; or a project for Final Cut Pro, DaVinci Resolve or Premiere Pro |
-| **Search** | Find any line said in any saved video, and play it from there |
+| **Search** | Find any line said in any saved video, and play it from there. Words in any order; a misspelling still finds the closest |
 | **Anywhere** | Copy a link anywhere in Windows and press Ctrl+Alt+D: Chaya saves it |
 
 It is a Tauri 2 app: the window is web content drawn with its own design system
@@ -181,6 +181,7 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the app works, and where its tests live |
 | [`docs/BUILD_AND_TEST.md`](docs/BUILD_AND_TEST.md) | Toolchain, commands, CI, releases, a manual check |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is merged, released and next |
+| [`docs/FIND.md`](docs/FIND.md) | How search forgives a misspelling, and what that was chosen from |
 | [`desktop/README.md`](desktop/README.md) | Chaya for Windows: building it, and everything it does in detail |
 | [`PRODUCT.md`](PRODUCT.md) · [`DESIGN.md`](DESIGN.md) · [`desktop/design`](desktop/design/README.md) | Product register and the two design systems |
 | [`LIMITATIONS.md`](LIMITATIONS.md) · [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) | Scope and privacy |

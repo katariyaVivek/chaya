@@ -305,11 +305,12 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
   players see it too; the app keeps the files as they were before each of the last 20 changes of a video while it
   runs, and *Undo* puts them back exactly.
 - **Finding what was said** (`core::search`, `app/src-tauri/src/search.rs`, `app/ui/search.js`). The Downloads list's
-  find box (Ctrl+F) narrows the list by name, as before, and below the downloads it matches lists the lines of
+  find box (Ctrl+F) narrows the list by name, and below the downloads it matches lists the lines of
   every saved video and sound (in every language next to it) that hold all its words, in any order: by video,
   newest first, then by time, each with its time and the words found marked; a click opens the video in the player
   at that line, with that language's subtitles. Case and accents do not count ("ecole" finds "École", "strasse"
-  "Straße"). At most 200 lines come back, and the rest are counted. The lines are kept in memory by the app, folded
+  "Straße"). When nothing holds the words, the nearest names and lines are shown and said to be so
+  ([`docs/FIND.md`](../docs/FIND.md)). At most 200 lines come back, and the rest are counted. The lines are kept in memory by the app, folded
   once as they are read; before a search it looks again at the subtitle files only when the list changed or a
   second has passed, listing each folder once and reading again only a file whose size or time changed, so making
   or translating subtitles shows up in the next search. The chips' kind and site narrow the lines too.
@@ -407,7 +408,8 @@ Off Windows, `python desktop/engine/prepare.py --host` makes an engine for the c
   left out; the video is saved all the same. A quality saved as sound alone takes none.
 - **The list narrows** as the phone's library does: by kind (Videos, Pictures, Audio, ZIPs), by the site it came
   from (`core::library::site_of`, the phone's `siteOf`, from the page it was found on or the file's own address),
-  and by words in its name, all three together. A group of chips shows only once the downloads span two or more
+  and by words in its name or title, in any order and with a slip forgiven when nothing matches (`core::find`), all
+  three together. A group of chips shows only once the downloads span two or more
   of its values, and the search once there are two downloads.
 - **Picture and sound apart** (most of YouTube's qualities): the picture is fetched into
   "name.picture", then the sound into "name.sound", then ffmpeg copies both into one MP4 (nothing is

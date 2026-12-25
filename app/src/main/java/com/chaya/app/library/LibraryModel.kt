@@ -5,6 +5,9 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.displayTitle
 import com.chaya.app.downloads.sourceHost
+import com.chaya.app.find.FindQuery
+import com.chaya.app.find.FindText
+import com.chaya.app.find.Kept
 
 /** What a download is, for the library's kind filter and its tiles. */
 enum class FileKind(val label: String) {
@@ -140,7 +143,7 @@ fun siteOf(task: DownloadTask): SourceSite {
     }
 }
 
-/** What the library is narrowed to: a kind, a site, and words in the title. Each is optional. */
+/** What the library is narrowed to: a kind, a site, and words in the title or the file's name. Each is optional. */
 data class LibraryFilter(
     val kind: FileKind? = null,
     val site: SourceSite? = null,
@@ -148,13 +151,12 @@ data class LibraryFilter(
 ) {
     val isEmpty: Boolean get() = kind == null && site == null && query.isBlank()
 
-    fun matches(task: DownloadTask): Boolean {
-        if (kind != null && kindOf(task) != kind) return false
-        if (site != null && siteOf(task) != site) return false
-        val words = query.trim()
-        if (words.isEmpty()) return true
-        return displayTitle(task).contains(words, ignoreCase = true) || task.fileName.contains(words, ignoreCase = true)
-    }
+    /** Of [tasks], those of the kind and site that hold every word; when none does, the nearest to the words. */
+    fun keep(tasks: List<DownloadTask>): Kept<DownloadTask> =
+        FindQuery(query).keep(tasks.filter(::isOfKindAndSite)) { FindText(listOf(displayTitle(it), it.fileName)) }
+
+    private fun isOfKindAndSite(task: DownloadTask): Boolean =
+        (kind == null || kindOf(task) == kind) && (site == null || siteOf(task) == site)
 }
 
 /** One tile of the library: a finished download, or the files of one post together. */
@@ -195,7 +197,7 @@ fun postTitle(task: DownloadTask): String = displayTitle(task).replace(placeInPo
  * were saved). A post with only one file left after filtering is an ordinary tile.
  */
 fun libraryItems(tasks: List<DownloadTask>, filter: LibraryFilter = LibraryFilter()): List<LibraryItem> {
-    val kept = tasks.filter { it.state == DownloadState.COMPLETED && filter.matches(it) }
+    val kept = filter.keep(tasks).items.filter { it.state == DownloadState.COMPLETED }
     val posts = kept.filter { it.groupKey != null }.groupBy { it.groupKey!! }
     val items = mutableListOf<LibraryItem>()
     kept.forEach { task ->

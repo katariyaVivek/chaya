@@ -8,16 +8,27 @@ import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryDao
 import com.chaya.app.database.HistoryEntity
+import com.chaya.app.detection.MediaUrlClassifier
+import com.chaya.app.find.FindQuery
+import com.chaya.app.find.FindText
+import com.chaya.app.find.Kept
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /** A match under the address bar while typing: a bookmark, or a page from history. */
 data class Suggestion(val url: String, val title: String, val bookmarked: Boolean)
+
+/** What a page is found by: the words of its title and its site, misspelt or not, and its address as typed. */
+internal fun pageText(url: String, title: String): FindText =
+    FindText(names = listOf(title, MediaUrlClassifier.hostOf(url).orEmpty()), also = listOf(url))
 
 /** How far back *Clear history* goes. */
 enum class ClearRange(val label: String, val millis: Long?) {
@@ -52,11 +63,16 @@ class BrowsingRecord(
     fun recentHistory(limit: Int): Flow<List<HistoryEntity>> = history.recent(limit)
 
     /**
-     * Pages whose address or title holds [query], newest first, at most [limit]. Matched here rather than with SQL's
-     * LIKE, which ignores case only for unaccented Latin letters and reads `%` and `_` as wildcards.
+     * Pages whose address or title holds every word of [query], or the nearest when none does, newest first, at most
+     * [limit]. Matched here rather than with SQL's LIKE, which ignores case only for unaccented Latin letters, reads `%`
+     * and `_` as wildcards, and forgives nothing.
      */
-    fun matchingHistory(query: String, limit: Int): Flow<List<HistoryEntity>> =
-        history.all().map { rows -> rows.asSequence().filter { it.holds(query) }.take(limit).toList() }
+    fun matchingHistory(query: String, limit: Int): Flow<Kept<HistoryEntity>> {
+        val wanted = FindQuery(query)
+        return history.all().map { rows ->
+            wanted.keep(rows) { pageText(it.url, it.title) }.let { it.copy(items = it.items.take(limit)) }
+        }
+    }
 
     fun recentBookmarks(limit: Int): Flow<List<BookmarkEntity>> = bookmarks.recent(limit)
 
@@ -97,29 +113,34 @@ class BrowsingRecord(
     }
 
     /**
-     * What to offer under the address bar for [typed]: bookmarks first, then history ranked by how often and how
-     * recently each page was seen, no address twice.
+     * What to offer under the address bar for [typed]: the bookmarks whose address or title holds every word of it, then
+     * the pages seen, ranked by how often and how recently, no address twice; first, in each, those where the words begin
+     * a word ("port" is "Portugal" before "Airport"). When none holds the words, the nearest ([FindQuery.keep]).
      */
     suspend fun suggestions(typed: String, limit: Int = SUGGESTIONS): List<Suggestion> {
-        val query = typed.trim()
-        if (query.isEmpty()) return emptyList()
-        val (bookmarkMatches, historyMatches) = coroutineScope {
-            val starredDeferred = async { bookmarks.matching(query, limit) }
-            val historyDeferred = async { history.matching(query, CANDIDATES) }
-            starredDeferred.await() to historyDeferred.await()
+        val query = FindQuery(typed)
+        if (query.isEmpty) return emptyList()
+        val (starred, seen) = coroutineScope {
+            val starred = async { bookmarks.all().first() }
+            val seen = async { history.recent(REMEMBERED).first() }
+            starred.await() to seen.await()
         }
-        val starred = bookmarkMatches.map { Suggestion(it.url, it.title, bookmarked = true) }
-        val seen = starred.map { it.url }.toSet()
-        val pages = rank(historyMatches, clock())
-            .filter { it.url !in seen }
-            .map { Suggestion(it.url, it.title, bookmarked = false) }
-        return (starred + pages).take(limit)
+        return withContext(Dispatchers.Default) {
+            val pages = starred.map { Suggestion(it.url, it.title, bookmarked = true) } +
+                rank(seen, clock()).map { Suggestion(it.url, it.title, bookmarked = false) }
+            val (beginning, inside) = query.keep(pages.map { it to pageText(it.url, it.title) }) { it.second }.items
+                .partition { (_, text) -> query.begins(text) }
+            // Only what matched is made one: a bookmarked page may have taken another title since, and is found by either
+            (beginning + inside).map { it.first }.sortedBy { !it.bookmarked }.distinctBy { it.url }.take(limit)
+        }
     }
 
     companion object {
         const val KEY_RECORDING = "history_recording"
         const val SUGGESTIONS = 6
-        private const val CANDIDATES = 50
+
+        /** How many of the pages seen, the latest, are offered from as an address is typed. */
+        private const val REMEMBERED = 5_000
         private const val DAY_MILLIS = 24.0 * 60 * 60 * 1000
 
         fun isWebPage(url: String) = url.startsWith("https://") || url.startsWith("http://")

@@ -50,6 +50,12 @@ test('the heading counts the lines and videos, or says only the first came back'
   assert.equal(summary({ hits: many, total: 312 }), 'The first 200 of 312 lines');
 });
 
+test('the heading says when the lines are only the nearest to the words', () => {
+  assert.equal(summary({ hits: [hit(1, 0)], total: 1, closest: true }), 'No exact match. The closest: 1 line in 1 video');
+  const many = Array.from({ length: 200 }, (_, i) => hit(1, i));
+  assert.equal(summary({ hits: many, total: 312, closest: true }), 'No exact match. The closest: the first 200 of 312 lines');
+});
+
 test('a single letter is not searched for', () => {
   assert.equal(worthSearching('w'), false);
   assert.equal(worthSearching('  w  '), false);
@@ -101,6 +107,7 @@ function fakeElement(tag) {
     click() {
       for (const fn of listeners.get('click') ?? []) fn();
     },
+    contains: () => false,
     querySelector(sel) {
       const match = (node) => {
         if (!node || typeof node === 'string') return false;

@@ -89,6 +89,10 @@ class LibraryModelTest {
             libraryItems(tasks, LibraryFilter(kind = FileKind.PICTURE, site = SourceSite.X)).map { it.key })
         assertEquals(listOf("task:1"), libraryItems(tasks, LibraryFilter(query = "  ZOO ")).map { it.key })
         assertTrue(libraryItems(tasks, LibraryFilter(query = "nothing like this")).isEmpty())
+        // The nearest, of the kind asked for, when nothing holds the words as typed
+        val near = LibraryFilter(kind = FileKind.VIDEO, query = "sunste").keep(tasks)
+        assertEquals(listOf(4L) to true, near.items.map { it.id } to near.closest)
+        assertTrue(LibraryFilter(kind = FileKind.AUDIO, query = "sunste").keep(tasks).items.isEmpty())
         assertTrue(LibraryFilter().isEmpty)
     }
 

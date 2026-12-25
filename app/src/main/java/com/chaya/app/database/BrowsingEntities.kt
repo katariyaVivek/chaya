@@ -45,13 +45,6 @@ abstract class HistoryDao {
     @Query("SELECT * FROM history WHERE url = :url")
     abstract suspend fun get(url: String): HistoryEntity?
 
-    /** Pages whose address or title holds [query], most recent first. */
-    @Query(
-        "SELECT * FROM history WHERE url LIKE '%' || :query || '%' OR title LIKE '%' || :query || '%' " +
-            "ORDER BY visitedAt DESC LIMIT :limit",
-    )
-    abstract suspend fun matching(query: String, limit: Int): List<HistoryEntity>
-
     @Insert
     protected abstract suspend fun insert(row: HistoryEntity)
 
@@ -96,13 +89,6 @@ interface BookmarkDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url = :url)")
     suspend fun contains(url: String): Boolean
-
-    /** Bookmarks whose address or title holds [query], newest first. */
-    @Query(
-        "SELECT * FROM bookmarks WHERE url LIKE '%' || :query || '%' OR title LIKE '%' || :query || '%' " +
-            "ORDER BY createdAt DESC LIMIT :limit",
-    )
-    suspend fun matching(query: String, limit: Int): List<BookmarkEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(bookmark: BookmarkEntity)

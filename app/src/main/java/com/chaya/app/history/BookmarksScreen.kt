@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ChayaApplication
 import com.chaya.app.database.BookmarkEntity
+import com.chaya.app.find.FindQuery
+import com.chaya.app.ui.components.ClosestNote
 import kotlinx.coroutines.launch
 
 /** The pages the person starred, newest first; tap one to open it, × to remove it. */
@@ -47,7 +49,8 @@ internal fun BookmarksContent(
     onNavigateBack: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val shown = rows.filter { query.isBlank() || it.url.contains(query.trim(), true) || it.title.contains(query.trim(), true) }
+    val kept = remember(rows, query) { FindQuery(query).keep(rows) { pageText(it.url, it.title) } }
+    val shown = kept.items
     Scaffold(
         topBar = {
             ScreenHeader("Bookmarks", onBack = onNavigateBack)
@@ -56,6 +59,7 @@ internal fun BookmarksContent(
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (rows.isNotEmpty()) item(key = "search") { SearchField(query, onChange = { query = it }, placeholder = "Search bookmarks") }
+            if (kept.closest) item(key = "closest") { ClosestNote() }
             if (shown.isEmpty()) {
                 item(key = "empty") {
                     Empty(

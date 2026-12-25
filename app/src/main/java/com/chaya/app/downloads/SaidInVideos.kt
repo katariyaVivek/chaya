@@ -38,11 +38,14 @@ import com.chaya.app.ui.player.clockOf
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
 
-/** "Said 12 times in 3 videos", "Said once in 1 video": how often the words searched for are said. */
+/**
+ * "Said 12 times in 3 videos", "Said once in 1 video": how often the words searched for are said; or, when they never
+ * are and the lines are only the nearest to them, "Something close is said once in 1 video".
+ */
 fun saidSummary(results: LineSearch.Results): String {
     val times = if (results.total == 1) "once" else "${results.total} times"
     val videos = if (results.videos == 1) "1 video" else "${results.videos} videos"
-    return "Said $times in $videos"
+    return if (results.closest) "Something close is said $times in $videos" else "Said $times in $videos"
 }
 
 /** A line's text with what matched in bold, the rest as it is. */
