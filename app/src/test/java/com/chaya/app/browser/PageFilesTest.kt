@@ -70,7 +70,7 @@ class PageFilesTest {
     private fun offer(url: String, size: Int, say: (String) -> Unit = {}) =
         files.heard(JSONObject().put("t", "offer").put("id", 3).put("url", url).put("name", "Clip.mp4").put("size", size).toString(), say)
 
-    private fun answer(ask: Long, bytes: ByteArray) =
+    private fun answer(ask: String, bytes: ByteArray) =
         files.heard(JSONObject().put("t", "piece").put("ask", ask).put("data", Base64.getEncoder().encodeToString(bytes)).toString()) {}
 
     @Test
@@ -93,9 +93,9 @@ class PageFilesTest {
             asked += ask
             if (!ask.has("at")) return@offer
             // What nobody asked for is not taken for the piece
-            answer(ask.getLong("ask") + 100, byteArrayOf(9))
+            answer(ask.getString("ask") + "0", byteArrayOf(9))
             val at = ask.getInt("at")
-            answer(ask.getLong("ask"), whole.copyOfRange(at, at + ask.getInt("length")))
+            answer(ask.getString("ask"), whole.copyOfRange(at, at + ask.getInt("length")))
         }
         val out = ByteArrayOutputStream()
         files.copy(files.offeredAt("blob:a", 0)!!, out)
@@ -106,12 +106,35 @@ class PageFilesTest {
 
     @Test
     fun `a piece of another size, or a page that let the file go, ends it`() = runTest {
-        offer("blob:a", 10) { text -> JSONObject(text).takeIf { it.has("at") }?.let { answer(it.getLong("ask"), byteArrayOf(1)) } }
+        offer("blob:a", 10) { text -> JSONObject(text).takeIf { it.has("at") }?.let { answer(it.getString("ask"), byteArrayOf(1)) } }
         assertTrue(runCatching { files.copy(files.offeredAt("blob:a", 0)!!, ByteArrayOutputStream()) }.exceptionOrNull() is IOException)
 
         offer("blob:b", 10) { text ->
-            JSONObject(text).takeIf { it.has("at") }?.let { files.heard("""{"t":"gone","ask":${it.getLong("ask")}}""") {} }
+            JSONObject(text).takeIf { it.has("at") }?.let { files.heard("""{"t":"gone","ask":"${it.getString("ask")}"}""") {} }
         }
         assertTrue(runCatching { files.copy(files.offeredAt("blob:b", 0)!!, ByteArrayOutputStream()) }.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun `another frame cannot end a file being saved, or put its own bytes in it`() = runTest {
+        val numbers = mutableSetOf<String>()
+        offer("blob:a", 4) { text ->
+            val ask = JSONObject(text).takeIf { it.has("at") } ?: return@offer
+            // An ad's frame, which hears nothing of this, tries every number it can count to
+            for (guess in 0..200) {
+                answer("$guess", "evil".toByteArray())
+                files.heard("""{"t":"gone","ask":$guess}""") {}
+            }
+            numbers += ask.getString("ask")
+            answer(ask.getString("ask"), "good".toByteArray())
+        }
+        val offer = files.offeredAt("blob:a", 0)!!
+        repeat(2) {
+            val out = ByteArrayOutputStream()
+            files.copy(offer, out)
+            assertEquals("good", out.toString())
+        }
+        assertEquals("a new one each time", 2, numbers.size)
+        assertTrue("too long to guess: $numbers", numbers.all { it.length >= 32 })
     }
 }

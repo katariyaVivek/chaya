@@ -14,6 +14,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.UUID
 
 /** A file a page had the browser save (its own Download button, or a link that is a file), as WebView reported it. */
 internal data class PageDownload(
@@ -31,6 +32,9 @@ internal data class PageDownload(
     /** What the page's own script says of the file. */
     val files: PageFiles,
 ) {
+    /** What the server calls it; null when it says only that this is a file to save (`attachment`). */
+    val serverName: String? get() = HttpDownloader.parseContentDisposition(disposition)?.ifBlank { null }
+
     /** The page made the file itself: it is in its memory (`blob:`) or in the address (`data:`), on no server. */
     val isMadeByPage: Boolean get() = url.startsWith("blob:") || url.startsWith("data:")
 }
@@ -42,7 +46,7 @@ internal class PageFileNames(
 ) {
     /** The server's name, else the page's ([offered]), else the address's; with an extension when its kind is known. */
     fun nameOf(download: PageDownload, offered: String?): String {
-        val named = sequenceOf(HttpDownloader.parseContentDisposition(download.disposition), offered, lastPartOf(download.url))
+        val named = sequenceOf(download.serverName, offered, lastPartOf(download.url))
             .mapNotNull { name -> name?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()?.trim('.')?.takeIf { it.isNotEmpty() } }
             .firstOrNull() ?: "Download"
         if (extensionIn(named) != null) return named
@@ -80,7 +84,8 @@ internal class PageFileNames(
 /**
  * The files one WebView's pages offer: what the script in `chaya_page_files.js` says of a file whose link was clicked,
  * and its bytes when the page made it itself. A page can say anything here, so nothing is asked of it until WebView
- * reports a download of that very address, and a piece is taken only as the answer to the one asked for. Main thread.
+ * reports a download of that very address. Every frame can speak here, an ad's too, so each piece is asked for under a
+ * name of its own that only the document with the file is told and nobody can guess. Main thread.
  */
 internal class PageFiles {
     /** A file a page offered; [size] is null when the page does not hold it (it is on a server). */
@@ -90,8 +95,7 @@ internal class PageFiles {
 
     private val offers = ArrayDeque<Offer>()
     private val waiting = mutableMapOf<String, CompletableDeferred<Offer>>()
-    private val asked = mutableMapOf<Long, Asked>()
-    private var asks = 0L
+    private val asked = mutableMapOf<String, Asked>()
 
     /** The page's script said [text]; [say] answers the document it came from. */
     fun heard(text: String, say: (String) -> Unit) {
@@ -111,12 +115,12 @@ internal class PageFiles {
                 waiting.remove(url)?.complete(offer)
             }
             "piece" -> {
-                val one = asked.remove(json.optLong("ask")) ?: return
+                val one = asked.remove(json.optString("ask")) ?: return
                 val bytes = runCatching { Base64.decode(json.optString("data"), Base64.DEFAULT) }.getOrNull()
                 if (bytes?.size == one.length) one.piece.complete(bytes)
                 else one.piece.completeExceptionally(IOException("not the piece asked for"))
             }
-            "gone" -> asked.remove(json.optLong("ask"))?.piece?.completeExceptionally(IOException("the page let the file go"))
+            "gone" -> asked.remove(json.optString("ask"))?.piece?.completeExceptionally(IOException("the page let the file go"))
         }
     }
 
@@ -135,16 +139,16 @@ internal class PageFiles {
         try {
             while (at < size) {
                 val length = minOf(PIECE_BYTES, size - at).toInt()
-                val number = ++asks
+                val name = UUID.randomUUID().toString()
                 val piece = CompletableDeferred<ByteArray>()
-                asked[number] = Asked(length, piece)
+                asked[name] = Asked(length, piece)
                 try {
-                    offer.say(JSONObject().put("id", offer.id).put("ask", number).put("at", at).put("length", length).toString())
+                    offer.say(JSONObject().put("id", offer.id).put("ask", name).put("at", at).put("length", length).toString())
                     // A page behind another app or the Library may be paused; it goes on when it is back
                     val bytes = withTimeout(PIECE_WAIT_MILLIS) { piece.await() }
                     withContext(Dispatchers.IO) { out.write(bytes) }
                 } finally {
-                    asked.remove(number)
+                    asked.remove(name)
                 }
                 at += length
             }

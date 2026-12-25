@@ -666,7 +666,7 @@ class BrowserViewModel @JvmOverloads constructor(
     /** The file on a server that a page's [download] saves, under the name the server or the page gave it. */
     internal suspend fun fileOf(download: PageDownload): DetectedMedia {
         // The page's name for it comes beside WebView's report, a moment earlier or later
-        val offered = if (download.disposition.isNullOrBlank()) download.files.offeredAt(download.url, OFFER_NEAR_MILLIS) else null
+        val offered = if (download.serverName == null) download.files.offeredAt(download.url, OFFER_NEAR_MILLIS) else null
         val name = pageFileNames.nameOf(download, offered?.name)
         return DetectedMedia(
             url = download.url,

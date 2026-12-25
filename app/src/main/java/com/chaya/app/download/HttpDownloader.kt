@@ -199,7 +199,8 @@ class HttpDownloader(
                         return
                     }
 
-                    if (from == 0L && isWebPage(resp, saveFile)) {
+                    // Anything but a 206 is written from the start, over what is here
+                    if ((from == 0L || resp.code != 206) && isWebPage(resp, saveFile)) {
                         if (!current.isCanceled() && !transfer.cancelled) onComplete(Result.failure(WebPageInsteadException()))
                         return
                     }

@@ -87,9 +87,9 @@ class HttpDownloaderIntegrationTest {
         )
     }
 
-    private fun awaitCompletion(latch: CountDownLatch): Result<File> {
+    private fun awaitCompletion(latch: CountDownLatch, fromBytes: Long = 0): Result<File> {
         val holder = arrayOfNulls<Result<File>>(1)
-        startDownload(saveFile("out.bin"), onComplete = {
+        startDownload(saveFile("out.bin"), fromBytes = fromBytes, onComplete = {
             holder[0] = it
             latch.countDown()
         })
@@ -116,6 +116,19 @@ class HttpDownloaderIntegrationTest {
         assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
         assertEquals(DownloadError.WebPageInstead, DownloadError.from(result.exceptionOrNull()!!))
         assertFalse(saveFile("out.bin").exists())
+    }
+
+    @Test
+    fun `a web page sent when a download is resumed leaves what was saved as it is`() {
+        val file = saveFile("out.bin")
+        val saved = fixtureBytes(3000)
+        file.writeBytes(saved)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html")
+            .setBody("<!DOCTYPE html><html><body>Sign in to go on</body></html>"))
+        val result = awaitCompletion(CountDownLatch(1), fromBytes = 3000)
+        assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
+        assertEquals("bytes=3000-", server.takeRequest().getHeader("Range"))
+        assertEquals(saved.toList(), file.readBytes().toList())
     }
 
     @Test

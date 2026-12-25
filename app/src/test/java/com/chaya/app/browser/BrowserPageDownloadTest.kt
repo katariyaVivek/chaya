@@ -208,4 +208,17 @@ class BrowserPageDownloadTest {
         assertEquals("Download.txt", task.fileName)
         assertEquals("made here", File(task.filePath!!).readText())
     }
+
+    @Test
+    fun `a server that says only that it is a file leaves the name to the page's link`() {
+        val url = server.url("/download?id=12").toString()
+        val files = PageFiles().apply { heard("""{"t":"offer","id":1,"url":"$url","name":"Invoice.pdf","size":-1}""") {} }
+        val browser = ViewModelProvider(rule.activity)[BrowserViewModel::class.java]
+        fun named(disposition: String?) = runBlocking {
+            browser.fileOf(PageDownload(url, "https://site.example/", disposition, "application/pdf", null, asked = true, inEmptyTab = false, files)).fileName
+        }
+        assertEquals("Invoice.pdf", named("attachment"))
+        assertEquals("Invoice.pdf", named(null))
+        assertEquals("Server.pdf", named("attachment; filename=\"Server.pdf\""))
+    }
 }
