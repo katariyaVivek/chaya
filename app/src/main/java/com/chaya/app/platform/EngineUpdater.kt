@@ -64,6 +64,16 @@ class EngineUpdater(
     /** A release PyPI offers that Chaya will not use; remembered, so it is not fetched again. */
     private class Refused(message: String) : Exception(message)
 
+    private data class ValidatedWheel(val url: HttpUrl, val sha256: String)
+
+    private data class UnitResolution(
+        val versions: Map<String, String>,
+        val files: Map<String, String>,
+        val staged: Map<String, File>,
+        val refused: Boolean,
+        val refusalReason: String? = null,
+    )
+
     /** Whether to ask PyPI now: updates are on, a day has passed since the last answer, and hours since a failed try. */
     fun isUpdateDue(): Boolean {
         if (!sets.updatesOn()) return false
@@ -77,57 +87,190 @@ class EngineUpdater(
     suspend fun check(): Outcome = withContext(Dispatchers.IO) {
         sets.recordTry(clock())
         val seen = HashMap<String, EngineSets.Seen>()
-        var candidate: Map<String, String>? = null
+        val allStaged = LinkedHashMap<String, File>()
         try {
-            val latest = listOf("yt-dlp", "gallery-dl").associateWith { name -> latestVersion(name).also { seen[name] = it }.version }
+            val latest = listOf("yt-dlp", "gallery-dl").associateWith { name ->
+                latestVersion(name).also { seen[name] = it }.version
+            }
             val releases = HashMap<String, JSONObject>()
             fun release(name: String, version: String) = releases.getOrPut(name) { releaseJson(name, version) }
 
-            val versions = LinkedHashMap<String, String>()
-            versions["yt-dlp"] = newerOrBundled("yt-dlp", latest.getValue("yt-dlp"))
-            versions["yt-dlp-ejs"] = if (versions["yt-dlp"] == bundled("yt-dlp")) {
-                bundled("yt-dlp-ejs")
-            } else {
-                // yt-dlp checks its solver scripts against the ejs release it was built with.
-                ejsFor(release("yt-dlp", versions.getValue("yt-dlp")))
+            val previous = sets.newest()
+            val ytDlpFallback = fallbackUnit(previous, YT_DLP_UNIT)
+            val galleryDlFallback = fallbackUnit(previous, GALLERY_DL_UNIT)
+            // What gallery-dl comes to if nothing about it is refused below.
+            val galleryDlPlanned = newerOrBundled("gallery-dl", latest.getValue("gallery-dl")).let { desired ->
+                if (sets.isUnitSkipped("gallery-dl", desired)) galleryDlFallback else mapOf("gallery-dl" to desired)
             }
-            versions["gallery-dl"] = newerOrBundled("gallery-dl", latest.getValue("gallery-dl"))
-            candidate = versions
+
+            val ytDlpResult = resolveUnit(
+                unitName = "yt-dlp",
+                latestVersion = latest.getValue("yt-dlp"),
+                fallback = ytDlpFallback,
+                otherFallback = galleryDlFallback,
+                otherPlanned = galleryDlPlanned,
+                previous = previous,
+                resolveVersions = { desiredYtDlp ->
+                    // yt-dlp checks its solver scripts against the ejs release it was built with.
+                    val ejs = ejsFor(release("yt-dlp", desiredYtDlp))
+                    linkedMapOf("yt-dlp" to desiredYtDlp, "yt-dlp-ejs" to ejs)
+                },
+                release = ::release,
+            )
+            allStaged.putAll(ytDlpResult.staged)
+
+            val galleryDlResult = resolveUnit(
+                unitName = "gallery-dl",
+                latestVersion = latest.getValue("gallery-dl"),
+                fallback = galleryDlFallback,
+                otherFallback = ytDlpResult.versions,
+                otherPlanned = ytDlpResult.versions,
+                previous = previous,
+                resolveVersions = { desiredGalleryDl ->
+                    linkedMapOf("gallery-dl" to desiredGalleryDl)
+                },
+                release = ::release,
+            )
+            allStaged.putAll(galleryDlResult.staged)
+
+            val versions = LinkedHashMap<String, String>()
+            val files = LinkedHashMap<String, String>()
+            val combinedVersions = ytDlpResult.versions + galleryDlResult.versions
+            val combinedFiles = ytDlpResult.files + galleryDlResult.files
+            for (pkg in ENGINE_PACKAGES) {
+                versions[pkg.name] = combinedVersions.getValue(pkg.name)
+                combinedFiles[pkg.name]?.let { files[pkg.name] = it }
+            }
+
+            val anyRefused = ytDlpResult.refused || galleryDlResult.refused
+            val refusalReasons = listOfNotNull(ytDlpResult.refusalReason, galleryDlResult.refusalReason)
+            val refusalNote = refusalReasons.takeIf { it.isNotEmpty() }?.let { "Not updated: ${it.joinToString("; ")}" }
 
             val fromPypi = ENGINE_PACKAGES.map { it.name }.filter { !PyVersion.same(versions.getValue(it), bundled(it)) }
             if (fromPypi.isEmpty()) {
                 sets.pruneSuperseded()
-                sets.recordCheck(clock(), seen, null)
-                return@withContext Outcome.UP_TO_DATE
+                sets.recordCheck(clock(), seen, refusalNote)
+                return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
             }
             if (sets.isKept(versions)) {
-                sets.recordCheck(clock(), seen, null)
-                return@withContext Outcome.UP_TO_DATE
+                sets.recordCheck(clock(), seen, refusalNote)
+                return@withContext if (anyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
             }
             if (sets.isSkipped(versions)) {
-                sets.recordCheck(clock(), seen, null)
+                sets.recordCheck(clock(), seen, refusalNote)
                 return@withContext Outcome.REFUSED
             }
 
-            val files = LinkedHashMap<String, String>()
-            for (name in fromPypi) {
-                val version = versions.getValue(name)
-                files[name] = sets.fileFor(name, version) ?: fetch(name, version, release(name, version), versions)
-            }
-            sets.add(EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW, pythonVersion = sets.pythonVersion))
+            sets.add(
+                EngineSets.EngineSet(versions, files, clock(), EngineSets.Status.NEW, pythonVersion = sets.pythonVersion),
+                allStaged,
+            )
             val described = fromPypi.joinToString(" and ") { "$it ${versions[it]}" }
-            sets.recordCheck(clock(), seen, "Fetched $described; used from the next start")
+            val note = if (refusalReasons.isEmpty()) {
+                "Fetched $described; used from the next start"
+            } else {
+                "Fetched $described; used from the next start (skipped: ${refusalReasons.joinToString("; ")})"
+            }
+            sets.recordCheck(clock(), seen, note)
             Outcome.DOWNLOADED
-        } catch (e: Refused) {
-            candidate?.let { sets.skip(it) }
-            sets.recordCheck(clock(), seen, "Not updated: ${e.message}")
-            Outcome.REFUSED
         } catch (e: IOException) {
             sets.recordNote("Could not check for engine updates: ${e.message}")
             Outcome.FAILED
         } catch (e: org.json.JSONException) {
             sets.recordNote("Could not read PyPI's answer: ${e.message}")
             Outcome.FAILED
+        } finally {
+            allStaged.values.forEach { it.delete() }
+        }
+    }
+
+    private fun fallbackUnit(previous: EngineSets.EngineSet?, unitPackages: List<String>): Map<String, String> {
+        if (previous != null) {
+            val prevVersions = unitPackages.associateWith { previous.versions.getValue(it) }
+            val allReusable = prevVersions.all { (name, version) ->
+                PyVersion.same(version, bundled(name)) || sets.fileFor(name, version) != null
+            }
+            if (allReusable) return prevVersions
+        }
+        return unitPackages.associateWith { bundled(it) }
+    }
+
+    private fun filesForExisting(versions: Map<String, String>): Map<String, String> {
+        val files = LinkedHashMap<String, String>()
+        for ((name, version) in versions) {
+            if (!PyVersion.same(version, bundled(name))) {
+                files[name] = sets.fileFor(name, version)
+                    ?: throw IOException("Kept package for $name $version is missing")
+            }
+        }
+        return files
+    }
+
+    private fun resolveUnit(
+        unitName: String,
+        latestVersion: String,
+        fallback: Map<String, String>,
+        otherFallback: Map<String, String>,
+        otherPlanned: Map<String, String>,
+        previous: EngineSets.EngineSet?,
+        resolveVersions: (desired: String) -> Map<String, String>,
+        release: (name: String, version: String) -> JSONObject,
+    ): UnitResolution {
+        val desired = newerOrBundled(unitName, latestVersion)
+        if (PyVersion.same(desired, bundled(unitName))) {
+            val bundledUnit = fallback.keys.associateWith { bundled(it) }
+            return UnitResolution(bundledUnit, emptyMap(), emptyMap(), refused = false)
+        }
+        if (sets.isUnitSkipped(unitName, desired)) {
+            return UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true)
+        }
+        if (previous != null && PyVersion.same(previous.versions.getValue(unitName), desired)) {
+            val prevUnit = fallback.keys.associateWith { previous.versions.getValue(it) }
+            val allReusable = prevUnit.all { (name, version) ->
+                PyVersion.same(version, bundled(name)) || sets.fileFor(name, version) != null
+            }
+            if (allReusable) {
+                return UnitResolution(prevUnit, filesForExisting(prevUnit), emptyMap(), refused = false)
+            }
+        }
+
+        val unitStaged = LinkedHashMap<String, File>()
+        return try {
+            val unitVersions = resolveVersions(desired)
+            // A set of these versions already failed on this phone: don't fetch its wheels again every day.
+            if (sets.isSkipped(otherPlanned + unitVersions)) {
+                return UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true)
+            }
+            val validationVersions = otherFallback + unitVersions
+            val unitFiles = LinkedHashMap<String, String>()
+            val toFetch = ArrayList<Pair<String, String>>()
+            for ((name, version) in unitVersions) {
+                if (PyVersion.same(version, bundled(name))) continue
+                val existing = sets.fileFor(name, version)
+                if (existing != null) {
+                    unitFiles[name] = existing
+                } else {
+                    toFetch += name to version
+                }
+            }
+            val validated = LinkedHashMap<Pair<String, String>, ValidatedWheel>()
+            for (pkg in toFetch) {
+                val (name, version) = pkg
+                validated[pkg] = validate(name, version, release(name, version), validationVersions)
+            }
+            for ((pkg, wheel) in validated) {
+                val (name, version) = pkg
+                unitStaged[name] = stageWheel(name, version, wheel)
+                unitFiles[name] = "$name-$version.zip"
+            }
+            UnitResolution(unitVersions, unitFiles, unitStaged, refused = false)
+        } catch (e: Refused) {
+            unitStaged.values.forEach { it.delete() }
+            sets.skipUnit(unitName, desired)
+            UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true, refusalReason = e.message)
+        } catch (e: Exception) {
+            unitStaged.values.forEach { it.delete() }
+            throw e
         }
     }
 
@@ -178,10 +321,9 @@ class EngineUpdater(
     }
 
     /**
-     * Checks that [name] [version] can run beside what the app carries, then fetches, verifies and compiles its
-     * wheel. Returns the compiled package's file name in [EngineSets.dir].
+     * Checks that [name] [version] can run beside what the app carries and has an acceptable pure-Python wheel.
      */
-    private fun fetch(name: String, version: String, release: JSONObject, versions: Map<String, String>): String {
+    private fun validate(name: String, version: String, release: JSONObject, versions: Map<String, String>): ValidatedWheel {
         val label = "$name $version"
         val info = release.getJSONObject("info")
         info.optString("requires_python").takeIf { it.isNotBlank() && it != "null" }?.let { spec ->
@@ -219,26 +361,35 @@ class EngineUpdater(
         val size = wheel.optLong("size", -1)
         if (size > MAX_WHEEL_BYTES) throw Refused("$label's wheel is too large ($size bytes)")
         val sha256 = wheel.getJSONObject("digests").getString("sha256").lowercase(Locale.ROOT)
+        return ValidatedWheel(url, sha256)
+    }
 
+    /**
+     * Fetches, verifies and compiles [name] [version]'s wheel into a staged `.zip.tmp` file in [EngineSets.dir].
+     * The caller promotes the staged file inside [EngineSets.add] and deletes it in `finally` if not promoted.
+     */
+    private fun stageWheel(name: String, version: String, validated: ValidatedWheel): File {
+        val label = "$name $version"
         sets.dir.mkdirs()
         val engine = ENGINE_PACKAGES.first { it.name == name }
         val download = File(sets.dir, "$name-$version.whl.download")
         val compiled = File(sets.dir, "$name-$version.zip.tmp")
-        val target = File(sets.dir, "$name-$version.zip")
         try {
-            download(url, download, sha256, label)
+            download(validated.url, download, validated.sha256, label)
             checkWheel(download, engine, version, label)
             try {
                 compile(download, compiled, engine.module)
             } catch (e: Exception) {
                 throw IOException("could not compile $label: ${e.message}")
             }
-            if (!compiled.isFile || !compiled.renameTo(target)) throw IOException("could not compile $label")
+            if (!compiled.isFile) throw IOException("could not compile $label")
+            return compiled
+        } catch (e: Exception) {
+            compiled.delete()
+            throw e
         } finally {
             download.delete()
-            compiled.delete()
         }
-        return target.name
     }
 
     private fun spec(requirement: PyRequirement) = requirement.specifiers.joinToString(",") { it.first + it.second }
@@ -459,6 +610,8 @@ class EngineUpdater(
         const val MAX_REDIRECTS = 5
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val NATIVE = listOf(".so", ".pyd", ".dll", ".dylib")
+        private val YT_DLP_UNIT = listOf("yt-dlp", "yt-dlp-ejs")
+        private val GALLERY_DL_UNIT = listOf("gallery-dl")
 
         internal fun isNativeBinary(entryName: String): Boolean {
             val fileName = entryName.substringAfterLast('/').lowercase(Locale.ROOT)

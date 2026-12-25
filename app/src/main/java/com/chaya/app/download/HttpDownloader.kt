@@ -66,6 +66,10 @@ class HttpDownloader(
         /** Stops every call without marking the download cancelled: one piece failed, so the others stop too. */
         fun stopCalls() = synchronized(this) { calls.toList() }.forEach { it.cancel() }
 
+        /**
+         * Marks the download cancelled before waiting for the lock, so a restart holding it sends nothing more; returns
+         * once that restart has let go of the file.
+         */
         fun cancel() {
             // Before the lock: a restart holds it while it deletes the partial file, and must find this when it goes on
             cancelled = true
