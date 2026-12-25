@@ -71,7 +71,7 @@ class PageMarginTest {
         assertOnMargin("The name", composeRule.onNode(hasText("Library") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)))
         assertOnMargin("The first choice", composeRule.onNodeWithText("Videos", useUnmergedTree = false))
         assertOnMargin("The day", composeRule.onNodeWithText("Today"))
-        assertOnMargin("The first card", composeRule.onNodeWithContentDescription("Me at the zoo"))
+        assertOnMargin("The first card", composeRule.onNodeWithContentDescription("Me at the zoo, YouTube"))
     }
 
     @Test

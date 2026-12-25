@@ -253,14 +253,16 @@ fn save_media_with_pipeline(
             .into_iter()
             .map(|p| {
                 let video = p.kind == Kind::Video;
-                let task = downloads.manager.add(p);
-                // A video's chapters and paste-time subtitle pipeline; audio-only and pictures have neither.
-                if video {
-                    let _ = videos.keep_chapters(task.id, &media.chapters);
-                    if let Some(plan) = pipeline.clone() {
-                        let _ = videos.set_pipeline(task.id, Some(plan));
+                let plan = pipeline.clone();
+                let task = downloads.manager.add_with_setup(p, |id| {
+                    // A video's chapters and paste-time subtitle pipeline; audio-only and pictures have neither.
+                    if video {
+                        let _ = videos.keep_chapters(id, &media.chapters);
+                        if let Some(plan) = plan {
+                            let _ = videos.set_pipeline(id, Some(plan));
+                        }
                     }
-                }
+                });
                 TaskView::from(&task)
             })
             .collect(),
@@ -632,14 +634,15 @@ enum DownloadEvent {
     },
 }
 
-impl From<Event> for DownloadEvent {
-    fn from(event: Event) -> DownloadEvent {
+impl DownloadEvent {
+    fn from_event(event: Event) -> Option<DownloadEvent> {
         match event {
-            Event::Changed(task) => DownloadEvent::Changed { task: Box::new(TaskView::from(&*task)) },
+            Event::Changed(task) => Some(DownloadEvent::Changed { task: Box::new(TaskView::from(&*task)) }),
+            Event::SubtitlesSettled(_) => None,
             Event::Progress { id, done, total, bytes_per_second } => {
-                DownloadEvent::Progress { id, done, total, bytes_per_second }
+                Some(DownloadEvent::Progress { id, done, total, bytes_per_second })
             }
-            Event::Removed(id) => DownloadEvent::Removed { id },
+            Event::Removed(id) => Some(DownloadEvent::Removed { id }),
         }
     }
 }
@@ -692,11 +695,14 @@ pub fn run() {
                 client,
                 tauri::async_runtime::handle().inner().clone(),
                 Box::new(move |event| {
-                    // A video just saved runs its paste-time subtitle pipeline (or `every_download` when none was set).
-                    if let Event::Changed(task) = &event {
-                        handle.state::<pipeline::Pipeline>().on_download_changed(&handle, task);
+                    // A video whose site subtitles have settled runs its paste-time subtitle pipeline (or
+                    // `every_download` when none was set).
+                    if let Event::SubtitlesSettled(task) = &event {
+                        handle.state::<pipeline::Pipeline>().on_subtitles_settled(&handle, task);
                     }
-                    let _ = handle.emit("download", DownloadEvent::from(event));
+                    if let Some(payload) = DownloadEvent::from_event(event) {
+                        let _ = handle.emit("download", payload);
+                    }
                 }),
             );
             // What a page downloads is fetched with the browser's sign-in, read from its cookie store at each start.

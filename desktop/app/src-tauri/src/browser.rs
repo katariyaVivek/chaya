@@ -1105,9 +1105,9 @@ pub async fn download_found(
     let sign_in = stream_sign_in(&app, &item.url).await;
     let media =
         lookups.stream_media(item.url.clone(), item.referer.clone(), sign_in).await.map_err(|f| f.kind.message())?;
-    let mut plans =
-        plan(&named(media, &item), &choice, &page_url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)
-            .ok_or("This choice can't be saved any more. Look it up again.")?;
+    let media = named(media, &item);
+    let mut plans = plan(&media, &choice, &page_url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)
+        .ok_or("This choice can't be saved any more. Look it up again.")?;
     // The stream is fetched as the page's player fetched it: with the browser's sign-in for its server.
     for new in &mut plans {
         new.source.session = true;
@@ -1120,12 +1120,15 @@ pub async fn download_found(
         .into_iter()
         .map(|p| {
             let video = p.kind == chaya_core::download::manager::Kind::Video;
-            let task = downloads.manager.add(p);
-            if video {
-                if let Some(plan) = pipeline.clone() {
-                    let _ = videos.set_pipeline(task.id, Some(plan));
+            let plan = pipeline.clone();
+            let task = downloads.manager.add_with_setup(p, |id| {
+                if video {
+                    let _ = videos.keep_chapters(id, &media.chapters);
+                    if let Some(plan) = plan {
+                        let _ = videos.set_pipeline(id, Some(plan));
+                    }
                 }
-            }
+            });
             crate::TaskView::from(&task)
         })
         .collect())

@@ -12,11 +12,20 @@ import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import java.io.File
 import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -809,6 +818,310 @@ class DownloadManagerTest {
         finishJoin.complete(Unit)
         val done = awaitTaskState(1L, DownloadState.COMPLETED, target = clocked)
         assertEquals(0L, done.bytesPerSecond)
+    }
+
+    // ---- HTTP 416 recovery & Try again (MockWebServer + Room) ---- //
+
+    @Test
+    fun `first start hitting HTTP 416 fails with retryable HttpStatus 416 and Try again recovers cleanly`() = runBlocking {
+        val remote = ByteArray(1200) { ((it * 11 + 2) % 251).toByte() }
+        val serveOk = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (serveOk.get() == 0) {
+                    return MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */0")
+                }
+                return MockResponse().setBody(Buffer().write(remote))
+            }
+        }
+        server.start()
+        try {
+            val saveDir = File(context.cacheDir, "dm-416-first-${System.nanoTime()}").apply { mkdirs() }
+            try {
+                val real = DownloadManager(
+                    context = context,
+                    dao = dao,
+                    downloader = HttpDownloader(chunkBytesFor = { null }),
+                ).also { extraManagers += it }
+                real.restore()
+                real.startDownload(
+                    media().copy(
+                        url = server.url("/first-416.mp4").toString(),
+                        title = "First 416",
+                    ),
+                )
+
+                val failed = awaitManagerTaskState(real, 1L, DownloadState.FAILED)
+                assertEquals(HttpStatus(416), failed.error)
+                assertTrue("HTTP 416 failure must offer Try again", failed.canTryAgain)
+                assertEquals(1, server.requestCount)
+
+                // Now server serves the file; tapping Try again recovers cleanly from byte 0.
+                serveOk.set(1)
+                real.resumeDownload(1L)
+                val done = awaitManagerTaskState(real, 1L, DownloadState.COMPLETED)
+                assertEquals(remote.size.toLong(), done.downloadedBytes)
+                assertArrayEquals(remote, File(done.filePath!!).readBytes())
+                assertEquals(2, server.requestCount)
+            } finally {
+                saveDir.deleteRecursively()
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `resume hitting non-whole HTTP 416 auto-restarts from byte 0 for single file and pieces`() = runBlocking {
+        val remote = ByteArray(3000) { ((it * 13 + 7) % 251).toByte() }
+        val seenRanges = Collections.synchronizedList(mutableListOf<String>())
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range")
+                seenRanges += range.orEmpty()
+                val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
+                    ?: return MockResponse().setBody(Buffer().write(remote))
+                val start = match.groupValues[1].toLong()
+                if (start >= remote.size) {
+                    return MockResponse().setResponseCode(416).setHeader("Content-Range", "bytes */${remote.size}")
+                }
+                val end = minOf(match.groupValues[2].toLongOrNull() ?: (remote.size - 1L), remote.size - 1L)
+                return MockResponse().setResponseCode(206)
+                    .setHeader("Content-Range", "bytes $start-$end/${remote.size}")
+                    .setBody(Buffer().write(remote, start.toInt(), (end - start + 1).toInt()))
+            }
+        }
+        server.start()
+        try {
+            val saveDir = File(context.cacheDir, "dm-416-resume-${System.nanoTime()}").apply { mkdirs() }
+            try {
+                // 1) Single-file browser download paused with stale partial file larger than shrunk remote file
+                val singleFile = File(saveDir, "single.mp4").apply { writeBytes(ByteArray(5000) { 1 }) }
+                dao.insert(
+                    DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 1L,
+                            url = server.url("/single.mp4").toString(),
+                            pageUrl = "https://example.test/page",
+                            fileName = "single.mp4",
+                            mimeType = "video/mp4",
+                            filePath = singleFile.absolutePath,
+                            downloadedBytes = 5000L,
+                            state = DownloadState.PAUSED,
+                        ),
+                    ),
+                )
+                val singleManager = DownloadManager(
+                    context = context,
+                    dao = dao,
+                    downloader = HttpDownloader(chunkBytesFor = { null }),
+                ).also { extraManagers += it }
+                singleManager.restore()
+                singleManager.resumeDownload(1L)
+
+                val singleDone = awaitManagerTaskState(singleManager, 1L, DownloadState.COMPLETED)
+                assertEquals(remote.size.toLong(), singleDone.downloadedBytes)
+                assertArrayEquals(remote, singleFile.readBytes())
+                assertEquals(listOf("bytes=5000-", ""), seenRanges)
+
+                // 2) Pieced engine download paused with stale partial file + PieceLog
+                seenRanges.clear()
+                val piecedFile = File(saveDir, "pieced.mp4").apply { writeBytes(ByteArray(40_000)) }
+                PieceLog.load(piecedFile, 4096, 0).apply {
+                    begin(40_000)
+                    markDone(0)
+                }
+                dao.insert(
+                    DownloadEntity.fromTask(
+                        DownloadTask(
+                            id = 2L,
+                            url = server.url("/pieced.mp4").toString(),
+                            pageUrl = "https://example.test/page",
+                            fileName = "pieced.mp4",
+                            mimeType = "video/mp4",
+                            filePath = piecedFile.absolutePath,
+                            downloadedBytes = 4096L,
+                            state = DownloadState.PAUSED,
+                            requestHeaders = mapOf("User-Agent" to "ChayaEngine/1.0"),
+                        ),
+                    ),
+                )
+                val piecedManager = DownloadManager(
+                    context = context,
+                    dao = dao,
+                    downloader = HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3),
+                ).also { extraManagers += it }
+                piecedManager.restore()
+                piecedManager.resumeDownload(2L)
+
+                val piecedDone = awaitManagerTaskState(piecedManager, 2L, DownloadState.COMPLETED)
+                assertEquals(remote.size.toLong(), piecedDone.downloadedBytes)
+                assertArrayEquals(remote, piecedFile.readBytes())
+                assertFalse(PieceLog.fileFor(piecedFile).exists())
+                assertEquals(listOf("bytes=4096-8191", "bytes=0-4095"), seenRanges)
+            } finally {
+                saveDir.deleteRecursively()
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `Try again on restored failed HTTP 416 clears stale files and PieceLog for browser and engine downloads`() =
+        runBlocking {
+            val remote = ByteArray(2500) { ((it * 17 + 3) % 251).toByte() }
+            val seenRanges = Collections.synchronizedList(mutableListOf<String>())
+            val server = MockWebServer()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val range = request.getHeader("Range")
+                    seenRanges += range.orEmpty()
+                    val match = range?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
+                        ?: return MockResponse().setBody(Buffer().write(remote))
+                    val start = match.groupValues[1].toLong()
+                    val end = minOf(match.groupValues[2].toLongOrNull() ?: (remote.size - 1L), remote.size - 1L)
+                    return MockResponse().setResponseCode(206)
+                        .setHeader("Content-Range", "bytes $start-$end/${remote.size}")
+                        .setBody(Buffer().write(remote, start.toInt(), (end - start + 1).toInt()))
+                }
+            }
+            server.start()
+            try {
+                val saveDir = File(context.cacheDir, "dm-416-restore-${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    // Persist FAILED HTTP 416 tasks directly in Room (simulating an app restart) with stale files & PieceLogs.
+                    val browserFile = File(saveDir, "browser-416.mp4").apply { writeBytes(ByteArray(5000) { 9 }) }
+                    val browserPieceLog = PieceLog.fileFor(browserFile).apply { writeText("4096 5000\n0\n") }
+                    dao.insert(
+                        DownloadEntity.fromTask(
+                            DownloadTask(
+                                id = 10L,
+                                url = server.url("/browser.mp4").toString(),
+                                pageUrl = "https://example.test/watch",
+                                fileName = "browser-416.mp4",
+                                mimeType = "video/mp4",
+                                filePath = browserFile.absolutePath,
+                                downloadedBytes = 5000L,
+                                state = DownloadState.FAILED,
+                                error = HttpStatus(416),
+                            ),
+                        ),
+                    )
+
+                    val engineFile = File(saveDir, "engine-416.mp4").apply { writeBytes(ByteArray(40_000) { 5 }) }
+                    PieceLog.load(engineFile, 4096, 0).apply {
+                        begin(40_000)
+                        markDone(0)
+                    }
+                    dao.insert(
+                        DownloadEntity.fromTask(
+                            DownloadTask(
+                                id = 11L,
+                                url = server.url("/engine.mp4").toString(),
+                                pageUrl = "https://example.test/watch",
+                                fileName = "engine-416.mp4",
+                                mimeType = "video/mp4",
+                                filePath = engineFile.absolutePath,
+                                downloadedBytes = 4096L,
+                                state = DownloadState.FAILED,
+                                error = HttpStatus(416),
+                                requestHeaders = mapOf("User-Agent" to "ChayaEngine/1.0"),
+                            ),
+                        ),
+                    )
+
+                    // Fresh manager restored from Room (simulating app restart)
+                    val restoredBrowser = DownloadManager(
+                        context = context,
+                        dao = dao,
+                        downloader = HttpDownloader(chunkBytesFor = { null }),
+                    ).also { extraManagers += it }
+                    restoredBrowser.restore()
+
+                    val restoredBrowserTask = restoredBrowser.downloads.value.single { it.id == 10L }
+                    assertEquals(HttpStatus(416), restoredBrowserTask.error)
+                    assertTrue("restored 416 browser task must offer Try again", restoredBrowserTask.canTryAgain)
+
+                    restoredBrowser.resumeDownload(10L)
+                    val browserDone = awaitManagerTaskState(restoredBrowser, 10L, DownloadState.COMPLETED)
+                    assertEquals(remote.size.toLong(), browserDone.downloadedBytes)
+                    assertArrayEquals(remote, browserFile.readBytes())
+                    assertFalse("stale browser piece log must be cleared", browserPieceLog.exists())
+                    assertEquals("browser retry must start directly from byte 0 without Range", listOf(""), seenRanges)
+
+                    // Engine pieced task restored and retried via Try again
+                    seenRanges.clear()
+                    val restoredEngine = DownloadManager(
+                        context = context,
+                        dao = dao,
+                        downloader = HttpDownloader(chunkBytesFor = { 4096 }, piecesAtOnce = 3),
+                    ).also { extraManagers += it }
+                    restoredEngine.restore()
+
+                    val restoredEngineTask = restoredEngine.downloads.value.single { it.id == 11L }
+                    assertEquals(HttpStatus(416), restoredEngineTask.error)
+                    assertTrue("restored 416 engine task must offer Try again", restoredEngineTask.canTryAgain)
+
+                    restoredEngine.resumeDownload(11L)
+                    val engineDone = awaitManagerTaskState(restoredEngine, 11L, DownloadState.COMPLETED)
+                    assertEquals(remote.size.toLong(), engineDone.downloadedBytes)
+                    assertArrayEquals(remote, engineFile.readBytes())
+                    assertFalse("stale engine piece log must be cleared", PieceLog.fileFor(engineFile).exists())
+                    assertEquals("engine retry must start from byte 0 piece", listOf("bytes=0-4095"), seenRanges)
+                } finally {
+                    saveDir.deleteRecursively()
+                }
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
+    fun `delete landing before Try again takes lock on failed HTTP 416 task stands`() = runBlocking {
+        val saveDir = File(context.cacheDir, "dm-416-race-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val staleFile = File(saveDir, "race-416.mp4").apply { writeBytes(ByteArray(1000) { 3 }) }
+            dao.insert(
+                DownloadEntity.fromTask(
+                    DownloadTask(
+                        id = 20L,
+                        url = "https://cdn.example/race.mp4",
+                        pageUrl = "https://example.test",
+                        fileName = "race-416.mp4",
+                        mimeType = "video/mp4",
+                        filePath = staleFile.absolutePath,
+                        downloadedBytes = 1000L,
+                        state = DownloadState.FAILED,
+                        error = HttpStatus(416),
+                    ),
+                ),
+            )
+            val racingManager = DownloadManager(context, dao, downloader)
+                .also { extraManagers += it }
+            val hookEntered = CountDownLatch(1)
+            val releaseHook = CountDownLatch(1)
+            racingManager.beforeResumeTakes = { id ->
+                if (id == 20L) {
+                    hookEntered.countDown()
+                    releaseHook.await(5, TimeUnit.SECONDS)
+                }
+            }
+            racingManager.restore()
+            racingManager.resumeDownload(20L)
+
+            assertTrue("beforeResumeTakes never entered", hookEntered.await(5, TimeUnit.SECONDS))
+            racingManager.deleteTask(20L)
+            releaseHook.countDown()
+            racingManager.drainBackgroundWork()
+
+            assertTrue("deleted task must stay removed", racingManager.downloads.value.none { it.id == 20L })
+            assertTrue("downloader must not start for deleted task", downloader.starts.isEmpty())
+        } finally {
+            saveDir.deleteRecursively()
+        }
     }
 
     private companion object {

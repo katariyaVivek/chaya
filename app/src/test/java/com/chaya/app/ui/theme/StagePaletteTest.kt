@@ -2,6 +2,8 @@ package com.chaya.app.ui.theme
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import com.chaya.app.browser.addressBarContainerColor
+import com.chaya.app.browser.addressBarPlaceholderColor
 import com.chaya.app.download.DownloadState
 import com.chaya.app.downloads.stateDotColor
 import com.chaya.app.library.VIEWER_COUNTER_ALPHA
@@ -145,6 +147,31 @@ class StagePaletteTest {
         // Why it is a signal only: on Day's ground it would fail as text
         assertTrue(contrast(StageAmber, LightColorScheme.background) < 3.0)
         assertEquals(StageAmber, ChayaExtendedColors(Color.Unspecified, Color.Unspecified, Color.Unspecified, Color.Unspecified).signal)
+    }
+
+    @Test
+    fun `AddressBar placeholder and text stay readable in Day and Night when focused and unfocused`() {
+        for ((themeName, scheme) in listOf(
+            "Day" to LightColorScheme,
+            "Night" to DarkColorScheme,
+        )) {
+            for (focused in listOf(false, true)) {
+                val stateName = if (focused) "focused" else "unfocused"
+                val container = addressBarContainerColor(scheme, focused)
+                val placeholder = addressBarPlaceholderColor(scheme, focused)
+                assertReadable(
+                    "$themeName AddressBar $stateName placeholder on container",
+                    placeholder,
+                    container,
+                )
+                assertReadable(
+                    "$themeName AddressBar $stateName text on container",
+                    scheme.onSurface,
+                    container,
+                    at = 7.0,
+                )
+            }
+        }
     }
 
     @Test
