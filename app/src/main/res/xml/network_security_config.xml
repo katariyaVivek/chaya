@@ -8,5 +8,10 @@
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">pypi.org</domain>
         <domain includeSubdomains="true">files.pythonhosted.org</domain>
+        <domain includeSubdomains="true">easylist.to</domain>
+        <domain includeSubdomains="true">easylist-downloads.adblockplus.org</domain>
+        <domain includeSubdomains="true">ublockorigin.github.io</domain>
+        <domain includeSubdomains="true">pgl.yoyo.org</domain>
+        <domain includeSubdomains="true">filters.adtidy.org</domain>
     </domain-config>
 </network-security-config>

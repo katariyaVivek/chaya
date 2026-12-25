@@ -883,7 +883,7 @@ fn lists(f: &Fixture, server: &TestServer) -> Lists {
         trusted: false,
     };
     let sources = vec![source("ads.txt", "/ads.txt"), source("trackers.txt", "/trackers.txt")];
-    Lists::new(f.bundled.clone(), f.fetched.clone(), sources)
+    Lists::new(f.bundled.clone(), f.fetched.clone(), sources).allow_http_for_tests()
 }
 
 fn lists_block(lists: &Lists, url: &str) -> bool {
@@ -892,7 +892,7 @@ fn lists_block(lists: &Lists, url: &str) -> bool {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::new()
+    lists::http_client().unwrap()
 }
 
 #[test]
@@ -1537,7 +1537,8 @@ async fn ublock_origins_sub_lists_are_fetched_beside_the_list_and_put_where_it_n
             min_rules: MIN_RULES,
             trusted: true,
         }],
-    );
+    )
+    .allow_http_for_tests();
     assert!(lists.is_update_due(NOW), "a list the app does not carry is fetched at once");
     assert!(lists.update_if_due(&client(), NOW).await);
     assert!(lists_block(&lists, "https://part.example/a.js"));
@@ -1619,7 +1620,8 @@ async fn a_sub_list_that_cannot_be_fetched_keeps_the_lists_in_use_and_leaves_no_
                 trusted: true,
             },
         ],
-    );
+    )
+    .allow_http_for_tests();
 
     assert!(!lists.update_if_due(&client(), NOW).await);
     assert!(lists_block(&lists, "https://bundled-ads.example/a.js"));
@@ -1660,7 +1662,7 @@ async fn ten_sources_and_their_sub_lists_are_fetched_concurrently_within_the_con
             trusted: false,
         })
         .collect();
-    let lists = Lists::new(f.bundled.clone(), f.fetched.clone(), sources);
+    let lists = Lists::new(f.bundled.clone(), f.fetched.clone(), sources).allow_http_for_tests();
 
     assert!(lists.update_if_due(&client(), NOW).await);
 
@@ -1688,6 +1690,288 @@ async fn ten_sources_and_their_sub_lists_are_fetched_concurrently_within_the_con
     let names: Vec<_> =
         std::fs::read_dir(&f.fetched).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(names.iter().all(|n| !n.ends_with(".download") && !n.ends_with(".joined")), "{names:?}");
+}
+
+/// Minimal local HTTP server that answers each path with a configured status, optional `Location` header, and body.
+struct RedirectServer {
+    port: u16,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl RedirectServer {
+    fn start(routes: Vec<(String, u16, Option<String>, Vec<u8>)>) -> RedirectServer {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        type Route = (u16, Option<String>, Vec<u8>);
+        let routes: Arc<std::collections::HashMap<String, Route>> =
+            Arc::new(routes.into_iter().map(|(p, s, loc, b)| (p, (s, loc, b))).collect());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (routes, seen) = (routes.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() {
+                        return;
+                    }
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).is_ok_and(|n| n == 0) || header == "\r\n" {
+                            break;
+                        }
+                    }
+                    seen.lock().unwrap().push(path.clone());
+                    let mut stream = stream;
+                    match routes.get(&path) {
+                        Some((status, location, body)) => {
+                            let loc_header =
+                                location.as_deref().map_or(String::new(), |l| format!("Location: {l}\r\n"));
+                            let head = format!(
+                                "HTTP/1.1 {status} OK\r\n{loc_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(body);
+                        }
+                        None => {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                    }
+                    let _ = stream.flush();
+                });
+            }
+        });
+        RedirectServer { port, requests }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn cleartext_urls_are_refused_by_default_and_keep_active_lists() {
+    let f = fixture();
+    let server = TestServer::with_files(
+        vec![
+            ("/ads.txt".into(), list(&["||fresh-ads.example^"])),
+            ("/trackers.txt".into(), list(&["||fresh-trackers.example^"])),
+        ],
+        Behaviour::default(),
+    );
+    let sources = vec![
+        Source {
+            file_name: "ads.txt".into(),
+            url: server.url("/ads.txt"),
+            bundled: true,
+            min_rules: MIN_RULES,
+            trusted: false,
+        },
+        Source {
+            file_name: "trackers.txt".into(),
+            url: server.url("/trackers.txt"),
+            bundled: true,
+            min_rules: MIN_RULES,
+            trusted: false,
+        },
+    ];
+    let lists = Lists::new(f.bundled.clone(), f.fetched.clone(), sources);
+
+    assert!(!lists.update_if_due(&client(), NOW).await);
+    assert!(server.requests().is_empty(), "cleartext URLs must be rejected before connecting");
+    assert!(lists_block(&lists, "https://bundled-ads.example/a.js"));
+    assert!(!lists_block(&lists, "https://fresh-ads.example/a.js"));
+    assert_eq!(lists.last_updated(), None);
+}
+
+#[test]
+fn resolve_redirect_refuses_https_to_http_downgrade_and_allows_https_cross_host() {
+    let origin = reqwest::Url::parse("https://ublockorigin.github.io/uAssets/filters/filters.txt").unwrap();
+    assert_eq!(
+        lists::resolve_redirect(&origin, "http://evil.example/filters.txt", true),
+        None,
+        "HTTPS-to-HTTP downgrade refused with require_https = true",
+    );
+    assert_eq!(
+        lists::resolve_redirect(&origin, "http://evil.example/filters.txt", false),
+        None,
+        "HTTPS-to-HTTP downgrade refused even with require_https = false",
+    );
+    assert_eq!(
+        lists::resolve_redirect(&origin, "https://cdn.example/uAssets/filters.txt", true).map(String::from),
+        Some("https://cdn.example/uAssets/filters.txt".to_string()),
+    );
+    assert_eq!(
+        lists::resolve_redirect(&origin, "/other/filters.txt", true).map(String::from),
+        Some("https://ublockorigin.github.io/other/filters.txt".to_string()),
+    );
+    assert_eq!(lists::resolve_redirect(&origin, "file:///etc/passwd", true), None);
+    assert_eq!(lists::resolve_redirect(&origin, "   ", true), None);
+}
+
+#[tokio::test]
+async fn redirect_chains_up_to_five_hops_succeed_and_over_five_hops_fail_on_primary_and_sublist() {
+    let f = fixture();
+    let mut main_ok = list(&["||redirected-main.example^"]);
+    main_ok.extend_from_slice(b"!#include sub.txt\n");
+    let sub_ok = b"! Title: Sub\n||redirected-sub.example^\n".to_vec();
+
+    // 5 hops for primary list + 5 hops for sub-list: must succeed.
+    let ok_server = RedirectServer::start(vec![
+        ("/ublock/filters.txt".into(), 301, Some("/hop-1".into()), Vec::new()),
+        ("/hop-1".into(), 302, Some("/hop-2".into()), Vec::new()),
+        ("/hop-2".into(), 303, Some("/hop-3".into()), Vec::new()),
+        ("/hop-3".into(), 307, Some("/hop-4".into()), Vec::new()),
+        ("/hop-4".into(), 308, Some("/final-main.txt".into()), Vec::new()),
+        ("/final-main.txt".into(), 200, None, main_ok.clone()),
+        ("/ublock/sub.txt".into(), 302, Some("/sub-1".into()), Vec::new()),
+        ("/sub-1".into(), 302, Some("/sub-2".into()), Vec::new()),
+        ("/sub-2".into(), 302, Some("/sub-3".into()), Vec::new()),
+        ("/sub-3".into(), 302, Some("/sub-4".into()), Vec::new()),
+        ("/sub-4".into(), 302, Some("/final-sub.txt".into()), Vec::new()),
+        ("/final-sub.txt".into(), 200, None, sub_ok.clone()),
+    ]);
+    let ok_lists = Lists::new(
+        f.bundled.clone(),
+        f.fetched.clone(),
+        vec![Source {
+            file_name: "ublock.txt".into(),
+            url: ok_server.url("/ublock/filters.txt"),
+            bundled: false,
+            min_rules: MIN_RULES,
+            trusted: true,
+        }],
+    )
+    .allow_http_for_tests();
+    assert!(ok_lists.update_if_due(&client(), NOW).await);
+    assert!(lists_block(&ok_lists, "https://redirected-main.example/a.js"));
+    assert!(lists_block(&ok_lists, "https://redirected-sub.example/a.js"));
+
+    // 6 hops (> MAX_REDIRECTS) on primary list: must fail without replacing active lists.
+    let f_primary = fixture();
+    let too_many_primary = RedirectServer::start(vec![
+        ("/ads.txt".into(), 302, Some("/h1".into()), Vec::new()),
+        ("/h1".into(), 302, Some("/h2".into()), Vec::new()),
+        ("/h2".into(), 302, Some("/h3".into()), Vec::new()),
+        ("/h3".into(), 302, Some("/h4".into()), Vec::new()),
+        ("/h4".into(), 302, Some("/h5".into()), Vec::new()),
+        ("/h5".into(), 302, Some("/h6".into()), Vec::new()),
+        ("/h6".into(), 200, None, list(&["||too-many-hops.example^"])),
+    ]);
+    let primary_lists = Lists::new(
+        f_primary.bundled.clone(),
+        f_primary.fetched.clone(),
+        vec![Source {
+            file_name: "ads.txt".into(),
+            url: too_many_primary.url("/ads.txt"),
+            bundled: true,
+            min_rules: MIN_RULES,
+            trusted: false,
+        }],
+    )
+    .allow_http_for_tests();
+    assert!(!primary_lists.update_if_due(&client(), NOW).await);
+    assert!(lists_block(&primary_lists, "https://bundled-ads.example/a.js"));
+    assert!(!lists_block(&primary_lists, "https://too-many-hops.example/a.js"));
+    assert_eq!(primary_lists.last_updated(), None);
+    assert!(!too_many_primary.requests().contains(&"/h6".to_string()));
+
+    // 6 hops (> MAX_REDIRECTS) on !#include sub-list: must fail without replacing active lists.
+    let f_sub = fixture();
+    let too_many_sub = RedirectServer::start(vec![
+        ("/ads.txt".into(), 200, None, list(&["||fresh-ads.example^"])),
+        ("/ublock/filters.txt".into(), 200, None, main_ok),
+        ("/ublock/sub.txt".into(), 302, Some("/s1".into()), Vec::new()),
+        ("/s1".into(), 302, Some("/s2".into()), Vec::new()),
+        ("/s2".into(), 302, Some("/s3".into()), Vec::new()),
+        ("/s3".into(), 302, Some("/s4".into()), Vec::new()),
+        ("/s4".into(), 302, Some("/s5".into()), Vec::new()),
+        ("/s5".into(), 302, Some("/s6".into()), Vec::new()),
+        ("/s6".into(), 200, None, sub_ok),
+    ]);
+    let sub_lists = Lists::new(
+        f_sub.bundled.clone(),
+        f_sub.fetched.clone(),
+        vec![
+            Source {
+                file_name: "ads.txt".into(),
+                url: too_many_sub.url("/ads.txt"),
+                bundled: true,
+                min_rules: MIN_RULES,
+                trusted: false,
+            },
+            Source {
+                file_name: "ublock.txt".into(),
+                url: too_many_sub.url("/ublock/filters.txt"),
+                bundled: false,
+                min_rules: MIN_RULES,
+                trusted: true,
+            },
+        ],
+    )
+    .allow_http_for_tests();
+    assert!(!sub_lists.update_if_due(&client(), NOW).await);
+    assert!(lists_block(&sub_lists, "https://bundled-ads.example/a.js"));
+    assert!(!lists_block(&sub_lists, "https://fresh-ads.example/a.js"));
+    assert!(!lists_block(&sub_lists, "https://redirected-sub.example/a.js"));
+    assert_eq!(sub_lists.last_updated(), None);
+    assert!(!too_many_sub.requests().contains(&"/s6".to_string()));
+}
+
+#[tokio::test]
+async fn http_client_disables_automatic_redirects_and_rejects_bad_redirect_targets() {
+    let server = RedirectServer::start(vec![
+        ("/ads.txt".into(), 302, Some("ftp://evil.example/ads.txt".into()), Vec::new()),
+        ("/ublock/filters.txt".into(), 200, None, b"! Title: uBlock\n||main.example^\n!#include sub.txt\n".to_vec()),
+        ("/ublock/sub.txt".into(), 302, Some("ftp://evil.example/sub.txt".into()), Vec::new()),
+    ]);
+    let client = lists::http_client().unwrap();
+    let raw = client.get(server.url("/ads.txt")).send().await.unwrap();
+    assert_eq!(raw.status().as_u16(), 302, "dedicated adblock client must not follow redirects automatically");
+
+    let f = fixture();
+    let lists = Lists::new(
+        f.bundled.clone(),
+        f.fetched.clone(),
+        vec![Source {
+            file_name: "ads.txt".into(),
+            url: server.url("/ads.txt"),
+            bundled: true,
+            min_rules: MIN_RULES,
+            trusted: false,
+        }],
+    )
+    .allow_http_for_tests();
+    assert!(!lists.update_if_due(&client, NOW).await);
+    assert!(lists_block(&lists, "https://bundled-ads.example/a.js"));
+
+    let f_sub = fixture();
+    let sub_lists = Lists::new(
+        f_sub.bundled.clone(),
+        f_sub.fetched.clone(),
+        vec![Source {
+            file_name: "ublock.txt".into(),
+            url: server.url("/ublock/filters.txt"),
+            bundled: false,
+            min_rules: 1,
+            trusted: true,
+        }],
+    )
+    .allow_http_for_tests();
+    assert!(!sub_lists.update_if_due(&client, NOW).await);
+    assert!(!lists_block(&sub_lists, "https://main.example/a.js"));
 }
 
 #[test]

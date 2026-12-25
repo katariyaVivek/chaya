@@ -41,9 +41,10 @@ pub struct Ads {
 }
 
 impl Ads {
-    pub fn new(app: &AppHandle, client: chaya_core::reqwest::Client) -> tauri::Result<Ads> {
+    pub fn new(app: &AppHandle, _client: chaya_core::reqwest::Client) -> tauri::Result<Ads> {
         let data = app.path().app_data_dir()?;
         let bundled = app.path().resource_dir()?.join("adblock");
+        let client = lists::http_client().map_err(|e| std::io::Error::other(e.to_string()))?;
         Ok(Ads {
             blocker: Arc::new(AdBlocker::new(Settings::open(data.join("adblock.json")), public_suffix_site)),
             lists: Arc::new(Lists::new(bundled, data.join("adblock"), lists::default_sources())),
