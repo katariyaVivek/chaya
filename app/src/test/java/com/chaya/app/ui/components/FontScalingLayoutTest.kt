@@ -10,11 +10,14 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
@@ -30,7 +33,6 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.home.HomeContent
-import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Welcome
 import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
@@ -300,26 +302,21 @@ class FontScalingLayoutTest {
     }
 
     @Test
-    fun `HomeScreen Play button expands vertically without clipping at 2x font scale`() {
-        val hero = DownloadTask(
-            id = 1L,
-            url = "https://cdn.example/video.mp4",
-            pageUrl = "https://example.com/watch",
-            fileName = "Sample.mp4",
-            title = "Sample Video",
-            mimeType = "video/mp4",
-            filePath = "/tmp/Sample.mp4",
-            state = DownloadState.COMPLETED,
-        )
-        setScaledContent {
-            HomeContent(
-                shelf = HomeShelf(hero = hero, recent = emptyList(), progress = null),
-                files = null,
-                onPlace = {},
-                onPlay = {},
+    fun `Home's deck Start over button expands vertically without clipping at 2x font scale`() {
+        val saved = (1L..2L).map {
+            DownloadTask(
+                id = it, url = "https://cdn.example/$it", pageUrl = "https://example.com/$it", fileName = "$it.mp4", title = "Video $it",
+                mimeType = "video/mp4", state = DownloadState.COMPLETED, updatedAt = it,
             )
         }
-        assertButtonTextFits("Play", minHeight = 50.dp)
+        setScaledContent {
+            HomeContent(tasks = saved, files = null, onPlace = {}, actions = DownloadActions())
+        }
+        repeat(saved.size) {
+            composeRule.onNode(hasContentDescription(" of ", substring = true)).performTouchInput { swipeLeft() }
+            composeRule.waitForIdle()
+        }
+        assertButtonTextFits("Start over", minHeight = 50.dp)
     }
 
     @Test

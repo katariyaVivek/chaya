@@ -60,7 +60,7 @@ CHAYA_SCREENS=/tmp/screens gradle testDebugUnitTest --tests '*ScreenPicturesTest
 ```
 
 They are for looking at, not a check: nothing compares them, and the test is skipped without `CHAYA_SCREENS`. It
-also draws a video's picture going back from the player to its card, a frame at a time (`back-*.png`). The player
+also draws a video's picture going back from the player to its card, and Home's cards turning and landing, a frame at a time (`back-*.png`, `deck-*.png`). The player
 itself, the browser's pages and how smooth anything feels still need a phone or CI's emulator (`ui-check`).
 
 ### Baseline profile

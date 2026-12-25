@@ -146,7 +146,7 @@ fun ChayaBar(
     place: Place,
     middle: BarMiddle,
     action: BarAction,
-    progress: HomeShelf.Progress?,
+    progress: Saving?,
     onPlace: (Place) -> Unit,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
@@ -254,7 +254,7 @@ private fun IconBox(content: @Composable () -> Unit) {
 @Composable
 private fun LibrarySlot(
     lit: Boolean,
-    progress: HomeShelf.Progress?,
+    progress: Saving?,
     onPlace: (Place) -> Unit,
     nameStyle: TextStyle,
     modifier: Modifier,

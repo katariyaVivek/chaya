@@ -738,27 +738,30 @@ def scenario_local():
         snapshot("downloads-grid")
         tap_when("local: open the Library's menu again", 20, expect={"text": "Show as list"}, desc_contains="More in the Library")
         tap_when("local: back to the list", 20, expect_gone={"text": "Show as list"}, text="Show as list")
-    # Home, opened again: the video just saved across the top with Play and Share (Stage)
+    # Home, opened again: the video just saved is the card in hand
     sh(f"am force-stop {PKG}")
     adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)
-    _, play = wait_for("local: Home leads with the video just saved", 60, text="Play")
-    if play is None:
+    _, card = wait_for("local: Home leads with the video just saved", 60, desc_contains="New today. 1 of ")
+    if card is None:
         return
     time.sleep(2)
     snapshot("home-saved")
-    # Play plays it in Chaya's player; left part-way, Home offers to continue it
-    tap_node(play)
-    retap_until({"text": "Play"}, expect={"desc_contains": "Close player"})
+    # A tap plays it in Chaya's player; left part-way, its card says where
+    tap_node(card)
+    retap_until({"desc_contains": "New today. 1 of "}, expect={"desc_contains": "Close player"})
     if wait_for("local: the video plays in Chaya's player", 30, desc_contains="Close player")[1] is None:
         return
-    # The clock past ten seconds: the video really plays, and far enough in for Home to offer to continue it
+    # The clock past ten seconds: the video really plays, and far enough in for Home to say where it was left
     # (the length reads 1:30, so it cannot match)
     wait_for("local: the player is playing", 60, text_prefix="0:1")
     snapshot("player")
     tap_when("local: close the player", 20, expect_gone={"desc_contains": "Close player"},
              desc_contains="Close player")
-    wait_for("local: Home offers to continue the video", 30, text_contains="Continue · ")
+    wait_for("local: Home says where the video was left", 30, desc_contains="You stopped at ")
     snapshot("home-continue")
+    # The two suns: what was saved today, and nothing saving
+    if tap_when("local: open the suns", 20, expect={"text": "Saved today"}, desc_contains="Nothing is saving"):
+        snapshot("home-suns")
 
 
 def scenario_tabs():

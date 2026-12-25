@@ -154,3 +154,19 @@ test('after the window has been open an hour, a change of state does not strobe 
     assert.ok(worst < 0.6, `${fromMode} to ${toMode}: the line jumps ${worst.toFixed(2)} in one frame`);
   }
 });
+
+test("the phone's mark has these numbers (else run: node docs/brand/android-icon.mjs)", () => {
+  const kotlin = readFileSync(
+    fileURLToPath(new URL('../../../app/src/main/java/com/chaya/app/ui/components/MarkGeometry.kt', import.meta.url)), 'utf8');
+  const of = (name) => Number(kotlin.match(new RegExp(`const val ${name} = (\\S+)`))?.[1]);
+  const { box, sun, twin, ring, line, tuck } = MARK;
+  const expected = {
+    BOX: box, SUN_X: sun.x, SUN_Y: sun.y, SUN_R: sun.r, TWIN_DX: twin.dx, TWIN_DY: twin.dy, TWIN_R: twin.r, RING: ring,
+    LINE_Y: line.y, LINE_X0: line.x0, LINE_X1: line.x1, LINE_GAP: line.gap, LINE_SWELL: line.swell, LINE_WAVE: line.wave,
+    LINE_SAMPLES: line.samples, TUCK: tuck, SPEED: MARK_MOTION.speed, LIVE_SWELL: MARK_MOTION.liveSwell,
+    STREAM_PASS: MARK_MOTION.streamPass, STREAM_DASH: MARK_MOTION.streamDash, BREATHE: MARK_MOTION.breathe,
+    CHANGE: MARK_MOTION.change, STEP: MARK_MOTION.step, SAVED: MARK_MOTION.saved,
+    LIGHT: Number(`0xFF${MARK_COLORS.light.slice(1)}`), SHADOW: Number(`0xFF${MARK_COLORS.shadow.slice(1)}`),
+  };
+  for (const [name, value] of Object.entries(expected)) assert.equal(of(name), value, name);
+});

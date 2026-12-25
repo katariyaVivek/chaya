@@ -33,7 +33,7 @@ class ChayaBarTest {
         place: Place,
         middle: BarMiddle = BarMiddle.Browse,
         action: BarAction = BarAction.Paste,
-        progress: HomeShelf.Progress? = null,
+        progress: Saving? = null,
     ) {
         composeRule.setContent {
             ChayaBar(
@@ -98,13 +98,13 @@ class ChayaBarTest {
 
     @Test
     fun `the Library slot says how far the downloads are, on every screen`() {
-        show(Place.HOME, progress = HomeShelf.Progress(running = 2, fraction = 0.42f))
+        show(Place.HOME, progress = Saving(running = 2, fraction = 0.42f))
         composeRule.onNodeWithContentDescription("42% saved", useUnmergedTree = true).assertExists()
     }
 
     @Test
     fun `a download whose size is not known yet is counted instead`() {
-        show(Place.BROWSE, BarMiddle.Page(false, false, 1), BarAction.NewTab, HomeShelf.Progress(running = 1, fraction = null))
+        show(Place.BROWSE, BarMiddle.Page(false, false, 1), BarAction.NewTab, Saving(running = 1, fraction = null))
         composeRule.onNodeWithContentDescription("1 saving", useUnmergedTree = true).assertExists()
     }
 
