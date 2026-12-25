@@ -249,6 +249,7 @@ class ScreenPicturesTest {
             )
             FileSearchContent(
                 initialWords = "nigth of the livng dead",
+                initialKind = null,
                 run = FileSearchRun(
                     1, "nigth of the livng dead", null,
                     mapOf(

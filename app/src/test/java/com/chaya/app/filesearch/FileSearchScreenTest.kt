@@ -1,6 +1,9 @@
 package com.chaya.app.filesearch
 
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -20,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -50,6 +54,7 @@ class FileSearchScreenTest {
         ChayaTheme {
             FileSearchContent(
                 initialWords = run?.words.orEmpty(),
+                initialKind = run?.kind,
                 run = run,
                 saved = saved,
                 onSearch = { words, kind -> events += "search $words ${kind?.id}" },
@@ -77,6 +82,33 @@ class FileSearchScreenTest {
         composeRule.onNodeWithText("Audio").performClick()
         composeRule.onNodeWithText("Audio").performClick()
         assertEquals(listOf("search big buck buny audio", "search big buck buny null"), events)
+    }
+
+    @Test
+    fun `words from the address bar are looked for among every kind, whatever the last search was for`() {
+        val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
+        viewModel.search("moonlight sonata", SearchKind.AUDIO)
+        composeRule.setContent {
+            ChayaTheme {
+                FileSearchScreen("big buck bunny", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel)
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals("big buck bunny" to null, viewModel.run.value?.let { it.words to it.kind })
+        composeRule.onNodeWithText("Audio").assertIsNotSelected()
+    }
+
+    @Test
+    fun `the last search is shown again with its kind`() {
+        val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
+        viewModel.search("moonlight sonata", SearchKind.AUDIO)
+        composeRule.setContent {
+            ChayaTheme { FileSearchScreen("", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel) }
+        }
+
+        composeRule.onNodeWithText("Audio").assertIsSelected()
+        composeRule.onNode(hasSetTextAction()).assertTextContains("moonlight sonata")
     }
 
     @Test

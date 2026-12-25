@@ -114,6 +114,8 @@ fun FileSearchScreen(
 
     FileSearchContent(
         initialWords = words.ifBlank { run?.words.orEmpty() },
+        // The address bar's words are looked for among every kind, whatever the last search was for
+        initialKind = if (words.isBlank()) run?.kind else null,
         run = run,
         saved = saved,
         onSearch = viewModel::search,
@@ -139,6 +141,7 @@ fun FileSearchScreen(
 @Composable
 internal fun FileSearchContent(
     initialWords: String,
+    initialKind: SearchKind?,
     run: FileSearchRun?,
     saved: Set<String>,
     onSearch: (String, SearchKind?) -> Unit,
@@ -150,7 +153,7 @@ internal fun FileSearchContent(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     var words by rememberSaveable { mutableStateOf(initialWords) }
-    var kind by rememberSaveable { mutableStateOf(run?.kind) }
+    var kind by rememberSaveable { mutableStateOf(initialKind) }
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
