@@ -167,6 +167,9 @@ class EngineUpdateOnDeviceTest {
         )
 
         MockWebServer().use { server ->
+            // Asked for once, here: asking inside dispatch takes the lock shutdown() holds while it waits for dispatch.
+            server.start()
+            val files = server.url("/files/")
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path!!
@@ -175,7 +178,7 @@ class EngineUpdateOnDeviceTest {
                         val urls = release.getJSONArray("urls")
                         for (i in 0 until urls.length()) {
                             val file = urls.getJSONObject(i)
-                            file.put("url", server.url("/files/${file.getString("filename")}").toString())
+                            file.put("url", "$files${file.getString("filename")}")
                         }
                         return MockResponse().setBody(release.toString())
                     }
@@ -183,7 +186,6 @@ class EngineUpdateOnDeviceTest {
                     return MockResponse().setBody(Buffer().write(wheel))
                 }
             }
-            server.start()
 
             val older = mapOf("yt-dlp" to "2000.1.1", "yt-dlp-ejs" to "0.0.1", "gallery-dl" to "1.0.0")
             val engine = PlatformEngine(context)

@@ -37,9 +37,12 @@ class FrameMediaOnDeviceTest {
 
     @Before
     fun setUp() {
+        // Asked for once, here: MockWebServer answers for its port under the lock shutdown() holds while it waits for the
+        // answers under way, so a late request (a page's icon) that asked again left both waiting.
+        server.start()
+        val port = server.port
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val port = server.port
                 served += request.path!!.substringBefore('?')
                 return when (request.path!!.substringBefore('?')) {
                     "/page" -> html(
@@ -82,7 +85,6 @@ class FrameMediaOnDeviceTest {
                 }
             }
         }
-        server.start()
     }
 
     @After
