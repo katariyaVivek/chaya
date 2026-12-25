@@ -5,6 +5,8 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.StreamKey
+import androidx.media3.common.util.UnstableApi
 import com.chaya.app.ChayaApplication
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.detection.MediaUrlClassifier
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -413,10 +416,19 @@ class BrowserViewModel @JvmOverloads constructor(
             if (startingState.navigationGeneration != navigationGeneration || pageUrl != startingState.url) {
                 return@launch
             }
-            val mimeType = sniffContentType(
-                url = candidate.url,
-                headers = headersForContentTypeSniff(candidate.url, pageUrl),
-            ) ?: return@launch
+            val client = contentTypeClient
+            val mimeType = if (client == null) {
+                sniffContentType(
+                    url = candidate.url,
+                    headers = headersForContentTypeSniff(candidate.url, pageUrl),
+                )
+            } else {
+                sniffContentType(
+                    url = candidate.url,
+                    headers = headersForContentTypeSniff(candidate.url, pageUrl),
+                    client = client,
+                )
+            } ?: return@launch
 
             val completedState = _uiState.value
             if (completedState.navigationGeneration != navigationGeneration || pageUrl != completedState.url) {
@@ -432,15 +444,26 @@ class BrowserViewModel @JvmOverloads constructor(
         verification.start()
     }
 
+    /** Optional HTTP client override for tests; null uses [sniffContentType]'s redirect-free default client. */
+    internal var contentTypeClient: OkHttpClient? = null
+
+    /** Supplies the WebView User-Agent for additive verification requests; replaced in tests. */
+    internal var userAgentProvider: () -> String? = {
+        runCatching { WebSettings.getDefaultUserAgent(getApplication()) }.getOrNull()
+    }
+
+    /** Supplies target-scoped cookies for additive verification requests; replaced in tests. */
+    internal var cookieProvider: (String) -> String? = { url ->
+        runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+    }
+
     /** Builds only target-scoped browser headers for the additive verification request. */
     private fun headersForContentTypeSniff(url: String, pageUrl: String): Map<String, String> {
         return buildMap {
-            runCatching { WebSettings.getDefaultUserAgent(getApplication()) }
-                .getOrNull()
+            userAgentProvider()
                 ?.takeIf { it.isNotBlank() }
                 ?.let { put("User-Agent", it) }
-            runCatching { CookieManager.getInstance().getCookie(url) }
-                .getOrNull()
+            cookieProvider(url)
                 ?.takeIf { it.isNotBlank() }
                 ?.let { put("Cookie", it) }
             put("Referer", pageUrl)
@@ -524,13 +547,7 @@ class BrowserViewModel @JvmOverloads constructor(
     fun downloadStreamBest(media: DetectedMedia, onStarted: (String?) -> Unit = {}) {
         val generation = _uiState.value.navigationGeneration
         viewModelScope.launch {
-            val result = ManifestHelper.parse(
-                context = getApplication(),
-                url = media.url,
-                mimeType = media.mimeType,
-                userAgent = WebSettings.getDefaultUserAgent(getApplication()),
-                referer = media.refererUrl,
-            )
+            val result = readQualities(media)
 
             result.fold(
                 onSuccess = { tracks ->
@@ -590,7 +607,18 @@ class BrowserViewModel @JvmOverloads constructor(
         )
     }
 
+    /** Enqueues a stream download with optional selected [StreamKey]s; replaced in tests. */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    internal var enqueueStreamDownload: (DetectedMedia, List<StreamKey>) -> Unit = { media, streamKeys ->
+        if (streamKeys.isEmpty()) {
+            downloadManager.startDownload(media)
+        } else {
+            downloadManager.startDownload(media, streamKeys)
+        }
+    }
+
     /** Starts [base] with exactly [tracks]; the chosen rendition, not the one the page was playing, names the file. */
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun startStreamDownload(base: DetectedMedia, tracks: List<StreamTrack>) {
         val chosenHeight = tracks.maxOfOrNull { it.height }?.takeIf { it > 0 }
         val media = base.copy(
@@ -601,14 +629,11 @@ class BrowserViewModel @JvmOverloads constructor(
         )
 
         val streamKeys = ManifestHelper.streamKeysFor(tracks)
-        if (streamKeys.isEmpty()) {
-            downloadManager.startDownload(media)
-        } else {
-            downloadManager.startDownload(media, streamKeys)
-        }
+        enqueueStreamDownload(media, streamKeys)
     }
 
     /** Fallback: download the stream at default quality when analysis failed. */
+    @androidx.annotation.OptIn(UnstableApi::class)
     fun downloadStreamFallback() {
         val state = _uiState.value.qualityPickerState
         if (state !is QualityPickerState.Error) return
@@ -623,7 +648,7 @@ class BrowserViewModel @JvmOverloads constructor(
             title = state.title,
             thumbnailUrl = state.thumbnailUrl,
         )
-        downloadManager.startDownload(media)
+        enqueueStreamDownload(media, emptyList())
     }
 
     fun dismissQualityPicker() {
