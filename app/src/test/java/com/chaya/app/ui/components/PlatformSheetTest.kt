@@ -140,9 +140,9 @@ class PlatformSheetTest {
     fun `a found video shows its title, its facts, and Save for the best at most 1080p`() {
         show(found(best, medium, sound))
 
-        composeRule.onNodeWithText("FOUND ON YOUTUBE").assertIsDisplayed()
+        composeRule.onNodeWithText("Found on YouTube").assertIsDisplayed()
         composeRule.onNodeWithText("Never Gonna Give You Up").assertIsDisplayed()
-        composeRule.onNodeWithText("Rick Astley · 3:33 · YouTube").assertIsDisplayed()
+        composeRule.onNodeWithText("Rick Astley · 3:33").assertIsDisplayed()
         composeRule.onNodeWithText("Save 1080p").assertIsDisplayed()
         composeRule.onNodeWithText("MP4 · ≈ 48.0 MB").assertIsDisplayed()
     }
@@ -189,7 +189,10 @@ class PlatformSheetTest {
         val state = found(best, author = null).let { it.copy(media = it.media.copy(durationSeconds = null)) }
         show(state)
 
-        composeRule.onNodeWithText("YouTube").assertIsDisplayed()
+        composeRule.onNodeWithText("Found on YouTube").assertIsDisplayed()
+        composeRule.onNodeWithText("Never Gonna Give You Up").assertIsDisplayed()
+        // No empty line under the name, which would stand it off centre beside the picture
+        composeRule.onAllNodesWithText("").assertCountEquals(0)
     }
 
     @Test

@@ -104,7 +104,9 @@ class DiagnosticsScreenScrollTest {
         // Expanded InsightsSection
         list.performScrollToNode(hasText("Insights (hide)"))
         composeRule.onNodeWithText("Insights (hide)").assertIsDisplayed().performClick()
+        list.performScrollToNode(hasText("Success rate: 80% (4 of 5)"))
         composeRule.onNodeWithText("Success rate: 80% (4 of 5)").assertIsDisplayed()
+        list.performScrollToNode(hasText("NETWORK failures: 1"))
         composeRule.onNodeWithText("NETWORK failures: 1").assertIsDisplayed()
 
         // Bottom section: last event log entry

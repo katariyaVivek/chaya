@@ -1,5 +1,6 @@
 package com.chaya.app
 
+import android.annotation.SuppressLint
 import android.app.Application
 import android.os.Build
 import android.os.StrictMode
@@ -22,10 +23,13 @@ import com.chaya.app.platform.WebViewSignIn
 import com.chaya.app.ui.theme.ThemeSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -205,8 +209,10 @@ class ChayaApplication : Application() {
     /** Which finished downloads still need their "complete" notification; one for the whole process. */
     val completionNotices = CompletionNotices(appStartedAt = System.currentTimeMillis())
 
+    private val networkMonitorDelegate = lazy<NetworkMonitor> { AndroidNetworkMonitor(this, appScope) }
+
     /** Process-scoped connectivity monitor for auto-resuming interrupted downloads. */
-    val networkMonitor: NetworkMonitor by lazy { AndroidNetworkMonitor(this, appScope) }
+    val networkMonitor: NetworkMonitor by networkMonitorDelegate
 
     /** Blocks ads and trackers in the browser; reads its lists when the browser first shows. */
     val adBlocker: AdBlocker by lazy { AdBlocker(AdBlockSettings.from(this), FilterLists.from(this)) }
@@ -252,6 +258,24 @@ class ChayaApplication : Application() {
             }
             subtitlePipelineCoordinator.start()
         }
+    }
+
+    // Application.onTerminate() is only invoked in emulated/Robolectric test environments,
+    // never on production Android devices, so calling @VisibleForTesting teardown helpers here is intentional.
+    @SuppressLint("VisibleForTests")
+    override fun onTerminate() {
+        if (networkMonitorDelegate.isInitialized()) {
+            networkMonitorDelegate.value.stop()
+        }
+        appScope.cancel()
+        runBlocking {
+            appScope.coroutineContext[Job]?.join()
+            if (::downloadManager.isInitialized) {
+                downloadManager.drainBackgroundWork()
+            }
+        }
+        ChayaDatabase.closeAndResetForTests()
+        super.onTerminate()
     }
 
     private val engineCheckStarted = AtomicBoolean(false)

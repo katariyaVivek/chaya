@@ -69,14 +69,14 @@ import com.chaya.app.ui.player.MakeSubtitlesCard
 import com.chaya.app.ui.player.PlayerSettingsSheet
 import com.chaya.app.ui.player.SleepTimer
 import com.chaya.app.ui.player.TranslateSheet
+import java.time.Instant
+import java.time.ZoneOffset
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.time.Instant
-import java.time.ZoneOffset
 
 /**
  * Verifies TalkBack heading landmarks and live-region announcements across all 9 ModalBottomSheet surfaces,
@@ -394,7 +394,7 @@ class AccessibilitySemanticsTest {
             )
         }
 
-        composeRule.onNodeWithText("CHAPTERS").assert(isHeading)
+        composeRule.onNodeWithText("Chapters").assert(isHeading)
     }
 
     @Test
@@ -694,7 +694,7 @@ class AccessibilitySemanticsTest {
             )
         }
 
-        composeRule.onNodeWithText("TRANSLATE FROM ENGLISH INTO").assert(isHeading)
+        composeRule.onNodeWithText("Translate from English into").assert(isHeading)
         composeRule.onNodeWithText("API key rejected").assert(isAssertive)
     }
 
@@ -712,7 +712,7 @@ class AccessibilitySemanticsTest {
             )
         }
 
-        composeRule.onNodeWithText("FIND THE MOMENTS WORTH WATCHING").assert(isHeading)
+        composeRule.onNodeWithText("Find the moments worth watching").assert(isHeading)
         composeRule.onNodeWithText("Model timed out").assert(isAssertive)
     }
 
@@ -729,7 +729,7 @@ class AccessibilitySemanticsTest {
             )
         }
 
-        composeRule.onNodeWithText("SAVE AS").assert(isHeading)
+        composeRule.onNodeWithText("Save as").assert(isHeading)
         composeRule.onNodeWithText("Not enough storage space").assert(isAssertive)
     }
 }

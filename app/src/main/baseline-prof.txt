@@ -1,0 +1,18 @@
+# What Android compiles ahead when Chaya is installed, so the first start and the first scroll are not run half
+# interpreted (docs/BUILD_AND_TEST.md, Baseline profile). Compose and Media3 bring their own; these are Chaya's screens.
+HSPLcom/chaya/app/MainActivity;->**(**)**
+HSPLcom/chaya/app/ChayaApplication;->**(**)**
+HSPLcom/chaya/app/home/**->**(**)**
+HSPLcom/chaya/app/library/**->**(**)**
+HSPLcom/chaya/app/downloads/**->**(**)**
+HSPLcom/chaya/app/ui/theme/**->**(**)**
+HSPLcom/chaya/app/ui/components/**->**(**)**
+HSPLcom/chaya/app/ui/navigation/**->**(**)**
+Lcom/chaya/app/MainActivity;
+Lcom/chaya/app/ChayaApplication;
+Lcom/chaya/app/home/**;
+Lcom/chaya/app/library/**;
+Lcom/chaya/app/downloads/**;
+Lcom/chaya/app/ui/theme/**;
+Lcom/chaya/app/ui/components/**;
+Lcom/chaya/app/ui/navigation/**;

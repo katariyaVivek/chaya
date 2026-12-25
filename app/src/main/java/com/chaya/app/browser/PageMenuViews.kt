@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.theme.ChayaIcons
 
 /** The menu a long press on a link or picture opens: where it leads at its head, then what can be done with it. */
 @Composable
@@ -59,7 +58,7 @@ internal fun PageMenu(pressed: PressedOn, onAction: (PageAction) -> Unit, onDism
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = MinTouchTarget)
                             .clickable(role = Role.Button) { onAction(action) }
-                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
@@ -87,7 +86,7 @@ internal fun PullIndicator(pulled: Float, modifier: Modifier = Modifier) {
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    Icons.Default.Refresh,
+                    ChayaIcons.Refresh,
                     contentDescription = if (ready) "Let go to reload" else "Pull to reload",
                     tint = if (ready) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp).rotate(pulled * 270f),

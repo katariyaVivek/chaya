@@ -17,6 +17,7 @@ import com.chaya.app.ui.player.ClipEditor
 import com.chaya.app.ui.player.ExportKind
 import com.chaya.app.ui.player.ExportPanel
 import com.chaya.app.ui.player.Exporting
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -26,7 +27,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 
 /** Shared cases from `desktop/core/tests/fixtures/export.json`, plus Android bitrate and Compose export panel tests. */
 @RunWith(RobolectricTestRunner::class)
@@ -153,13 +153,13 @@ class ClipExportTest {
                 onSave = { _, _ -> },
             )
         }
-        composeRule.onNodeWithText("STYLE").assertExists()
+        composeRule.onNodeWithText("Style").assertExists()
         composeRule.onNodeWithText("25 MB").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
         composeRule.onNodeWithText("Highlight").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
         composeRule.onNodeWithText("Subtitles (SRT)").performClick()
-        composeRule.onNodeWithText("STYLE").assertDoesNotExist()
+        composeRule.onNodeWithText("Style").assertDoesNotExist()
         composeRule.onNodeWithText("Save clip").performClick()
         assertEquals(
             listOf(

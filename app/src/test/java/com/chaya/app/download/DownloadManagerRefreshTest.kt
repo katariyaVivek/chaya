@@ -702,6 +702,8 @@ class DownloadManagerRefreshTest {
             assertEquals("$kind retry must skip eager relookup", 0, lookups.get())
             assertEquals("$kind retry must resume from saved partial bytes", listOf("/old" to "bytes=1500-"), seen)
             assertArrayEquals(whole, File(doneA.filePath!!).readBytes())
+            // Its last row may still be on its way to the database, where it would land over the one written below
+            managerA.drainBackgroundWork()
 
             // Part B: if /old later returns 403 on that retry, the run still has its automatic refresh available.
             seen.clear()

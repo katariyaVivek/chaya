@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +35,8 @@ import com.chaya.app.subtitles.LineSearch
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.clockOf
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
 
 /** "Said 12 times in 3 videos", "Said once in 1 video": how often the words searched for are said. */
 fun saidSummary(results: LineSearch.Results): String {
@@ -70,16 +69,16 @@ fun SaidRow(results: LineSearch.Results, onClick: () -> Unit, modifier: Modifier
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 4.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.ClosedCaption, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(ChayaIcons.Captions, contentDescription = null, modifier = Modifier.size(20.dp))
             Text(saidSummary(results), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp))
+            Icon(ChayaIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -101,14 +100,14 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
         Text(
             text = saidSummary(results),
             style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp).headingSemantics(),
+            modifier = Modifier.padding(start = PageMargin, end = PageMargin, bottom = 4.dp).headingSemantics(),
         )
         if (results.total > results.hits.size) {
             Text(
                 text = "The first ${results.hits.size} are listed; more words find fewer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = PageMargin, end = PageMargin, bottom = 4.dp),
             )
         }
         LazyColumn(
@@ -132,7 +131,7 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
                             .defaultMinSize(minHeight = MinTouchTarget)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClickLabel = "Play from here") { onPlay(hit) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(

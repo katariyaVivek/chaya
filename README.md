@@ -156,6 +156,9 @@ copyright notice.
 
 What Chaya carries from others keeps its own licence, and its licence travels with it:
 
+- The Android app's typeface, [Onest](https://github.com/googlefonts/onest) (SIL Open Font License 1.1, its text in
+  `app/src/main/assets/licenses/`), and its icons, [Material Symbols](https://github.com/google/material-design-icons)
+  (Apache 2.0).
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [gallery-dl](https://github.com/mikf/gallery-dl)
   (GPL-2.0), which Chaya's engine runs. They are shipped unmodified, each with its licence inside its package, and
   their source is at those addresses. Chaya's code is MIT, which the GPL-2.0 allows alongside it; an app or
