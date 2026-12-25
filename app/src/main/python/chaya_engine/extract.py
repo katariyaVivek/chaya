@@ -229,6 +229,11 @@ def _is_pinterest(url):
     return bool(_PINTEREST_HOST.fullmatch((urlparse(url).hostname or '').lower()))
 
 
+def _is_x(url):
+    host = (urlparse(url).hostname or '').lower()
+    return host == 't.co' or any(host == site or host.endswith('.' + site) for site in posts._X_HOSTS)
+
+
 def _is_pin_short_link(url):
     return (urlparse(url).hostname or '').lower() == 'pin.it'
 
@@ -244,8 +249,9 @@ def _is_post_site(url):
 
 
 def _may_hold_pictures(url, error):
-    # yt-dlp has no pin.it short links of its own, and fails on a pin of pictures ("No video formats found").
-    kinds = ('unavailable', 'unknown', 'unsupported') if _is_pinterest(url) else ('unavailable', 'unknown')
+    # yt-dlp has no pin.it short links of its own, fails on a pin of pictures ("No video formats found"), and follows
+    # external links or summary cards on X photo tweets into GenericIE ("Unsupported URL").
+    kinds = ('unavailable', 'unknown', 'unsupported') if (_is_pinterest(url) or _is_x(url)) else ('unavailable', 'unknown')
     return _is_post_site(url) and _kind_of(error) in kinds
 
 

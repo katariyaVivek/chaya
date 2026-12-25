@@ -169,9 +169,17 @@ class DownloadManagerTracksTest {
     /** Waits until [count] joins have ended and the manager has dealt with their result. */
     private suspend fun awaitJoinsEnded(count: Int) {
         val deadline = System.currentTimeMillis() + TIMEOUT_MS
-        while (merger.ended.get() < count && System.currentTimeMillis() < deadline) delay(20)
+        while (
+            (merger.ended.get() < count || merger.calls.lastOrNull()?.output?.exists() == true) &&
+            System.currentTimeMillis() < deadline
+        ) {
+            delay(20)
+        }
         assertEquals(count, merger.ended.get())
-        delay(200)
+        assertFalse(
+            "join output file was not cleaned up or renamed",
+            merger.calls.lastOrNull()?.output?.exists() == true,
+        )
     }
 
     @Test
@@ -204,6 +212,7 @@ class DownloadManagerTracksTest {
         manager.cancelDownload(1)
         hold.countDown()
         awaitJoinsEnded(1)
+        manager.drainBackgroundWork()
 
         assertEquals(DownloadState.CANCELLED, manager.downloads.value.single().state)
         assertFalse(File(path).exists())

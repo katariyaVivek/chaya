@@ -57,6 +57,32 @@ class LineSearchTest {
     }
 
     @Test
+    fun `Unicode superscript, fraction, and Roman numerals stay in search tokens while punctuation and emoji are stripped`() {
+        assertEquals(listOf("m²"), LineSearch.wordsOf("m²,"))
+        assertEquals(listOf("½"), LineSearch.wordsOf("(½)!"))
+        assertEquals(listOf("ⅳ"), LineSearch.wordsOf("«Ⅳ»"))
+        assertEquals(listOf("m²", "½", "ⅳ"), LineSearch.wordsOf("😀 m²! (½), Ⅳ…"))
+
+        val index = oneVideo(
+            1000L to "The room is 12 m² wide.",
+            3000L to "Add ½ cup of water.",
+            5000L to "Act Ⅳ begins now.",
+        )
+
+        val area = index.search("m²")
+        assertEquals(listOf(Triple(1L, 1000L, "The room is 12 m² wide.")), texts(area))
+        assertEquals(listOf("m²"), marked(area.hits[0]))
+
+        val half = index.search("½")
+        assertEquals(listOf(Triple(1L, 3000L, "Add ½ cup of water.")), texts(half))
+        assertEquals(listOf("½"), marked(half.hits[0]))
+
+        val act = index.search("Ⅳ")
+        assertEquals(listOf(Triple(1L, 5000L, "Act Ⅳ begins now.")), texts(act))
+        assertEquals(listOf("Ⅳ"), marked(act.hits[0]))
+    }
+
+    @Test
     fun `a line is found when it holds every word in any order`() {
         val index = oneVideo(
             1000L to "This is a walk in the park.",

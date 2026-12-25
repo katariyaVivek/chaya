@@ -967,7 +967,7 @@ test('Picker sets WAI-ARIA combobox role, controls, expanded state, and preserve
     assert.equal(p2.list.getAttribute('aria-labelledby'), 'player-translate-label');
     assert.equal(p2.button.getAttribute('aria-label'), null);
 
-    // Pattern 3: aria-label on <select> (ARIA14)
+    // Pattern 3: aria-label on <select> (ARIA14 -> combined via hidden label + aria-labelledby)
     const s3 = makeSelect({
       id: 'player-find-count',
       ariaLabel: 'How many',
@@ -975,9 +975,15 @@ test('Picker sets WAI-ARIA combobox role, controls, expanded state, and preserve
     });
     const p3 = new Picker(s3);
     assert.equal(p3.button.getAttribute('role'), 'combobox');
-    assert.equal(p3.button.getAttribute('aria-label'), 'How many');
-    assert.equal(p3.list.getAttribute('aria-label'), 'How many');
-    assert.equal(p3.button.getAttribute('aria-labelledby'), null);
+    assert.equal(p3.button.getAttribute('aria-label'), null);
+    assert.equal(p3.list.getAttribute('aria-label'), null);
+    assert.equal(p3.button.getAttribute('aria-labelledby'), 'player-find-count-label player-find-count-value');
+    assert.equal(p3.list.getAttribute('aria-labelledby'), 'player-find-count-label');
+    const hiddenLabel = p3.root.children.find((el) => el.id === 'player-find-count-label');
+    assert.ok(hiddenLabel, 'expected hidden label span inside picker root');
+    assert.equal(hiddenLabel.tagName, 'SPAN');
+    assert.equal(hiddenLabel.hidden, true);
+    assert.equal(hiddenLabel.textContent, 'How many');
   });
 });
 
@@ -1121,3 +1127,82 @@ test('Picker clamps or clears aria-activedescendant when options change while op
     assert.equal(picker.button.getAttribute('aria-activedescendant'), null);
   });
 });
+
+// ── Text scaling (rem typography & scalable primitives) ──────────────────────────────────
+
+test('all desktop typography tokens use rem units, match 16px baseline pixels, and hold across Day, Night, and reduced-motion', () => {
+  const expectedPx = {
+    '--text-sm': 13,
+    '--leading-sm': 18,
+    '--text-md': 14,
+    '--leading-md': 20,
+    '--text-lg': 16,
+    '--leading-lg': 24,
+    '--title-size': 24,
+    '--title-leading': 32,
+    '--wordmark-size': 20,
+  };
+
+  const entryPaths = [
+    ['Day default', new Map(day)],
+    ['Night picked', new Map([...day, ...nightPicked])],
+    ['Night system', new Map([...day, ...nightSystem])],
+    ['Reduced motion picked', new Map([...day, ...reducedPicked])],
+    ['Reduced motion system', new Map([...day, ...reducedSystem])],
+  ];
+
+  for (const [mode, tokens] of entryPaths) {
+    for (const [name, px] of Object.entries(expectedPx)) {
+      const value = tokens.get(name);
+      assert.ok(value, `${mode}: missing ${name}`);
+      const m = value.match(/^(\d+(?:\.\d+)?)rem$/);
+      assert.ok(m, `${mode}: ${name} must use rem units, got "${value}"`);
+      assert.equal(Number(m[1]) * 16, px, `${mode}: ${name} (${value}) must equal ${px}px at 16px root`);
+    }
+    const controlHeight = tokens.get('--control-height');
+    assert.ok(controlHeight, `${mode}: missing --control-height`);
+    assert.doesNotMatch(controlHeight, /^\d+(?:\.\d+)?px$/, `${mode}: --control-height must scale, got "${controlHeight}"`);
+  }
+});
+
+test('desktop stylesheets contain zero px font-size, font shorthand size, or line-height declarations', () => {
+  const sheets = [
+    ['desktop/design/tokens.css', tokensCss],
+    ['desktop/design/components.css', componentsCss],
+    ['desktop/app/ui/app.css', appCss],
+  ];
+
+  for (const [file, src] of sheets) {
+    const clean = src.replace(/\/\*[\s\S]*?\*\//g, '');
+    const offenders = [];
+    for (const m of clean.matchAll(/(?<![\w-])(font-size|line-height|font)\s*:\s*([^;{}]+);/g)) {
+      const [, prop, val] = m;
+      if (/\b\d+(?:\.\d+)?px\b/.test(val)) {
+        offenders.push(`${prop}: ${val.trim()}`);
+      }
+    }
+    assert.deepEqual(offenders, [], `${file} contains px typography declarations: ${offenders.join(', ')}`);
+  }
+});
+
+test('text-bearing design primitives use min-height while DownloadButton ring states keep 40px geometry', () => {
+  const clean = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleBody = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const matches = [...clean.matchAll(new RegExp(`(?:^|[}\\n])\\s*${escaped}\\s*\\{([^}]*)\\}`, 'g'))];
+    assert.ok(matches.length > 0, `expected rule for ${selector}`);
+    return matches.map((m) => m[1]).join('\n');
+  };
+
+  for (const selector of ['.pill', '.finding', '.urlbar__field', '.picker__button']) {
+    const body = ruleBody(selector);
+    assert.match(body, /(?<![\w-])min-height\s*:/, `${selector} must declare min-height`);
+    assert.doesNotMatch(body, /(?<![\w-])height\s*:/, `${selector} must not lock a fixed height`);
+  }
+
+  assert.match(ruleBody('.urlbar__input'), /align-self\s*:\s*stretch\b/, 'the address input must fill its field, so a click anywhere in it types');
+
+  const ringStates = ruleBody('.dl:is([data-state="progress"], [data-state="paused"], [data-state="done"])');
+  assert.match(ringStates, /(?<![\w-])height\s*:\s*40px\b/, 'DownloadButton ring states must preserve 40px ring height');
+});
+

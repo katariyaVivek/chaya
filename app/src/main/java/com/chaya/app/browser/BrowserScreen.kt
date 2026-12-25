@@ -40,14 +40,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.platform.LocalDensity
-import com.chaya.app.ui.components.ScrollBars
-import com.chaya.app.ui.components.trackScrollBars
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,17 +64,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.doOnAttach
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnAttach
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,6 +91,7 @@ import com.chaya.app.adblock.NavigationGuard
 import com.chaya.app.adblock.PublicSuffixSites
 import com.chaya.app.adblock.ScriptletBridge
 import com.chaya.app.adblock.engine.FilterEngine
+import com.chaya.app.ai.AiResult
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaNamer
@@ -104,30 +99,33 @@ import com.chaya.app.detection.MediaRanker
 import com.chaya.app.detection.RankedMedia
 import com.chaya.app.history.BrowsingRecord
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.history.Suggestion
 import com.chaya.app.home.BarAction
 import com.chaya.app.home.BarMiddle
 import com.chaya.app.home.ChayaBar
 import com.chaya.app.home.HomeShelf
 import com.chaya.app.home.Place
-import com.chaya.app.history.Suggestion
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.MediaKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
+import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
-import com.chaya.app.ai.AiResult
-import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.ui.components.PlatformSheet
 import com.chaya.app.ui.components.ProfileSheet
 import com.chaya.app.ui.components.QualitySelectorSheet
+import com.chaya.app.ui.components.ScrollBars
 import com.chaya.app.ui.components.TabGrid
+import com.chaya.app.ui.components.trackScrollBars
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.LocalReducedMotion
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.pressScale
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
@@ -1010,7 +1008,8 @@ fun BrowserScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                // On a new tab it heads the page's own column; over a web page it takes the room
+                                .padding(horizontal = if (uiState.homeVisible) PageMargin else 12.dp, vertical = 8.dp)
                         ) {
                             AddressBar(
                                 url = uiState.address,
@@ -1339,7 +1338,7 @@ internal fun ThoroughScanFabOverlay(
             onClick = onClick,
             icon = {
                 Icon(
-                    imageVector = Icons.Default.Search,
+                    imageVector = ChayaIcons.Search,
                     contentDescription = null,
                 )
             },

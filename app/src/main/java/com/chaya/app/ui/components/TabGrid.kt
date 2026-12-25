@@ -4,7 +4,6 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,20 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -63,22 +55,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.browser.TabSummary
 import com.chaya.app.detection.MediaUrlClassifier
-import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.PageMargin
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * Every open tab as a card in two columns, as Chrome shows them: the site's icon, the title and a close button,
@@ -162,29 +155,13 @@ fun TabGrid(
             }
         },
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                // The header every screen has: what is here, and its menu in a tonal circle.
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                // The header every screen has: what is here, and its menu.
                 val open = tabs.size - closing.size
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (open == 1) "1 tab" else "$open tabs",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f).headingSemantics(),
-                    )
+                ScreenHeader(if (open == 1) "1 tab" else "$open tabs") {
                     Box {
                         var menuOpen by remember { mutableStateOf(false) }
-                        TouchTargetCircleButton(
-                            onClick = { menuOpen = true },
-                            visualSize = 44.dp,
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More tab actions")
-                        }
+                        HeaderButton(ChayaIcons.More, "More tab actions", onClick = { menuOpen = true })
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text("Close all tabs") },
@@ -196,21 +173,21 @@ fun TabGrid(
                         }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 TextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("Search your tabs") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    leadingIcon = { Icon(ChayaIcons.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        focusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedIndicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin),
                 )
             }
         },
@@ -227,7 +204,7 @@ fun TabGrid(
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 state = gridState,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = PageMargin, end = PageMargin, top = 8.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize().padding(padding),
@@ -302,7 +279,7 @@ private fun TabCard(tab: TabSummary, shown: Boolean, picturesVersion: Int, onOpe
             .background(container)
             .semantics { selected = shown }
             .clickable(onClick = onOpen)
-            .padding(6.dp),
+            .padding(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
@@ -313,7 +290,7 @@ private fun TabCard(tab: TabSummary, shown: Boolean, picturesVersion: Int, onOpe
                 Image(icon, contentDescription = null, modifier = Modifier.size(16.dp).clip(CircleShape))
             } else {
                 Icon(
-                    imageVector = if (tab.isStartScreen) Icons.Default.Home else Icons.Default.Public,
+                    imageVector = if (tab.isStartScreen) ChayaIcons.Home else ChayaIcons.Globe,
                     contentDescription = null,
                     tint = content,
                     modifier = Modifier.size(16.dp),
@@ -329,7 +306,7 @@ private fun TabCard(tab: TabSummary, shown: Boolean, picturesVersion: Int, onOpe
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = onClose, modifier = Modifier.size(MinTouchTarget)) {
-                Icon(Icons.Default.Close, contentDescription = "Close $title", tint = content, modifier = Modifier.size(18.dp))
+                Icon(ChayaIcons.Close, contentDescription = "Close $title", tint = content, modifier = Modifier.size(18.dp))
             }
         }
         Box(

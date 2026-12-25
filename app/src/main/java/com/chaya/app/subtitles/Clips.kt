@@ -101,9 +101,9 @@ object Clips {
         return name.ifEmpty { words.firstOrNull()?.let { Subtitles.takeCodePoints(it, 40) }.orEmpty() }
     }
 
-    /** What an edge snaps to: each line's start or end ([start] says which), and the chapters' starts. */
+    /** What an edge snaps to: each line's and chapter's start or end ([start] says which). */
     fun edges(lines: List<SubtitleLine>, chapters: List<Chapter>, start: Boolean): List<Long> =
-        lines.map { if (start) it.start else it.end } + chapters.map { it.start }
+        lines.map { if (start) it.start else it.end } + chapters.map { if (start) it.start else it.end }
 
     /** Where an edge let go at [ms] goes: the nearest of [edges] within [SNAP], else the nearest tenth of a second. */
     fun snap(edges: List<Long>, ms: Long): Long {

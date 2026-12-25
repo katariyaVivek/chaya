@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /** Scriptlet rules from uBlock Origin's lists, and the navigations the lists stop. */
 class ScriptletRulesTest {
@@ -161,5 +162,17 @@ class ScriptletRulesTest {
         // A rule for one kind of request only (an image) does not stop a page going there
         assertFalse(e.shouldBlockNavigation("https://tracker.example/pixel.gif", page))
         assertFalse(e.shouldBlockNavigation("https://news.example/story", page))
+    }
+
+    @Test
+    fun `scriptlet site lists normalize with root locale under Turkish default locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            val e = engine("INSTAGRAM.COM##+js(nobab)")
+            assertEquals(listOf(listOf("nobab")), e.on("https://WWW.INSTAGRAM.COM/"))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

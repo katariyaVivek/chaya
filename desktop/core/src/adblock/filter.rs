@@ -1,35 +1,105 @@
 //! One network rule, such as `||ads.example.com/banner^$script,third-party`, after parsing, and the sites a rule
 //! is limited to.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use regex::{Regex, RegexBuilder};
 
 use super::{kind, PageContext, Request};
 
-/// A rule written as a regular expression (`/^https?:\/\/[a-z]{8}\.com\//`), compiled the first time a request
-/// reaches it: most are never tried, since a rule is looked up by a word of its address or by the sites it is for.
+/// A rule written as a regular expression (`/^https?:\/\/[a-z]{8}\.com\//`), validated and compiled eagerly when
+/// added so invalid or unsupported syntax is rejected rather than counted and silently ignored.
 pub(crate) struct RegexRule {
     pub source: String,
-    match_case: bool,
-    compiled: OnceLock<Option<Regex>>,
+    compiled: Regex,
 }
 
 impl RegexRule {
-    pub fn new(source: &str, match_case: bool) -> RegexRule {
-        RegexRule { source: source.to_string(), match_case, compiled: OnceLock::new() }
+    /// Compiles `source` if this engine reads it as JavaScript does and it fits within the size cap.
+    pub fn compile(source: &str, match_case: bool) -> Option<RegexRule> {
+        if !is_supported_regex(source) {
+            return None;
+        }
+        let compiled = RegexBuilder::new(source).case_insensitive(!match_case).size_limit(1 << 20).build().ok()?;
+        Some(RegexRule { source: source.to_string(), compiled })
     }
 
-    /// Whether the expression matches `url`; one this engine cannot read (lists write JavaScript's, and Rust's
-    /// refuses look-arounds and back-references) matches nothing.
     pub fn is_match(&self, url: &str) -> bool {
-        self.compiled
-            .get_or_init(|| {
-                RegexBuilder::new(&self.source).case_insensitive(!self.match_case).size_limit(1 << 20).build().ok()
-            })
-            .as_ref()
-            .is_some_and(|re| re.is_match(url))
+        self.compiled.is_match(url)
     }
+}
+
+/// Rejects regex constructs JavaScript has and Rust's `regex` lacks or reads differently (Android's engine has
+/// look-arounds and back-references, so it keeps those rules): empty patterns, `[^]`,
+/// look-arounds, back-references, named capture groups (`(?<` / `(?P<`), and character-class intersections (`&&`
+/// inside `[...]`). Escaped sequences and character-class literals are skipped so valid patterns still compile.
+pub(crate) fn is_supported_regex(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut in_class = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_class {
+            match b {
+                b'\\' => {
+                    if i + 1 >= bytes.len() {
+                        return false;
+                    }
+                    i += 2;
+                }
+                b'&' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => return false,
+                b']' => {
+                    in_class = false;
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        } else {
+            match b {
+                b'\\' => {
+                    if i + 1 >= bytes.len() {
+                        return false;
+                    }
+                    let next = bytes[i + 1];
+                    if (b'1'..=b'9').contains(&next) {
+                        return false;
+                    }
+                    if next == b'k' && i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                        return false;
+                    }
+                    i += 2;
+                }
+                b'[' => {
+                    if i + 2 < bytes.len() && bytes[i + 1] == b'^' && bytes[i + 2] == b']' {
+                        return false;
+                    }
+                    in_class = true;
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'^' {
+                        i += 1;
+                    }
+                    if i < bytes.len() && bytes[i] == b']' {
+                        i += 1;
+                    }
+                }
+                b'(' => {
+                    if i + 2 < bytes.len() && bytes[i + 1] == b'?' {
+                        match bytes[i + 2] {
+                            b'=' | b'!' | b'<' => return false,
+                            b'P' if i + 3 < bytes.len() && bytes[i + 3] == b'<' => return false,
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    true
 }
 
 #[derive(Clone)]

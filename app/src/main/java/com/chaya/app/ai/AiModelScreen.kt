@@ -1,22 +1,16 @@
 package com.chaya.app.ai
 
-import com.chaya.app.ui.components.assertiveLiveRegion
-import com.chaya.app.ui.components.headingSemantics
-import com.chaya.app.ui.components.politeLiveRegion
-
-import com.chaya.app.ui.components.MinTouchTarget
-import com.chaya.app.ui.components.ScreenHeader
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.consumeWindowInsets
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -52,10 +46,16 @@ import com.chaya.app.speech.CloudListener
 import com.chaya.app.speech.CloudSpeech
 import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Sound16k
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.components.politeLiveRegion
+import com.chaya.app.ui.theme.PageMargin
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What *Test* or the model list last said: nothing yet, asking, or its answer in words. */
 sealed class Checking {
@@ -242,7 +242,7 @@ fun AiModelContent(
                 .imePadding()
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = PageMargin, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             InUse(settings, keySaved, savedKeys, own)
@@ -312,8 +312,8 @@ private fun InUse(settings: AiSettings, keySaved: Boolean, savedKeys: Set<String
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("IN USE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("In use", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Translation and highlights", style = MaterialTheme.typography.titleSmall)
             Text(
                 when {
@@ -324,7 +324,7 @@ private fun InUse(settings: AiSettings, keySaved: Boolean, savedKeys: Set<String
                 },
                 style = MaterialTheme.typography.bodyLarge,
             )
-            Text("Make subtitles", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+            Text("Make subtitles", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
             val clouds = CloudSpeech.entries.filter { it.service in savedKeys }.map { "${it.label} (${it.model})" } +
                 listOfNotNull(own.takeIf { it.ready }?.let { "${it.host ?: "your service"} (${it.model})" })
             Text(
@@ -399,7 +399,7 @@ private fun ServiceFields(
                             model = name
                             actions.choose(settings.copy(model = name))
                         }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 12.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(

@@ -57,3 +57,53 @@ export function tabKey(names, currentIndex, key) {
       return null;
   }
 }
+
+/**
+ * Next index in a horizontal roving-tabindex group (`#cut-chapters`, `#cut-clips`) for `ArrowLeft`, `ArrowRight`
+ * (wrapping), `Home`, and `End`; returns `null` for any other key or an empty group.
+ */
+export function rovingIndex(count, currentIndex, key) {
+  if (!Number.isInteger(count) || count <= 0) return null;
+  const at = Number.isInteger(currentIndex) && currentIndex >= 0 && currentIndex < count ? currentIndex : 0;
+  switch (key) {
+    case 'ArrowLeft':
+      return (at - 1 + count) % count;
+    case 'ArrowRight':
+      return (at + 1) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Sets `tabIndex = 0` on the active item (or first item if `activeIndex` is out of range) and `-1` on all siblings.
+ * Returns the resolved active index, or `-1` when `items` is empty.
+ */
+export function applyRovingTabIndex(items, activeIndex = 0) {
+  const list = [...items];
+  if (list.length === 0) return -1;
+  const idx = Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex < list.length ? activeIndex : 0;
+  list.forEach((el, i) => {
+    el.tabIndex = i === idx ? 0 : -1;
+  });
+  return idx;
+}
+
+/**
+ * Moves roving `tabIndex` and keyboard focus within `items` from `currentEl` on `ArrowLeft`, `ArrowRight`, `Home`,
+ * or `End`. Returns `true` when the key was handled.
+ */
+export function moveRovingFocus(items, currentEl, key) {
+  const list = [...items];
+  const at = list.indexOf(currentEl);
+  if (at === -1) return false;
+  const next = rovingIndex(list.length, at, key);
+  if (next === null) return false;
+  applyRovingTabIndex(list, next);
+  list[next]?.focus?.();
+  return true;
+}
