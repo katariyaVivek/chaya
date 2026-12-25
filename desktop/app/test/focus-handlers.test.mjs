@@ -1625,7 +1625,7 @@ test('the find box asks only about the downloads the view shows, again when the 
     makeTask(2, { kind: 'video', site: 'youtube', title: 'Medison', state: 'downloading' }),
   ];
   const app = await bootApp({ tasks });
-  const asked = () => app.invokeCalls.filter((c) => c.cmd === 'find_downloads').map((c) => c.args.among);
+  const asked = (cmd = 'find_downloads') => app.invokeCalls.filter((c) => c.cmd === cmd).map((c) => c.args.among);
 
   try {
     app.doc.getElementById('place-library').click();
@@ -1634,11 +1634,13 @@ test('the find box asks only about the downloads the view shows, again when the 
     box.dispatchEvent(app.makeEvent('input'));
     await until(() => asked().length === 1, 'the names asked for');
     assert.equal(asked()[0], null, 'the list shows every download');
+    await until(() => asked('search_lines').length === 1, 'the lines asked for');
 
     const views = app.doc.getElementById('downloads-view');
     views.querySelector('[data-view="grid"]').click();
     await until(() => asked().length === 2, 'the names asked for again in the grid');
     assert.deepEqual(asked()[1], [1], 'the grid holds only what is saved');
+    assert.deepEqual(asked('search_lines'), [null, [1]], 'and so do the lines, by whose names they may be guessed at');
 
     // One saved meanwhile joins it
     app.emit('download', { type: 'changed', task: { ...tasks[1], state: 'completed' } });

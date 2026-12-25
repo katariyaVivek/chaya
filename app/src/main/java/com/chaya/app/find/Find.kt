@@ -185,14 +185,19 @@ class FindText(names: List<String>, also: List<String> = emptyList()) {
 /** One word looked for: as [typed], folded, without the punctuation at its ends. */
 internal class Word private constructor(val typed: String, private val bare: IntArray) {
 
-    /** Its letters and digits alone: "spider-man" is "spiderman", "#shorts" is "shorts". */
-    val plain = String(bare, 0, bare.size)
+    private val splitsNumber = splitsNumber(codePoints(typed) { true })
+
+    /**
+     * Its letters and digits alone: "spider-man" is "spiderman", "#shorts" is "shorts". Null for digits split by a point
+     * or colon, another number without it ("3.5" is not "35").
+     */
+    private val plain: String? = if (splitsNumber) null else String(bare, 0, bare.size)
 
     /**
      * Whether it is also found across split words: not with a sign in it, which bare letters would lose ("R&B"), nor
      * with digits split by a point or colon ("3.5" is not "35").
      */
-    private val joins = typed.none { it in SIGNS } && !splitsNumber(codePoints(typed) { true })
+    private val joins = typed.none { it in SIGNS } && !splitsNumber
 
     val slips = slipsIn(typed, bare)
 
@@ -261,7 +266,7 @@ internal class Word private constructor(val typed: String, private val bare: Int
     }
 
     /** Where [folded], whose words are at [words], holds it, its signs and punctuation let go. */
-    fun held(folded: String, words: IntArray): IntRange? = place(folded, typed) ?: place(folded, plain) ?: across(folded, words)
+    fun held(folded: String, words: IntArray): IntRange? = place(folded, typed) ?: plain?.let { place(folded, it) } ?: across(folded, words)
 
     private fun place(folded: String, word: String): IntRange? =
         folded.indexOf(word).takeIf { it >= 0 }?.let { it until it + word.length }

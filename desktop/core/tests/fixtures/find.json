@@ -532,6 +532,16 @@
       "closest": false
     },
     {
+      "name": "nor guessed at without its point",
+      "query": "3.5",
+      "items": [
+        "35 tips",
+        "3 5"
+      ],
+      "kept": [],
+      "closest": false
+    },
+    {
       "name": "a number is not found across a point",
       "query": "35",
       "items": [

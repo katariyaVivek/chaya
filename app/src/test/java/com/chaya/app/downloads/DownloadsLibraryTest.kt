@@ -232,12 +232,17 @@ class DownloadsLibraryTest {
     @Test
     fun `a download the view does not show is no match in place of one it does`() {
         val clip = running.copy(title = "Medison", fileName = "Medison.mp4")
-        show(tasks = listOf(zoo.copy(title = "Madison", fileName = "Madison.mp4"), cat, clip))
+        val reaches = mutableListOf<LineSearch.Reach>()
+        show(
+            tasks = listOf(zoo.copy(title = "Madison", fileName = "Madison.mp4"), cat, clip),
+            searchLines = { _, _, _, reach -> LineSearch.Results().also { reaches += reach } },
+        )
 
         // The grid shows what is saved, not the download still running that holds the word as typed
         composeRule.onNodeWithContentDescription("Search downloads").performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput("medison")
         composeRule.onNodeWithContentDescription("Madison").assertExists()
+        composeRule.waitUntil(5_000) { reaches == listOf(LineSearch.Reach.CLOSEST) }
         composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
 
         // The list shows both, so there the one as typed is the match
@@ -245,12 +250,15 @@ class DownloadsLibraryTest {
         composeRule.onNodeWithText("Show as list").performClick()
         composeRule.onNodeWithText("Medison").assertExists()
         composeRule.onNodeWithText("Madison").assertDoesNotExist()
+        // What is said is searched again too, no longer guessing
+        composeRule.waitUntil(5_000) { reaches.drop(1) == listOf(LineSearch.Reach.AS_TYPED) }
         composeRule.onNodeWithText("No exact match. These are the closest.").assertDoesNotExist()
 
         // And only what is done
         composeRule.onNodeWithContentDescription("Showing all").performClick()
         composeRule.onNodeWithText("Done").performClick()
         composeRule.onNodeWithText("Madison").assertExists()
+        composeRule.waitUntil(5_000) { reaches.drop(2) == listOf(LineSearch.Reach.CLOSEST) }
         composeRule.onNodeWithText("No exact match. These are the closest.").assertExists()
     }
 

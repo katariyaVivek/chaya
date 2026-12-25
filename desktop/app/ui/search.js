@@ -185,6 +185,10 @@ export function lineSearch({ invoke, box, among, open, clock, languageName, chan
       if (!worthSearching(text)) now();
       else timer = setTimeout(now, PAUSE);
     },
+    /** Searches for the same words again: the list shows other downloads now. */
+    again() {
+      if (worthSearching(query)) now();
+    },
     /** How many lines are on show. */
     get shown() {
       return shown;

@@ -147,7 +147,8 @@ struct Word {
     typed: String,
     /// Its letters and digits alone: "spider-man" is "spiderman", "#shorts" is "shorts".
     bare: Vec<char>,
-    plain: String,
+    /// The same as one string; None for digits split by a point or colon, another number without it ("3.5" is not "35").
+    plain: Option<String>,
     /// Whether it is also found across split words: not with a sign in it, which bare letters would lose ("R&B"), nor
     /// with digits split by a point or colon ("3.5" is not "35").
     joins: bool,
@@ -166,7 +167,13 @@ impl Word {
         let split_number = letters.windows(3).any(|w| w[0].is_numeric() && !in_word(w[1]) && w[2].is_numeric());
         let joins = !split_number && !typed.contains(is_sign);
         let slips = slips(typed, &bare);
-        Some(Word { typed: typed.to_string(), plain: bare.iter().collect(), bare, joins, slips })
+        Some(Word {
+            typed: typed.to_string(),
+            plain: (!split_number).then(|| bare.iter().collect()),
+            bare,
+            joins,
+            slips,
+        })
     }
 
     /// Whether `folded`, whose words are `words`, holds it as typed.
@@ -227,7 +234,7 @@ impl Word {
     /// Where `folded`, whose words are `words`, holds it, its signs and punctuation let go.
     fn held(&self, folded: &str, words: &[Range<usize>]) -> Option<Range<usize>> {
         let find = |word: &str| folded.find(word).map(|at| at..at + word.len());
-        find(&self.typed).or_else(|| find(&self.plain)).or_else(|| {
+        find(&self.typed).or_else(|| find(self.plain.as_deref()?)).or_else(|| {
             let across = self.joins.then(|| self.is_across(folded, words)).flatten()?;
             Some(words[across.start].start..words[across.end - 1].end)
         })

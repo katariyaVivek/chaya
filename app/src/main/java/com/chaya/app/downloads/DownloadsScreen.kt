@@ -334,7 +334,9 @@ internal fun DownloadsContent(
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
     var said by remember { mutableStateOf(LineSearch.Results()) }
     var saidOpen by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(searchLines, searching, query, kind, site, tasks) {
+    // A title that holds the words says they are spelt as meant: nothing said is guessed at then
+    val reach = if (kept.items.isNotEmpty() && !kept.closest) LineSearch.Reach.AS_TYPED else LineSearch.Reach.CLOSEST
+    LaunchedEffect(searchLines, searching, query, kind, site, tasks, reach) {
         val find = searchLines
         if (find == null || !searching || query.isBlank()) {
             said = LineSearch.Results()
@@ -344,9 +346,7 @@ internal fun DownloadsContent(
         delay(SEARCH_PAUSE_MS)
         val finished = tasks.filter { it.state == DownloadState.COMPLETED }
         val among = LibraryFilter(kind, site).keep(finished).items.map { it.id }.toSet()
-        // A title that holds the words says they are spelt as meant: nothing said is guessed at then
-        val spelt = kept.items.isNotEmpty() && !kept.closest
-        said = find(query, finished, among, if (spelt) LineSearch.Reach.AS_TYPED else LineSearch.Reach.CLOSEST)
+        said = find(query, finished, among, reach)
     }
     val sections = remember(kept, filter) { groupDownloads(kept.items, filter) }
     val items = remember(kept) { libraryItems(kept.items) }

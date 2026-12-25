@@ -1114,7 +1114,7 @@ const names = nameSearch({
 const said = lineSearch({
   invoke: (command, args) => tauri.core.invoke(command, args),
   box: document.getElementById('downloads-lines'),
-  among: chosen,
+  among: inView,
   open: (id, from) => openPlayer(id, from),
   clock,
   languageName,
@@ -1555,6 +1555,7 @@ gridRunning.addEventListener('click', () => chooseView('list'));
 function chooseView(choice) {
   showView(choice);
   names.again();
+  said.again();
 }
 
 // ── Home (Stage) ────────────────────────────────────────────────────────────────────────────
