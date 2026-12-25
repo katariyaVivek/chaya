@@ -4253,6 +4253,8 @@ const foundFiles = fileSearch({
   size: fileSize,
   clock: clockOf,
   shown: (on) => document.body.classList.toggle('finding-files', on),
+  remembered,
+  remember,
 });
 
 document.getElementById('address-form').addEventListener('submit', (e) => {

@@ -165,10 +165,19 @@ and video ads emptied on every site.
 
 ### Finding files by name (`filesearch/`, `chaya_engine/search.py`)
 
-- `search.search(source, words, kind)` asks one place: `odcrawler` (ODCrawler's Elasticsearch, its own fuzzy query on
+- `search.search(source, words, kind, cache, newest, sites)` asks one place: `odcrawler` (ODCrawler's Elasticsearch, its own fuzzy query on
   names and addresses), `archive` (the Internet Archive's search with `~`, then the files inside each item), `eyedex`
   (its results page; it forgives no typo, so words it does not know are asked again as ODCrawler's names spell them) or
-  `sites` (yt-dlp's `ytsearch` and `scsearch`). It answers JSON: results, or why there are none.
+  `sites` (yt-dlp's `ytsearch` and `scsearch`), one of `catalogs.py` (Dailymotion, PeerTube, Audius, NASA, F-Droid,
+  arXiv), `torrents` (`torrents.py`) or `mine`, the person's own. It answers JSON: results, or why there are none.
+- `own_sites.py` reads the sites the person lists: front page, feeds, sitemap, then the pages these lead to, a few
+  seconds at every search, remembered as one JSON file a site in the cache folder. `status` reads them when the list
+  changes, and forgets any site no longer in it: the app's list is the only list.
+  It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
+- `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
+  before it is kept, and run on its own thread with the `helpers` and `novaprinter` modules it expects made for that one
+  search. It cannot be stopped, so after 20 seconds its rows are taken and it is left to end at its next request. It is
+  not sandboxed: the apps' warning is the safeguard, and their `isPlugin` must cover every address `is_plugin` takes.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
@@ -176,7 +185,8 @@ and video ads emptied on every site.
   address that was judged (`_PublicOnly`), so a name cannot answer differently the second time: anyone can put an
   address in an index.
 - `FileSearch` asks all the places at once and shows each answer as it comes. Python cannot be stopped halfway, so an
-  answer to a search already left is dropped by its number. A file is saved by `DownloadManager` as any link is; a
+  answer to a search already left is dropped by its number. Answers serve the same search again for five minutes (on
+  Windows, in `files.rs`), all but those of the person's sites, of which every search knows more. A file is saved by `DownloadManager` as any link is; a
   video's page is handed to `SharedLinks`, as a shared link is.
 - Tested in Python against a local server (typos, dead links, redirects, private addresses, each place's failures), in
   Kotlin (parsing, late answers, *Try again*, the screen), and on a device through Chaquopy (`EngineOnDeviceTest`).

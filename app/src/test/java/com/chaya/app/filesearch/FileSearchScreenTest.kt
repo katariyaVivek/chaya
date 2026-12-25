@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.isWords
@@ -44,24 +45,29 @@ class FileSearchScreenTest {
     )
     private val video = FoundFile(
         name = "Big Buck Bunny on YouTube", url = "https://www.youtube.com/watch?v=1", source = FileSource.SITES,
-        kind = SearchKind.VIDEO, score = 80, isLink = true, host = "youtube.com", title = "Blender",
+        kind = SearchKind.VIDEO, score = 80, foundAs = FoundAs.VIDEO_PAGE, host = "youtube.com", title = "Blender",
     )
 
     private fun run(vararg answers: Pair<FileSource, SourceAnswer>, kind: SearchKind? = null) =
-        FileSearchRun(1, "big buck buny", kind, FileSource.entries.associateWith { SourceAnswer.Found(emptyList()) } + answers)
+        FileSearchRun(1, FileQuery("big buck buny", kind), FileSource.entries.associateWith { SourceAnswer.Found(emptyList()) } + answers)
 
-    private fun show(run: FileSearchRun?, saved: Set<String> = emptySet()) = composeRule.setContent {
+    private fun show(run: FileSearchRun?, saved: Set<String> = emptySet(), hasSites: Boolean = false) = composeRule.setContent {
         ChayaTheme {
             FileSearchContent(
-                initialWords = run?.words.orEmpty(),
-                initialKind = run?.kind,
+                initial = run?.query ?: FileQuery(""),
                 run = run,
+                hasSites = hasSites,
                 saved = saved,
-                onSearch = { words, kind -> events += "search $words ${kind?.id}" },
+                onSearch = {
+                    events += listOfNotNull("search ${it.words} ${it.kind?.id}", "newest".takeIf { _ -> it.newest }, "mine".takeIf { _ -> it.onlyMine })
+                        .joinToString(" ")
+                },
                 onTryAgain = { events += "again" },
                 onSave = { events += "save ${it.name}" },
                 onOpenPage = { events += "page $it" },
                 onOpenLink = { events += "link $it" },
+                onOpenTorrent = { events += "torrent ${it.url}" },
+                onManageSites = { events += "sites" },
                 onNavigateBack = {},
             )
         }
@@ -70,7 +76,7 @@ class FileSearchScreenTest {
     @Test
     fun `words typed are searched for, of the kind chosen`() {
         show(null)
-        composeRule.onNodeWithText("Documents").performClick()
+        composeRule.onNodeWithText("Documents").performScrollTo().performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput("moby dick")
         composeRule.onNode(hasSetTextAction()).performImeAction()
         assertEquals(listOf("search moby dick document"), events)
@@ -79,15 +85,45 @@ class FileSearchScreenTest {
     @Test
     fun `another kind searches again at once, and tapped twice every kind`() {
         show(run())
-        composeRule.onNodeWithText("Audio").performClick()
-        composeRule.onNodeWithText("Audio").performClick()
+        composeRule.onNodeWithText("Audio").performScrollTo().performClick()
+        composeRule.onNodeWithText("Audio").performScrollTo().performClick()
         assertEquals(listOf("search big buck buny audio", "search big buck buny null"), events)
+    }
+
+    @Test
+    fun `the newest, and only the person's sites, are searched for again at once`() {
+        show(run(), hasSites = true)
+        composeRule.onNodeWithText("Newest first").performClick()
+        composeRule.onNodeWithText("Only your sites").performClick()
+        composeRule.onNodeWithText("Newest first").performClick()
+        composeRule.onNodeWithContentDescription("Your sites").performClick()
+        assertEquals(
+            listOf("search big buck buny null newest", "search big buck buny null newest mine", "search big buck buny null mine", "sites"),
+            events,
+        )
+    }
+
+    @Test
+    fun `without sites of the person's own there is nothing to search only`() {
+        show(run())
+        composeRule.onNodeWithText("Only your sites").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a page opens in the browser and a torrent in the torrent app`() {
+        val page = film.copy(name = "A story", url = "https://a.example/story", source = FileSource.MINE, foundAs = FoundAs.PAGE)
+        val torrent = film.copy(name = "Ubuntu", url = "magnet:?xt=urn:btih:aa", source = FileSource.TORRENTS, foundAs = FoundAs.TORRENT, seeds = 4)
+        show(run(FileSource.MINE to SourceAnswer.Found(listOf(page)), FileSource.TORRENTS to SourceAnswer.Found(listOf(torrent))))
+        composeRule.onNodeWithText("A story").performClick()
+        composeRule.onNodeWithContentDescription("Open A story").performClick()
+        composeRule.onNodeWithContentDescription("Open Ubuntu in your torrent app").performClick()
+        assertEquals(listOf("page https://a.example/story", "page https://a.example/story", "torrent magnet:?xt=urn:btih:aa"), events)
     }
 
     @Test
     fun `words from the address bar are looked for among every kind, whatever the last search was for`() {
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
-        viewModel.search("moonlight sonata", SearchKind.AUDIO)
+        viewModel.search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         composeRule.setContent {
             ChayaTheme {
                 FileSearchScreen("big buck bunny", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel)
@@ -95,14 +131,14 @@ class FileSearchScreenTest {
         }
         composeRule.waitForIdle()
 
-        assertEquals("big buck bunny" to null, viewModel.run.value?.let { it.words to it.kind })
+        assertEquals("big buck bunny" to null, viewModel.run.value?.query?.let { it.words to it.kind })
         composeRule.onNodeWithText("Audio").assertIsNotSelected()
     }
 
     @Test
     fun `the last search is shown again with its kind`() {
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
-        viewModel.search("moonlight sonata", SearchKind.AUDIO)
+        viewModel.search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         composeRule.setContent {
             ChayaTheme { FileSearchScreen("", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel) }
         }
@@ -147,7 +183,7 @@ class FileSearchScreenTest {
     @Test
     fun `the screen has one left edge`() {
         show(run(FileSource.EYEDEX to SourceAnswer.Failed(SearchProblem.NETWORK), kind = null))
-        listOf("Videos", "No file named like “big buck buny” was found. Try fewer words.", "Eyedex could not be reached.").forEach {
+        listOf("Newest first", "No file named like “big buck buny” was found. Try fewer words.", "Eyedex could not be reached.").forEach {
             assertEquals(it, PageMargin.value, composeRule.onNodeWithText(it).getUnclippedBoundsInRoot().left.value, 0.6f)
         }
     }

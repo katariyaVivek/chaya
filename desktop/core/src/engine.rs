@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::download::archive::{ListRequest, Listed};
 use crate::download::error::DownloadError;
-use crate::files::{self, FileKind, FoundFile, Place, Problem};
+use crate::files::{self, FoundFile, Place, Problem, Query, SiteStatus};
 use crate::links::Platform;
 use crate::media::{self, Failure, FailureKind, Media};
 use crate::program::program_blocking;
@@ -284,27 +284,35 @@ impl Engine {
         }
     }
 
-    /// Asks one place for files named like `words`, only of `kind` when one is given (`search.search`). Stopped as soon
-    /// as `cancel` says so: the person has searched for something else, or closed the search.
-    pub fn search_files(
-        &self,
-        place: Place,
-        words: &str,
-        kind: Option<FileKind>,
-        cancel: &CancelFlag,
-    ) -> Result<Vec<FoundFile>, Problem> {
+    /// Asks one place for what `query` says (`search.search`). Stopped as soon as `cancel` says so: the person has
+    /// searched for something else, or closed the search.
+    pub fn search_files(&self, place: Place, query: &Query, cancel: &CancelFlag) -> Result<Vec<FoundFile>, Problem> {
         let mut args: Vec<OsString> =
             vec!["search".into(), place.id().into(), "--cache".into(), self.cache_dir.clone().into()];
-        if let Some(kind) = kind {
+        if let Some(kind) = query.kind {
             args.extend(["--kind".into(), kind.id().into()]);
         }
+        if query.newest {
+            args.push("--newest".into());
+        }
+        if place == Place::Mine {
+            args.extend(sites_args(&query.sites));
+        }
         // After "--", so words that start with a dash are still words.
-        args.extend(["--".into(), words.into()]);
+        args.extend(["--".into(), query.words.clone().into()]);
         let line = self.run_for(&args, self.timeout.min(SEARCH_TIMEOUT), cancel).map_err(|f| match f.kind {
             FailureKind::Network => Problem::Network,
             _ => Problem::Unavailable,
         })?;
         files::parse(&line)
+    }
+
+    /// Reads the person's own sites for a while, forgetting any other, and says how much of each is known
+    /// (`own_sites.status`). None when the engine has no answer.
+    pub fn read_sites(&self, sites: &[String], cancel: &CancelFlag) -> Option<Vec<SiteStatus>> {
+        let mut args: Vec<OsString> = vec!["sites".into(), "--cache".into(), self.cache_dir.clone().into()];
+        args.extend(sites_args(sites));
+        files::parse_sites(&self.run_for(&args, self.timeout.min(SEARCH_TIMEOUT), cancel).ok()?)
     }
 
     /// The engine's versions and whether its pieces fit together, without using the network.
@@ -487,6 +495,11 @@ impl AnswerCache {
     }
 }
 
+/// The person's sites as the engine takes them; joined to the option, so one that starts with a dash is still a site.
+fn sites_args(sites: &[String]) -> impl Iterator<Item = OsString> + '_ {
+    sites.iter().map(|site| format!("--site={site}").into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,13 +565,46 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
             return;
         };
         let cache = engine.cache_dir.display().to_string();
-        let asked =
-            |kind| engine.search_files(Place::Odcrawler, "-rf moon", kind, &cancel_flag()).unwrap().remove(0).name;
+        let asked = |kind| {
+            let query = Query { words: "-rf moon".into(), kind, ..Query::default() };
+            engine.search_files(Place::Odcrawler, &query, &cancel_flag()).unwrap().remove(0).name
+        };
         assert_eq!(asked(None), format!("search|odcrawler|--cache|{cache}|--|-rf moon"));
         assert_eq!(
-            asked(Some(FileKind::Picture)),
+            asked(Some(files::FileKind::Picture)),
             format!("search|odcrawler|--cache|{cache}|--kind|picture|--|-rf moon")
         );
+
+        // The person's sites are told to nobody but the part of the engine that reads them
+        let query = Query {
+            words: "moon".into(),
+            kind: None,
+            newest: true,
+            sites: vec!["https://a.example/".into(), "-x".into()],
+        };
+        let asked = |place| engine.search_files(place, &query, &cancel_flag()).unwrap().remove(0).name;
+        assert_eq!(asked(Place::Archive), format!("search|archive|--cache|{cache}|--newest|--|moon"));
+        assert_eq!(
+            asked(Place::Mine),
+            format!("search|mine|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
+        );
+    }
+
+    #[test]
+    fn the_persons_sites_are_read_and_what_is_known_of_each_comes_back() {
+        let Some((engine, _dir)) = fake_engine(
+            r#"
+import json, sys
+sites = [a.removeprefix("--site=") for a in sys.argv[1:] if a.startswith("--site=")]
+print(json.dumps({"sites": [{"address": s, "count": 2, "whole": True, "problem": None} for s in sites]}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let known = engine.read_sites(&["https://a.example/".into()], &cancel_flag()).unwrap();
+        assert_eq!((known[0].address.as_str(), known[0].count), ("https://a.example/", 2));
+        assert_eq!(engine.read_sites(&[], &cancel_flag()), Some(vec![]));
     }
 
     #[test]
@@ -566,6 +612,7 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
         let Some((slow, _dir)) = fake_engine("import time; time.sleep(30)", LOOKUP_TIMEOUT) else {
             return;
         };
+        let moon = Query { words: "moon".into(), ..Query::default() };
         let started = Instant::now();
         let cancel = cancel_flag();
         let stop = CancelOnDrop::new(cancel.clone());
@@ -573,14 +620,14 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
             thread::sleep(Duration::from_millis(200));
             drop(stop);
         });
-        assert!(slow.search_files(Place::Archive, "moon", None, &cancel).is_err());
+        assert!(slow.search_files(Place::Archive, &moon, &cancel).is_err());
         stopping.join().unwrap();
         assert!(started.elapsed() < Duration::from_secs(10), "stopped, not waited for");
 
         let Some((broken, _dir)) = fake_engine("raise SystemExit(3)", LOOKUP_TIMEOUT) else {
             return;
         };
-        assert_eq!(broken.search_files(Place::Archive, "moon", None, &cancel_flag()), Err(Problem::Unavailable));
+        assert_eq!(broken.search_files(Place::Archive, &moon, &cancel_flag()), Err(Problem::Unavailable));
     }
 
     #[test]

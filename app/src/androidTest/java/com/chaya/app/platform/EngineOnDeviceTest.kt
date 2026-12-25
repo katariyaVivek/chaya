@@ -7,8 +7,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.chaya.app.LiveNetwork
+import com.chaya.app.filesearch.FileQuery
 import com.chaya.app.filesearch.FileSource
+import com.chaya.app.filesearch.FoundAs
 import com.chaya.app.filesearch.SearchKind
+import com.chaya.app.filesearch.SiteState
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -83,12 +86,47 @@ class EngineOnDeviceTest {
                 search.put("EYEDEX", server.url("/eyedex").toString())
                 // The search never asks a server on this device, which this one is
                 search.put("_on_the_internet", python().builtins["bool"])
-                val found = runBlocking { PlatformEngine(context).find(FileSource.EYEDEX, "beethovn symphony", SearchKind.AUDIO) }
+                val found = runBlocking { PlatformEngine(context).find(FileSource.EYEDEX, FileQuery("beethovn symphony", SearchKind.AUDIO)) }
                 assertEquals(listOf("Beethoven Symphony 5.mp3"), found.map { it.name })
                 assertEquals(2048L, found.single().sizeBytes)
             } finally {
                 search.put("EYEDEX", address)
                 search.put("_on_the_internet", onTheInternet)
+            }
+        }
+    }
+
+    /** The phone's Python fetches a plugin, runs it, and the plugin reads its own page, all from a server on this device. */
+    @Test
+    fun aSearchPluginIsRunInsideTheApp() {
+        MockWebServer().use { server ->
+            // By number: "localhost" is not a site's address
+            val site = "http://127.0.0.1:${server.port}/"
+            val plugin = """
+                from helpers import retrieve_url
+                from novaprinter import prettyPrinter
+                class moonsite(object):
+                    def search(self, what, cat='all'):
+                        name, link = retrieve_url('$site?q=' + what).split('|')
+                        prettyPrinter({'name': name, 'link': link, 'size': '2 KB', 'seeds': '3', 'leech': '1', 'engine_url': '$site'})
+            """.trimIndent()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = MockResponse()
+                    .setBody(if (request.path == "/moonsite.py") plugin else "Moon &amp; stars|magnet:?xt=urn:btih:${"ab".repeat(20)}")
+            }
+            val plugins = python().getModule("chaya_engine.plugins")
+            val onGitHub = plugins["_raw"]
+            try {
+                // Plugins come from GitHub alone, which this server is not
+                plugins.put("_raw", python().builtins["str"])
+                val engine = PlatformEngine(context)
+                val address = "${site}moonsite.py"
+                assertEquals(mapOf(address to SiteState.Plugin), runBlocking { engine.read(listOf(address)) })
+                val found = runBlocking { engine.find(FileSource.MINE, FileQuery("moon", sites = listOf(address))) }.single()
+                assertEquals(listOf("Moon & stars", FoundAs.TORRENT, 2048L, 3), listOf(found.name, found.foundAs, found.sizeBytes, found.seeds))
+                assertEquals(emptyMap<String, SiteState>(), runBlocking { engine.read(emptyList()) })
+            } finally {
+                plugins.put("_raw", onGitHub)
             }
         }
     }
