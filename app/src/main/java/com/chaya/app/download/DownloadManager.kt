@@ -450,7 +450,9 @@ class DownloadManager(
         scope.launch {
             val id = nextId()
             val saveFile = reserveFileName(sanitizeKeepingExtension(request.fileName))
-            try {
+            // One that does not fit takes no file, so it is listed only after its name is given back: a start on seeing
+            // it then gets the plain name.
+            val failed = try {
                 val task = DownloadTask(
                     id = id,
                     url = request.url,
@@ -474,22 +476,18 @@ class DownloadManager(
                 val copies = if (request.audioUrl != null) 2 else 1
                 val needed = (request.expectedBytes ?: 0L) * copies + MIN_FREE_BYTES_TO_START
                 if (freeBytes(saveDir) < needed) {
-                    val failed = task.copy(
-                        state = DownloadState.FAILED,
-                        error = DownloadError.StorageFull,
-                        filePath = null,
-                    )
-                    dao.insert(DownloadEntity.fromTask(failed))
-                    append(failed)
-                    return@launch
+                    task.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull, filePath = null)
+                } else {
+                    storeThenStart(task) { transfer(task) }
+                    keepSubtitles(id, request.subtitles)
+                    keepChapters(id, request.chapters)
+                    null
                 }
-
-                storeThenStart(task) { transfer(task) }
-                keepSubtitles(id, request.subtitles)
-                keepChapters(id, request.chapters)
             } finally {
                 releaseReservedPath(saveFile)
-            }
+            } ?: return@launch
+            dao.insert(DownloadEntity.fromTask(failed))
+            append(failed)
         }
     }
 
@@ -1987,6 +1985,8 @@ class DownloadManager(
                     renameFailed = true
                     return@synchronized false
                 }
+                // Before it shows as saved: the MP4 name was not needed, and nothing is left under it
+                if (target != output && reserved.remove(output)) releaseReservedPath(output)
                 val length = target.length()
                 val ok = commitCompletedLocked(id) {
                     it.copy(
