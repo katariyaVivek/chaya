@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -28,6 +28,28 @@ impl PathHook {
 impl fmt::Debug for PathHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PathHook(..)")
+    }
+}
+
+/// Holds a path's answers back until the test opens it: a slow server whose wait ends when the test says so, not after
+/// a time that a busy computer can overrun.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    /// For [`Behaviour::on_path`].
+    pub fn hook(&self) -> PathHook {
+        let gate = self.clone();
+        PathHook::new(move |_| {
+            let (open, opened) = &*gate.0;
+            drop(opened.wait_while(open.lock().unwrap(), |open| !*open).unwrap());
+        })
+    }
+
+    pub fn open(&self) {
+        let (open, opened) = &*self.0;
+        *open.lock().unwrap() = true;
+        opened.notify_all();
     }
 }
 
