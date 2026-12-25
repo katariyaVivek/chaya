@@ -646,7 +646,7 @@ a built-in browser. [`../desktop/README.md`](../desktop/README.md) has the layou
   names them), each track folded once (case, accents; `unicode-normalization`) into one string with its lines'
   offsets. Before a search the app looks again only when the list changed or a second has passed, listing each folder
   once and re-reading a file only when its size or time changed. A search finds the longest word across a track at
-  once and checks the others in each line found; when no line holds them (and no name does, `Reach`), the nearest lines
+  once, split words too ("spiderman" in "Spider-Man"), and checks the others in each line found; when no line holds them (and no name does, `Reach`), the nearest lines
   are found instead; at most 200 lines come back with the ranges matched, in UTF-16
   units. Tested in the core (folding, words, marks, order, the cap, the refresh) and with Node (marks into pieces,
   grouping, the heading).

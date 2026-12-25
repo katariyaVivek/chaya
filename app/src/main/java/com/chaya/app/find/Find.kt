@@ -200,6 +200,35 @@ internal class Word private constructor(val typed: String, private val bare: Int
     fun isIn(folded: String): Boolean = typed in folded || (joins && across(folded, wordsIn(folded)) != null)
 
     /**
+     * Calls [each] with the places in [text], of any length, where it may run across split words: each worth looking at
+     * the line it is in ([isIn]). Every place it does is among them; told without taking [text] apart into words, to be
+     * quick.
+     */
+    fun mayRunAcross(text: String, each: (Int) -> Unit) {
+        if (!joins) return
+        val first = String(bare, 0, 1)
+        var at = text.indexOf(first)
+        while (at >= 0) {
+            if ((at == 0 || !inWord(text.codePointBefore(at))) && runsFrom(text, at)) each(at)
+            at = text.indexOf(first, at + first.length)
+        }
+    }
+
+    private fun runsFrom(text: String, start: Int): Boolean {
+        var met = 0
+        var i = start
+        while (i < text.length && met < bare.size) {
+            val point = text.codePointAt(i)
+            i += Character.charCount(point)
+            if (point == '\n'.code) return false
+            if (!inWord(point)) continue
+            if (point != bare[met]) return false
+            met++
+        }
+        return met == bare.size
+    }
+
+    /**
      * Where in [folded], whose words are at [words], it runs across them from the start of one: "spiderman" across
      * "Spider-Man".
      */
@@ -368,7 +397,40 @@ class FindQuery(typed: String) {
     val isEmpty: Boolean get() = words.isEmpty() && signs.isEmpty()
 
     /** Whether [text] holds every word as typed. Everything holds an empty query. */
-    fun isIn(text: FindText): Boolean = signs in text.folded && words.all { it.isIn(text.folded) }
+    fun isIn(text: FindText): Boolean = isIn(text.folded)
+
+    internal fun isIn(folded: String): Boolean = signs in folded && words.all { it.isIn(folded) }
+
+    /**
+     * The places in [text], many lines folded, whose lines may hold every word as typed ([isIn] tells): where the
+     * longest word is, in order. None for a query with no words.
+     */
+    internal fun placesToLook(text: String): List<Int> {
+        val longest = words.firstOrNull() ?: return emptyList()
+        val places = mutableListOf<Int>()
+        placesOf(longest.typed, text) { places += it }
+        longest.mayRunAcross(text) { places += it }
+        places.sort()
+        return places
+    }
+
+    /** Where [folded], which holds every word as typed, holds them. */
+    internal fun placesIn(folded: String): List<IntRange> = buildList {
+        for (word in words) {
+            val before = size
+            placesOf(word.typed, folded) { add(it until it + word.typed.length) }
+            if (size == before) word.held(folded, wordsIn(folded))?.let(::add)
+        }
+    }
+
+    /** Calls [each] with every place [word] is at in [text]. */
+    private inline fun placesOf(word: String, text: String, each: (Int) -> Unit) {
+        var at = text.indexOf(word)
+        while (at >= 0) {
+            each(at)
+            at = text.indexOf(word, at + word.length)
+        }
+    }
 
     /** Whether every word begins a word of [text]: "mad beer" does "Madison Beer", "son" does not. */
     fun begins(text: FindText): Boolean = words.all { word ->

@@ -98,6 +98,29 @@ class LineSearchTest {
     }
 
     @Test
+    fun `a word split or joined differently is there as typed`() {
+        val index = oneVideo(
+            1000L to "Spiderman is here",
+            5000L to "The Spider-Man suit",
+            9000L to "a spider",
+            13000L to "man of the house",
+            17000L to "Spider man, Spider-Man!",
+            21000L to "3.5 metres",
+        )
+        val found = index.search("spiderman")
+        assertEquals(listOf(1000L, 5000L, 17000L), found.hits.map { it.start })
+        assertEquals(3 to false, found.total to found.closest)
+        assertEquals(listOf("Spider-Man"), marked(found.hits[1]))
+
+        // Whichever of the words it is, and whether or not a nearer spelling may be looked for
+        val suit = listOf(Triple(1L, 5000L, "The Spider-Man suit"))
+        val both = index.search("the spiderman", reach = LineSearch.Reach.CLOSEST)
+        assertEquals(suit to false, texts(both) to both.closest)
+        assertEquals(suit, texts(index.search("sp suit spiderman")))
+        assertEquals(0, index.search("35", reach = LineSearch.Reach.CLOSEST).total)
+    }
+
+    @Test
     fun `the nearest lines are given only when none holds the words as typed`() {
         val index = oneVideo(
             1000L to "This is Madison Beer.",

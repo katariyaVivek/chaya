@@ -118,26 +118,14 @@ class LineSearch(private val dir: File) {
     }
 
     private fun asTyped(query: FindQuery, searched: List<Indexed>, most: Int): Results {
-        val words = query.words.map { it.typed }
-        val longest = words.firstOrNull() ?: return Results()
-        val others = words.drop(1)
         val found = searched.map { indexed ->
             indexed.tracks.flatMap { track ->
-                buildList {
-                    var last = -1
-                    placesOf(longest, track.folded) { at ->
-                        val line = lineAt(track.starts, at)
-                        if (line != last) {
-                            last = line
-                            if (others.isEmpty() || track.folded(line).let { text -> others.all { it in text } }) add(Found(track, line))
-                        }
-                    }
-                }
+                query.placesToLook(track.folded).map { lineAt(track.starts, it) }.distinct()
+                    .filter { query.isIn(track.folded(it)) }
+                    .map { Found(track, it) }
             }
         }
-        return results(searched, found, most) { folded ->
-            buildList { words.forEach { word -> placesOf(word, folded) { add(it until it + word.length) } } }
-        }
+        return results(searched, found, most, query::placesIn)
     }
 
     /** The lines nearest to [query], none holding it as typed: every line is looked at. */
@@ -216,15 +204,6 @@ class LineSearch(private val dir: File) {
                 if (starts[middle] <= at) low = middle else high = middle - 1
             }
             return low
-        }
-
-        /** Calls [each] with every place [word] is at in [text]. */
-        private inline fun placesOf(word: String, text: String, each: (Int) -> Unit) {
-            var at = text.indexOf(word)
-            while (at >= 0) {
-                each(at)
-                at = text.indexOf(word, at + word.length)
-            }
         }
 
         /** The ranges [places] of [text] folded, as ranges of [text] itself, in order and joined where they touch or overlap. */

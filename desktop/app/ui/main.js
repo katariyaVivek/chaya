@@ -754,7 +754,7 @@ function taskChanged(task) {
   tasks.set(task.id, { ...task, speed: known?.speed ?? 0 });
   renderRow(task.id);
   if (known?.state !== task.state) arrange();
-  if (known?.title !== task.title || known?.fileName !== task.fileName) names.again();
+  if (known?.title !== task.title || known?.fileName !== task.fileName || known?.state !== task.state) names.again();
   showNarrowing();
   countRunning();
   for (const entry of buttons) {
@@ -1097,9 +1097,17 @@ const chosen = () =>
         .map((t) => t.id)
     : null;
 
+/** Of those, the ones the view shows (the grid, only what is saved), so nothing out of sight is a match in its place. */
+const inView = () => {
+  const saved = [...tasks.values()].filter((t) => t.state === 'completed').map((t) => t.id);
+  if (view !== 'grid' || !saved.length) return chosen();
+  const among = chosen() && new Set(chosen());
+  return among ? saved.filter((id) => among.has(id)) : saved;
+};
+
 const names = nameSearch({
   invoke: (command, args) => tauri.core.invoke(command, args),
-  among: chosen,
+  among: inView,
   changed: () => showKept(),
 });
 
@@ -1539,9 +1547,15 @@ function showView(next, remember = true) {
 
 viewSwitch.addEventListener('click', (e) => {
   const choice = e.target.closest('[data-view]')?.dataset.view;
-  if (choice) showView(choice);
+  if (choice) chooseView(choice);
 });
-gridRunning.addEventListener('click', () => showView('list'));
+gridRunning.addEventListener('click', () => chooseView('list'));
+
+/** Shows the view chosen, and finds the find box's words again: the grid holds only what is saved. */
+function chooseView(choice) {
+  showView(choice);
+  names.again();
+}
 
 // ── Home (Stage) ────────────────────────────────────────────────────────────────────────────
 //

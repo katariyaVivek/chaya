@@ -158,28 +158,23 @@ impl Index {
 }
 
 fn as_typed(query: &Query, videos: &[&Indexed], most: usize) -> Results {
-    let words: Vec<&str> = query.words().collect();
-    let Some((longest, others)) = words.split_first() else { return Results::default() };
     let mut results = Results::default();
     for indexed in videos {
         let mut found: Vec<(&Track, usize)> = Vec::new();
         for track in &indexed.tracks {
             let mut last = None;
-            for (at, _) in track.folded.match_indices(longest) {
+            for at in query.places_to_look(&track.folded) {
                 let line = track.starts.partition_point(|&s| s <= at) - 1;
                 if last == Some(line) {
                     continue;
                 }
                 last = Some(line);
-                let text = track.folded(line);
-                if others.iter().all(|w| text.contains(w)) {
+                if query.is_in_folded(track.folded(line)) {
                     found.push((track, line));
                 }
             }
         }
-        results.add(indexed, found, most, |folded| {
-            words.iter().flat_map(|w| folded.match_indices(w).map(|(at, w)| at..at + w.len())).collect()
-        });
+        results.add(indexed, found, most, |folded| query.places_in(folded));
     }
     results
 }
@@ -427,6 +422,29 @@ mod tests {
         assert_eq!(near("zeppelin"), Results::default());
         assert_eq!(near(" ... "), Results::default());
         assert_eq!(index.search("medison", Some(&[2]), Reach::Closest, MOST), Results::default());
+    }
+
+    #[test]
+    fn a_word_split_or_joined_differently_is_there_as_typed() {
+        let (_dir, index) = one_video(&[
+            (1000, "Spiderman is here"),
+            (5000, "The Spider-Man suit"),
+            (9000, "a spider"),
+            (13000, "man of the house"),
+            (17000, "Spider man, Spider-Man!"),
+            (21000, "3.5 metres"),
+        ]);
+        let found = index.search("spiderman", None, Reach::AsTyped, MOST);
+        assert_eq!(found.hits.iter().map(|hit| hit.start).collect::<Vec<_>>(), [1000, 5000, 17000]);
+        assert_eq!((found.total, found.closest), (3, false));
+        assert_eq!(marked(&found.hits[1]), ["Spider-Man"]);
+
+        // Whichever of the words it is, and whether or not a nearer spelling may be looked for.
+        let found = index.search("the spiderman", None, Reach::Closest, MOST);
+        assert_eq!((texts(&found), found.closest), (vec![(1, 5000, "The Spider-Man suit")], false));
+        let found = index.search("sp suit spiderman", None, Reach::AsTyped, MOST);
+        assert_eq!(texts(&found), [(1, 5000, "The Spider-Man suit")]);
+        assert_eq!(index.search("35", None, Reach::Closest, MOST).total, 0);
     }
 
     #[test]

@@ -1619,6 +1619,37 @@ test('chips() and showSources() preserve focus on toggle-on, toggle-off, and fal
   }
 });
 
+test('the find box asks only about the downloads the view shows, again when the view changes', async () => {
+  const tasks = [
+    makeTask(1, { kind: 'video', site: 'youtube', title: 'Madison' }),
+    makeTask(2, { kind: 'video', site: 'youtube', title: 'Medison', state: 'downloading' }),
+  ];
+  const app = await bootApp({ tasks });
+  const asked = () => app.invokeCalls.filter((c) => c.cmd === 'find_downloads').map((c) => c.args.among);
+
+  try {
+    app.doc.getElementById('place-library').click();
+    const box = app.doc.getElementById('downloads-find');
+    box.value = 'medison';
+    box.dispatchEvent(app.makeEvent('input'));
+    await until(() => asked().length === 1, 'the names asked for');
+    assert.equal(asked()[0], null, 'the list shows every download');
+
+    const views = app.doc.getElementById('downloads-view');
+    views.querySelector('[data-view="grid"]').click();
+    await until(() => asked().length === 2, 'the names asked for again in the grid');
+    assert.deepEqual(asked()[1], [1], 'the grid holds only what is saved');
+
+    // One saved meanwhile joins it
+    app.emit('download', { type: 'changed', task: { ...tasks[1], state: 'completed' } });
+    await until(() => asked().length === 3, 'the names asked for again once saved');
+    assert.deepEqual([...asked()[2]].sort(), [1, 2]);
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
 test('showAi() moves focus to #ai-key (or #ai-service when hidden) after Remove it, and never steals focus', async () => {
   let aiState = {
     services: [

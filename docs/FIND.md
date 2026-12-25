@@ -28,6 +28,9 @@ the phone history, bookmarks, open tabs and the address bar's suggestions. The r
 5. **Order stays the list's own** (newest first). Suggestions put bookmarks first, then pages with a word beginning with
    what was typed, then those visited most and latest.
 
+Only what the view shows is searched: in the grid, which holds what is saved, a download still running does not count as
+the match that keeps the nearest saved one from being offered.
+
 A list says when it is guessing on its own: titles may be a guess while the subtitle lines are not. The lines
 are guessed at only when no title holds the words as typed, so a title spelt right is not followed by lines that are not.
 
@@ -58,7 +61,7 @@ finds only 22% of four-letter slips; letting four letters match the start of a w
 words instead of 11%.
 
 **Speed.** On a computer: names, 3,516 titles, 6 to 33 ms, of which most is a search nothing holds. Lines, 100,000 in 200
-videos: 13 to 15 ms as typed, 0.1 to 0.3 s for the nearest. The address bar's suggestions over 10,000 pages, 17 ms with
+videos: 30 to 40 ms as typed, 0.1 to 0.3 s for the nearest. The address bar's suggestions over 10,000 pages, 17 ms with
 the database. Phones are slower than that computer and were not measured. All of it runs off the main thread, as typing
 pauses, except filtering the short lists already on the screen.
 

@@ -21,7 +21,14 @@ enum class DownloadFilter(val label: String) {
     /** Unfinished work: running, queued, paused, and anything that needs attention. */
     ACTIVE("Active"),
 
-    DONE("Done"),
+    DONE("Done");
+
+    /** Whether a download in [state] is in this slice. */
+    fun shows(state: DownloadState): Boolean = when (this) {
+        ALL -> true
+        ACTIVE -> state != DownloadState.COMPLETED
+        DONE -> state == DownloadState.COMPLETED
+    }
 }
 
 /** One titled run of downloads in the list. */

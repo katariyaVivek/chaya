@@ -328,7 +328,9 @@ internal fun DownloadsContent(
     var chosen by remember { mutableStateOf(emptySet<String>()) }
 
     val narrowed = LibraryFilter(kind, site, query)
-    val kept = remember(tasks, narrowed) { narrowed.keep(tasks) }
+    // Only what the view shows (the grid, what is saved) is searched, so nothing out of sight is a match in its place
+    val shows = if (grid) DownloadFilter.DONE else filter
+    val kept = remember(tasks, narrowed, shows) { narrowed.keep(tasks.filter { shows.shows(it.state) }) }
     // What is said in the saved videos, searched as the words are typed: the videos the kind and site leave in view
     var said by remember { mutableStateOf(LineSearch.Results()) }
     var saidOpen by rememberSaveable { mutableStateOf(false) }

@@ -174,6 +174,25 @@ impl Word {
         folded.contains(&self.typed) || (self.joins && self.is_across(folded, &words()).is_some())
     }
 
+    /// The places in `text`, of any length, where it may run across split words: each worth looking at the line it is in
+    /// (`is_in`). Every place it does is among them; told without taking `text` apart into words, to be quick.
+    fn may_run_across<'a>(&'a self, text: &'a str) -> impl Iterator<Item = usize> + 'a {
+        let runs_from = |at: usize| {
+            let mut left = self.bare.iter();
+            for c in text[at..].chars().filter(|c| in_word(*c) || *c == '\n') {
+                match left.next() {
+                    None => break,
+                    Some(letter) if *letter != c => return false,
+                    Some(_) => {}
+                }
+            }
+            left.next().is_none()
+        };
+        text.match_indices(self.bare[0])
+            .map(|(at, _)| at)
+            .filter(move |at| self.joins && !text[..*at].ends_with(in_word) && runs_from(*at))
+    }
+
     /// The words of `folded` it runs across, from the start of the first: "spiderman" across "Spider-Man".
     fn is_across(&self, folded: &str, words: &[Range<usize>]) -> Option<Range<usize>> {
         let ends_anywhere = self.bare.len() >= JOINED;
@@ -339,15 +358,36 @@ impl Query {
         Query { words, signs }
     }
 
-    /// The words, as typed (folded), longest first.
-    pub(crate) fn words(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(|w| w.typed.as_str())
-    }
-
     /// Whether `text` holds every word as typed. Everything holds an empty query.
     pub fn is_in(&self, text: &Text) -> bool {
-        text.folded.contains(&self.signs)
-            && self.words.iter().all(|word| word.is_in(&text.folded, || words_in(&text.folded)))
+        self.is_in_folded(&text.folded)
+    }
+
+    pub(crate) fn is_in_folded(&self, folded: &str) -> bool {
+        folded.contains(&self.signs) && self.words.iter().all(|word| word.is_in(folded, || words_in(folded)))
+    }
+
+    /// The places in `text`, many lines folded, whose lines may hold every word as typed (`is_in_folded` tells): where
+    /// the longest word is, in order. None for a query with no words.
+    pub(crate) fn places_to_look(&self, text: &str) -> Vec<usize> {
+        let Some(longest) = self.words.first() else { return Vec::new() };
+        let mut places: Vec<usize> = text.match_indices(&longest.typed).map(|(at, _)| at).collect();
+        places.extend(longest.may_run_across(text));
+        places.sort_unstable();
+        places
+    }
+
+    /// Where `folded`, which holds every word as typed, holds them, as byte ranges.
+    pub(crate) fn places_in(&self, folded: &str) -> Vec<Range<usize>> {
+        let mut at = Vec::new();
+        for word in &self.words {
+            let before = at.len();
+            at.extend(folded.match_indices(&word.typed).map(|(at, met)| at..at + met.len()));
+            if at.len() == before {
+                at.extend(word.held(folded, &words_in(folded)));
+            }
+        }
+        at
     }
 
     /// How near `folded` is, misspellings forgiven; None when some word is not in it even so, or when the query has no
@@ -454,7 +494,7 @@ mod tests {
 
     #[test]
     fn a_query_is_its_words_each_once_longest_first() {
-        let words = |typed: &str| Query::new(typed).words().map(str::to_string).collect::<Vec<_>>();
+        let words = |typed: &str| Query::new(typed).words.into_iter().map(|w| w.typed).collect::<Vec<_>>();
         assert_eq!(words("  the Walk, the PARK!  "), ["walk", "park", "the"]);
         assert_eq!(words("¿Qué?"), ["que"]);
         assert_eq!(words("salt & pepper"), ["pepper", "salt"]);
