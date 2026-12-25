@@ -4,31 +4,23 @@ A plugin is listed among the person's own sites by its file's address (`own_site
 once, checked to be what it says (`_checked`), and kept in the engine's cache folder, so its author changing the file
 changes nothing here: removing the plugin and adding it again is how the person takes a newer one.
 
-A plugin is a program somebody else wrote, so it is not run here but in a box the app gives (on the phone,
-`plugins/PluginBox.kt`): a place with no files, no network and nothing of the person's. All it can do is ask for pages,
-which `Pages` fetches or refuses, and tell rows, which are read as a stranger's words. Chaya for Windows has no box yet
-and passes `UNBOXED`: there a plugin runs inside the engine, with the two modules qBittorrent gives it as `_modules` makes
-them, one pair a search, and can reach what the engine can. Without either, no plugin is run.
+A plugin is a program somebody else wrote, so it is not run here but in a box the app gives (`plugins/PluginBox.kt` on the
+phone, `box.py` on Windows): a place with no files, no network and nothing of the person's. All it can do is ask for pages,
+which `Pages` fetches or refuses, and tell rows, which are read as a stranger's words. Without a box no plugin is run.
 """
 import ast
 import base64
-import builtins
-import gzip
 import hashlib
 import html
-import http.cookiejar
 import importlib.util
 import ipaddress
 import json
 import os
 import re
 import tempfile
-import threading
 import time
-import urllib.error
-import urllib.request
+import zlib
 from pathlib import Path
-from types import ModuleType
 from urllib.parse import quote, urljoin, urlsplit
 
 import requests
@@ -58,10 +50,6 @@ class NoBox(ValueError):
     """There is nowhere safe to run a plugin."""
 
 
-class _Over(BaseException):
-    """The search has its answer: a plugin still going is stopped where it next asks for or tells something."""
-
-
 def is_plugin(address):
     """Whether [address] is a Python file on GitHub, the only place plugins are taken from."""
     return _raw(address) is not None
@@ -73,7 +61,7 @@ def find(address, query, kind, cache_dir, box=None):
     if box is None:
         raise NoBox('No plugin runs without a box')
     name, source = load(address, cache_dir)
-    run = _Run(name, source, query) if box is UNBOXED else _Boxed(box, name, source, query)
+    run = _Boxed(box, name, source, query)
     run.wait()
     words = s.words_of(query)
     found = []
@@ -253,6 +241,8 @@ class Pages:
             body += piece
             if len(body) > Pages.MOST_BYTES or time.monotonic() > self._until + _REQUEST_SECONDS:
                 raise ValueError('Too long a page')
+        if body[:2] == b'\x1f\x8b':  # packed once more than it says, as some sites send theirs
+            body = zlib.decompressobj(31).decompress(body, Pages.MOST_BYTES)
         # It is unpacked already, and whole
         headers = {name: value for name, value in page.headers.items()
                    if name.lower() not in ('content-encoding', 'content-length', 'transfer-encoding')}
@@ -282,103 +272,6 @@ class _Boxed:
             self.failure = pages.failure or requests.Timeout('The plugin took too long')
         else:
             self.failure = pages.failure or (ValueError(str(over)[:300]) if over else None)
-
-
-# --- Running one without ----------------------------------------------------------------------------------------------
-
-
-# For Chaya for Windows, until it has a box too: the plugin runs in the engine, and the window says so before one is added
-UNBOXED = 'unboxed'
-
-
-class _Run:
-    """One search by one plugin, on a thread of its own: whatever it does or raises, the engine goes on."""
-
-    def __init__(self, name, source, query):
-        self.rows = []
-        self.failure = None
-        self.until = time.monotonic() + SECONDS
-        self._over = False
-        self._thread = threading.Thread(target=self._search, args=(name, source, query), daemon=True)
-        self._thread.start()
-
-    def wait(self):
-        self._thread.join(max(0, self.until - time.monotonic()))
-        self._over = True
-        if self._thread.is_alive() and not self.rows:
-            self.failure = self.failure or requests.Timeout('The plugin took too long')
-
-    def _search(self, name, source, query):
-        try:
-            modules = _modules(self)
-
-            def find_module(wanted, *rest, **more):
-                return modules.get(wanted) or builtins.__import__(wanted, *rest, **more)
-
-            # What it prints would end up among the program's own answer
-            known = {**vars(builtins), '__import__': find_module, 'print': lambda *said, **how: None}
-            space = {'__name__': name, '__builtins__': known, '__file__': f'{name}.py'}
-            exec(compile(source, f'{name}.py', 'exec'), space)
-            engine = space[name]()
-            # As qBittorrent calls it: the words escaped, and a category only for one that has them
-            if hasattr(engine, 'supported_categories'):
-                engine.search(quote(query), 'all')
-            else:
-                engine.search(quote(query))
-        except _Over:
-            pass
-        except BaseException as error:  # a stranger's program: even its exit() must not be the engine's
-            self.failure = self.failure or ValueError(f'{type(error).__name__} in the plugin')
-
-    def going(self):
-        if self._over:
-            raise _Over
-
-    def tell(self, row):
-        self.going()
-        if len(self.rows) >= MOST_ROWS:
-            raise _Over
-        self.rows.append(dict(row))
-
-    def retrieve(self, url, custom_headers=None, request_data=None, ssl_context=None, unescape_html_entities=True):
-        """`helpers.retrieve_url`: the page as text, or "" when it cannot be had, which is kept as the reason."""
-        self.going()
-        request = urllib.request.Request(url, request_data, {**s._HEADERS, **(custom_headers or {})})
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-                                             urllib.request.HTTPSHandler(context=ssl_context))
-        try:
-            with opener.open(request, timeout=_REQUEST_SECONDS) as answer:
-                body, charset = answer.read(), answer.headers.get_content_charset() or 'utf-8'
-            if body[:2] == b'\x1f\x8b':
-                body = gzip.decompress(body)
-        except urllib.error.HTTPError as error:
-            self.failure = s._Refused(error.code)
-            return ''
-        except OSError as error:
-            self.failure = requests.ConnectionError(str(error))
-            return ''
-        self.going()
-        try:
-            text = body.decode(charset, 'replace')
-        except LookupError:
-            text = body.decode('utf-8', 'replace')
-        return html.unescape(text) if unescape_html_entities else text
-
-
-def _modules(run):
-    """The modules qBittorrent's plugins expect beside them, for [run] alone."""
-    helpers, printer = ModuleType('helpers'), ModuleType('novaprinter')
-    helpers.retrieve_url = run.retrieve
-    helpers.htmlentitydecode = html.unescape
-    helpers.headers = dict(s._HEADERS)
-    helpers.download_file = _downloads_nothing
-    printer.prettyPrinter = run.tell
-    printer.anySizeToBytes = _size
-    return {'helpers': helpers, 'novaprinter': printer}
-
-
-def _downloads_nothing(*_):
-    raise NotImplementedError('Chaya downloads no torrents')
 
 
 # --- What it found ---------------------------------------------------------------------------------------------------
