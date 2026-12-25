@@ -247,11 +247,13 @@ class DownloadManager(
                     .reconcileAndResume(reconcileAction)
             }
         }
+        val alreadyFinished = tasks.filter { it.state == DownloadState.COMPLETED }.map { it.id }.toSet()
         ready.complete(Unit)
         _restored.value = true
         scope.launch(Dispatchers.IO) {
+            onRecoveringCompleted()
             reattachMissingFiles()
-            recoverCompletedTasks()
+            recoverCompletedTasks(alreadyFinished)
         }
 
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
@@ -322,11 +324,12 @@ class DownloadManager(
     /**
      * Finishes post-commit housekeeping for already-completed rows after a restart: deletes any leftover work files
      * (from a process kill between persisting COMPLETED and cleaning up) and launches background gallery export for
-     * finished files that have not reached MediaStore yet.
+     * finished files that have not reached MediaStore yet. Only those [alreadyFinished] when the app started: this runs
+     * beside new downloads, and one that finishes meanwhile keeps its work files until its own row is stored.
      */
-    private fun recoverCompletedTasks() {
+    private fun recoverCompletedTasks(alreadyFinished: Set<Long>) {
         for (task in _downloads.value) {
-            if (task.state != DownloadState.COMPLETED || task.isOwn) continue
+            if (task.id !in alreadyFinished || task.state != DownloadState.COMPLETED || task.isOwn) continue
             val path = task.filePath ?: continue
             cleanWorkFiles(path, isArchive = task.isArchive)
             if (task.exportedUri == null && File(path).isFile) {
@@ -334,6 +337,10 @@ class DownloadManager(
             }
         }
     }
+
+    /** Called before the tidying of finished downloads that follows [restore]; tests hold it here to run it late. */
+    @VisibleForTesting
+    internal var onRecoveringCompleted: suspend () -> Unit = {}
 
     /** Deletes intermediate work files beside a finished file at [path]. */
     private fun cleanWorkFiles(path: String, isArchive: Boolean) {
