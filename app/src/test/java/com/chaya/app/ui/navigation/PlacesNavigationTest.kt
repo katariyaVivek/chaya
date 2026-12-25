@@ -31,6 +31,7 @@ class PlacesNavigationTest {
                 composable(Screen.Home.route) {}
                 composable(Screen.Browser.route) {}
                 composable(Screen.Downloads.route) {}
+                composable(Screen.FindFiles.route) {}
             }
         }
         composeRule.waitForIdle()
@@ -94,6 +95,26 @@ class PlacesNavigationTest {
         start()
         go(Place.LIBRARY)
         go(Place.BROWSE)
+        assertEquals(listOf(Screen.Home.route, Screen.Browser.route), stack())
+    }
+
+    @Test
+    fun `the browser opened from the file search is over it, so Back is the same results`() {
+        start()
+        go(Place.BROWSE)
+        composeRule.runOnIdle { nav.navigate(Screen.findFilesRoute("lecture")) }
+        composeRule.waitForIdle()
+        val results = composeRule.runOnIdle { nav.currentBackStackEntry }
+
+        go(Place.BROWSE)
+        assertEquals(Screen.Browser.route, composeRule.runOnIdle { nav.currentDestination?.route })
+        // The Library over that page keeps the way back too
+        go(Place.LIBRARY)
+        go(Place.BROWSE)
+
+        back()
+        assertSame("the screen that was left, with its place in the list", results, composeRule.runOnIdle { nav.currentBackStackEntry })
+        back()
         assertEquals(listOf(Screen.Home.route, Screen.Browser.route), stack())
     }
 

@@ -17,6 +17,7 @@ import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.isWords
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
+import androidx.lifecycle.SavedStateHandle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -122,8 +123,8 @@ class FileSearchScreenTest {
 
     @Test
     fun `words from the address bar are looked for among every kind, whatever the last search was for`() {
+        FileSearchViewModel(RuntimeEnvironment.getApplication()).search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
-        viewModel.search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         composeRule.setContent {
             ChayaTheme {
                 FileSearchScreen("big buck bunny", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel)
@@ -137,14 +138,40 @@ class FileSearchScreenTest {
 
     @Test
     fun `the last search is shown again with its kind`() {
+        FileSearchViewModel(RuntimeEnvironment.getApplication()).search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
-        viewModel.search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         composeRule.setContent {
             ChayaTheme { FileSearchScreen("", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel) }
         }
 
         composeRule.onNodeWithText("Audio").assertIsSelected()
         composeRule.onNode(hasSetTextAction()).assertTextContains("moonlight sonata")
+    }
+
+    @Test
+    fun `a site taken off the list is not searched again by the last search or by Try again`() {
+        val app = RuntimeEnvironment.getApplication()
+        val sites = MySites.from(app)
+        sites.add("https://gone.example/")
+        val first = FileSearchViewModel(app)
+        first.search(FileQuery("moonlight sonata"))
+        val address = sites.addresses.value.single()
+        assertEquals(listOf(address), first.run.value?.query?.sites)
+        sites.remove(address)
+
+        val again = FileSearchViewModel(app)
+        again.open("")
+        assertEquals("moonlight sonata" to emptyList<String>(), again.run.value?.query?.let { it.words to it.sites })
+    }
+
+    @Test
+    fun `a search is made again as it was asked after Android closed the app`() {
+        val handle = SavedStateHandle()
+        FileSearchViewModel(RuntimeEnvironment.getApplication(), handle).search(FileQuery("moonlight sonata", SearchKind.AUDIO, newest = true))
+
+        val again = FileSearchViewModel(RuntimeEnvironment.getApplication(), handle)
+        again.open("the words the screen was opened with")
+        assertEquals(FileQuery("moonlight sonata", SearchKind.AUDIO, newest = true), again.run.value?.query)
     }
 
     @Test

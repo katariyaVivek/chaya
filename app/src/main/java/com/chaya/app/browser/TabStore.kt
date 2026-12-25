@@ -16,8 +16,14 @@ import java.io.OutputStream
  */
 class TabStore(private val dir: File) {
 
-    /** One tab as saved: [url] is empty for the start screen. */
-    data class SavedTab(val id: Long, val url: String, val title: String)
+    /** One tab as saved: [url] is empty for the start screen; [from] and [openerId] say where Back goes from it. */
+    data class SavedTab(
+        val id: Long,
+        val url: String,
+        val title: String,
+        val from: TabFrom = TabFrom.START,
+        val openerId: Long? = null,
+    )
 
     data class Saved(val tabs: List<SavedTab>, val activeId: Long)
 
@@ -32,7 +38,13 @@ class TabStore(private val dir: File) {
             val list = json.getJSONArray("tabs")
             val tabs = (0 until list.length()).map { i ->
                 val tab = list.getJSONObject(i)
-                SavedTab(tab.getLong("id"), tab.optString("url"), tab.optString("title"))
+                SavedTab(
+                    id = tab.getLong("id"),
+                    url = tab.optString("url"),
+                    title = tab.optString("title"),
+                    from = TabFrom.of(tab.optString("from")),
+                    openerId = if (tab.has("opener")) tab.getLong("opener") else null,
+                )
             }
             Saved(tabs, json.optLong("active", tabs.firstOrNull()?.id ?: -1L))
         }.getOrNull()?.takeIf { it.tabs.isNotEmpty() }
@@ -45,7 +57,13 @@ class TabStore(private val dir: File) {
         val json = JSONObject()
             .put("active", saved.activeId)
             .put("tabs", JSONArray().apply {
-                saved.tabs.forEach { put(JSONObject().put("id", it.id).put("url", it.url).put("title", it.title)) }
+                saved.tabs.forEach { tab ->
+                    // A null opener leaves the key out
+                    put(
+                        JSONObject().put("id", tab.id).put("url", tab.url).put("title", tab.title)
+                            .put("from", tab.from.name).put("opener", tab.openerId),
+                    )
+                }
             })
         val temp = File(dir, "index.json.tmp")
         temp.writeText(json.toString())

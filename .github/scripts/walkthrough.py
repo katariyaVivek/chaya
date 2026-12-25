@@ -11,7 +11,7 @@ and saves evidence to ./evidence:
   local  A page served from this runner with a pre-roll ad, a decorative
          background loop and the real video. The real video should be the main
          item and the ad should be folded away.
-  tabs, history  Tabs, and the History screen.
+  tabs, back, history  Tabs, where the phone's Back goes, and the History screen.
   engine A local fixture stream URL shared to the app is looked up by yt-dlp on the phone (Python through Chaquopy)
          and offers a download. Run on the release build, it shows R8 left what the engine needs.
 
@@ -92,6 +92,20 @@ STREAM_PAGE = """<!doctype html>
 <p>An HLS stream in three renditions.</p>
 </body></html>
 """
+
+# Pages that lead to one another, for where Back goes
+LINK_PAGE = """<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page {HERE} | Example News</title>
+<style>body{font-family:sans-serif;margin:12px}a{display:block;padding:24px 0;font-size:20px}</style>
+</head><body>
+<h1>The {HERE} page</h1>
+{LINK}
+</body></html>
+"""
+
 
 class AppDied(Exception):
     """The app's process disappeared mid-scenario (e.g. the emulator's system apps restarted)."""
@@ -637,6 +651,10 @@ def make_fixture():
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=1",
                     "-frames:v", "1", str(media / "poster.jpg")], check=True, timeout=60)
     (FIXTURE / "index.html").write_text(PAGE.replace("{BASE}", HOST_URL), encoding="utf-8")
+    for name, link in (("first", '<a href="/second.html">On to the second</a>'),
+                       ("second", '<a href="/third.html" target="_blank">On to the third</a>'),
+                       ("third", "")):
+        (FIXTURE / f"{name}.html").write_text(LINK_PAGE.replace("{HERE}", name).replace("{LINK}", link), encoding="utf-8")
     make_stream(media / "hls")
     (FIXTURE / "stream.html").write_text(STREAM_PAGE, encoding="utf-8")
 
@@ -808,6 +826,39 @@ def scenario_tabs():
     snapshot("tabs-first-shown")
 
 
+def press_back(label, timeout=20, **criteria):
+    """The phone's Back, then what must be on screen."""
+    adb("shell", "input", "keyevent", "4")
+    return wait_for(label, timeout, **criteria)[1]
+
+
+def scenario_back():
+    """The phone's Back goes back the way the person came: a tab's page, the tab it was opened from (also after Android
+    closed the app), the tab's start page, and only then Home."""
+    if fixture_error:
+        record("back: test page", False, fixture_error)
+        return
+    if not launch_fresh():
+        return
+    open_url(f"{HOST_URL}/first.html")
+    # A link in the same tab, then one that opens a tab of its own
+    tap_when("back: follow a link", 60, expect={"text_contains": "The second page"}, text_contains="On to the second")
+    tap_when("back: a link opens a tab", 60, expect={"desc_contains": "Tabs (2)"}, text_contains="On to the third")
+    wait_for("back: the third page, in a tab of its own", 60, text_contains="The third page")
+    time.sleep(3)
+    sh(f"am force-stop {PKG}")
+    time.sleep(2)
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity", timeout=180)
+    tap_when("back: Browse after Android closed Chaya", 60, expect={"desc_contains": "Tabs (2)"}, text="Browse")
+    wait_for("back: the third page came back", 60, text_contains="The third page")
+    press_back("back: from the third page, the second", 60, text_contains="The second page")
+    wait_for("back: the third page's tab closed", 20, desc_contains="Tabs (1)")
+    press_back("back: from the second page, the first", 60, text_contains="The first page")
+    press_back("back: from the first page, the tab's start page", 20, cls="android.widget.EditText")
+    snapshot("back-start-page")
+    press_back("back: from the start page, Home", 20, text="Browse")
+
+
 def scenario_history():
     """A page opened is in History, the star makes it a bookmark on the start screen, and typing suggests it."""
     if fixture_error:
@@ -865,7 +916,7 @@ def main():
     # The engine runs early: on the release build it is the check that matters most.
     gone = None
     for name, scenario in (("hls", scenario_hls), ("engine", scenario_engine), ("local", scenario_local),
-                           ("tabs", scenario_tabs), ("history", scenario_history)):
+                           ("tabs", scenario_tabs), ("back", scenario_back), ("history", scenario_history)):
         try:
             scenario()
         except EmulatorGone as vanished:

@@ -120,7 +120,8 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 Both apps are level again (Android 0.5.0, Windows 0.3.0). Merged since, on both: *Find files*, which finds files on the
 internet by name, misspelled or not, in eleven free places and in the person's own sites and search plugins, the closest
-names or the newest first, with pictures, and saves them; no key and no server of Chaya's. ODCrawler's list has not grown since 2023 and its database dump is offline, so if its search goes
+names or the newest first, with pictures, and saves them; no key and no server of Chaya's. On the phone, Back in the
+browser goes back the way the person came and reaches Home last. ODCrawler's list has not grown since 2023 and its database dump is offline, so if its search goes
 too, Eyedex is the only index of open directories left and another is worth looking for. What could come next:
 
 - **Caption styles on the phone.** The phone makes subtitles with each word's time, as Windows does, and exports clips

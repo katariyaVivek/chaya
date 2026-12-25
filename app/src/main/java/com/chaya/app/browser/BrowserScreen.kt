@@ -62,6 +62,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -172,6 +174,9 @@ fun BrowserScreen(
     onNavigateToBookmarks: () -> Unit = {},
     /** Opens the file search for these words; blank to type them there. */
     onFindFiles: (String) -> Unit = {},
+    /** Whether the browser was opened over the file search, whose results Back then returns to with [onBackToResults]. */
+    openedOverResults: () -> Boolean = { false },
+    onBackToResults: () -> Unit = {},
     onOpenAiModel: () -> Unit = {},
     viewModel: BrowserViewModel = viewModel()
 ) {
@@ -228,7 +233,7 @@ fun BrowserScreen(
         }
     }
 
-    // Back: exit fullscreen first, then WebView history, then default (exit app)
+    // Back leaves full screen first; then see BackStep
     BackHandler(enabled = customView != null) { exitFullscreen() }
 
     // A download asked for before notifications were allowed takes two steps. First a one-line sentence
@@ -466,12 +471,16 @@ fun BrowserScreen(
                 for (entry in saved.tabs) {
                     val tab = newTab(id = entry.id, live = false)
                     tab.saved = BrowserUiState(url = entry.url, pageTitle = entry.title, homeVisible = entry.url.isEmpty())
+                    tab.from = entry.from
+                    tab.openerId = entry.openerId
                     tabs.add(tab)
                     tabs.activate(tab.id) // keeps the saved order: each goes after the one before
                 }
                 val first = tabs.all.firstOrNull { it.id == saved.activeId } ?: tabs.all.first()
                 makeLive(first, restore = true)
-                viewModel.switchTab(first.saved, canGoBack = false, canGoForward = false)
+                // Its history is back already, before its page has loaded (or offline, when it never does)
+                val web = first.webView
+                viewModel.switchTab(first.saved, web?.canGoBack() == true, web?.canGoForward() == true)
                 first.saved = null
                 tabs.activate(first.id)
                 urlInput = viewModel.uiState.value.address
@@ -502,7 +511,14 @@ fun BrowserScreen(
     fun savedTabs(): TabStore.Saved = TabStore.Saved(
         tabs = tabs.all.map { tab ->
             val page = if (tab.id == tabs.activeId) viewModel.uiState.value else tab.saved ?: BrowserUiState()
-            TabStore.SavedTab(tab.id, if (page.homeVisible) "" else page.address, if (page.homeVisible) "" else page.pageTitle)
+            TabStore.SavedTab(
+                id = tab.id,
+                url = if (page.homeVisible) "" else page.address,
+                title = if (page.homeVisible) "" else page.pageTitle,
+                from = tab.from,
+                // Not a closed tab's: its number may be another's after a restart
+                openerId = tabs.openerOf(tab)?.id,
+            )
         },
         activeId = tabs.activeId,
     )
@@ -620,11 +636,6 @@ fun BrowserScreen(
         )
     }
 
-    BackHandler(enabled = customView == null && uiState.canGoBack) {
-        invalidateDetectionSession()
-        activeWebView()?.goBack()
-    }
-
     fun requestPermissionAndDownload(media: DetectedMedia) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
@@ -730,17 +741,19 @@ fun BrowserScreen(
     }
 
     /**
-     * Opens a new tab, on the start screen or at [url]; past the limit, [url] opens in the tab shown instead. A tab
-     * [fromPage] (a link the page or the long-press menu opened) remembers the tab it came from, which Back returns to.
+     * Opens a new tab, on the start screen or at [url]; past the limit, [url] opens in the tab shown instead and this
+     * is false. The tab remembers how it came to be open ([from]), and the tab shown when that has a page: Back returns
+     * there ([BackStep]). Not when [overShown] is false: the person was on Home or in the Library, not on that page.
      */
-    fun openNewTab(url: String?, fromPage: Boolean = false) {
+    fun openNewTab(url: String?, from: TabFrom, overShown: Boolean = true): Boolean {
         if (!tabs.canOpenMore) {
             showMessage("Close a tab to open another (up to ${tabs.maxTabs})")
             if (url != null) navigateToUrl(url)
-            return
+            return false
         }
         val tab = newTab()
-        if (fromPage) tab.openerId = tabs.activeId
+        tab.from = from
+        tab.openerId = tabs.activeId.takeIf { overShown && !viewModel.uiState.value.homeVisible }
         val target = url?.trim()?.takeIf { it.isNotEmpty() }?.let(::addressFor)
         // A blank tab is for typing in: its field is ready, keyboard up, as a browser's new tab is.
         if (target == null) focusAddress = true
@@ -755,6 +768,7 @@ fun BrowserScreen(
             // Loaded once its WebView is on screen (at once if it already is).
             tab.webView?.let { web -> web.doOnAttach { web.loadUrl(target) } }
         }
+        return true
     }
 
     /**
@@ -765,13 +779,13 @@ fun BrowserScreen(
     fun pasteFromBar(text: String) {
         when {
             text.isEmpty() -> {
-                openNewTab(null)
+                openNewTab(null, TabFrom.START, overShown = false)
                 showMessage("Nothing is copied yet. Type or paste a link here")
             }
             viewModel.openLink(text, allowOther = true, fallbackToBrowser = true, fallbackInNewTab = true) -> Unit
-            text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text)
+            text.startsWith("http://") || text.startsWith("https://") -> openNewTab(text, TabFrom.OUTSIDE, overShown = false)
             else -> {
-                openNewTab(null)
+                openNewTab(null, TabFrom.START, overShown = false)
                 urlInput = text
             }
         }
@@ -800,14 +814,53 @@ fun BrowserScreen(
         }
     }
 
-    // Back on a tab a page opened, with no history of its own left: the tab closes and the page it came from is shown.
-    // (With history, the handler above goes back in the page; with neither, Back leaves the browser.)
-    val backToOpener = if (uiState.canGoBack) null else tabs.openerOfShown()
-    BackHandler(enabled = customView == null && backToOpener != null) {
-        val shown = tabs.active
-        val opener = tabs.openerOfShown()
-        if (shown != null && opener != null) closeTab(shown, then = opener)
+    // What was opened from the file search, whose results are under the browser; null when it was not opened from there
+    var fromResults by rememberSaveable(stateSaver = FromResultsSaver) { mutableStateOf<FromResults?>(null) }
+
+    /** The tab shown is on its start page again, as when it was opened: its page and history go. */
+    fun toStartPage() {
+        val tab = tabs.active ?: return
+        invalidateDetectionSession()
+        tab.webView?.let { web ->
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.destroy()
+        }
+        tab.webView = null
+        onTabDisk { tabStore.remove(tab.id) }
+        makeLive(tab, restore = false)
+        tab.from = TabFrom.START
+        viewModel.switchTab(incoming = null, canGoBack = false, canGoForward = false)
+        urlInput = ""
+        tabs.changed()
+        persistTabs()
     }
+
+    // One answer to what Back does, for the phone's Back and the bar's arrow
+    val backStep = BackStep.of(
+        tabId = tabs.activeId,
+        page = uiState,
+        from = activeTab?.from ?: TabFrom.START,
+        openerOpen = tabs.openerOfShown() != null,
+        results = fromResults,
+    )
+
+    fun goBack() {
+        when (backStep) {
+            BackStep.PAGE -> {
+                invalidateDetectionSession()
+                activeWebView()?.goBack()
+            }
+            BackStep.OPENER -> tabs.active?.let { closeTab(it, then = tabs.openerOfShown()) }
+            BackStep.START_PAGE -> toStartPage()
+            BackStep.RESULTS -> {
+                if (fromResults is FromResults.Page) tabs.active?.let { closeTab(it, then = tabs.openerOfShown()) }
+                fromResults = null
+                onBackToResults()
+            }
+            BackStep.LEAVE -> Unit
+        }
+    }
+    BackHandler(enabled = customView == null && backStep != BackStep.LEAVE) { goBack() }
 
     /** Closes every tab and deletes their files (history, pictures, icons), then opens a fresh one. */
     fun closeAllTabs() {
@@ -855,6 +908,10 @@ fun BrowserScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Whether the browser was opened to show something picked elsewhere, which is waiting; what comes while it is on
+    // screen came from its page (a page's Web search).
+    var arriving by remember { mutableStateOf(PagesToOpen.pending.value != null || SharedLinks.pending.value != null) }
+
     // A page picked on the History or Bookmarks screen opens in the tab shown.
     val pageToOpen by PagesToOpen.pending.collectAsState()
     LaunchedEffect(pageToOpen) {
@@ -862,15 +919,19 @@ fun BrowserScreen(
         PagesToOpen.consume(page)
         when {
             page.paste -> pasteFromBar(copiedText())
-            page.newTab -> openNewTab(page.text.ifBlank { null })
+            page.newTab -> {
+                val opened = openNewTab(page.text.ifBlank { null }, if (arriving) TabFrom.OUTSIDE else TabFrom.PAGE)
+                if (opened && arriving && openedOverResults()) fromResults = FromResults.Page(tabs.activeId)
+            }
             else -> navigateToUrl(page.text)
         }
+        arriving = false
     }
 
     LaunchedEffect(pendingNewTabUrl) {
         val url = pendingNewTabUrl ?: return@LaunchedEffect
         pendingNewTabUrl = null
-        openNewTab(url, fromPage = true)
+        openNewTab(url, TabFrom.PAGE)
     }
 
     // The page let go after being pulled down far enough at its top: it loads again.
@@ -906,12 +967,12 @@ fun BrowserScreen(
         val link = (pressed as? PressedOn.Link)?.url ?: (pressed as? PressedOn.Image)?.link
         val picture = (pressed as? PressedOn.Image)?.src
         when (action) {
-            PageAction.OPEN_IN_NEW_TAB -> link?.let { openNewTab(it, fromPage = true) }
+            PageAction.OPEN_IN_NEW_TAB -> link?.let { openNewTab(it, TabFrom.PAGE) }
             PageAction.COPY_LINK -> link?.let { copy("Link", it, "Link copied") }
             PageAction.COPY_LINK_TEXT -> (pressed as? PressedOn.Link)?.let { copy("Link text", it.text, "Link text copied") }
             PageAction.DOWNLOAD_LINK -> link?.let(::downloadAddress)
             PageAction.SHARE_LINK -> link?.let(::shareAddress)
-            PageAction.OPEN_IMAGE_IN_NEW_TAB -> picture?.let { openNewTab(it, fromPage = true) }
+            PageAction.OPEN_IMAGE_IN_NEW_TAB -> picture?.let { openNewTab(it, TabFrom.PAGE) }
             PageAction.DOWNLOAD_IMAGE -> picture?.let(::downloadAddress)
             PageAction.COPY_IMAGE_ADDRESS -> picture?.let { copy("Image address", it, "Image address copied") }
             PageAction.SHARE_IMAGE -> picture?.let(::shareAddress)
@@ -937,12 +998,16 @@ fun BrowserScreen(
         if (!viewModel.openLink(text, allowOther = true, fallbackToBrowser = false)) {
             showMessage("No web link was found in what you shared.")
         }
+        if (arriving && openedOverResults()) {
+            fromResults = FromResults.Link(tabs.activeId, viewModel.uiState.value.shownAddress)
+        }
+        arriving = false
     }
 
     // When an address-bar paste or new-tab submit returns unsupported, load it as a normal webpage.
     LaunchedEffect(viewModel) {
         viewModel.fallbackNavigation.collect { nav ->
-            if (nav.inNewTab) openNewTab(nav.url) else navigateToUrl(nav.url)
+            if (nav.inNewTab) openNewTab(nav.url, TabFrom.OUTSIDE, overShown = false) else navigateToUrl(nav.url)
         }
     }
 
@@ -951,10 +1016,10 @@ fun BrowserScreen(
 
     /** The bar under the page, and over the tab grid with Tabs lit; [newTab] is what its + does there. */
     @Composable
-    fun PageBar(tabsShown: Boolean, newTab: () -> Unit = { openNewTab(null) }) {
+    fun PageBar(tabsShown: Boolean, newTab: () -> Unit = { openNewTab(null, TabFrom.START) }) {
         ChayaBar(
             place = Place.BROWSE,
-            middle = BarMiddle.Page(uiState.canGoBack, uiState.canGoForward, tabs.size, tabsShown),
+            middle = BarMiddle.Page(backStep != BackStep.LEAVE, uiState.canGoForward, tabs.size, tabsShown),
             action = if (tabsShown) BarAction.NewTab else pageFind.action,
             progress = saving,
             onPlace = onPlace,
@@ -974,10 +1039,7 @@ fun BrowserScreen(
                     }
                 }
             },
-            onBack = {
-                invalidateDetectionSession()
-                activeWebView()?.goBack()
-            },
+            onBack = ::goBack,
             onForward = {
                 invalidateDetectionSession()
                 activeWebView()?.goForward()
@@ -1296,7 +1358,7 @@ fun BrowserScreen(
                 onClose = { id -> tabs.all.firstOrNull { it.id == id }?.let(::closeTab) },
                 onNewTab = {
                     showTabGrid = false
-                    openNewTab(null)
+                    openNewTab(null, TabFrom.START)
                 },
                 onCloseAll = {
                     showTabGrid = false
@@ -1410,6 +1472,18 @@ internal fun addressFor(input: String): String {
         else -> "https://www.google.com/search?q=${URLEncoder.encode(query, "UTF-8")}"
     }
 }
+
+/** Keeps what was opened from the file search while Android has the screen away; null saves as nothing. */
+internal val FromResultsSaver = Saver<FromResults?, ArrayList<String>>(
+    save = { opened ->
+        when (opened) {
+            is FromResults.Page -> arrayListOf("${opened.tabId}")
+            is FromResults.Link -> arrayListOf("${opened.tabId}", opened.address)
+            null -> null
+        }
+    },
+    restore = { saved -> if (saved.size == 1) FromResults.Page(saved[0].toLong()) else FromResults.Link(saved[0].toLong(), saved[1]) },
+)
 
 /** A new tab's state when it opens for [url]: that page, loading, never the start screen. */
 internal fun openingState(url: String, navigationGeneration: Long): BrowserUiState =

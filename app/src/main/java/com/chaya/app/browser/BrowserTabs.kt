@@ -36,7 +36,10 @@ internal class BrowserTab(
     /** When the tab was last shown, as an order rather than a time; the smallest is discarded first. */
     var lastShown: Long = 0
 
-    /** The tab whose page opened this one (a link for a new window, *Open in new tab*); Back with no history returns to it. */
+    /** How this tab came to be open: with [openerId], where Back goes from it ([BackStep]). */
+    var from: TabFrom = TabFrom.START
+
+    /** The tab that was shown when this one was opened from the browser; null when that had no page to return to. */
     var openerId: Long? = null
 
     /** When this tab's page last lost its renderer ([android.os.SystemClock.elapsedRealtime]); 0 if never. */
@@ -162,13 +165,13 @@ internal class BrowserTabs(val maxTabs: Int = MAX_TABS, val maxLive: Int = MAX_L
     }
 
     /**
-     * The tab Back returns to from the tab shown when its page has no history left: the one that opened it, while that
-     * is still open, as browsers close a tab opened from a link and go back to the page it came from.
+     * The tab the one shown was opened from, while that is still open: Back returns to it ([BackStep.OPENER]), as
+     * browsers close a tab opened from a link and go back to the page it came from.
      */
-    fun openerOfShown(): BrowserTab? {
-        val opener = active?.openerId ?: return null
-        return tabs.firstOrNull { it.id == opener }
-    }
+    fun openerOfShown(): BrowserTab? = active?.let(::openerOf)
+
+    /** The tab [tab] was opened from, while that is still open. */
+    fun openerOf(tab: BrowserTab): BrowserTab? = tab.openerId?.let { id -> tabs.firstOrNull { it.id == id } }
 
     fun changed() {
         _version.update { it + 1 }

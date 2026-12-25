@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -139,7 +140,8 @@ class FileSearchTest {
 
     private val sources = Sources()
     private var time = 1_000L
-    private fun TestScope.search() = FileSearch(backgroundScope, sources) { time }
+    private val memory = SearchMemory()
+    private fun TestScope.search() = FileSearch(backgroundScope, sources, memory) { time }
     private val everywhere = FileQuery("bunny").sources
 
     /** What every source but [but] finds: nothing. */
@@ -210,7 +212,7 @@ class FileSearchTest {
 
         sources.asked.clear()
         listOf(FileSource.ODCRAWLER, FileSource.SITES).forEach { sources.forget(it, "bunny") }
-        search.tryAgain()
+        search.tryAgain(emptyList())
         runCurrent()
 
         assertEquals(listOf(FileSource.ODCRAWLER, FileSource.SITES), sources.asked.map { it.first })
@@ -274,6 +276,39 @@ class FileSearchTest {
         search.search(query)
         runCurrent()
         assertEquals("too long ago", query.sources, sources.asked.map { it.first })
+    }
+
+    @Test
+    fun `a search made on another screen leaves this one's results, and a new screen goes on from the last`() = runTest {
+        nothingFound("bunny", FileSource.ARCHIVE)
+        sources.answer(FileSource.ARCHIVE, "bunny").complete(listOf(file("a", FileSource.ARCHIVE, 90)))
+        val first = search()
+        first.search(FileQuery("bunny"))
+        runCurrent()
+        val second = search()
+        second.search(FileQuery("moon", newest = true))
+        runCurrent()
+
+        assertEquals("bunny" to listOf("a"), first.run.value!!.let { run -> run.query.words to run.files.map { it.name } })
+        assertEquals(FileQuery("moon", newest = true), search().lastAnywhere)
+    }
+
+    @Test
+    fun `Try again asks the person's sites as they are now, and not at all once there are none`() = runTest {
+        val asked = mutableListOf<List<String>>()
+        val finder = FileFinder { source, query ->
+            if (source == FileSource.MINE) asked += query.sites
+            throw FileSearchException(SearchProblem.NETWORK)
+        }
+        val search = FileSearch(backgroundScope, finder, SearchMemory()) { 1_000L }
+        search.search(FileQuery("bunny", sites = listOf("https://a.example/", "https://b.example/")))
+        runCurrent()
+        search.tryAgain(listOf("https://b.example/"))
+        runCurrent()
+        search.tryAgain(emptyList())
+        runCurrent()
+        assertEquals(listOf(listOf("https://a.example/", "https://b.example/"), listOf("https://b.example/")), asked)
+        assertFalse(FileSource.MINE in search.run.value!!.answers)
     }
 
     @Test

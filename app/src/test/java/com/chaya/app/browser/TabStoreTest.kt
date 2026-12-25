@@ -47,6 +47,25 @@ class TabStoreTest {
     }
 
     @Test
+    fun `where Back goes from a tab comes back with it, and a tab saved before that was kept has none`() {
+        val opened = TabStore.Saved(
+            tabs = listOf(
+                TabStore.SavedTab(3, "https://news.example/", "News"),
+                TabStore.SavedTab(4, "https://news.example/story", "A story", TabFrom.PAGE, openerId = 3),
+                TabStore.SavedTab(5, "https://files.example/", "Files", TabFrom.OUTSIDE),
+            ),
+            activeId = 4,
+        )
+        TabStore(dir).save(opened)
+        assertEquals(opened, TabStore(dir).load())
+
+        File(dir, "index.json").writeText(
+            """{"active": 3, "tabs": [{"id": 3, "url": "https://news.example/", "title": "News"}]}""",
+        )
+        assertEquals(TabStore.Saved(opened.tabs.take(1), activeId = 3), TabStore(dir).load())
+    }
+
+    @Test
     fun `nothing saved, or an index that cannot be read, gives nothing to restore`() {
         assertNull(TabStore(dir).load())
 

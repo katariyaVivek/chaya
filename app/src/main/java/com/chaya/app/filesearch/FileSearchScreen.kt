@@ -97,22 +97,21 @@ fun FileSearchScreen(
     /** Opens a video's sheet in the browser, as a shared link does. */
     onOpenLink: (String) -> Unit,
     viewModel: FileSearchViewModel = viewModel(),
+    sites: MySitesViewModel = viewModel(),
 ) {
     val context = LocalContext.current
+    // Before the first look at it, so the fields say what is searched for; nothing when Back returns here from a folder
+    remember(viewModel) {
+        viewModel.open(words)
+        true
+    }
     val run by viewModel.run.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
-    val mySites by viewModel.mySites.collectAsState()
-    val siteStates by viewModel.siteStates.collectAsState()
+    val mySites by sites.mySites.collectAsState()
+    val siteStates by sites.siteStates.collectAsState()
     val saved = remember(downloads) { savedAddresses(downloads) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
-    // Once, not again when Back returns here from a folder
-    var asked by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!asked && words.isNotBlank()) viewModel.search(FileQuery(words))
-        asked = true
-    }
 
     fun start(file: FoundFile) {
         viewModel.save(file)
@@ -142,13 +141,12 @@ fun FileSearchScreen(
 
     var managing by rememberSaveable { mutableStateOf(false) }
     if (managing) {
-        LaunchedEffect(Unit) { viewModel.readSites() }
-        MySitesSheet(mySites, siteStates, viewModel::addSite, viewModel::removeSite, onDismiss = { managing = false })
+        LaunchedEffect(Unit) { sites.readSites() }
+        MySitesSheet(mySites, siteStates, sites::addSite, sites::removeSite, onDismiss = { managing = false })
     }
 
     FileSearchContent(
-        // The address bar's words are looked for among every kind, whatever the last search was for
-        initial = if (words.isBlank()) run?.query ?: FileQuery("") else FileQuery(words),
+        initial = run?.query ?: FileQuery(""),
         run = run,
         hasSites = mySites.isNotEmpty(),
         saved = saved,
