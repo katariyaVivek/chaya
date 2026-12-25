@@ -118,6 +118,9 @@ pub fn fresh(media: &Media, task: &Task, can_join: impl Fn(&Format) -> bool, str
             && choice.needs_merge() == task.sound.is_some()
             && (file_found || choice.label == task.choice)
             && can_save(choice, streams)
+            && choice.file.is_savable_stream() == task.source.stream
+            && choice.audio_to_merge.as_ref().map(Format::is_savable_stream)
+                == task.sound.as_ref().map(|sound| sound.stream)
     })?;
     Some(Fresh {
         source: source_of(&found.file),
@@ -562,5 +565,211 @@ mod tests {
         assert_eq!(neg_src.exact_size, None);
         assert_eq!(neg_src.expected_size, Some(5_000));
         assert!(!neg_src.same_track(&neg_src), "negative filesize has no exact identity");
+    }
+
+    #[test]
+    fn fresh_never_swaps_direct_file_and_stream_on_format_id_or_label_paths() {
+        let direct_720 = |id: Option<&str>| Format {
+            id: id.unwrap_or("direct-720").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/720.mp4".into(),
+            ext: Some("mp4".into()),
+            protocol: Some("https".into()),
+            width: Some(1280),
+            height: Some(720),
+            video_codec: Some("avc1.64001f".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let stream_720 = |id: Option<&str>| Format {
+            id: id.unwrap_or("hls-720").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/720/index.m3u8".into(),
+            ext: Some("ts".into()),
+            protocol: Some("m3u8_native".into()),
+            width: Some(1280),
+            height: Some(720),
+            video_codec: Some("avc1.64001f".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let task_from = |media: &Media, choice: &str| {
+            let planned = plan(media, choice, "https://site.example/v", Path::new("D"), |_| true, true).unwrap();
+            let mut task: Task =
+                serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+            task.kind = planned[0].kind;
+            task.choice = planned[0].choice.clone();
+            task.source = planned[0].source.clone();
+            task.sound = planned[0].sound.clone();
+            task
+        };
+
+        // Format-ID path: direct file task must not refresh to a stream with the same format_id.
+        let direct_media = Media { title: "Clip".into(), formats: vec![direct_720(Some("22"))], ..Media::default() };
+        let direct_task = task_from(&direct_media, "720p");
+        let flipped_to_stream = Media { formats: vec![stream_720(Some("22"))], ..direct_media.clone() };
+        assert!(fresh(&flipped_to_stream, &direct_task, NEVER, true).is_none());
+
+        // Format-ID path: stream task must not refresh to a direct file with the same format_id.
+        let stream_media =
+            Media { title: "Clip".into(), formats: vec![stream_720(Some("hls-720"))], ..Media::default() };
+        let stream_task = task_from(&stream_media, "720p");
+        let flipped_to_direct = Media { formats: vec![direct_720(Some("hls-720"))], ..stream_media.clone() };
+        assert!(fresh(&flipped_to_direct, &stream_task, NEVER, true).is_none());
+
+        // Label-fallback path: direct file task without format_id must not refresh to a stream.
+        let mut direct_label_task = direct_task.clone();
+        direct_label_task.source.format_id = None;
+        let only_stream = Media { title: "Clip".into(), formats: vec![stream_720(None)], ..Media::default() };
+        assert!(fresh(&only_stream, &direct_label_task, NEVER, true).is_none());
+
+        // Label-fallback path: stream task without format_id must not refresh to a direct file.
+        let mut stream_label_task = stream_task.clone();
+        stream_label_task.source.format_id = None;
+        let with_direct =
+            Media { title: "Clip".into(), formats: vec![direct_720(None), stream_720(None)], ..Media::default() };
+        assert!(fresh(&with_direct, &stream_label_task, NEVER, true).is_none());
+
+        // Audio-only: direct audio must not flip to stream audio, nor stream audio to direct audio.
+        let direct_audio = |id: Option<&str>| Format {
+            id: id.unwrap_or("140").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/140.m4a".into(),
+            ext: Some("m4a".into()),
+            protocol: Some("https".into()),
+            video_codec: Some("none".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let stream_audio = |id: Option<&str>| Format {
+            id: id.unwrap_or("hls-a").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/audio/index.m3u8".into(),
+            ext: Some("ts".into()),
+            protocol: Some("m3u8_native".into()),
+            video_codec: Some("none".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let direct_audio_task = task_from(
+            &Media { title: "Song".into(), formats: vec![direct_audio(Some("140"))], ..Media::default() },
+            "Audio only",
+        );
+        assert!(fresh(
+            &Media { title: "Song".into(), formats: vec![stream_audio(Some("140"))], ..Media::default() },
+            &direct_audio_task,
+            NEVER,
+            true,
+        )
+        .is_none());
+        let stream_audio_task = task_from(
+            &Media { title: "Song".into(), formats: vec![stream_audio(Some("hls-a"))], ..Media::default() },
+            "Audio only",
+        );
+        assert!(fresh(
+            &Media { title: "Song".into(), formats: vec![direct_audio(Some("hls-a"))], ..Media::default() },
+            &stream_audio_task,
+            NEVER,
+            true,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn fresh_keeps_merged_audio_track_stream_kind_on_format_id_and_label_paths() {
+        let stream_picture = |id: Option<&str>| Format {
+            id: id.unwrap_or("hls-1080").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/1080/index.m3u8".into(),
+            ext: Some("ts".into()),
+            protocol: Some("m3u8_native".into()),
+            width: Some(1920),
+            height: Some(1080),
+            video_codec: Some("avc1.640028".into()),
+            audio_codec: Some("none".into()),
+            ..Format::default()
+        };
+        let direct_audio = |id: Option<&str>| Format {
+            id: id.unwrap_or("140").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/140.m4a".into(),
+            ext: Some("m4a".into()),
+            protocol: Some("https".into()),
+            video_codec: Some("none".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let stream_audio = |id: Option<&str>| Format {
+            id: id.unwrap_or("hls-a").into(),
+            format_id: id.map(str::to_string),
+            url: "https://cdn.example/audio/index.m3u8".into(),
+            ext: Some("ts".into()),
+            protocol: Some("m3u8_native".into()),
+            video_codec: Some("none".into()),
+            audio_codec: Some("mp4a.40.2".into()),
+            ..Format::default()
+        };
+        let task_from = |formats: Vec<Format>| {
+            let media = Media { title: "Clip".into(), formats, ..Media::default() };
+            let planned = plan(&media, "1080p", "https://site.example/v", Path::new("D"), |_| true, true).unwrap();
+            let mut task: Task =
+                serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+            task.choice = planned[0].choice.clone();
+            task.source = planned[0].source.clone();
+            task.sound = planned[0].sound.clone();
+            task
+        };
+
+        // Stream picture + stream audio must not refresh when audio flips to a direct file (format-ID path).
+        let stream_pair_task = task_from(vec![stream_picture(Some("v1")), stream_audio(Some("a1"))]);
+        assert!(stream_pair_task.source.stream);
+        assert!(stream_pair_task.sound.as_ref().unwrap().stream);
+        let flipped_sound_to_direct = Media {
+            title: "Clip".into(),
+            formats: vec![stream_picture(Some("v1")), direct_audio(Some("a1"))],
+            ..Media::default()
+        };
+        assert!(fresh(&flipped_sound_to_direct, &stream_pair_task, |_| true, true).is_none());
+
+        // Same check on label-fallback path (no format_ids).
+        let mut stream_pair_label = stream_pair_task.clone();
+        stream_pair_label.source.format_id = None;
+        stream_pair_label.sound.as_mut().unwrap().format_id = None;
+        let label_direct_audio =
+            Media { title: "Clip".into(), formats: vec![stream_picture(None), direct_audio(None)], ..Media::default() };
+        assert!(fresh(&label_direct_audio, &stream_pair_label, |_| true, true).is_none());
+
+        // Stream picture + direct audio must not refresh when audio flips to a stream (format-ID and label paths).
+        let mixed_pair_task = task_from(vec![stream_picture(Some("v1")), direct_audio(Some("a1"))]);
+        assert!(mixed_pair_task.source.stream);
+        assert!(!mixed_pair_task.sound.as_ref().unwrap().stream);
+        let flipped_sound_to_stream = Media {
+            title: "Clip".into(),
+            formats: vec![stream_picture(Some("v1")), stream_audio(Some("a1"))],
+            ..Media::default()
+        };
+        assert!(fresh(&flipped_sound_to_stream, &mixed_pair_task, |_| true, true).is_none());
+
+        let mut mixed_pair_label = mixed_pair_task.clone();
+        mixed_pair_label.source.format_id = None;
+        mixed_pair_label.sound.as_mut().unwrap().format_id = None;
+        let label_stream_audio =
+            Media { title: "Clip".into(), formats: vec![stream_picture(None), stream_audio(None)], ..Media::default() };
+        assert!(fresh(&label_stream_audio, &mixed_pair_label, |_| true, true).is_none());
+
+        // Same-kind merged stream refresh still succeeds.
+        let same_kind = Media {
+            title: "Clip".into(),
+            formats: vec![
+                Format { url: "https://cdn.example/fresh-1080.m3u8".into(), ..stream_picture(Some("v1")) },
+                Format { url: "https://cdn.example/fresh-audio.m3u8".into(), ..stream_audio(Some("a1")) },
+            ],
+            ..Media::default()
+        };
+        let refreshed = fresh(&same_kind, &stream_pair_task, |_| true, true).unwrap();
+        assert!(refreshed.source.stream);
+        assert!(refreshed.sound.as_ref().unwrap().stream);
+        assert_eq!(refreshed.source.url, "https://cdn.example/fresh-1080.m3u8");
+        assert_eq!(refreshed.sound.as_ref().unwrap().url, "https://cdn.example/fresh-audio.m3u8");
     }
 }

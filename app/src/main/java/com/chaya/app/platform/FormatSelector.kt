@@ -116,7 +116,7 @@ object FormatSelector {
         if (media.isLive) return emptyList()
 
         val audioOnly = media.formats.filter { it.isAudioOnly && it.isDirectFile }
-        val audioStreams = media.formats.filter { it.isAudioOnly && !it.isDirectFile }
+        val audioStreams = media.formats.filter { it.isAudioOnly && it.isSavableStream }
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
             ?: audioStreams.sortedWith(byAudioPreference).firstOrNull()
         val mergeAudio = audioOnly.filter { soundFitsMp4(it) }
@@ -134,16 +134,17 @@ object FormatSelector {
 
         if (choices.isEmpty()) {
             // A bare link to a video file or unsized stream has no picture size to name a quality by.
-            // Offer the best complete direct file first, falling back to an unsized stream with sound.
+            // Prefer a complete direct file, then a savable stream with sound, keeping an unsavable
+            // stream with sound as a last resort.
             val unsizedFile = media.formats
                 .filter { it.isCompleteFile && it.quality == null && !it.isAudioOnly }
                 .sortedWith(byPreference)
                 .firstOrNull()
             val unsizedStream = if (unsizedFile == null) {
-                media.formats
+                val unsizedStreams = media.formats
                     .filter { !it.isDirectFile && it.hasAudio && it.quality == null && !it.isAudioOnly }
-                    .sortedWith(byPreference)
-                    .firstOrNull()
+                unsizedStreams.filter { it.isSavableStream }.sortedWith(byPreference).firstOrNull()
+                    ?: unsizedStreams.filter { !it.isSavableStream }.sortedWith(byPreference).firstOrNull()
             } else {
                 null
             }
