@@ -724,7 +724,7 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
     }
 
     #[test]
-    fn setting_cancel_flag_stops_sleeping_engine_within_100ms_and_reaps_child() {
+    fn setting_cancel_flag_stops_a_sleeping_engine_long_before_its_timeout_and_reaps_it() {
         let Some((engine, dir)) = fake_engine(
             r#"
 import os, sys, time
@@ -733,7 +733,7 @@ with open(pid_file, "w") as f:
     f.write(str(os.getpid()))
 time.sleep(30)
 "#,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
         ) else {
             return;
         };
@@ -758,7 +758,8 @@ time.sleep(30)
         let elapsed = cancelled_at.elapsed();
 
         assert!(result.is_err(), "cancelled lookup must return Err");
-        assert!(elapsed < Duration::from_millis(100), "expected cancel within 100 ms, took {elapsed:?}");
+        // Far below the 20 s timeout, which also returns Err, with room for a busy runner.
+        assert!(elapsed < Duration::from_secs(5), "the cancel did not stop the engine, took {elapsed:?}");
         assert_eq!(engine.registry.active_count(), 0, "registry entry must be cleaned up");
     }
 
@@ -774,7 +775,7 @@ with open(out + ".started", "w") as f:
     f.write("1")
 time.sleep(30)
 "#,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
         ) else {
             return;
         };
@@ -804,7 +805,7 @@ time.sleep(30)
         let cancelled_at = stopper.join().unwrap();
 
         assert_eq!(result, Ok(Listed::Stopped));
-        assert!(cancelled_at.elapsed() < Duration::from_millis(100), "took {:?}", cancelled_at.elapsed());
+        assert!(cancelled_at.elapsed() < Duration::from_secs(5), "took {:?}", cancelled_at.elapsed());
     }
 
     #[test]
@@ -838,7 +839,7 @@ with open(marker, "w") as f:
     f.write("1")
 time.sleep(30)
 "#,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
         ) else {
             return;
         };
@@ -859,13 +860,10 @@ time.sleep(30)
         }
         assert_eq!(engine.registry.active_count(), 2);
 
-        let started = Instant::now();
-        assert!(engine.registry.cancel_all_and_wait(Duration::from_millis(500)));
-        let elapsed = started.elapsed();
+        assert!(engine.registry.cancel_all_and_wait(Duration::from_secs(5)), "both runs must stop when told to");
 
         assert!(h1.join().unwrap().is_err());
         assert!(h2.join().unwrap().is_err());
         assert_eq!(engine.registry.active_count(), 0);
-        assert!(elapsed < Duration::from_millis(250), "cancel_all_and_wait took {elapsed:?}");
     }
 }

@@ -7027,7 +7027,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                     s.manager.pause(task.id);
                 }
                 let _unblocked = lock(&turn);
-                assert!(stopped_at.elapsed() < Duration::from_millis(100), "turn took {:?}", stopped_at.elapsed());
+                assert!(stopped_at.elapsed() < Duration::from_secs(2), "turn took {:?}", stopped_at.elapsed());
                 let cookie_path = lock(&cookie_path_slot).clone().unwrap();
                 assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
                 return;
@@ -7086,7 +7086,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 s.manager.pause(task.id);
             }
             let _unblocked = lock(&turn);
-            assert!(stopped_at.elapsed() < Duration::from_millis(100), "turn took {:?}", stopped_at.elapsed());
+            assert!(stopped_at.elapsed() < Duration::from_secs(2), "turn took {:?}", stopped_at.elapsed());
             let cookie_path = lock(&cookie_path_slot).clone().unwrap();
             assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
         }

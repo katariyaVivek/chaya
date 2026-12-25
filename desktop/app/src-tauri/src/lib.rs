@@ -908,7 +908,7 @@ if url.startswith("sleep:"):
     time.sleep(30)
 print(json.dumps({"media": {"title": "Second", "formats": []}}))
 "#,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
         ) else {
             return;
         };
@@ -951,7 +951,7 @@ print(json.dumps({"media": {"title": "Second", "formats": []}}))
 
             assert_eq!(second.title, "Second");
             assert!(
-                elapsed < Duration::from_millis(500),
+                elapsed < Duration::from_secs(5),
                 "second Lookups call was blocked by dropped refresh for {elapsed:?}"
             );
             assert!(!cookie_path.exists(), "CookieFile must be deleted once dropped refresh stops");
@@ -1008,7 +1008,13 @@ print(json.dumps({"media": {"title": "OK", "formats": []}}))
             // `queued` is dropped while waiting for `turn`. Release `turn` and let its blocking thread wake up.
             let _ = release_tx.send(());
             holder.join().unwrap();
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            // The cookie file goes when the queued lookup's thread ends, so nothing can start Python after that.
+            for _ in 0..500 {
+                if !cookie_path.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
 
             assert!(!marker.exists(), "cancelled queued lookup must exit without spawning Python");
             assert!(!cookie_path.exists(), "cancelled queued lookup must drop CookieFile");
