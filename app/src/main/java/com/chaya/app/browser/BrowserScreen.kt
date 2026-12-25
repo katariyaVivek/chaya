@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
+import android.webkit.DownloadListener
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -99,6 +101,7 @@ import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.detection.MediaRanker
+import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.detection.RankedMedia
 import com.chaya.app.history.BrowsingRecord
 import com.chaya.app.history.PagesToOpen
@@ -130,6 +133,7 @@ import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.pressScale
+import kotlinx.coroutines.channels.Channel
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -151,6 +155,9 @@ private val tabDisk = Dispatchers.IO.limitedParallelism(1)
 
 /** The script that runs inside embedded frames ([createChayaWebView]'s frameAgentJs). */
 internal const val FRAME_AGENT_ASSET = "detection/chaya_frame_agent.js"
+
+/** What a page says of a file it saves, run at the start of every document ([createChayaWebView]'s pageFilesJs). */
+internal const val PAGE_FILES_ASSET = "detection/chaya_page_files.js"
 
 /** The ad lists' scriptlets, run at the start of every document ([createChayaWebView]'s scriptletJs). */
 internal const val SCRIPTLETS_ASSET = "adblock/chaya_scriptlets.js"
@@ -312,6 +319,9 @@ fun BrowserScreen(
     val frameAgentJs = remember {
         runCatching { context.assets.open(FRAME_AGENT_ASSET).bufferedReader().readText() }.getOrDefault("")
     }
+    val pageFilesJs = remember {
+        runCatching { context.assets.open(PAGE_FILES_ASSET).bufferedReader().readText() }.getOrDefault("")
+    }
     val scriptletJs = remember {
         runCatching { context.assets.open(SCRIPTLETS_ASSET).bufferedReader().readText() }.getOrDefault("")
     }
@@ -324,6 +334,8 @@ fun BrowserScreen(
     var pendingNewTabUrl by remember { mutableStateOf<String?>(null) }
     // What a long press on the page landed on, for its menu; null when no menu is open.
     var pressedOn by remember { mutableStateOf<PressedOn?>(null) }
+    // Files pages asked the browser to save, until each is seen to: a page may save several at once.
+    val pageDownloads = remember { Channel<AskedOfTab>(Channel.UNLIMITED) }
     // How far the page is pulled down at its top (0 to 1), and whether it was let go far enough to load again.
     var pulled by remember { mutableFloatStateOf(0f) }
     var pullRefreshRequested by remember { mutableStateOf(false) }
@@ -342,6 +354,7 @@ fun BrowserScreen(
         onPressed = { pressedOn = it },
         onPulled = { pulled = it },
         onPullToRefresh = { pullRefreshRequested = true },
+        onDownload = { download -> tabs.active?.let { pageDownloads.trySend(AskedOfTab(it.id, download)) } },
     )
 
     /** Routes the tab shown to the browser's state, and every other tab to the state it keeps for itself. */
@@ -370,6 +383,7 @@ fun BrowserScreen(
                         nextGeneration = viewModel::nextNavigationGeneration,
                         onChanged = tabs::changed,
                         onOpenInNewTab = { pendingNewTabUrl = it },
+                        onDownload = { download -> pageDownloads.trySend(AskedOfTab(tab.id, download)) },
                     ),
                 )
             }
@@ -395,6 +409,7 @@ fun BrowserScreen(
             detectorJs = detectorJs,
             frameAgentJs = frameAgentJs,
             scriptletJs = scriptletJs,
+            pageFilesJs = pageFilesJs,
             callbacks = tab.callbacks,
             onVisited = { url, title -> app.appScope.launch { app.browsing.visited(url, title) } },
             onTitled = { url, title -> app.appScope.launch { app.browsing.titled(url, title) } },
@@ -933,6 +948,43 @@ fun BrowserScreen(
         pendingNewTabUrl = null
         openNewTab(url, TabFrom.PAGE)
     }
+
+    /** A file a page saves: its Download button, or a link that is a file. */
+    fun takePageDownload(tabId: Long, reported: PageDownload) {
+        // A tab opened only for the file never had a page: the file is asked for from the page with the link
+        val download = if (reported.pageUrl != null) reported else reported.copy(
+            pageUrl = tabs.all.firstOrNull { it.id == tabId && it.from == TabFrom.PAGE }
+                ?.let(tabs::openerOf)?.saved?.url?.takeIf { it.isNotEmpty() },
+        )
+        scope.launch {
+            if (!download.asked) {
+                val site = download.pageUrl?.let(MediaUrlClassifier::hostOf)?.removePrefix("www.") ?: "This page"
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val answer = snackbarHostState.showSnackbar("$site wants to save a file", actionLabel = "Save", duration = SnackbarDuration.Long)
+                if (answer != SnackbarResult.ActionPerformed) return@launch
+            }
+            if (download.isMadeByPage) {
+                viewModel.savePageFile(download, ::showMessage)
+                return@launch
+            }
+            val file = viewModel.fileOf(download)
+            // One question at a time: a second file of the page does not take the first's place under it
+            val asking = viewModel.uiState.value.sheet is BrowserSheet.Notifications || awaitingPermission != null
+            if (asking) startAsked(AskedDownload.File(file), notificationsOn = false) else requestPermissionAndDownload(file)
+        }
+        // The tab a link opened for the file has nothing to show: back to where the link was
+        if (download.inEmptyTab) {
+            val tab = tabs.all.firstOrNull { it.id == tabId }
+            when {
+                tab == null -> Unit
+                tabId != tabs.activeId -> closeTab(tab)
+                backStep == BackStep.OPENER || backStep == BackStep.RESULTS -> goBack()
+                else -> toStartPage()
+            }
+        }
+    }
+    val takeDownload by rememberUpdatedState<(AskedOfTab) -> Unit> { takePageDownload(it.tabId, it.download) }
+    LaunchedEffect(Unit) { for (asked in pageDownloads) takeDownload(asked) }
 
     // The page let go after being pulled down far enough at its top: it loads again.
     LaunchedEffect(pullRefreshRequested) {
@@ -1502,6 +1554,8 @@ internal fun createChayaWebView(
     frameAgentJs: String = "",
     /** The ad lists' scriptlets: runs at the start of every document, the page's and its frames', before their scripts. */
     scriptletJs: String = "",
+    /** What the page says of a file it saves, its name and, for one it made itself, its bytes: at the start of every document. */
+    pageFilesJs: String = "",
     /** The site's icon for this tab, for its card in the tab grid. */
     onIcon: (Bitmap) -> Unit = {},
     /** A page finished loading in this tab, or moved within itself to another address, for history. */
@@ -1545,6 +1599,8 @@ internal fun createChayaWebView(
         var lastTapAt: Long? = null
         // The address last added to history from this WebView, so a page and its own report of it count once.
         var lastVisited: String? = null
+        // The page shown, from the moment it is; none in a tab opened for a link that turns out to be a file.
+        var pageShown: String? = null
 
         fun visited(url: String, title: String) {
             if (url == lastVisited) return
@@ -1632,6 +1688,34 @@ internal fun createChayaWebView(
         if (frameAgentJs.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             runCatching { WebViewCompat.addDocumentStartJavaScript(this, frameAgentJs, setOf("*")) }
         }
+        val pageFiles = PageFiles()
+        if (pageFilesJs.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        ) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(this, PageFiles.LISTENER, setOf("*")) { _, message, _, _, reply ->
+                    pageFiles.heard(message.data.orEmpty()) { reply.postMessage(it) }
+                }
+                WebViewCompat.addDocumentStartJavaScript(this, pageFilesJs, setOf("*"))
+            }
+        }
+        // What WebView cannot show is a file to save. Without this, a site's Download button did nothing.
+        val takeDownload = DownloadListener { url, _, disposition, mimeType, length ->
+            callbacks.onDownload(
+                PageDownload(
+                    url = url,
+                    pageUrl = pageShown,
+                    disposition = disposition,
+                    mimeType = mimeType,
+                    sizeBytes = length.takeIf { it > 0 },
+                    // A tab without a page was opened by the person's tap, or for an address they gave
+                    asked = pageShown == null || adBlock.personActedWithin(ASKED_FOR_MILLIS),
+                    inEmptyTab = pageShown == null,
+                    files = pageFiles,
+                ),
+            )
+        }
+        setDownloadListener(takeDownload)
         // Hands out only selectors from the public ad lists, so it needs no capability.
         addJavascriptInterface(CosmeticBridge(adBlock), "ChayaCosmetic")
         // The same for the lists' scriptlets: what a document's address gets, asked by the script below. With
@@ -1745,6 +1829,7 @@ internal fun createChayaWebView(
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (url != null && url != "about:blank") pageShown = url
                 view?.let {
                     callbacks.onNavigationStateChanged(it.canGoBack(), it.canGoForward())
                 }
@@ -1811,6 +1896,7 @@ internal fun createChayaWebView(
                 var done = false
                 val tempWebView = WebView(view.context).apply {
                     settings.disableLocalAccess()
+                    setDownloadListener(takeDownload)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             wv: WebView?,
@@ -1860,6 +1946,12 @@ internal fun createChayaWebView(
     }
 }
 
+/** How long after a touch a page's download still counts as asked for; a page that prepares it longer has it offered. */
+private const val ASKED_FOR_MILLIS = 15_000L
+
+/** [download], which the page in the tab [tabId] asked for. */
+private data class AskedOfTab(val tabId: Long, val download: PageDownload)
+
 /** Keys that open the link in focus. */
 private val OPENING_KEYS = setOf(
     KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE,
@@ -1906,7 +1998,7 @@ private fun fileMediaFor(item: RankedMedia): DetectedMedia = item.media.copy(
 
 /** Short label for snackbars and the notification rationale: the chosen title, else the URL's file name. */
 private fun downloadLabel(media: DetectedMedia): String =
-    media.suggestedName?.takeIf { it.isNotBlank() }
+    media.fileName ?: media.suggestedName?.takeIf { it.isNotBlank() }
         ?: media.url.substringBefore('?').substringAfterLast('/').take(32)
 
 /** Invokes the detector with the random main-document capability scoped to its closure. */

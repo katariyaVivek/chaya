@@ -158,10 +158,15 @@ class HttpDownloader(
             // The call stays registered until its body is fully read: it used to be dropped as soon as
             // the headers arrived, so a pause, cancel or delete during the transfer found nothing to
             // cancel and the body kept streaming into the file, then reported success.
-            override fun onResponse(call: okhttp3.Call, response: Response) = try {
-                transfer(call, response, from, pieces, firstPiece)
-            } finally {
-                release(taskId, transfer)
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                try {
+                    transfer(call, response, from, pieces, firstPiece)
+                } catch (e: IOException) {
+                    // Lost while the start of the answer was looked at. OkHttp only logs what is thrown here.
+                    if (!call.isCanceled() && !transfer.cancelled) onComplete(Result.failure(e))
+                } finally {
+                    release(taskId, transfer)
+                }
             }
 
             private fun transfer(
@@ -196,6 +201,12 @@ class HttpDownloader(
                         if (!current.isCanceled() && !transfer.cancelled) {
                             onComplete(Result.failure(IOException("HTTP ${resp.code}: ${resp.message}")))
                         }
+                        return
+                    }
+
+                    // Anything but a 206 is written from the start, over what is here
+                    if ((from == 0L || resp.code != 206) && isWebPage(resp, saveFile)) {
+                        if (!current.isCanceled() && !transfer.cancelled) onComplete(Result.failure(WebPageInsteadException()))
                         return
                     }
 
@@ -664,6 +675,19 @@ class HttpDownloader(
             val end = from + size - 1
             return "bytes=$from-${if (total != null) minOf(end, total - 1) else end}"
         }
+
+        /**
+         * Whether [resp] is a page to read (a sign-in, "this link was used") where a file was asked for: by what the
+         * server calls it and by its first characters, since some servers call every file a web page.
+         */
+        private fun isWebPage(resp: Response, saveFile: File): Boolean {
+            if (resp.header("Content-Type")?.startsWith("text/html", ignoreCase = true) != true) return false
+            if (resp.header("Content-Disposition") != null || saveFile.extension.lowercase() in WEB_PAGES) return false
+            val start = resp.peekBody(512).string().trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            return start.startsWith("<!doctype html", ignoreCase = true) || start.startsWith("<html", ignoreCase = true)
+        }
+
+        private val WEB_PAGES = setOf("html", "htm", "xhtml", "mhtml")
 
         /** Extract filename from `Content-Disposition`; supports RFC 5987 `filename*`. */
         fun parseContentDisposition(header: String?): String? {

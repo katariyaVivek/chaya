@@ -25,6 +25,8 @@ internal data class RetainedWebViewCallbackState(
     val onPulled: (Float) -> Unit = {},
     /** The page was pulled down far enough and let go: load it again. */
     val onPullToRefresh: () -> Unit = {},
+    /** The page had the browser save a file. */
+    val onDownload: (PageDownload) -> Unit = {},
 )
 
 /** Rebinds retained WebView callbacks so they never retain an obsolete Compose destination. */
@@ -80,6 +82,8 @@ internal class RetainedWebViewCallbacks(initialState: RetainedWebViewCallbackSta
     fun onPulled(fraction: Float) = state.get().onPulled(fraction)
 
     fun onPullToRefresh() = state.get().onPullToRefresh()
+
+    fun onDownload(download: PageDownload) = state.get().onDownload(download)
 
     /** Delivers fullscreen entry to the screen that is currently rendering the retained WebView. */
     fun onEnterFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {

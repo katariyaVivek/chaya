@@ -164,6 +164,7 @@ data class DownloadEntity(
                 "COMBINE" -> DownloadError.CouldNotCombine(RuntimeException(legacyMessage ?: "combine"))
                 "CANCELLED" -> DownloadError.Cancelled
                 "REFUSED_AGAIN" -> DownloadError.RefusedAgain
+                "WEB_PAGE" -> DownloadError.WebPageInstead
                 "LISTING" -> DownloadError.Listing(legacyMessage ?: "Couldn't list what to save", canRetry = code != 0)
                 else -> DownloadError.Unknown(RuntimeException(legacyMessage ?: "unknown"))
             }
@@ -179,6 +180,7 @@ data class DownloadEntity(
             is DownloadError.CouldNotCombine -> Triple("COMBINE", null, error.userMessage)
             DownloadError.Cancelled -> Triple("CANCELLED", null, error.userMessage)
             DownloadError.RefusedAgain -> Triple("REFUSED_AGAIN", null, error.userMessage)
+            DownloadError.WebPageInstead -> Triple("WEB_PAGE", null, error.userMessage)
             // The code column, otherwise unused here, keeps whether retrying could help.
             is DownloadError.Listing -> Triple("LISTING", if (error.retryable) 1 else 0, error.userMessage)
             is DownloadError.Unknown -> Triple("UNKNOWN", null, error.userMessage)

@@ -1,6 +1,7 @@
 package com.chaya.app.adblock
 
 import com.chaya.app.adblock.engine.FilterEngine
+import com.chaya.app.detection.MediaUrlClassifier
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
@@ -14,7 +15,8 @@ import java.util.Locale
  *   address the person opened ([personNavigated]), and the redirects that follow either within moments.
  * - **Not asked for**: a page sending itself to another site when the person tapped something that is not a link to
  *   it (the play button of a page whose click handler goes to an ad instead), or long after anything was tapped; a
- *   window a page opens to another site on a tap that was not on a link to it (a pop-under).
+ *   window a page opens to another site on a tap that was not on a link to it (a pop-under). A video or sound file on
+ *   another site is no ad's page: a Download button's script may go there on a tap ([savesMedia]).
  *
  * What was not asked for is blocked, and the person is offered the way through ([Verdict.BLOCK_AND_OFFER]), since a
  * guess can be wrong; the same site, a site this tab came from (a sign-in returning), and well-known sign-in pages
@@ -45,6 +47,8 @@ class NavigationGuard(
     private var touchedAt = NEVER
     /** When a navigation the person asked for (or one following it) last went ahead. */
     private var hopAt = NEVER
+    /** When the person last opened an address themselves. */
+    private var openedAt = NEVER
     /** When the page shown's own document started. */
     private var startedAt = NEVER
     /** When each host was last offered, so a page that keeps trying is offered once. */
@@ -55,6 +59,10 @@ class NavigationGuard(
     fun fingerOnPage() {
         fingerAt = clock()
     }
+
+    /** Whether a finger was on the browser view, or the person opened an address, in the last [millis]. */
+    @Synchronized
+    fun personActedWithin(millis: Long): Boolean = clock() - maxOf(fingerAt, openedAt) <= millis
 
     /**
      * The guard script saw the person tap: [target] is the address of the link or form tapped, empty for anything
@@ -93,6 +101,7 @@ class NavigationGuard(
     @Synchronized
     fun personNavigated() {
         hopAt = clock()
+        openedAt = hopAt
     }
 
     /**
@@ -129,6 +138,7 @@ class NavigationGuard(
             (hasGesture && matchesTap(target, targetHost, targetSite, pageSite, now)) ||
             inChain ||
             (targetHost in SIGN_IN_HOSTS && (hasGesture || isRedirect || loading(now))) ||
+            (hasGesture && savesMedia(target)) ||
             targetSite in historySites()
         if (!asked) return offerIf(true, targetHost, now)
         if (hasGesture || inChain) hopAt = now
@@ -149,9 +159,12 @@ class NavigationGuard(
         val pageSite = siteOfUrl(page)
         val tappedLink = matchesTap(target, targetHost, targetSite, pageSite, now)
         if (listed) return offerIf(tappedLink, targetHost, now)
-        if (tappedLink || targetSite == pageSite || targetHost in SIGN_IN_HOSTS) return Verdict.ALLOW
+        if (tappedLink || targetSite == pageSite || targetHost in SIGN_IN_HOSTS || savesMedia(target)) return Verdict.ALLOW
         return offerIf(true, targetHost, now)
     }
+
+    /** Whether [target] is a video or sound file by its name, which sites keep on a server of another name. */
+    private fun savesMedia(target: String): Boolean = MediaUrlClassifier.extensionOf(target) in MEDIA_FILES
 
     /**
      * Whether the page is still on its way from a navigation the person asked for, with no tap since: an app sending
@@ -186,6 +199,9 @@ class NavigationGuard(
     }
 
     internal companion object {
+        private val MEDIA_FILES = setOf(
+            "mp4", "m4v", "webm", "mkv", "mov", "avi", "3gp", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac",
+        )
         private const val NEVER = Long.MIN_VALUE / 2
         /** How long after a tap the navigation or window it started may come. */
         const val TAP_MATCH_MILLIS = 3_000L
