@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import html
 import http.cookiejar
+import json
 import os
 import re
 import tempfile
@@ -33,6 +34,8 @@ from . import torrents
 # A plugin often reads several pages, one after the other
 SECONDS = 20
 MOST_ROWS = 500
+# The files of the sites listed now, by name
+LIST = 'listed.json'
 _REQUEST_SECONDS = 10
 _RAW = 'https://raw.githubusercontent.com'
 _MOST_BYTES = 1_000_000
@@ -82,15 +85,45 @@ def load(address, cache_dir):
         pass
     source = _fetch(raw)
     checked = _checked(name[1], source)
-    try:
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        written, part = tempfile.mkstemp(dir=kept.parent, suffix='.part')
-        with os.fdopen(written, 'wb') as file:
-            file.write(source)
-        os.replace(part, kept)
-    except OSError:
-        pass  # a full disk: it is fetched again the next time
+    keep(kept, source)
     return name[1], checked
+
+
+def keep(place, data):
+    """Writes [data] to [place], unless its site was removed while it was being read. The list is looked at after the
+    writing, and is written before what is not on it is deleted, so a removed site's file never outlives both."""
+    try:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        written, part = tempfile.mkstemp(dir=place.parent, suffix='.part')
+        with os.fdopen(written, 'wb') as file:
+            file.write(data)
+        os.replace(part, place)
+        if place.name not in _listed(place.parent, place.name):
+            place.unlink(missing_ok=True)
+    except OSError:
+        pass  # a full disk: it is read again the next time
+
+
+def list_only(names, folder):
+    """Forgets every file in [folder] but those called [names], and keeps any other from being written again."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        written, part = tempfile.mkstemp(dir=folder, prefix='listed-', suffix='.part')
+        with os.fdopen(written, 'w', encoding='utf-8') as file:
+            json.dump(sorted(names), file)
+        os.replace(part, folder / LIST)
+    except OSError:
+        pass
+    for file in folder.glob('*'):
+        if not file.name.startswith('listed') and file.name not in names:
+            file.unlink(missing_ok=True)
+
+
+def _listed(folder, name):
+    try:
+        return json.loads((folder / LIST).read_text('utf-8'))
+    except (OSError, ValueError):
+        return [name]  # no list was made yet, or the cache was cleared
 
 
 def place(address, cache_dir):

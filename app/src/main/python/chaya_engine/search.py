@@ -118,7 +118,20 @@ def search(source, query, kind=None, cache_dir=None, newest=False, sites=()):
         return _failure('unavailable', error)
     found = [result for result in found if result['link'] or not _is_playlist(result)]
     found.sort(key=lambda result: order(result['score'], result['date'], newest))
-    return json.dumps({'results': found[:MOST_RESULTS]})
+    return json.dumps({'results': _with_public_pictures(found[:MOST_RESULTS])})
+
+
+def _with_public_pictures(found):
+    """[found] without the pictures on the person's own network: the apps load each picture as its result shows, and a
+    page anyone wrote must not be able to make them call the person's router."""
+    servers = {}
+    for result in found:
+        if result['thumbnail']:
+            servers.setdefault(urlsplit(result['thumbnail']).netloc, result['thumbnail'])
+    with ThreadPoolExecutor(8) as pool:
+        public = dict(zip(servers, pool.map(_is_public, servers.values())))
+    return [result if public.get(urlsplit(result['thumbnail'] or '').netloc, True) else {**result, 'thumbnail': None}
+            for result in found]
 
 
 def order(points, date, newest):

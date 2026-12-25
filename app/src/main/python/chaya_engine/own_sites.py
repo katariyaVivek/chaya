@@ -11,11 +11,11 @@ Reading a site: its front page (or folder), its feeds and its sitemap, then the 
 never leaving the site or the folder listed, but for one step: the pages an album shows by their pictures are often kept
 elsewhere on its site ("/albums/5" leads to "/photo/123"), so those are read for themselves and lead no further. What is
 kept of a page is its title, address, date and picture, and the files it links to, which are found by the page's title
-too; the page itself is not. Pages its robots.txt keeps from everyone are not read.
+too; the page itself is not. Pages its robots.txt keeps from everyone are not read, but for the one the person listed and
+the site's search box, which they ask for as they would in a browser.
 """
 import hashlib
 import json
-import os
 import re
 import tempfile
 import time
@@ -747,19 +747,9 @@ def _load(site, cache_dir):
 
 
 def _save(index, cache_dir):
-    place = _place(index['site'], cache_dir)
-    try:
-        place.parent.mkdir(parents=True, exist_ok=True)
-        written, name = tempfile.mkstemp(dir=place.parent, suffix='.part')
-        with os.fdopen(written, 'w', encoding='utf-8') as file:
-            json.dump(index, file, ensure_ascii=False)
-        os.replace(name, place)
-    except OSError:
-        pass  # a full disk: the site is read again the next time
+    plugins.keep(_place(index['site'], cache_dir), json.dumps(index, ensure_ascii=False).encode())
 
 
 def _forget_others(sites, cache_dir):
-    kept = {(plugins.place if plugins.is_plugin(site) else _place)(site, cache_dir).name for site in sites}
-    for file in _place('', cache_dir).parent.glob('*'):
-        if file.name not in kept:
-            file.unlink(missing_ok=True)
+    names = {(plugins.place if plugins.is_plugin(site) else _place)(site, cache_dir).name for site in sites}
+    plugins.list_only(names, _place('', cache_dir).parent)

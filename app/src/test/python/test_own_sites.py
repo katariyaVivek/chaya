@@ -1,6 +1,7 @@
 """The person's own sites, read from a local server: what is found on them, what is remembered, and what is left alone."""
 import importlib
 import json
+import threading
 import time
 
 import pytest
@@ -40,6 +41,10 @@ def found(web, *args, **more):
 
 def status(web, *sites):
     return json.loads(web.own.status(list(sites) or [web.address], web.cache))['sites']
+
+
+def kept(web):
+    return [file.name for file in web.own._place('', web.cache).parent.iterdir() if file.name != 'listed.json']
 
 
 def later(web, monkeypatch, seconds):
@@ -200,12 +205,39 @@ def test_only_sites_still_listed_are_remembered(web):
     page(web, '/', '<a href="/a-story">A story</a>')
     page(web, '/b/', '<a href="/b/c-story">C story</a>')
     status(web, web.address, web.address + '/b/')
-    folder = web.own._place('', web.cache).parent
-    assert len(list(folder.iterdir())) == 2
+    assert len(kept(web)) == 2
     status(web, web.address)
-    assert len(list(folder.iterdir())) == 1
+    assert len(kept(web)) == 1
     assert json.loads(web.own.status('', web.cache)) == {'sites': []}
-    assert list(folder.iterdir()) == []
+    assert kept(web) == []
+
+
+def test_a_site_removed_while_it_is_read_does_not_come_back(web):
+    asked, answer = threading.Event(), threading.Event()
+
+    def slow(request):
+        asked.set()
+        answer.wait(10)
+        return 200, HTML, b'<title>Front</title><a href="/a-story">A story</a>'
+
+    web.pages['/'] = slow
+    reading = threading.Thread(target=status, args=(web,))
+    reading.start()
+    assert asked.wait(10)
+    assert status(web, web.address + '/b/')  # another list, without it
+    answer.set()
+    reading.join(10)
+    assert kept(web) == [web.own._place(web.address + '/b/', web.cache).name]
+
+
+def test_a_picture_on_the_persons_own_network_is_not_shown(web, monkeypatch):
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global or address.is_loopback)
+    pictures = {'router': 'https://192.168.1.1/admin.png', 'site': 'https://93.184.216.34/moon.jpg'}
+    for name, picture in pictures.items():
+        page(web, f'/moon-{name}', '', f'Moon by {name}', f'<meta property="og:image" content="{picture}">')
+    page(web, '/', '<a href="/moon-router">Moon by router</a> <a href="/moon-site">Moon by site</a>')
+    assert {result['name']: result['thumbnail'] for result in found(web, 'moon by')} == \
+        {'Moon by router': None, 'Moon by site': pictures['site']}
 
 
 def test_an_address_is_taken_as_it_is_typed(web):

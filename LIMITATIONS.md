@@ -101,7 +101,8 @@ These are deliberate scope decisions, not open bugs.
 - **Following links to other sites.** Of what a listed site links to elsewhere, only files are listed (many sites keep
   theirs on another server); list the other site too to search it.
 - **Reading every site.** One that shows nothing without a sign-in or its scripts, or that refuses automated reading,
-  gives nothing to search, and *Your sites* says so. What a site's `robots.txt` asks programs to leave alone is left.
+  gives nothing to search, and *Your sites* says so. What a site's `robots.txt` asks programs to leave alone
+  is left, except the very page you listed and the site's own search box, which are asked as your browser would.
 - **Finding every file.** ODCrawler has listed nothing new since 2023, and about two in three of its links no longer
   answer; Chaya leaves those out, so a search can find less than the index holds, or nothing. Misspellings are forgiven
   a letter or two at a time, not a different word. Each place is somebody else's free service: one that changes, is

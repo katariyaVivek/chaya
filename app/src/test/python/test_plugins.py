@@ -118,7 +118,7 @@ def test_a_plugin_is_fetched_once_and_forgotten_with_its_address(web):
     assert ask(web, address)['results'] == []
     assert len(web.asked_for(path)) == 1
     assert status(web) == []
-    assert not list(Path(web.cache, 'sites').iterdir())
+    assert not list(Path(web.cache, 'sites').glob('*.py'))
     assert status(web, address) == [(True, 'not_a_plugin')]
 
 
