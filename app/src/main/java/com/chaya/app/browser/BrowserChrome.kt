@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,6 +88,12 @@ import com.chaya.app.ui.theme.pressScale
 // --------------------------------------------------------------------- //
 // Address bar
 // --------------------------------------------------------------------- //
+
+internal fun addressBarContainerColor(colorScheme: ColorScheme, focused: Boolean): Color =
+    if (focused) colorScheme.surfaceContainer else colorScheme.surfaceContainerHigh
+
+internal fun addressBarPlaceholderColor(colorScheme: ColorScheme, focused: Boolean): Color =
+    colorScheme.onSurfaceVariant
 
 /**
  * On the start screen, or while editing, this is a text field with a Paste
@@ -147,8 +154,7 @@ internal fun AddressBar(
         val interaction = remember { MutableInteractionSource() }
         val focused by interaction.collectIsFocusedAsState()
         val fill by animateColorAsState(
-            targetValue = if (focused) MaterialTheme.colorScheme.surfaceContainerHighest
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
+            targetValue = addressBarContainerColor(MaterialTheme.colorScheme, focused),
             animationSpec = ChayaMotion.tweenShort(),
             label = "fieldFill"
         )
@@ -182,7 +188,7 @@ internal fun AddressBar(
                 Text(
                     text = if (homeVisible) "Search or paste a link" else "Search or enter address",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = addressBarPlaceholderColor(MaterialTheme.colorScheme, focused)
                 )
             },
             singleLine = true,
@@ -235,7 +241,7 @@ internal fun AddressBar(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = fill,
                 unfocusedContainerColor = fill,
-                focusedBorderColor = Color.Transparent,
+                focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                 unfocusedBorderColor = Color.Transparent
             )
         )
