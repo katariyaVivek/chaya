@@ -41,6 +41,7 @@ import com.chaya.app.library.ZipItem
 import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
 import com.chaya.app.ui.navigation.chayaNavEnterTransition
+import com.chaya.app.ui.navigation.chayaNavPopEnterTransition
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -351,7 +352,7 @@ class ReducedMotionTest {
                     navController = nav,
                     startDestination = "a",
                     enterTransition = { chayaNavEnterTransition(reduced) },
-                    popEnterTransition = { chayaNavEnterTransition(reduced) },
+                    popEnterTransition = { chayaNavPopEnterTransition },
                 ) {
                     composable("a") { Box(Modifier.fillMaxSize()) }
                     composable("b") {

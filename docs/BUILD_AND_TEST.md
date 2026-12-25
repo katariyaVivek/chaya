@@ -59,8 +59,9 @@ Settings, History and a new tab to PNGs, by day, by night, and at 360dp wide wit
 CHAYA_SCREENS=/tmp/screens gradle testDebugUnitTest --tests '*ScreenPicturesTest'
 ```
 
-They are for looking at, not a check: nothing compares them, and the test is skipped without `CHAYA_SCREENS`. The
-player, the browser's pages and anything that moves still need a phone or CI's emulator (`ui-check`).
+They are for looking at, not a check: nothing compares them, and the test is skipped without `CHAYA_SCREENS`. It
+also draws a video's picture going back from the player to its card, a frame at a time (`back-*.png`). The player
+itself, the browser's pages and how smooth anything feels still need a phone or CI's emulator (`ui-check`).
 
 ### Baseline profile
 

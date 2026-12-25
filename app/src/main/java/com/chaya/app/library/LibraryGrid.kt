@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +50,7 @@ import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.libraryDays
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.SectionLabel
+import com.chaya.app.ui.navigation.coverShape
 import com.chaya.app.ui.navigation.sharedCover
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
@@ -207,8 +207,7 @@ private fun Picture(item: LibraryItem, selected: Boolean, files: LibraryFiles?) 
     Box(
         modifier = Modifier
             .then(if (item is LibraryItem.Single && kind == FileKind.VIDEO) Modifier.sharedCover(cover.id) else Modifier)
-            .fillMaxWidth()
-            .aspectRatio(16f / 10f)
+            .coverShape { 16f / 10f }
             .shadow(2.dp, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)

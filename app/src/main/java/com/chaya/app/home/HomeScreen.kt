@@ -1,5 +1,6 @@
 package com.chaya.app.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,16 +48,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -73,15 +77,15 @@ import com.chaya.app.library.openTargetOf
 import com.chaya.app.library.rememberCover
 import com.chaya.app.ui.components.ChayaName
 import com.chaya.app.ui.components.HeaderButton
-import com.chaya.app.ui.components.IconEdge
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.navigation.coverShape
 import com.chaya.app.ui.navigation.sharedCover
 import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.player.clockOf
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.tabular
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 
@@ -96,7 +100,7 @@ fun HomeScreen(
     onPlay: (Long) -> Unit,
     onViewPictures: (Long, Boolean) -> Unit = { _, _ -> },
     onOpenZip: (Long) -> Unit = {},
-    /** Chaya's settings, from the header's circle: Home is where they are. */
+    /** Chaya's settings, from the circle at the top: Home is where they are. */
     onOpenSettings: () -> Unit = {},
     viewModel: DownloadsViewModel = viewModel(),
 ) {
@@ -148,38 +152,37 @@ internal fun HomeContent(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // On the page's own ground, never over the picture
-            TopRow(onOpenSettings, named = !shelf.isEmpty)
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                // With nothing saved at all, the first step stands in the middle of the page
-                verticalArrangement = if (shelf.isEmpty) Arrangement.Center else Arrangement.Top,
-            ) {
-                val hero = shelf.hero
-                if (hero != null) {
-                    Hero(
-                        task = hero,
-                        watched = shelf.heroWatched,
-                        files = files,
-                        onPlay = { openTarget(openTargetOf(hero)) },
-                        onShare = { onShare(hero) },
-                    )
-                } else {
-                    Welcome(onPaste = PagesToOpen::paste)
-                }
-                if (shelf.recent.isNotEmpty()) {
-                    Recent(
-                        items = shelf.recent,
-                        files = files,
-                        onSeeAll = { onPlace(Place.LIBRARY) },
-                        onItem = { item -> openTarget(openTargetOf(item)) },
-                    )
-                }
-                // Room for Chaya's bar over the foot of the page
-                Spacer(Modifier.navigationBarsPadding().height(ChayaBarClearance + 16.dp))
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            // With nothing saved at all, the first step stands in the middle of the page
+            verticalArrangement = if (shelf.isEmpty) Arrangement.Center else Arrangement.Top,
+        ) {
+            // Room for what floats at the top; scrolled, the page goes on under it to the edge of the screen
+            Spacer(Modifier.statusBarsPadding().height(HomeFloatClearance))
+            val hero = shelf.hero
+            if (hero != null) {
+                Hero(
+                    task = hero,
+                    watched = shelf.heroWatched,
+                    files = files,
+                    onPlay = { openTarget(openTargetOf(hero)) },
+                    onShare = { onShare(hero) },
+                )
+            } else {
+                Welcome(onPaste = PagesToOpen::paste)
             }
+            if (shelf.recent.isNotEmpty()) {
+                Recent(
+                    items = shelf.recent,
+                    files = files,
+                    onSeeAll = { onPlace(Place.LIBRARY) },
+                    onItem = { item -> openTarget(openTargetOf(item)) },
+                )
+            }
+            // Room for Chaya's bar over the foot of the page
+            Spacer(Modifier.navigationBarsPadding().height(ChayaBarClearance + 16.dp))
         }
+        TopFloats(onOpenSettings, named = !shelf.isEmpty)
 
         // Above Chaya's bar and the phone's own navigation, so a message is never under them
         SnackbarHost(snackbarHostState, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = ChayaBarClearance))
@@ -252,12 +255,7 @@ private fun HeroPicture(task: DownloadTask, files: LibraryFiles?, onPlay: () -> 
     Box(
         modifier = Modifier
             .sharedCover(task.id)
-            .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val height = minOf(constraints.maxWidth / shape, tallest.toPx()).roundToInt()
-                val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
-                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-            }
+            .coverShape(tallest) { shape }
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(onClick = onPlay)
@@ -334,18 +332,53 @@ internal fun Welcome(onPaste: () -> Unit) {
     }
 }
 
+/** How far under the status bar the page starts, for the pieces of [TopFloats] to stand over none of it. */
+private val HomeFloatClearance = 64.dp
+
 /**
- * Home's header: Chaya's name in the middle of the screen, as a masthead, and Settings at the end. With nothing saved
- * the mark stands large on the page instead, so the name is left out here. How far the downloads are is the bar's
- * Library slot's, on every screen.
+ * What floats at the top of Home, each piece on its own as Chaya's bar does at its foot: Chaya's name in the middle and
+ * Settings at the end, with the page going by behind and between them. No strip across the top: that cut the page off
+ * under it like a sheet of paper. With nothing saved the mark stands large on the page instead, so the name is left out.
+ * How far the downloads are is the bar's Library slot's, on every screen.
  */
 @Composable
-private fun TopRow(onOpenSettings: () -> Unit, named: Boolean = true) {
-    Box(modifier = Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 56.dp).padding(horizontal = IconEdge)) {
-        if (named) ChayaName(Modifier.align(Alignment.Center).headingSemantics())
-        HeaderButton(ChayaIcons.Settings, "Settings", onClick = onOpenSettings, modifier = Modifier.align(Alignment.CenterEnd))
+private fun TopFloats(onOpenSettings: () -> Unit, named: Boolean) {
+    val ground = MaterialTheme.colorScheme.background
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Under the phone's clock the page fades out, so the clock can be read over any picture
+            .background(Brush.verticalGradient(0f to ground, 0.35f to ground.copy(alpha = 0.8f), 1f to ground.copy(alpha = 0f)))
+            .statusBarsPadding()
+            .padding(horizontal = PageMargin)
+            .padding(top = 4.dp, bottom = 12.dp)
+            // Read before the page it floats over
+            .semantics {
+                isTraversalGroup = true
+                traversalIndex = -1f
+            },
+    ) {
+        if (named) {
+            Float(Modifier.align(Alignment.Center)) {
+                Box(Modifier.heightIn(min = MinTouchTarget).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    ChayaName(Modifier.headingSemantics())
+                }
+            }
+        }
+        Float(Modifier.align(Alignment.CenterEnd)) { HeaderButton(ChayaIcons.Settings, "Settings", onClick = onOpenSettings) }
     }
 }
+
+/** One floating piece, as Chaya's bar is drawn. A tap on it stays on it: under it may be a video that would play. */
+@Composable
+private fun Float(modifier: Modifier = Modifier, content: @Composable () -> Unit) = Surface(
+    shape = CircleShape,
+    color = MaterialTheme.colorScheme.surfaceContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    shadowElevation = 2.dp,
+    modifier = modifier,
+    content = content,
+)
 
 /** "Recently saved": the Library's newest, in a row, with "See all" for the rest. */
 @Composable

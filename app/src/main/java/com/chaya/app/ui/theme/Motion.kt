@@ -36,8 +36,14 @@ object ChayaMotion {
     /** Symmetric ease for exits and small shifts. */
     val EasingExit = CubicBezierEasing(0.40f, 0f, 0.60f, 1f)
 
+    /** For a picture on its way across the screen: slow to leave and slow to land, so the eye can follow it. */
+    val EasingTravel = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
+
     const val DurationShort = 180
     const val DurationMedium = 300
+
+    /** How long a picture is on its way ([EasingTravel]). */
+    const val DurationTravel = 380
 
     /** Critically-damped spring: settles fast, zero overshoot. */
     fun <T> springSmooth(): SpringSpec<T> = spring(
