@@ -169,7 +169,7 @@ button.send('complete');    // or 'fail', or 'cancel'
   a cancel goes back to `idle`, the pill ready to start again. `nextDownloadState()` is the whole
   machine.
 - A click starts, pauses and resumes. While the check shows, clicks wait.
-- **Paused:** the ring stops where it is and dims to 50%. Its light stops breathing.
+- **Paused:** the ring stops where it is and switches to opaque `--muted`. Its light stops breathing.
 - The ring shows at most 99% until the download really completes.
 - Width animates between measured values (the pill's label, the 40px ring), so the morph is a real
   change of shape. Height never changes.

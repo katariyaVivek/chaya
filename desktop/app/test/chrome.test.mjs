@@ -491,6 +491,81 @@ test('selected timeline chips, hero hover buttons, and full-window player contro
   const chipRatio = contrast(chipFg, chipBg);
   assert.ok(chipRatio >= 4.5, `.cut__other[aria-pressed="true"] contrast over --editor is ${chipRatio.toFixed(2)}:1`);
 
+  // 1b. Unselected clip timeline chip: neutral --editor-block fill, 1px --editor-muted inset border, no --accent/--accent-edge fill,
+  //     >= 3:1 border contrast over --editor-lane and >= 4.5:1 label text contrast across all four theme entry paths
+  const extractThemeBlock = (src, selector) => {
+    const start = src.indexOf(`${selector} {`);
+    assert.notEqual(start, -1, `no block for ${selector}`);
+    let d = 0;
+    let o = -1;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (d++ === 0) o = i;
+      } else if (src[i] === '}' && --d === 0) {
+        const out = new Map();
+        for (const m of src.slice(o + 1, i).matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim());
+        return out;
+      }
+    }
+    throw new Error(`unclosed block for ${selector}`);
+  };
+  const extractNestedBlock = (src, atRule, selector) => {
+    const at = src.indexOf(atRule);
+    assert.notEqual(at, -1, `no ${atRule}`);
+    return extractThemeBlock(src.slice(at), selector);
+  };
+  const resolveToken = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      value = theme.get(value.slice(4, -1).trim());
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const nightPickedTokens = extractThemeBlock(cleanTokens, ':root[data-theme="night"]');
+  const nightSystemTokens = extractNestedBlock(cleanTokens, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="day"])');
+  const allThemes = [
+    ['Day default', new Map(tokens)],
+    ['data-theme="day"', new Map(tokens)],
+    ['data-theme="night"', new Map([...tokens, ...nightPickedTokens])],
+    ['prefers-color-scheme: dark', new Map([...tokens, ...nightSystemTokens])],
+  ];
+
+  const cutOther = rule('.cut__other') ?? '';
+  assert.doesNotMatch(
+    cutOther,
+    /background(?:-color)?:\s*var\(--accent(?:-edge)?\)/,
+    'unselected .cut__other must not fill with --accent or --accent-edge',
+  );
+  assert.match(cutOther, /background:\s*var\(--editor-block\)/, 'unselected .cut__other uses --editor-block fill');
+  assert.match(
+    cutOther,
+    /box-shadow:\s*inset 0 0 0 1px var\(--editor-muted\)/,
+    'unselected .cut__other uses a 1px --editor-muted inset border',
+  );
+  assert.match(cutOther, /color:\s*var\(--editor-text\)/, 'unselected .cut__other uses --editor-text label color');
+  assert.match(
+    rule('.cut__other:hover') ?? '',
+    /background:\s*var\(--editor-block-hover\)/,
+    '.cut__other:hover uses --editor-block-hover to match .cut__chapter:hover',
+  );
+
+  for (const [name, theme] of allThemes) {
+    const editorBg = hex(resolveToken(theme, '--editor'));
+    const laneBg = over(rgbAlpha(resolveToken(theme, '--editor-lane')), editorBg);
+    const chipFill = over(rgbAlpha(resolveToken(theme, '--editor-block')), laneBg);
+    const borderOnLane = over(rgbAlpha(resolveToken(theme, '--editor-muted')), laneBg);
+    const borderOnChip = over(rgbAlpha(resolveToken(theme, '--editor-muted')), chipFill);
+    const borderLaneRatio = contrast(borderOnLane, laneBg);
+    const borderChipRatio = contrast(borderOnChip, laneBg);
+    assert.ok(borderLaneRatio >= 3, `${name}: .cut__other border (--editor-muted) over --editor-lane is ${borderLaneRatio.toFixed(2)}:1`);
+    assert.ok(borderChipRatio >= 3, `${name}: .cut__other inset border over --editor-block vs --editor-lane is ${borderChipRatio.toFixed(2)}:1`);
+
+    const labelColor = over(rgbAlpha(resolveToken(theme, '--editor-text')), chipFill);
+    const labelRatio = contrast(labelColor, chipFill);
+    assert.ok(labelRatio >= 4.5, `${name}: .cut__other label (--editor-text) over --editor-block is ${labelRatio.toFixed(2)}:1`);
+  }
+
   // 2. Home hero secondary button on hover: layers --screen-hover over --subtitle, >= 4.5:1 over pure white
   const heroBtn = rule('.hero__btn') ?? '';
   assert.match(heroBtn, /color:\s*var\(--subtitle-text\)/);
