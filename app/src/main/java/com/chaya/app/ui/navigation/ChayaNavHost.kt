@@ -33,6 +33,7 @@ import com.chaya.app.diagnostics.DiagnosticsScreen
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadsScreen
 import com.chaya.app.downloads.DownloadsViewModel
+import com.chaya.app.filesearch.FileSearchScreen
 import com.chaya.app.history.BookmarksScreen
 import com.chaya.app.history.HistoryScreen
 import com.chaya.app.history.PagesToOpen
@@ -171,6 +172,7 @@ fun ChayaNavHost(navController: NavHostController) {
                     onPlace = ::go,
                     onNavigateToHistory = { navController.navigate(Screen.History.route) },
                     onNavigateToBookmarks = { navController.navigate(Screen.Bookmarks.route) },
+                    onFindFiles = { words -> navController.navigate(Screen.findFilesRoute(words)) { launchSingleTop = true } },
                     onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
                     viewModel = viewModel(viewModelStoreOwner = activityOwner),
                 )
@@ -289,6 +291,24 @@ fun ChayaNavHost(navController: NavHostController) {
             }
             composable(Screen.History.route) {
                 HistoryScreen(onNavigateBack = { navController.popBackStack() }, onOpen = PagesToOpen::open)
+            }
+            composable(
+                route = Screen.FindFiles.route,
+                arguments = listOf(
+                    navArgument(Screen.FIND_WORDS) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { backStackEntry ->
+                FileSearchScreen(
+                    words = backStackEntry.arguments?.getString(Screen.FIND_WORDS).orEmpty(),
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenPage = PagesToOpen::openInNewTab,
+                    onOpenLink = SharedLinks::offer,
+                    // Opening a result brings the browser forward and this screen goes; its results wait for the next look
+                    viewModel = viewModel(viewModelStoreOwner = activityOwner),
+                )
             }
             composable(Screen.AiModel.route) {
                 com.chaya.app.ai.AiModelScreen(onNavigateBack = { navController.popBackStack() })

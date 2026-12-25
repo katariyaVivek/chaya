@@ -224,6 +224,7 @@ class TouchTargetLayoutTest {
                         onSelectUrl = {},
                         onOpenBookmarks = { opened += "bookmarks" },
                         onOpenHistory = { opened += "history" },
+                        onFindFiles = { opened += "files" },
                     )
                 }
             }
@@ -244,9 +245,19 @@ class TouchTargetLayoutTest {
         val historyBounds = historyNode.getUnclippedBoundsInRoot()
         assertTrue("HomeChips overlap: $bookmarksBounds vs $historyBounds", bookmarksBounds.right <= historyBounds.left + 0.5.dp)
 
+        // Under them on a phone this narrow, and still clear of both
+        val filesNode = composeRule.onNodeWithText("Find files")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val filesBounds = filesNode.getUnclippedBoundsInRoot()
+        assertTrue("HomeChips overlap: $bookmarksBounds vs $filesBounds", bookmarksBounds.bottom <= filesBounds.top + 0.5.dp)
+
         bookmarksNode.performClick()
         historyNode.performClick()
-        assertEquals(listOf("bookmarks", "history"), opened)
+        filesNode.performClick()
+        assertEquals(listOf("bookmarks", "history", "files"), opened)
     }
 
     @Test

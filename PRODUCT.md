@@ -10,7 +10,7 @@ Mobile-first Android users who browse sites with embedded or direct media and wa
 
 ## Product Purpose
 
-Chaya is a WebView browser with smart media detection and a robust download manager. It detects media flowing through pages (network-level and DOM-level), puts the page's main video first with its real name, and downloads direct files (OkHttp) and HLS/DASH streams (Media3) with full pause/resume/retry support. Links to YouTube, Instagram, TikTok, X and Pinterest, pasted, shared or browsed, are looked up on the phone and offered one choice per quality; a pasted or shared link to a video on another site yt-dlp knows is looked up too, and opens as a page when it holds none. Success: detect → tap → downloaded, without friction or confusion about where files went.
+Chaya is a WebView browser with smart media detection and a robust download manager. It detects media flowing through pages (network-level and DOM-level), puts the page's main video first with its real name, and downloads direct files (OkHttp) and HLS/DASH streams (Media3) with full pause/resume/retry support. Links to YouTube, Instagram, TikTok, X and Pinterest, pasted, shared or browsed, are looked up on the phone and offered one choice per quality; a pasted or shared link to a video on another site yt-dlp knows is looked up too, and opens as a page when it holds none. A file with no link to paste can be found by its name, spelled roughly, in free public indexes. Success: detect → tap → downloaded, without friction or confusion about where files went.
 
 ## Brand Personality
 

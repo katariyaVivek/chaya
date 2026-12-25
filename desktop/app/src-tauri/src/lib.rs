@@ -7,6 +7,7 @@ mod browser;
 mod clips;
 mod copied;
 mod export;
+mod files;
 mod fix;
 mod highlights;
 mod own;
@@ -661,6 +662,7 @@ pub fn run() {
             app.manage(highlights::Finding::default());
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
+            app.manage(files::FileSearch::default());
             app.manage(export::Exporting::default());
             app.manage(fix::Fixes::default());
             tauri::async_runtime::spawn(export::Exporting::work(app.handle().clone()));
@@ -730,6 +732,9 @@ pub fn run() {
             own::add_own_videos,
             own::choose_own_videos,
             search::search_lines,
+            files::find_files,
+            files::stop_finding_files,
+            files::save_found_file,
             video_subtitles,
             video_player_state,
             playback_start,

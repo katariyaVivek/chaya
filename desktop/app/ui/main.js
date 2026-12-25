@@ -28,6 +28,7 @@ import {
   isProject,
 } from './export.js';
 import { lineSearch } from './search.js';
+import { fileSearch } from './files.js';
 import { ownVideos } from './own.js';
 import { enhanceSelects } from './design/chaya-picker.js';
 import { buildSubtitlePlan, isAudioChoice, pipelineCaption, rowSubtitleStage } from './pipeline.js';
@@ -866,7 +867,7 @@ function showLibrary() {
   showTitles();
 }
 
-const ROW_ICON = { video: 'i-video', audio: 'i-audio', picture: 'i-post', archive: 'i-zip' };
+const ROW_ICON = { video: 'i-video', audio: 'i-audio', picture: 'i-post', archive: 'i-zip', file: 'i-file' };
 
 /** Rows taken off the list, or downloads cancelled, waiting out their Undo (notices.js, afterUndo): hidden till then. */
 const leaving = new Map();
@@ -1072,7 +1073,7 @@ function showEmpty() {
 //
 // As the phone's library: a kind, a site (`core::library`) and words in the name, each optional, all together.
 
-const KINDS = [['video', 'Videos'], ['picture', 'Pictures'], ['audio', 'Audio'], ['archive', 'ZIPs']];
+const KINDS = [['video', 'Videos'], ['picture', 'Pictures'], ['audio', 'Audio'], ['archive', 'ZIPs'], ['file', 'Files']];
 const SITES = [['youtube', 'YouTube'], ['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['x', 'X'], ['pinterest', 'Pinterest'], ['other', 'Other'], ['pc', 'This PC']];
 const narrowing = { kind: null, site: null, words: '' };
 const narrowEl = document.getElementById('downloads-narrow');
@@ -3413,6 +3414,7 @@ async function openPage(text, signIn = false) {
   forget();
   const first = !browsing;
   if (first) setBrowsing(true);
+  foundFiles.hideOffer();
   showDownloads(false);
   // Laid out first, so the page opens where .page is.
   await new Promise(requestAnimationFrame);
@@ -3435,6 +3437,7 @@ function goHome() {
   tauri.core.invoke('go_home');
   setBrowsing(false);
   address.value = '';
+  foundFiles.hideOffer();
   address.focus();
 }
 
@@ -4191,6 +4194,27 @@ async function recognise({ fallbackToPage = true } = {}) {
     if (ask === asked) showProblem(text, "Chaya couldn't check this link. Try again.");
   }
 }
+
+const foundFiles = fileSearch({
+  box: document.getElementById('files'),
+  offer: document.getElementById('find-files'),
+  address,
+  invoke: (command, args) => tauri.core.invoke(command, args),
+  saveButton: downloadButton,
+  pill,
+  finding,
+  openFolder: (url) => openPage(url, true),
+  lookUp: (url) => {
+    address.value = url;
+    recognise();
+    document.querySelector('.main').scrollTo({ top: 0, behavior: scrollBehavior() });
+  },
+  // Over a page the search goes to Home, where its tabs stay open behind it
+  home: () => (browsing ? goHome() : forget()),
+  size: fileSize,
+  clock: clockOf,
+  shown: (on) => document.body.classList.toggle('finding-files', on),
+});
 
 document.getElementById('address-form').addEventListener('submit', (e) => {
   e.preventDefault();

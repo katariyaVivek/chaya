@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::download::archive::{ListRequest, Listed};
 use crate::download::error::DownloadError;
+use crate::files::{self, FileKind, FoundFile, Place, Problem};
 use crate::links::Platform;
 use crate::media::{self, Failure, FailureKind, Media};
 use crate::program::program_blocking;
@@ -27,6 +28,10 @@ pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long listing an account may take. gallery-dl goes at the site's pace, and a big account takes many minutes;
 /// a pause stops it sooner (`ListRequest::stop`).
 pub const LISTING_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// How long one place may take to search for files. Each request it makes gives up sooner; the slowest place seen took
+/// 17 s.
+pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Engine {
@@ -120,6 +125,29 @@ impl Engine {
         listing_summary(&line, account.platform, cookies.is_some())
     }
 
+    /// Asks one place for files named like `words`, only of `kind` when one is given (`search.search`). Stopped as soon
+    /// as `wanted` says no: the person has searched for something else.
+    pub fn search_files(
+        &self,
+        place: Place,
+        words: &str,
+        kind: Option<FileKind>,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Vec<FoundFile>, Problem> {
+        let mut args: Vec<OsString> =
+            vec!["search".into(), place.id().into(), "--cache".into(), self.cache_dir.clone().into()];
+        if let Some(kind) = kind {
+            args.extend(["--kind".into(), kind.id().into()]);
+        }
+        // After "--", so words that start with a dash are still words.
+        args.extend(["--".into(), words.into()]);
+        let line = self.run_while(&args, self.timeout.min(SEARCH_TIMEOUT), wanted).map_err(|f| match f.kind {
+            FailureKind::Network => Problem::Network,
+            _ => Problem::Unavailable,
+        })?;
+        files::parse(&line)
+    }
+
     /// The engine's versions and whether its pieces fit together, without using the network.
     pub fn selftest(&self) -> Result<Value, Failure> {
         let mut args: Vec<OsString> = vec!["selftest".into()];
@@ -136,6 +164,10 @@ impl Engine {
     }
 
     fn run_for(&self, args: &[OsString], timeout: Duration) -> Result<String, Failure> {
+        self.run_while(args, timeout, || true)
+    }
+
+    fn run_while(&self, args: &[OsString], timeout: Duration, wanted: impl Fn() -> bool) -> Result<String, Failure> {
         let mut command = program_blocking(&self.python);
         command
             .arg("-I")
@@ -153,7 +185,7 @@ impl Engine {
 
         let stdout = read_in_background(child.stdout.take());
         let stderr = read_in_background(child.stderr.take());
-        let status = wait_at_most(&mut child, timeout);
+        let status = wait_at_most(&mut child, timeout, wanted);
         let out = stdout.join().unwrap_or_default();
         let err = stderr.join().unwrap_or_default();
 
@@ -210,13 +242,13 @@ fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> thread::JoinH
     })
 }
 
-/// The exit status, or `None` after stopping the engine when it runs past `timeout`.
-fn wait_at_most(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+/// The exit status, or `None` after stopping the engine when it runs past `timeout` or is no longer `wanted`.
+fn wait_at_most(child: &mut Child, timeout: Duration, wanted: impl Fn() -> bool) -> Option<std::process::ExitStatus> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+            Ok(None) if Instant::now() < deadline && wanted() => thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -308,6 +340,41 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
             engine.js_runtime.as_ref().unwrap().display()
         );
         assert_eq!(media.title, expected);
+    }
+
+    #[test]
+    fn a_file_search_names_its_place_and_kind_and_keeps_the_words_apart() {
+        let Some((engine, _dir)) = fake_engine(
+            r#"
+import json, sys
+print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://files.example/x"}]}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let cache = engine.cache_dir.display().to_string();
+        let asked = |kind| engine.search_files(Place::Odcrawler, "-rf moon", kind, || true).unwrap().remove(0).name;
+        assert_eq!(asked(None), format!("search|odcrawler|--cache|{cache}|--|-rf moon"));
+        assert_eq!(
+            asked(Some(FileKind::Picture)),
+            format!("search|odcrawler|--cache|{cache}|--kind|picture|--|-rf moon")
+        );
+    }
+
+    #[test]
+    fn a_file_search_nobody_waits_for_is_stopped_and_a_broken_engine_is_no_answer() {
+        let Some((slow, _dir)) = fake_engine("import time; time.sleep(30)", LOOKUP_TIMEOUT) else {
+            return;
+        };
+        let started = Instant::now();
+        assert!(slow.search_files(Place::Archive, "moon", None, || started.elapsed().as_millis() < 200).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10), "stopped, not waited for");
+
+        let Some((broken, _dir)) = fake_engine("raise SystemExit(3)", LOOKUP_TIMEOUT) else {
+            return;
+        };
+        assert_eq!(broken.search_files(Place::Archive, "moon", None, || true), Err(Problem::Unavailable));
     }
 
     #[test]

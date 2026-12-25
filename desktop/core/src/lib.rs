@@ -10,6 +10,7 @@ pub mod download;
 pub mod engine;
 pub mod export;
 pub mod fcpxml;
+pub mod files;
 pub mod fix;
 pub mod formats;
 pub mod found;

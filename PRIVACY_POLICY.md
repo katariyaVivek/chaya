@@ -103,6 +103,11 @@ Chaya talks only to the sites involved in what you do:
 - when you save a video from such a link and the site has subtitles in the language spoken, that site's server
   again, for those subtitles, at the address yt-dlp found for them and with the video's own headers (your
   sign-in cookie only when the subtitles are on the same site as the video);
+- for *Find files*, only when you search there: the words you typed go to search.odcrawler.xyz, archive.org,
+  www.eyedex.org and www.youtube.com (and soundcloud.com for *Audio*), with no cookies and nothing else about you. To
+  leave out files that are gone, Chaya then asks the server of each file found in ODCrawler's and Eyedex's lists for
+  the file's first byte, so those servers see your IP address, as they would if you opened the link. Chaya never asks
+  an address on your own network this way. Chaya keeps no list of what you searched for;
 - for the ad blocker, about once a week (and the first time the browser opens, for the lists not
   shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
   easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
@@ -235,6 +240,9 @@ Chaya for Windows keeps the same promises, with these differences:
   Ctrl+Alt+D, and reads the text you copied only at the moment you press it, never before or after; it looks for a
   link to a video or post in that text and looks up that link alone, as if you had pasted it. Nothing else you copied
   is kept or sent anywhere. Whether it is on, and the quality it saves, are kept in a small file in Chaya's own folder.
+- **Finding files by name** works as on the phone, only when you press *Find files*: the words go to the same places,
+  and the servers of the files found are asked for each file's first byte. A file saved this way is fetched without the
+  browser's cookies.
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never
   sent anywhere.

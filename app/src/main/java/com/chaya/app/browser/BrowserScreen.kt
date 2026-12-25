@@ -169,6 +169,8 @@ fun BrowserScreen(
     onPlace: (Place) -> Unit,
     onNavigateToHistory: () -> Unit = {},
     onNavigateToBookmarks: () -> Unit = {},
+    /** Opens the file search for these words; blank to type them there. */
+    onFindFiles: (String) -> Unit = {},
     onOpenAiModel: () -> Unit = {},
     viewModel: BrowserViewModel = viewModel()
 ) {
@@ -1048,6 +1050,7 @@ fun BrowserScreen(
                                 },
                                 suggestions = suggestions,
                                 onSuggestion = { url -> navigateToUrl(url) },
+                                onFindFiles = onFindFiles,
                                 focusNow = focusAddress,
                                 onFocused = { focusAddress = false },
                                 onEditing = { editingAddress = it },
@@ -1123,6 +1126,7 @@ fun BrowserScreen(
                     bookmarks = bookmarkTiles,
                     onOpenBookmarks = onNavigateToBookmarks,
                     onOpenHistory = onNavigateToHistory,
+                    onFindFiles = { onFindFiles("") },
                 )
 
                 // Opt-in inspection stays separate from ordinary detection to avoid background HEAD traffic.
@@ -1388,6 +1392,12 @@ internal sealed interface DetectorNavigationSession {
         override val navigationGeneration: Long,
         val capability: String,
     ) : DetectorNavigationSession
+}
+
+/** Whether [input] is words to search for, not an address ([addressFor]). */
+internal fun isWords(input: String): Boolean {
+    val query = input.trim()
+    return query.isNotEmpty() && "://" !in query && (" " in query || "." !in query)
 }
 
 /** What the address bar's [input] opens: an address as it is, a bare site with https://, anything else searched. */

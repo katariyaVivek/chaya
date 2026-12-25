@@ -104,6 +104,7 @@ pub fn page_download(url: &str, page_url: &str, page_title: &str, folder: &Path,
             Kind::Audio => "Audio",
             Kind::Picture => "Picture",
             Kind::Archive => "Archive",
+            Kind::File => "File",
         }
         .to_string(),
         kind,
