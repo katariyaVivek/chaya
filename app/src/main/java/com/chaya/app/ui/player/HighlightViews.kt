@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +44,7 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
+import com.chaya.app.ui.theme.isLargeText
 
 /** How many highlights can be asked for. */
 val HIGHLIGHT_COUNTS = listOf(5, 10, 20)
@@ -95,11 +97,28 @@ fun HighlightsSheet(
     var count by rememberSaveable { mutableIntStateOf(HIGHLIGHT_COUNTS.first()) }
     PlayerSheet(onDismiss = onDismiss, spacing = 10.dp) {
         if (found != null && found.items.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Heading("Highlights · ${found.model}") }
-                if (onClipAll != null && found.items.size > 1) {
-                    TextButton(onClick = { onClipAll(found.items) }) {
-                        Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+            if (isLargeText()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Heading("Highlights · ${found.model}")
+                    if (onClipAll != null && found.items.size > 1) {
+                        TextButton(
+                            onClick = { onClipAll(found.items) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Heading("Highlights · ${found.model}") }
+                    if (onClipAll != null && found.items.size > 1) {
+                        TextButton(onClick = { onClipAll(found.items) }) {
+                            Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                        }
                     }
                 }
             }
