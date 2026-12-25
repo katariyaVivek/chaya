@@ -126,12 +126,12 @@ class BrowsingRecord(
             starred.await() to seen.await()
         }
         return withContext(Dispatchers.Default) {
-            val addresses = starred.mapTo(HashSet()) { it.url }
             val pages = starred.map { Suggestion(it.url, it.title, bookmarked = true) } +
-                rank(seen, clock()).filter { it.url !in addresses }.map { Suggestion(it.url, it.title, bookmarked = false) }
+                rank(seen, clock()).map { Suggestion(it.url, it.title, bookmarked = false) }
             val (beginning, inside) = query.keep(pages.map { it to pageText(it.url, it.title) }) { it.second }.items
                 .partition { (_, text) -> query.begins(text) }
-            (beginning + inside).map { it.first }.sortedBy { !it.bookmarked }.take(limit)
+            // Only what matched is made one: a bookmarked page may have taken another title since, and is found by either
+            (beginning + inside).map { it.first }.sortedBy { !it.bookmarked }.distinctBy { it.url }.take(limit)
         }
     }
 

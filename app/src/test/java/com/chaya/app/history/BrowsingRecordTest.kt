@@ -265,6 +265,19 @@ class BrowsingRecordTest {
     }
 
     @Test
+    fun `a bookmarked page is suggested by the title it has since taken as well as the one it was starred under`() = runBlocking {
+        val url = "https://example.com/123"
+        record.visited(url, "Recipes")
+        record.toggleBookmark(url, "Recipes")
+        record.titled(url, "Soup")
+
+        assertEquals(listOf(Suggestion(url, "Soup", bookmarked = false)), record.suggestions("soup"))
+        assertEquals(listOf(Suggestion(url, "Recipes", bookmarked = true)), record.suggestions("recipes"))
+        // Both hold it: once, as the bookmark
+        assertEquals(listOf(Suggestion(url, "Recipes", bookmarked = true)), record.suggestions("example"))
+    }
+
+    @Test
     fun `suggestions read bookmarks and history in parallel while preserving order, dedup, and rank`() = runBlocking {
         val bookmarkStarted = CompletableDeferred<Unit>()
         val historyStarted = CompletableDeferred<Unit>()
