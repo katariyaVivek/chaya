@@ -235,9 +235,28 @@ class Tour:
         self.out = out
         self.steps = []
 
+    def settle(self, seconds=2):
+        """Waits for finite running CSS animations/transitions and two animation frames to commit."""
+        if self.window is None:
+            return
+        try:
+            self.js(
+                "window.__tourSettled = false;"
+                " const done = () => requestAnimationFrame(() => requestAnimationFrame(() => (window.__tourSettled = true)));"
+                " const anims = typeof document.getAnimations === 'function'"
+                "   ? document.getAnimations().filter((a) => a.playState === 'running'"
+                "       && Number.isFinite(a.effect?.getComputedTiming?.().duration))"
+                "   : [];"
+                " Promise.allSettled(anims.map((a) => a.finished)).then(done);"
+                " return 1"
+            )
+        except Exception:
+            return
+        self.wait(lambda: self.js("return window.__tourSettled"), seconds, every=0.05)
+
     def shot(self, name, **seen):
         path = self.out / f'{len(self.steps) + 1:02d}-{name}.png'
-        time.sleep(0.6)  # let a transition finish
+        self.settle()
         screenshot(path)
         self.steps.append({'step': name, 'picture': path.name, **seen})
         print(f'{path.name}: {json.dumps(seen, ensure_ascii=False)}', flush=True)
@@ -368,20 +387,23 @@ def watch(tour, id):
     # The line at 9 seconds, clicked: the video plays from there, the line marked as the one on show.
     tour.js("document.querySelectorAll('#player-lines .player__line')[2].click(); return 1", gesture=True)
     sought = tour.wait(lambda: tour.js(f"const t = {video}.currentTime; return t >= 9 && t < 13 ? t : 0"), 10)
-    time.sleep(1)
+    tour.wait(lambda: tour.js(
+        "return !!document.querySelector('#player-lines [aria-current=\"true\"]')"
+        " && !!document.getElementById('player-caption').textContent"), 10)
     tour.shot('player-line-clicked', at=sought, current=tour.js(
         "return document.querySelector('#player-lines [aria-current=\"true\"]')?.innerText ?? ''"),
         caption=tour.js("return document.getElementById('player-caption').textContent"))
 
     tour.press_in_player('f')
-    time.sleep(1)
+    tour.wait(lambda: tour.js("return document.getElementById('player').classList.contains('player--full')"), 5)
     tour.shot('player-full-window', full=tour.js("return document.getElementById('player').classList.contains('player--full')"))
     tour.press_in_player('Escape')
     tour.press_in_player('Escape')
     closed = tour.wait(lambda: tour.js("return document.getElementById('player').hidden"), 5)
 
     # Opened again, it starts where it stopped, and says so.
-    time.sleep(1)
+    saved = data_folder() / 'videos' / f'{id}.json'
+    tour.wait(lambda: saved.exists() and (json.loads(saved.read_text(encoding='utf-8')).get('start') or 0) > 0, 5)
     tour.js(f"document.querySelector('{row}').click(); return 1", gesture=True)
     resumed = tour.wait(lambda: tour.js("const r = document.getElementById('player-resumed');"
                                         " return r.hidden ? '' : r.innerText"), 15)
@@ -398,7 +420,9 @@ def make_subtitles(tour, id):
     available = tour.wait(lambda: not tour.js("return document.getElementById('settings-speech').hidden"), 10)
     tour.js("[...document.querySelectorAll('#speech-models .model__pick')].find(b => b.innerText.startsWith('Tiny'))"
             "?.click(); return 1")
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js(
+        "return [...document.querySelectorAll('#speech-models .model__pick')]"
+        ".some(b => b.innerText.startsWith('Tiny') && b.getAttribute('aria-pressed') === 'true')"), 5)
     tour.shot('speech-settings', available=bool(available), models=tour.js(
         "return [...document.querySelectorAll('#speech-models .model')].map(m => m.innerText.replace(/\\n/g, ' | '))"))
     tour.click('#settings-button')
@@ -432,14 +456,14 @@ def restored_tab(tour):
     tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 1, 10)
     tabs = tour.js("return [...document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())")
     tour.click('#tabstrip .tab .tab__title', 0)
-    time.sleep(3)
+    tour.wait(lambda: tour.js("return document.body.classList.contains('browsing') && !!document.getElementById('address').value"), 15)
     tour.js("window.__answered = null; window.__TAURI__.core.invoke('list_tabs')"
             ".then(v => (window.__answered = v)); return 1")
     answered = tour.wait(lambda: tour.js("return window.__answered"), 20)
     tour.shot('restored-tab', tabs=tabs, answers=bool(answered), shown=(answered or {}).get('active'),
               address=tour.js("return document.getElementById('address').value"))
     tour.click('#place-home')
-    time.sleep(1)
+    tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing')"), 10)
 
 
 def poster_steps(tour):
@@ -556,16 +580,13 @@ def ai_model(tour, clip):
             tour.click('#settings-button')
             settings_open = True
             tour.wait(lambda: tour.js("return document.getElementById('ai-service').options.length > 1"), 10)
-            time.sleep(0.8)
             tour.js(set_field.format(json.dumps('ai-service'), json.dumps('custom')))
-            time.sleep(0.8)
+            tour.wait(lambda: (tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''") or 'None') != 'None', 10)
             tour.js(set_field.format(json.dumps('ai-address'), json.dumps(service.address)))
-            time.sleep(0.8)
             tour.js(f"document.getElementById('ai-key').value = {json.dumps(key)}; document.getElementById('ai-key-save').click(); return 1")
             tour.wait(lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''), 10)
             listed = tour.wait(lambda: tour.js("return [...document.getElementById('ai-models').options].map(o => o.value)"), 10)
             tour.js(set_field.format(json.dumps('ai-model'), json.dumps('stand-in-model')))
-            time.sleep(0.5)
             tour.click('#ai-test')
             # Its answer, or why there is none: anything but "Asking…".
             answered = "const n = document.getElementById('ai-note').textContent; return n.startsWith('Asking') ? '' : n"
@@ -580,7 +601,7 @@ def ai_model(tour, clip):
             # the panel, solid and in the theme's colours, the choice checked.
             tour.click('#ai-service-picker')
             popover_open = True
-            time.sleep(0.5)
+            tour.wait(lambda: tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"), 5)
             tour.shot('ai-service-list', button=tour.js("return document.getElementById('ai-service-picker')?.innerText ?? ''"),
                       open=tour.js("return document.getElementById('ai-service-list')?.matches(':popover-open') ?? false"),
                       choices=tour.js("return [...document.querySelectorAll('#ai-service-list .picker__option')].map(o => o.textContent)"),
@@ -591,7 +612,6 @@ def ai_model(tour, clip):
             popover_open = False
             tour.click('#settings-button')
             settings_open = False
-            time.sleep(0.5)
             try:
                 translate(tour, clip)
             except Exception as e:
@@ -630,7 +650,10 @@ def ai_model(tour, clip):
                 if not settings_open:
                     tour.click('#settings-button')
                     settings_open = True
-                    time.sleep(0.8)
+                    tour.wait(
+                        lambda: 'Credential Manager' in (tour.js("return document.getElementById('ai-key-note').innerText") or ''),
+                        10,
+                    )
                 # The key out of Credential Manager again, and no service chosen.
                 tour.js("document.querySelector('#ai-key-note .ai__link')?.click(); return 1")
                 removed = bool(tour.wait(
@@ -659,8 +682,8 @@ def translate(tour, clip):
     tour.click('#player-translate')
     shown = "return document.getElementById('player-subtitles').innerText"
     tour.wait(lambda: 'French' in (tour.js(shown) or ''), 60)
-    time.sleep(1)
     srt = Path.home() / 'Downloads' / f'{CLIP}.fr.srt'
+    tour.wait(lambda: srt.exists() and bool(tour.js("return document.querySelector('#player-lines .player__line')?.innerText")), 15)
     tour.shot('translated', card=tour.js("return document.getElementById('player-translating-text').textContent"),
               subtitles=tour.js(shown), head=tour.js("return document.getElementById('player-lines-head').textContent"),
               first=tour.js("return document.querySelector('#player-lines .player__line')?.innerText"),
@@ -668,7 +691,9 @@ def translate(tour, clip):
     # Both at once: the original with its translation, at a moment with a line.
     tour.js("[...document.querySelectorAll('#player-second button')].find(b => b.textContent === 'English')?.click(); return 1")
     tour.js("const v = document.getElementById('player-video'); v.pause(); v.currentTime = 2; return 1")
-    time.sleep(1.5)
+    tour.wait(lambda: tour.js(
+        "return !!document.getElementById('player-caption-top').textContent"
+        " && !!document.getElementById('player-caption-under').textContent"), 10)
     tour.shot('two-languages', top=tour.js("return document.getElementById('player-caption-top').textContent"),
               under=tour.js("return document.getElementById('player-caption-under').textContent"),
               versions=tour.js("return document.getElementById('player-versions').innerText"),
@@ -688,7 +713,9 @@ def find_highlights(tour, clip):
     found = "return [...document.querySelectorAll('#player-highlights .highlight')].map(h => h.innerText.replace(/\\n/g, ' | '))"
     tour.wait(lambda: tour.js(found), 30)
     tour.js("document.querySelectorAll('#player-highlights .highlight')[1]?.click(); return 1")
-    time.sleep(1.5)
+    tour.wait(lambda: tour.js(
+        "return document.getElementById('player-video').currentTime >= 15"
+        " && document.querySelectorAll('#player-marks .controls__mark').length > 0"), 10)
     tour.shot('highlights', found=tour.js(found),
               head=tour.js("return document.getElementById('player-highlights-head').textContent"),
               marks=tour.js("return document.querySelectorAll('#player-marks .controls__mark').length"),
@@ -722,14 +749,16 @@ def make_clips(tour, clip):
         const send = (type, clientX) => edge.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 7, clientX, clientY: y}));
         send('pointerdown', r.left + r.width / 2); send('pointermove', (r.left + x) / 2); send('pointermove', x); send('pointerup', x);
         return 1""")
-    time.sleep(1)
+    tour.wait(lambda: (t := tour.js("return document.getElementById('cut-times').textContent")) and t != made, 10)
     dragged = tour.js("return document.getElementById('cut-times').textContent")
     tour.js("const e = document.getElementById('cut-start'); e.focus(); e.dispatchEvent(new KeyboardEvent('keydown',"
             " {key: 'ArrowLeft', bubbles: true, cancelable: true})); return 1")
-    time.sleep(1)
+    tour.wait(lambda: (t := tour.js("return document.getElementById('cut-times').textContent")) and t != dragged, 10)
     nudged = tour.js("return document.getElementById('cut-times').textContent")
     tour.js("const n = document.getElementById('cut-name'); n.value = 'Counting the walk'; n.dispatchEvent(new Event('change')); return 1")
-    time.sleep(1)
+    kept = data_folder() / 'videos' / f'{clip}.json'
+    tour.wait(lambda: kept.exists() and any(
+        c.get('name') == 'Counting the walk' for c in json.loads(kept.read_text(encoding='utf-8')).get('clips', [])), 10)
     # The timeline's picture track: the share of it covered by frames (opaque), not the empty slots' tint.
     framed = ("const c = document.getElementById('cut-pictures'); if (!c.width) return 0;"
               " const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0;"
@@ -743,13 +772,12 @@ def make_clips(tour, clip):
               sound_note=tour.js("const n = document.getElementById('cut-sound-note'); return n.hidden ? '' : n.textContent"),
               ruler=tour.js("return [...document.querySelectorAll('#cut-ruler .cut__tick')].map(t => t.textContent)"))
     tour.click('#tab-highlights')
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return !document.getElementById('panel-highlights').hidden"), 5)
     tour.click('#player-highlights-all')
-    time.sleep(1)
+    tour.wait(lambda: tour.js("return document.getElementById('player-highlights-all').hidden"), 10)
     tour.click('#tab-clips')
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return !document.getElementById('panel-clips').hidden && document.querySelectorAll('#player-clips .highlight').length > 0"), 10)
     listed = tour.js("return [...document.querySelectorAll('#player-clips .highlight')].map(h => h.innerText.replace(/\\n/g, ' | '))")
-    kept = data_folder() / 'videos' / f'{clip}.json'
     in_file = json.loads(kept.read_text(encoding='utf-8')).get('clips', []) if kept.exists() else []
     tour.shot('clips', listed=listed, head=tour.js("return document.getElementById('player-clips-head').textContent"),
               kept=[f"{c['name']} {c['start']}-{c['end']}" for c in in_file])
@@ -774,8 +802,15 @@ def export_from_dialog(tour, choose, seconds=120):
             " {key: 'e', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
     tour.wait(lambda: tour.js("return !document.getElementById('export').hidden"), 10)
     for selector in choose:
-        tour.click(selector)
-        time.sleep(0.3)
+        if tour.click(selector):
+            tour.wait(
+                lambda sel=selector: tour.js(
+                    f"const e = document.querySelector({json.dumps(sel)});"
+                    " return !e || e.getAttribute('aria-pressed') === 'true' || e.getAttribute('aria-checked') === 'true'"
+                ),
+                5,
+                every=0.1,
+            )
     dialog = tour.js("return [...document.querySelectorAll('#export .export__form > :not([hidden]), #export-where, #export-go')]"
                      ".map(e => e.innerText.replace(/\\n/g, ' ')).join(' / ')")
     tour.click('#export-go')
@@ -827,7 +862,7 @@ def export_clips(tour, clip):
 
     # One clip's subtitles: the first clip chosen on the timeline, and SRT.
     tour.click('#player-clips .highlight')
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return !document.getElementById('cut').hidden"), 5)
     dialog, error, jobs = export_from_dialog(tour, ['[data-pick="clips:chosen"]', '#export-as [data-save-as="srt"]'], 60)
     tour.shot('exported-srt', dialog=dialog, error=error, notices=tour.js(toasts),
               jobs=[{k: job.get(k) for k in ('job', 'name', 'state', 'message')} for job in jobs],
@@ -906,17 +941,17 @@ def chapters(tour, id):
     tour.wait(lambda: not tour.js("return document.getElementById('player').hidden"), 10)
     tour.wait(lambda: tour.js("return document.querySelectorAll('#player-chapters .controls__divider').length"), 10)
     tour.js("const v = document.getElementById('player-video'); v.pause(); v.currentTime = 1; return 1")
-    time.sleep(0.5)
     label = "return document.getElementById('player-chapter').hidden ? '' : document.getElementById('player-chapter').textContent"
-    first = tour.js(label)
+    first = tour.wait(lambda: tour.js(label), 10) or ''
     ctrl = ("document.getElementById('player-video').dispatchEvent(new KeyboardEvent('keydown',"
             " {{key: '{}', ctrlKey: true, bubbles: true, cancelable: true}})); return 1")
     tour.js(ctrl.format('ArrowRight'))
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return document.getElementById('player-video').currentTime >= 3") and tour.js(label) != first, 10)
     after_next = (tour.js("return document.getElementById('player-video').currentTime"), tour.js(label))
     tour.js(ctrl.format('ArrowRight'))
+    tour.wait(lambda: tour.js("return document.getElementById('player-video').currentTime >= 7"), 10)
     tour.js(ctrl.format('ArrowLeft'))
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return document.getElementById('player-video').currentTime < 7"), 10)
     after_back = tour.js("return document.getElementById('player-video').currentTime")
     tour.click('#tab-clips')
     tour.wait(lambda: tour.js("return !document.getElementById('cut-chapters').hidden"), 10)
@@ -962,7 +997,7 @@ def copied_links(tour, sites):
     tour.click('#settings-copied [data-copied="true"]')
     tour.wait(lambda: tour.js("return !document.getElementById('copied-quality-box').hidden"), 5)
     tour.click('#settings-copied [data-wanted="upTo720"]')
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return document.querySelector('#settings-copied [data-wanted=\"upTo720\"]')?.getAttribute('aria-pressed') === 'true'"), 5)
     setting = tour.js("return [...document.querySelectorAll('#settings-copied [aria-pressed=\"true\"]')].map(b => b.textContent)")
     problem = tour.js("const n = document.getElementById('copied-note'); return n.hidden ? '' : n.textContent")
     tour.js("document.getElementById('settings-copied').scrollIntoView(); return 1")
@@ -1002,7 +1037,7 @@ def search_lines(tour, clip):
     last ("The end of the walk.", at 25 s) clicked opens the clip in the player there."""
     tour.js("if (document.body.classList.contains('browsing')) document.getElementById('place-home').click();"
             " document.getElementById('address').blur(); return 1")
-    time.sleep(0.5)
+    tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing') && document.activeElement !== document.getElementById('address')"), 5)
     tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'f', ctrlKey: true, bubbles: true})); return 1")
     focused = tour.js("return document.activeElement?.id")
     tour.js("const f = document.getElementById('downloads-find'); f.value = 'walk'; f.dispatchEvent(new Event('input')); return 1")
@@ -1076,7 +1111,7 @@ def fix_subtitles(tour, clip):
     tour.wait(lambda: 'every second' in srt.read_text(encoding='utf-8'), 10)
     edited = srt.read_text(encoding='utf-8')
     tour.js("document.getElementById('player-video').currentTime = 6.2; return 1")
-    time.sleep(0.8)
+    tour.wait(lambda: tour.js("return Math.abs(document.getElementById('player-video').currentTime - 6.2) < 0.2"), 5)
     tour.js("document.querySelectorAll('#player-lines li')[1].querySelectorAll('.line__act')[1].click(); return 1")
     tour.wait(lambda: '00:00:06,200' in srt.read_text(encoding='utf-8'), 10)
     moved = srt.read_text(encoding='utf-8')
@@ -1085,7 +1120,7 @@ def fix_subtitles(tour, clip):
               line_2=moved.split('\n\n')[1].replace('\n', ' | ') if moved.count('\n\n') > 1 else '', bar=bar,
               transcript=tour.js("return [...document.querySelectorAll('#player-lines .player__line')].slice(0, 2).map(b => b.innerText.replace(/\\n/g, ' '))"))
     tour.click('#player-fixed-undo')
-    time.sleep(1)
+    tour.wait(lambda: '00:00:06,200' not in srt.read_text(encoding='utf-8'), 10)
     tour.click('#player-fixed-undo')
     tour.wait(lambda: srt.read_bytes() == original, 10)
     restored = srt.read_bytes() == original
@@ -1159,7 +1194,7 @@ def maximize_and_restore(tour):
     """The title bar is Chaya's: its maximize button maximizes the window, and restores it."""
     tour.click('#caption-max')
     tour.wait(lambda: tour.js("return document.body.classList.contains('maximized')"), 10)
-    time.sleep(1.5)
+    tour.wait(lambda: tour.js("return document.getElementById('caption-max').getAttribute('aria-label')") == 'Restore', 10)
     tour.shot('maximized', label=tour.js("return document.getElementById('caption-max').getAttribute('aria-label')"),
               page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
     tour.click('#caption-max')
@@ -1381,7 +1416,16 @@ def run(tour, sites, seeded=None):
         try:
             tour.type_address(sites[key])
             tour.wait(lambda: tour.js("return document.body.classList.contains('browsing')"), 20)
-            time.sleep(wait)
+
+            def page_ready(page_key=key):
+                if hasattr(tour.window, 'run_in_page'):
+                    if tour.window.run_in_page("return document.readyState") != 'complete':
+                        return False
+                if page_key == 'video_page':
+                    return bool(tour.js("return !document.getElementById('page-media').hidden"))
+                return bool(tour.js("return !!document.getElementById('address').value"))
+
+            tour.wait(page_ready, wait)
             found = tour.js("return [...document.querySelectorAll('.found__item')].map(e => e.textContent.replace(/\\s+/g, ' ').trim())")
             shield = tour.js("return document.querySelector('#page-shield')?.getAttribute('aria-label') ?? ''")
             address = tour.js("return document.getElementById('address').value")
@@ -1395,7 +1439,7 @@ def run(tour, sites, seeded=None):
             if pill:
                 if not tour.js(panel_open):
                     tour.click('#page-media')
-                time.sleep(1)
+                tour.wait(lambda: tour.js(panel_open), 5)
                 panel_left = tour.js("return Math.round(document.getElementById('media-panel').getBoundingClientRect().left)")
                 tour.shot(f'{name}-found', panel=tour.js("return document.getElementById('media-panel').innerText"), panel_left=panel_left,
                           layout=tour.js(LAYOUT))
@@ -1407,7 +1451,7 @@ def run(tour, sites, seeded=None):
     if hasattr(tour.window, 'run_in_page'):
         try:
             reload_page(tour)
-            time.sleep(4)
+            tour.wait(lambda: tour.window.run_in_page("return document.readyState") == 'complete', 10)
         except Exception as e:
             tour.failed('reload', e)
 
@@ -1417,11 +1461,10 @@ def run(tour, sites, seeded=None):
             covers = "return innerWidth >= screen.width - 1 && innerHeight >= screen.height - 1"
             tour.window.run_in_page("document.documentElement.requestFullscreen(); return 1", gesture=True)
             full = tour.wait(lambda: tour.window.run_in_page(covers), 10)
-            time.sleep(1)
             tour.shot('page-fullscreen', covers_the_screen=bool(full))
             tour.window.run_in_page("document.exitFullscreen(); return 1")
             left = tour.wait(lambda: tour.window.run_in_page(covers) is False, 10)
-            time.sleep(1.5)
+            tour.wait(lambda: (tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)") or 0) > 0, 10)
             page_top = tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)")
             tour.shot('fullscreen-left', left=bool(left), page_top=page_top)
         except Exception as e:
@@ -1431,7 +1474,7 @@ def run(tour, sites, seeded=None):
     # shown), and the sidebar's Browse back from it to the page.
     try:
         tour.click('#place-library')
-        time.sleep(1)
+        tour.wait(lambda: tour.js("return document.body.classList.contains('showing-downloads')"), 5)
         # The Library is the same over a page as over Home: the page's bar is Browse's, not shown here.
         tour.shot('downloads-over-page',
                   strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
@@ -1439,7 +1482,9 @@ def run(tour, sites, seeded=None):
                   place=tour.js("return document.querySelector('.side__place[aria-current]')?.dataset.place ?? ''"))
         # Ctrl+L goes to the address, leaving the Library for the page it was over.
         tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
-        time.sleep(1)
+        tour.wait(lambda: tour.js(
+            "return !document.body.classList.contains('showing-downloads')"
+            " && document.activeElement === document.getElementById('address')"), 5)
         ctrl_l = tour.js("return { library: document.body.classList.contains('showing-downloads'),"
                          " address: document.activeElement === document.getElementById('address') }")
         tour.js("document.activeElement?.blur(); return 1")
@@ -1447,9 +1492,9 @@ def run(tour, sites, seeded=None):
         print(f'ctrl+l from downloads: {ctrl_l}', flush=True)
         # Back to the page by the sidebar's Browse, the way between places.
         tour.click('#place-library')
-        time.sleep(1)
+        tour.wait(lambda: tour.js("return document.body.classList.contains('showing-downloads')"), 5)
         tour.click('#place-browse')
-        time.sleep(1)
+        tour.wait(lambda: tour.js("return !document.body.classList.contains('showing-downloads')"), 5)
         back = not tour.js("return document.body.classList.contains('showing-downloads')")
         tour.steps.append({'step': 'back-from-downloads', 'to the page': back})
         print(f'back from downloads: to the page {back}', flush=True)
@@ -1459,7 +1504,9 @@ def run(tour, sites, seeded=None):
     # The ad blocker's panel, on the news page.
     try:
         tour.click('#page-shield')
-        time.sleep(1)
+        tour.wait(lambda: tour.js(
+            "return !document.getElementById('shield-panel').hidden"
+            " && (document.getElementById('page').dataset.placed ?? '').split(' ').length === 4"), 5)
         # How far the page reaches over the panel's left edge, in CSS pixels: 0, as the page steps aside again when
         # the panel widens with its count and lists. It covered the panel's Block ads buttons once.
         covered = tour.js(
@@ -1475,7 +1522,7 @@ def run(tour, sites, seeded=None):
     # Night, then back to the theme Windows has.
     try:
         tour.click('#settings-button')
-        time.sleep(0.5)
+        tour.wait(lambda: tour.js("return !document.getElementById('settings-panel').hidden"), 5)
         tour.click('[data-theme-choice="night"]')
         tour.shot('night', layout=tour.js(LAYOUT))
         tour.click('[data-theme-choice="system"]')
@@ -1486,18 +1533,22 @@ def run(tour, sites, seeded=None):
     # Tabs: Home is a new tab's start, an address typed there opens a second tab, and the strip switches between them.
     try:
         tour.click('#place-home')
-        time.sleep(0.5)
+        tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing')"), 5)
         tour.type_address(sites['page'])
         tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") >= 2, 20)
-        time.sleep(4)
+        tour.wait(lambda: (not hasattr(tour.window, 'run_in_page')
+                           or tour.window.run_in_page("return document.readyState") == 'complete')
+                  and bool(tour.js("return document.getElementById('address').value")), 10)
         tabs = tour.js("return [...document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())")
-        tour.shot('tabs', tabs=tabs, address=tour.js("return document.getElementById('address').value"),
+        second_addr = tour.js("return document.getElementById('address').value")
+        tour.shot('tabs', tabs=tabs, address=second_addr,
                   page_top=tour.js("return Math.round(document.getElementById('page').getBoundingClientRect().top)"))
         tour.click('#tabstrip .tab .tab__title', 0)
-        time.sleep(2)
+        tour.wait(lambda: (addr := tour.js("return document.getElementById('address').value")) and addr != second_addr, 10)
         first = tour.js("return document.getElementById('address').value")
+        before_close = tour.js("return document.querySelectorAll('#tabstrip .tab').length")
         tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'w', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
-        time.sleep(1.5)
+        tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") < before_close, 10)
         left = tour.js("return document.querySelectorAll('#tabstrip .tab').length")
         tour.steps.append({'step': 'tab-switch-and-close', 'first tab': first, 'tabs left': left,
                            'strip shown': not tour.js("return document.getElementById('tabstrip').hidden")})
@@ -1515,7 +1566,7 @@ def run(tour, sites, seeded=None):
     # Browse in the sidebar; the strip is Browse's, so it isn't shown here.
     try:
         tour.click('#place-home')
-        time.sleep(1)
+        tour.wait(lambda: tour.js("return !document.body.classList.contains('browsing') && document.getElementById('tabstrip').hidden"), 5)
         tour.shot('closed', downloads=tour.js("return document.getElementById('download-list').innerText"),
                   strip_hidden=tour.js("return document.getElementById('tabstrip').hidden"),
                   browse_offered=not tour.js("return document.getElementById('place-browse').hidden"))
@@ -1527,7 +1578,7 @@ def run(tour, sites, seeded=None):
     try:
         home_rows = tour.js("return [...document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length")
         tour.click('#place-library')
-        time.sleep(1)
+        tour.wait(lambda: tour.js("return document.body.classList.contains('showing-downloads')"), 5)
         tour.shot('library', home_rows=home_rows,
                   title=tour.js("return document.getElementById('downloads-title').textContent"),
                   sources=tour.js("return [...document.querySelectorAll('#side-sources .side__source')].map(b => b.innerText.replace(/\\n/g, ' '))"))
@@ -1536,14 +1587,15 @@ def run(tour, sites, seeded=None):
         everything = tour.js(shown)
         if chips:
             tour.click('#downloads-narrow .chip')
-            time.sleep(0.5)
+            tour.wait(lambda: tour.js("return !!document.querySelector('#downloads-narrow .chip[aria-pressed=\"true\"]')"), 5)
             tour.shot('downloads-narrowed', chips=chips, chosen=chips[0], shown=tour.js(shown), of=everything)
             tour.click('#downloads-narrow .chip[aria-pressed="true"]')
         words = tour.js("return document.querySelector('#download-list .row__title')?.textContent.split(/[ .]/)[0] ?? ''")
         if words and not tour.js("return document.getElementById('downloads-find-field').hidden"):
             tour.js(f"const f = document.getElementById('downloads-find'); f.value = {json.dumps(words)};"
                     " f.dispatchEvent(new Event('input')); return 1")
-            time.sleep(0.5)
+            tour.wait(lambda: (everything > 1 and (tour.js(shown) or 0) < everything)
+                      or (everything <= 1 and tour.js("return document.getElementById('downloads-find').value") == words), 5)
             tour.steps.append({'step': 'downloads-found', 'words': words, 'shown': tour.js(shown), 'of': everything})
             print(f'downloads found by "{words}": {tour.js(shown)} of {everything}', flush=True)
             tour.click('#narrow-clear')
@@ -1555,7 +1607,9 @@ def run(tour, sites, seeded=None):
         if not tour.js("return document.getElementById('downloads-view').hidden"):
             tour.click('#downloads-view [data-view="grid"]')
             tour.wait(lambda: tour.js("return document.querySelectorAll('#download-grid .tile').length"), 10)
-            time.sleep(1.5)
+            tour.wait(lambda: tour.js(
+                "const imgs = [...document.querySelectorAll('#download-grid .tile img')];"
+                " return imgs.length === 0 || imgs.every(i => i.complete)"), 10)
             tiles = tour.js("return [...document.querySelectorAll('#download-grid .tile')].map(t => t.getAttribute('aria-label'))")
             pictures = tour.js("return [...document.querySelectorAll('#download-grid .tile img')].filter(i => i.naturalWidth > 0).length")
             # The saved videos' posters, which the window makes from them (a canvas over a chaya-file video).
@@ -1568,11 +1622,13 @@ def run(tour, sites, seeded=None):
                             " if (!t) return false; t.click(); return true;")
             if opens:
                 tour.wait(lambda: not tour.js("return document.getElementById('viewer').hidden"), 5)
-                time.sleep(1)
+                tour.wait(lambda: tour.js(
+                    "const img = document.querySelector('#viewer img');"
+                    " return !!document.getElementById('viewer-title').textContent && (!img || img.complete)"), 5)
                 tour.shot('viewer', title=tour.js("return document.getElementById('viewer-title').textContent"),
                           count=tour.js("return document.getElementById('viewer-count').textContent"))
                 tour.js("document.getElementById('viewer').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); return 1")
-                time.sleep(0.5)
+                tour.wait(lambda: tour.js("return document.getElementById('viewer').hidden"), 5)
                 tour.steps.append({'step': 'viewer-closed', 'closed': tour.js("return document.getElementById('viewer').hidden")})
             tour.click('#downloads-view [data-view="list"]')
     except Exception as e:

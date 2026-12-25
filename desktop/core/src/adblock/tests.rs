@@ -2072,8 +2072,19 @@ fn scriptlets_for_still_reports_document_started_when_top_and_site_is_allowed() 
 
 #[test]
 fn concurrent_blocker_operations_remain_consistent_without_deadlock() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    struct AbortOnPanic(Arc<AtomicBool>);
+    impl Drop for AbortOnPanic {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    const MIN_ITERS: usize = 64;
 
     let blocker = Arc::new(AdBlocker::new(Settings::in_memory(), sites));
     blocker.use_engine(engine(&[
@@ -2086,17 +2097,24 @@ fn concurrent_blocker_operations_remain_consistent_without_deadlock() {
     ]));
     blocker.begin_page("https://www.news.example/story");
 
-    let stop = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(Barrier::new(3));
+    let reached = Arc::new(AtomicUsize::new(0));
+    let aborted = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::new();
 
     // Thread 1: cycles begin_page and use_engine.
     {
         let b = blocker.clone();
-        let stop = stop.clone();
+        let start = start.clone();
+        let reached = reached.clone();
+        let aborted = aborted.clone();
         handles.push(std::thread::spawn(move || {
+            let _guard = AbortOnPanic(aborted.clone());
             let pages = ["https://www.news.example/story", "https://friendly.example/", "https://www.shop.example/"];
+            start.wait();
             let mut i = 0usize;
-            while !stop.load(Ordering::Relaxed) {
+            let mut counted = false;
+            while !aborted.load(Ordering::Acquire) && reached.load(Ordering::Acquire) < 3 {
                 b.begin_page(pages[i % pages.len()]);
                 if i.is_multiple_of(5) {
                     b.use_engine(engine(&[
@@ -2109,43 +2127,71 @@ fn concurrent_blocker_operations_remain_consistent_without_deadlock() {
                     ]));
                 }
                 i += 1;
+                if !counted && i >= MIN_ITERS {
+                    counted = true;
+                    reached.fetch_add(1, Ordering::AcqRel);
+                }
             }
+            i
         }));
     }
 
     // Thread 2: block + blocks + retain_unblocked.
     {
         let b = blocker.clone();
-        let stop = stop.clone();
+        let start = start.clone();
+        let reached = reached.clone();
+        let aborted = aborted.clone();
         handles.push(std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
+            let _guard = AbortOnPanic(aborted.clone());
+            start.wait();
+            let mut i = 0usize;
+            let mut counted = false;
+            while !aborted.load(Ordering::Acquire) && reached.load(Ordering::Acquire) < 3 {
                 let _ = b.block("https://ads.example/a.js", SCRIPT);
                 let _ = b.blocks("https://ads.example/b.mp4", MEDIA);
                 let mut batch = vec!["https://ads.example/c.mp4", "https://cdn.example/video.mp4"];
                 b.retain_unblocked(&mut batch, MEDIA, |u| u);
                 assert!(batch.contains(&"https://cdn.example/video.mp4"));
+                i += 1;
+                if !counted && i >= MIN_ITERS {
+                    counted = true;
+                    reached.fetch_add(1, Ordering::AcqRel);
+                }
             }
+            i
         }));
     }
 
     // Thread 3: judge_navigation + scriptlets_for + hiding_css.
     {
         let b = blocker.clone();
-        let stop = stop.clone();
+        let start = start.clone();
+        let reached = reached.clone();
+        let aborted = aborted.clone();
         handles.push(std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
+            let _guard = AbortOnPanic(aborted.clone());
+            start.wait();
+            let mut i = 0usize;
+            let mut counted = false;
+            while !aborted.load(Ordering::Acquire) && reached.load(Ordering::Acquire) < 3 {
                 let _ = b.judge_navigation("https://ads.example/landing", false, false);
                 let _ = b.scriptlets_for("https://www.news.example/story", true);
                 let _ = b.hiding_css("https://www.news.example/story", true, [".ad-banner", ".article"]);
                 let _ = b.shield();
+                i += 1;
+                if !counted && i >= MIN_ITERS {
+                    counted = true;
+                    reached.fetch_add(1, Ordering::AcqRel);
+                }
             }
+            i
         }));
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(80));
-    stop.store(true, Ordering::Relaxed);
     for h in handles {
-        h.join().unwrap();
+        let iters = h.join().unwrap();
+        assert!(iters >= MIN_ITERS, "worker completed only {iters} iterations (expected at least {MIN_ITERS})");
     }
 
     // After contention stops, a fresh page starts cleanly with count 0 and accurate matching.
@@ -2158,7 +2204,7 @@ fn concurrent_blocker_operations_remain_consistent_without_deadlock() {
 #[test]
 fn block_latency_under_concurrent_media_polling_and_hiding_css() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::time::Instant;
 
     let real = Lists::new(bundled_dir(), PathBuf::from("/nonexistent"), lists::default_sources())
@@ -2183,38 +2229,51 @@ fn block_latency_under_concurrent_media_polling_and_hiding_css() {
     let css_names: Vec<String> =
         (0..200).map(|i| if i % 20 == 0 { format!(".ad-slot-{i}") } else { format!(".article-block-{i}") }).collect();
 
+    let ready = Arc::new(Barrier::new(3));
     let stop = Arc::new(AtomicBool::new(false));
     let media_handle = {
         let blocker = blocker.clone();
+        let ready = ready.clone();
         let stop = stop.clone();
         let urls = media_urls.clone();
         std::thread::spawn(move || {
             let mut polls = 0usize;
-            while !stop.load(Ordering::Relaxed) {
+            let mut signaled = false;
+            while !signaled || !stop.load(Ordering::Relaxed) {
                 let mut batch = urls.clone();
                 blocker.retain_unblocked(&mut batch, MEDIA, |u| u.as_str());
-                assert_eq!(batch.len(), 180);
                 polls += 1;
+                if !signaled {
+                    signaled = true;
+                    ready.wait();
+                }
+                assert_eq!(batch.len(), 180);
             }
             polls
         })
     };
     let hiding_handle = {
         let blocker = blocker.clone();
+        let ready = ready.clone();
         let stop = stop.clone();
         let names = css_names.clone();
         std::thread::spawn(move || {
             let mut polls = 0usize;
-            while !stop.load(Ordering::Relaxed) {
+            let mut signaled = false;
+            while !signaled || !stop.load(Ordering::Relaxed) {
                 let _ = blocker.hiding_css(page_url, false, names.iter().map(String::as_str));
                 polls += 1;
+                if !signaled {
+                    signaled = true;
+                    ready.wait();
+                }
             }
             polls
         })
     };
 
-    // Let background threads start contending.
-    std::thread::sleep(std::time::Duration::from_millis(10));
+    // Wait until both background threads have completed an initial poll and are actively contending.
+    ready.wait();
 
     let request_urls = [
         "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
@@ -2233,6 +2292,8 @@ fn block_latency_under_concurrent_media_polling_and_hiding_css() {
     stop.store(true, Ordering::Relaxed);
     let media_polls = media_handle.join().unwrap();
     let hiding_polls = hiding_handle.join().unwrap();
+    assert!(media_polls >= 1, "media polling thread must have run");
+    assert!(hiding_polls >= 1, "hiding CSS polling thread must have run");
 
     samples_us.sort_unstable();
     let p50 = samples_us[samples_us.len() / 2];
