@@ -36,7 +36,7 @@ pub struct CopiedView {
 }
 
 /// What happened when the key was pressed.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum CopiedEvent {
     /// Nothing that was copied is a link Chaya can save.
@@ -71,6 +71,16 @@ impl Copied {
         CopiedView { on: settings.on, quality: settings.quality, key: copied::KEY, problem }
     }
 
+    /// Claims the re-entrancy guard when the shortcut is pressed and idle; returns `false` if released or already busy.
+    fn try_begin_press(&self, state: ShortcutState) -> bool {
+        state == ShortcutState::Pressed && !self.busy.swap(true, Ordering::SeqCst)
+    }
+
+    /// Releases the re-entrancy guard once a shortcut press finishes handling.
+    fn finish_press(&self) {
+        self.busy.store(false, Ordering::SeqCst);
+    }
+
     /// Registers the key (`on`) or lets it go; when another app holds it, says so.
     fn listen(&self, app: &AppHandle, on: bool) {
         let shortcuts = app.global_shortcut();
@@ -80,12 +90,11 @@ impl Copied {
             } else {
                 shortcuts
                     .on_shortcut(key(), |app, _, event| {
-                        let busy = &app.state::<Copied>().busy;
-                        if event.state == ShortcutState::Pressed && !busy.swap(true, Ordering::SeqCst) {
+                        if app.state::<Copied>().try_begin_press(event.state) {
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 save_copied(&app).await;
-                                app.state::<Copied>().busy.store(false, Ordering::SeqCst);
+                                app.state::<Copied>().finish_press();
                             });
                         }
                     })
@@ -122,34 +131,59 @@ pub fn set_copied_link(
 
 /// The key was pressed: what was copied is read, and its link saved at the quality chosen.
 async fn save_copied(app: &AppHandle) {
-    let say = |event: CopiedEvent| {
-        let _ = app.emit("copied-link", event);
-    };
-    let Some(url) = clipboard_text().as_deref().and_then(copied::link_in) else {
+    save_copied_with(
+        clipboard_text(),
+        |event| {
+            let _ = app.emit("copied-link", event);
+        },
+        |focus| come_forward(app, focus),
+        |url| async move {
+            let quality = crate::lock(&app.state::<Copied>().settings).quality;
+            let lookups = app.state::<Lookups>();
+            let downloads = app.state::<Downloads>();
+            match lookups.media(url.clone(), false).await {
+                Ok(media) => {
+                    copied::choose(&media, quality, |f| downloads.can_join(f), downloads.joins).and_then(|choice| {
+                        let tasks = save_media(&media, &choice, &url, &downloads, &app.state::<Videos>())?;
+                        (!tasks.is_empty()).then(|| CopiedEvent::Saving {
+                            url: url.clone(),
+                            title: media.title.clone(),
+                            choice,
+                        })
+                    })
+                }
+                Err(_) => None,
+            }
+        },
+    )
+    .await;
+}
+
+/// Tauri-free core of `save_copied`: extracts a supported link from `clipboard`, emits `Looking`, attempts to save it,
+/// and falls back to `CopiedEvent::Show` with window focus when saving cannot complete automatically.
+async fn save_copied_with<Fut>(
+    clipboard: Option<String>,
+    mut say: impl FnMut(CopiedEvent),
+    mut bring_forward: impl FnMut(bool),
+    save_url: impl FnOnce(String) -> Fut,
+) where
+    Fut: std::future::Future<Output = Option<CopiedEvent>>,
+{
+    let Some(url) = clipboard.as_deref().and_then(copied::link_in) else {
         say(CopiedEvent::Nothing);
-        come_forward(app, false);
+        bring_forward(false);
         return;
     };
     say(CopiedEvent::Looking { url: url.clone() });
-    let quality = crate::lock(&app.state::<Copied>().settings).quality;
-    let lookups = app.state::<Lookups>();
-    let downloads = app.state::<Downloads>();
-    let saved = match lookups.media(url.clone(), false).await {
-        Ok(media) => copied::choose(&media, quality, |f| downloads.can_join(f), downloads.joins).and_then(|choice| {
-            let tasks = save_media(&media, &choice, &url, &downloads, &app.state::<Videos>())?;
-            (!tasks.is_empty()).then(|| CopiedEvent::Saving { url: url.clone(), title: media.title.clone(), choice })
-        }),
-        Err(_) => None,
-    };
-    match saved {
+    match save_url(url.clone()).await {
         Some(saving) => {
             say(saving);
-            come_forward(app, false);
+            bring_forward(false);
         }
         // A sign-in, a link gone, a choice to make: shown as if pasted, with what the card offers for it.
         None => {
             say(CopiedEvent::Show { url });
-            come_forward(app, true);
+            bring_forward(true);
         }
     }
 }
@@ -212,4 +246,99 @@ fn clipboard_text() -> Option<String> {
 #[cfg(not(windows))]
 fn clipboard_text() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_copied() -> Copied {
+        Copied {
+            folder: std::env::temp_dir(),
+            settings: Mutex::new(Settings { on: true, ..Settings::default() }),
+            problem: Mutex::new(None),
+            busy: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn busy_guard_ignores_release_and_reentrant_presses_until_finished() {
+        let copied = test_copied();
+        assert!(!copied.try_begin_press(ShortcutState::Released));
+        assert!(copied.try_begin_press(ShortcutState::Pressed));
+        assert!(!copied.try_begin_press(ShortcutState::Pressed), "re-entrant press must be ignored while busy");
+
+        copied.finish_press();
+        assert!(copied.try_begin_press(ShortcutState::Pressed), "press must be accepted after finish_press");
+    }
+
+    #[test]
+    fn save_copied_emits_nothing_when_clipboard_has_no_supported_link() {
+        tauri::async_runtime::block_on(async {
+            let mut events = Vec::new();
+            let mut focus_calls = Vec::new();
+            let mut looked_up = false;
+
+            save_copied_with(
+                Some("just some plain text".into()),
+                |event| events.push(event),
+                |focus| focus_calls.push(focus),
+                |_url| async {
+                    looked_up = true;
+                    None
+                },
+            )
+            .await;
+
+            assert!(!looked_up);
+            assert_eq!(events, vec![CopiedEvent::Nothing]);
+            assert_eq!(focus_calls, vec![false]);
+        });
+    }
+
+    #[test]
+    fn save_copied_emits_looking_then_saving_without_forcing_focus() {
+        tauri::async_runtime::block_on(async {
+            let mut events = Vec::new();
+            let mut focus_calls = Vec::new();
+            let link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+
+            save_copied_with(
+                Some(format!("watch this {link}")),
+                |event| events.push(event),
+                |focus| focus_calls.push(focus),
+                |url| async move { Some(CopiedEvent::Saving { url, title: "Demo".into(), choice: "720p".into() }) },
+            )
+            .await;
+
+            assert_eq!(
+                events,
+                vec![
+                    CopiedEvent::Looking { url: link.into() },
+                    CopiedEvent::Saving { url: link.into(), title: "Demo".into(), choice: "720p".into() },
+                ]
+            );
+            assert_eq!(focus_calls, vec![false]);
+        });
+    }
+
+    #[test]
+    fn save_copied_falls_back_to_show_and_focuses_window_when_save_returns_none() {
+        tauri::async_runtime::block_on(async {
+            let mut events = Vec::new();
+            let mut focus_calls = Vec::new();
+            let link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+
+            save_copied_with(
+                Some(link.into()),
+                |event| events.push(event),
+                |focus| focus_calls.push(focus),
+                |_url| async { None },
+            )
+            .await;
+
+            assert_eq!(events, vec![CopiedEvent::Looking { url: link.into() }, CopiedEvent::Show { url: link.into() }]);
+            assert_eq!(focus_calls, vec![true]);
+        });
+    }
 }
