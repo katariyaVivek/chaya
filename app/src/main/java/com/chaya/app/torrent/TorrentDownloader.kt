@@ -9,8 +9,11 @@ import java.io.IOException
 interface TorrentDownloader {
     /** What becomes of one download, told off the main thread. After [stop] or an ending nothing more is told. */
     interface Listener {
-        /** Its files are known: [totalBytes] in all, called [name]. An exception thrown here ends the download as [failed]. */
-        fun found(name: String, totalBytes: Long)
+        /**
+         * Its files are known: [totalBytes] in all, called [name], of which [hereBytes] are here from an earlier run.
+         * An exception thrown here ends the download as [failed].
+         */
+        fun found(name: String, totalBytes: Long, hereBytes: Long)
 
         /** [downloadedBytes] are here, from [people] at the moment; [totalBytes] is null until the files are known. */
         fun progress(downloadedBytes: Long, totalBytes: Long?, people: Int)

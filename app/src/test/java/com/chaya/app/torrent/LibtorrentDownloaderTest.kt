@@ -42,14 +42,16 @@ class LibtorrentDownloaderTest {
     private inner class Heard(private val onFound: (Long) -> Unit = {}) : TorrentDownloader.Listener {
         val ended = CompletableDeferred<Throwable?>()
         val found = CopyOnWriteArrayList<Long>()
+        val here = CopyOnWriteArrayList<Long>()
         val bytes = CopyOnWriteArrayList<Long>()
 
         /** Whether Chaya was still a sharer when it said that the files are whole. */
         @Volatile
         var onlineAtEnd: Boolean? = null
 
-        override fun found(name: String, totalBytes: Long) {
+        override fun found(name: String, totalBytes: Long, hereBytes: Long) {
             found += totalBytes
+            here += hereBytes
             onFound(totalBytes)
         }
 
@@ -112,6 +114,7 @@ class LibtorrentDownloaderTest {
         downloader.start(1, slow.magnet, folder, again)
         until("it goes on") { again.bytes.isNotEmpty() }
         assertTrue("${again.bytes.first()} of $had", again.bytes.first() >= had - 64 * 1024)
+        assertTrue("here: ${again.here} of $had", again.here.single() >= had - 64 * 1024)
         assertEquals(null, again.end())
         assertArrayEquals(film.readBytes(), File(TorrentDownloader.filesIn(folder), "Film.mp4").readBytes())
     }
@@ -146,6 +149,17 @@ class LibtorrentDownloaderTest {
         downloader.start(1, sharer.magnet, folder, heard)
         assertEquals(null, heard.end())
         assertArrayEquals(film.readBytes(), File(TorrentDownloader.filesIn(folder), "Film.mp4").readBytes())
+    }
+
+    @Test
+    fun `without what it wrote down, it says how much is here once the files are checked`() = runBlocking {
+        val film = file("Film.mp4", 40_000_000)
+        val folder = temp.newFolder()
+        File(TorrentDownloader.filesIn(folder).apply { mkdirs() }, "Film.mp4").writeBytes(film.readBytes().copyOf(32_000_000))
+        val heard = Heard()
+        downloader.start(1, share(film).magnet, folder, heard)
+        assertEquals(null, heard.end())
+        assertTrue("here: ${heard.here}", heard.here.single() >= 31_000_000)
     }
 
     @Test

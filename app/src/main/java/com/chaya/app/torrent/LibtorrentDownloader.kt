@@ -105,8 +105,9 @@ class LibtorrentDownloader(
             while (true) {
                 val status = handle.status(true)
                 if (status.errorCode().isError) throw failureOf(status)
-                if (status.hasMetadata() && !known) {
-                    listener.found(status.name(), status.totalWanted())
+                // Not before the files here are checked: until then it has counted only some of what is here
+                if (status.hasMetadata() && !known && !isChecking(status)) {
+                    listener.found(status.name(), status.totalWanted(), status.totalWantedDone())
                     keep(handle, folder)
                     known = true
                 }

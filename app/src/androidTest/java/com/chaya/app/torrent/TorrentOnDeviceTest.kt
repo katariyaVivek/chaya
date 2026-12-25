@@ -50,7 +50,7 @@ class TorrentOnDeviceTest {
                 LibtorrentDownloader(openInternet = false).start(
                     1, sharer.magnet, folder,
                     object : TorrentDownloader.Listener {
-                        override fun found(name: String, totalBytes: Long) = Unit
+                        override fun found(name: String, totalBytes: Long, hereBytes: Long) = Unit
                         override fun progress(downloadedBytes: Long, totalBytes: Long?, people: Int) = Unit
                         override fun finished() {
                             ended.complete(null)

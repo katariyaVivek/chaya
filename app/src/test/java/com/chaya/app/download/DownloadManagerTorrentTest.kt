@@ -118,7 +118,7 @@ class DownloadManagerTorrentTest {
         val manager = manager()
         val run = manager.startOne()
         assertEquals("Finding people who share it", progressOf(manager.only()).label)
-        run.listener.found("Film", 1000)
+        run.listener.found("Film", 1000, 0)
         run.listener.progress(250, 1000, people = 5)
         assertEquals("From 5 people · 25%", progressOf(manager.only()).label)
         run.listener.progress(250, 1000, people = 0)
@@ -130,7 +130,7 @@ class DownloadManagerTorrentTest {
     fun `paused it stops, and resumed it goes on in the same folder, and what comes late changes nothing`() = runBlocking {
         val manager = manager()
         val run = manager.startOne()
-        run.listener.found("Film", 1000)
+        run.listener.found("Film", 1000, 0)
         run.listener.progress(400, 1000, people = 2)
         manager.pauseDownload(run.id)
         assertEquals(listOf(run.id), torrents.stopped)
@@ -206,10 +206,22 @@ class DownloadManagerTorrentTest {
         val manager = manager()
         val run = manager.startOne()
         free = 100_000_000
-        val refused = runCatching { run.listener.found("Film", 90_000_000) }.exceptionOrNull()!!
+        val refused = runCatching { run.listener.found("Film", 90_000_000, 0) }.exceptionOrNull()!!
         run.listener.failed(refused)
         assertEquals(DownloadError.StorageFull, manager.only().error)
-        run.listener.found("Film", 40_000_000)
+        run.listener.found("Film", 40_000_000, 0)
+    }
+
+    @Test
+    fun `one closed by Android on the way needs room only for what is not here, though its row says nothing is`() = runBlocking {
+        manager().startOne()
+        val manager = manager()
+        assertEquals(0L, manager.only().downloadedBytes)
+        free = 100_000_000
+        manager.resumeDownload(manager.only().id)
+        until("it goes on") { torrents.runs.size == 2 }
+        // Throws when there is no room
+        torrents.runs.last().listener.found("Film", 5_000_000_000, 4_990_000_000)
     }
 
     @Test

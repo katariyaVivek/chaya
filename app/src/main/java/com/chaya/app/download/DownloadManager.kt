@@ -1137,9 +1137,9 @@ class DownloadManager(
         // It would only look for people it cannot reach
         if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(id, run)
         torrents.start(id, t.url, torrentFolder(t), object : TorrentDownloader.Listener {
-            override fun found(name: String, totalBytes: Long) {
+            override fun found(name: String, totalBytes: Long, hereBytes: Long) {
                 val here = find(id) ?: return
-                if (freeBytes(saveDir) < totalBytes - here.downloadedBytes + MIN_FREE_BYTES_TO_START) {
+                if (freeBytes(saveDir) < totalBytes - hereBytes + MIN_FREE_BYTES_TO_START) {
                     throw IOException("No space left on device")
                 }
                 if (here.title == null) {
