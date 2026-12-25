@@ -44,6 +44,8 @@ FRONT_AGAIN = 15 * 60
 ALL_AGAIN = 3 * 24 * 3600
 _PAGE_TIMEOUT = (5, 10)
 _FORMAT = 1
+# What yt-dlp knows of these is sound alone; of a list it does not say so itself
+_SOUNDS = re.compile(r'(?:^|\.)(?:soundcloud|bandcamp|mixcloud|audiomack|audius|hearthis|spreaker|podomatic|podcasts\.apple)\.\w+$')
 _INFOHASH = re.compile(r'magnet:\?(?:.*&)?xt=urn:btih:(\w+)', re.I)
 
 
@@ -51,7 +53,7 @@ def find(query, kind, cache_dir, newest, sites):
     sites = addresses(sites)
     if not sites:
         return []
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(MOST_SITES) as pool:  # all at once: Windows waits a minute for the lot
         answers = list(pool.map(lambda site: _find_in(site, query, kind, cache_dir, newest), sites))
     listed = {}
     for results, _ in answers:
@@ -83,7 +85,7 @@ def status(sites, cache_dir):
     _forget_others(sites, cache_dir)
     if not sites:
         return json.dumps({'sites': []})
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(MOST_SITES) as pool:  # all at once: Windows waits a minute for the lot
         return json.dumps({'sites': list(pool.map(lambda site: _status_of(site, cache_dir), sites))})
 
 
@@ -238,7 +240,7 @@ def _read_account(index, cache_dir):
         address = index['site'].rstrip('/')
         if re.search(r'youtube\.com/(?:@[^/?]+|(?:channel|c|user)/[^/?]+)$', address):
             address += '/videos'
-        videos, wrong = s._entries(ydl, address, '', 'video')
+        videos, wrong = s._entries(ydl, address, '', 'audio' if _SOUNDS.search(urlsplit(address).hostname or '') else 'video')
     if videos:
         index['entries'] = {video['url']: {**_entry_of(video), 'points': 0} for video in videos}
     index['problem'] = 'network' if wrong and 'nable to download' in str(wrong) else 'unavailable' if wrong else None

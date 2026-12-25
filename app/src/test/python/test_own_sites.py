@@ -325,6 +325,26 @@ def test_an_address_that_leads_elsewhere_is_read_where_it_ends(web, monkeypatch)
     assert not web.asked_for('/other')
 
 
+def test_the_tracks_of_a_sound_site_are_sounds(web, monkeypatch):
+    for account, kind in (('https://soundcloud.com/someone', 'audio'), ('https://someone.bandcamp.com/music', 'audio'),
+                          ('https://vimeo.com/channels/staffpicks', 'video')):
+        fake_yt_dlp(monkeypatch, {account: [{'url': account + '/moonlight', 'title': 'Moonlight'}]})
+        assert [result['kind'] for result in found(web, 'moonlight', kind, site=account)] == [kind], account
+
+
+def test_every_site_of_a_full_list_is_read_at_once(web, monkeypatch):
+    sites = [f'https://{n}.example/' for n in range(web.own.MOST_SITES)]
+    together = threading.Barrier(len(sites), timeout=5)
+
+    def read(site, cache_dir, seconds):
+        together.wait()  # breaks unless all of them are here
+        return {**web.own._new(site), 'entries': {site + 'moon': {'what': 'page', 'kind': 'other', 'name': 'Moon'}}, 'round': 1}
+
+    monkeypatch.setattr(web.own, '_read', read)
+    assert [site['count'] for site in json.loads(web.own.status(sites, web.cache))['sites']] == [1] * len(sites)
+    assert len(json.loads(web.search.search('mine', 'moon', None, web.cache, False, sites))['results']) == len(sites)
+
+
 def test_the_program_reads_the_sites_it_is_given(web, capsys):
     cli = importlib.import_module('chaya_engine.cli')
     page(web, '/', '<a href="/a-story">A story</a>')
