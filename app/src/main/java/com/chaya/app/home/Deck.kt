@@ -33,13 +33,32 @@ data class Deck(
     val day: Long,
     /** The card laid on it last, still to come out of the suns; null once it lies there. */
     val landed: Long? = null,
+    /** Cards deleted, and the place each had: Undo puts one back there. */
+    val gone: Map<Long, Int> = emptyMap(),
 ) {
     /** The deck's cards out of [items], each once. */
     fun cards(items: List<LibraryItem>): List<LibraryItem> =
         ids.mapNotNull { id -> items.firstOrNull { item -> item.tasks.any { it.id == id } } }.distinctBy { it.key }
 
     /** After a change in what is saved: cards deleted are gone, and what was just saved lies on top of the one in hand. */
-    fun keepUp(items: List<LibraryItem>): Deck {
+    fun keepUp(items: List<LibraryItem>): Deck = undone(items).keptUp(items)
+
+    /** With the cards that were deleted and are there again after all. */
+    private fun undone(items: List<LibraryItem>): Deck {
+        val saved = items.flatMap { item -> item.tasks.map { it.id } }.toSet()
+        val back = gone.filterKeys { it in saved }.toList().sortedBy { (_, place) -> place }
+        return back.fold(this) { deck, (id, had) ->
+            val place = had.coerceAtMost(deck.ids.size)
+            deck.copy(
+                ids = deck.ids.take(place) + id + deck.ids.drop(place),
+                // The card in hand stays in hand, unless this one was
+                at = if (place < deck.at) deck.at + 1 else deck.at,
+                gone = deck.gone - id,
+            )
+        }
+    }
+
+    private fun keptUp(items: List<LibraryItem>): Deck {
         val held = cards(items)
         // One card alone has no end to be at
         val inHand = if (held.size == 1) 0 else held.count { idIn(it) in ids.take(at) }
@@ -48,10 +67,11 @@ data class Deck(
             .take(MOST_AT_ONCE)
         val seen = maxOf(seenUpTo, items.maxOfOrNull { it.finishedAt } ?: 0L)
         val kept = held.map { idIn(it) }
-        if (fresh.isEmpty()) return copy(ids = kept, at = inHand, seenUpTo = seen)
+        val left = gone + (ids - kept.toSet()).associateWith { ids.indexOf(it) }
+        if (fresh.isEmpty()) return copy(ids = kept, at = inHand, seenUpTo = seen, gone = left)
         // Room is made from the foot, never from what is in hand or was already gone through
         val laid = (kept.take(inHand) + fresh.map { it.cover.id } + kept.drop(inHand)).take(maxOf(MOST_HELD, inHand + fresh.size))
-        return copy(ids = laid, at = inHand, seenUpTo = seen, landed = fresh.first().cover.id)
+        return copy(ids = laid, at = inHand, seenUpTo = seen, landed = fresh.first().cover.id, gone = left)
     }
 
     private fun idIn(item: LibraryItem): Long = ids.first { id -> item.tasks.any { it.id == id } }

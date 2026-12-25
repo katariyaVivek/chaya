@@ -126,6 +126,18 @@ class DeckTest {
     }
 
     @Test
+    fun `a card deleted and undone is back in its place, and nothing lands`() {
+        val tasks = listOf(task(1, 0, 8), task(2, 1), task(3, 2))
+        // The one in hand, one before it, and one after it; and with the deck at its end
+        listOf(1 to 1, 2 to 0, 0 to 2, 3 to 1).forEach { (at, deleted) ->
+            val deck = deal(tasks).copy(at = at)
+            val without = deck.keepUp(libraryItems(tasks.filter { it.id != deck.ids[deleted] }))
+            assertEquals(2, without.ids.size)
+            assertEquals("in hand $at, deleted $deleted", deck, without.keepUp(libraryItems(tasks)))
+        }
+    }
+
+    @Test
     fun `left and come back to, it is the same deck, and nothing lands again`() {
         val deck = deal(listOf(task(1, 0), task(2, 2))).copy(at = 1, landed = 1)
         val saved = with(Deck.Saver) { androidx.compose.runtime.saveable.SaverScope { true }.save(deck) }
