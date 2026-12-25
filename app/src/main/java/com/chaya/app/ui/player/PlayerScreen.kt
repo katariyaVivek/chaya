@@ -72,6 +72,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
@@ -1387,7 +1388,7 @@ internal fun FullScreenTopBar(
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
-                        .clickable(onClickLabel = "Chapters", onClick = onChapters),
+                        .clickable(role = Role.Button, onClickLabel = "Chapters", onClick = onChapters),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(

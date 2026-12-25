@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,8 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.settings.Directions
 import com.chaya.app.speech.CloudSpeech
@@ -40,6 +39,7 @@ import com.chaya.app.speech.OwnSpeech
 import com.chaya.app.speech.Partial
 import com.chaya.app.speech.SpeechModel
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.RadioChoiceSurface
 import com.chaya.app.ui.components.SheetHeading
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.NightContainer
@@ -166,14 +166,19 @@ fun MakeSubtitlesCard(
                     }
                     val options = models.map { Engine.OnPhone(it) } + clouds.map { Engine.Cloud(it) }
                     // Wrapped, not scrolled: a second choice cut off at the screen's edge read as one choice
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         options.forEach { option ->
                             val on = option == chosen
-                            Surface(
+                            RadioChoiceSurface(
+                                selected = on,
                                 onClick = { chosenKey = engineKey(option) },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (on) NightInk else NightGround,
-                                modifier = Modifier.semantics { selected = on },
+                                containerColor = if (on) NightInk else NightGround,
+                                contentColor = if (on) NightGround else NightInk,
                             ) {
                                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                                     val (title, note) = when (option) {

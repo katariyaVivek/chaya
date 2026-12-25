@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -30,12 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Finding
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Highlight
+import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
@@ -166,22 +166,20 @@ fun HighlightsSheet(
             else -> {
                 if (state is Finding.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
                 Heading(if (found == null) "Find the moments worth watching" else "Find again")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     HIGHLIGHT_COUNTS.forEach { n ->
                         val chosen = n == count
-                        Surface(
+                        RadioChoiceChip(
+                            label = "$n",
+                            selected = chosen,
                             onClick = { count = n },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (chosen) NightInk else NightContainer,
-                            modifier = Modifier.semantics { selected = chosen },
-                        ) {
-                            Text(
-                                "$n",
-                                color = if (chosen) NightGround else NightInk,
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
-                        }
+                            containerColor = if (chosen) NightInk else NightContainer,
+                            contentColor = if (chosen) NightGround else NightInk,
+                        )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

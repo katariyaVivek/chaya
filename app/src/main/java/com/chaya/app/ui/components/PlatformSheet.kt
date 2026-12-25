@@ -59,7 +59,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -330,6 +329,7 @@ private fun SubtitlesSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
+                    modifier = Modifier.selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -345,10 +345,13 @@ private fun SubtitlesSection(
                             onClick = { onSelectLanguage(tag) },
                         )
                     }
-                    LanguageChip(
+                    ActionChoiceChip(
                         label = "More",
-                        chosen = false,
                         onClick = onOpenMore,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        textStyle = MaterialTheme.typography.labelMedium,
                     )
                 }
             }
@@ -382,20 +385,15 @@ private fun SubtitlesSection(
 
 @Composable
 private fun LanguageChip(label: String, chosen: Boolean, onClick: () -> Unit) {
-    Surface(
+    RadioChoiceChip(
+        label = label,
+        selected = chosen,
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
         border = if (chosen) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.semantics { selected = chosen },
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (chosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
+        textStyle = MaterialTheme.typography.labelMedium,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -424,7 +422,8 @@ private fun LanguagePickerSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 360.dp)
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item(key = "off") {
@@ -448,30 +447,25 @@ private fun LanguagePickerSheet(
 
 @Composable
 private fun LanguageSheetRow(label: String, chosen: Boolean, onClick: () -> Unit) {
-    Surface(
+    RadioChoiceSurface(
+        selected = chosen,
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        color = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        containerColor = if (chosen) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        contentColor = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = MinTouchTarget)
-            .semantics { selected = chosen },
+            .defaultMinSize(minHeight = MinTouchTarget),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = MinTouchTarget)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            )
-        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+            color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+        )
     }
 }
 

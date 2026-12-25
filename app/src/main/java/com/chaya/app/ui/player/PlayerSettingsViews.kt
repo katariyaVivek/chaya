@@ -1,5 +1,6 @@
 package com.chaya.app.ui.player
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,10 +38,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
@@ -140,7 +142,7 @@ private fun SettingRow(icon: ImageVector, title: String, onClick: (() -> Unit)? 
             .fillMaxWidth()
             .defaultMinSize(minHeight = MinTouchTarget)
             .clip(RoundedCornerShape(12.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -159,25 +161,23 @@ private fun <T> ChoiceRow(
     isChosen: (T, T) -> Boolean = { a, b -> a == b },
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         choices.forEach { (value, label) ->
             val on = isChosen(value, chosen)
-            Surface(
+            RadioChoiceChip(
+                label = label,
+                selected = on,
                 onClick = { onChoose(value) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (on) NightInk else NightContainer,
-                border = if (on) null else androidx.compose.foundation.BorderStroke(1.dp, NightOutlineVariant),
-                modifier = Modifier.semantics { selected = on },
-            ) {
-                Text(
-                    label,
-                    color = if (on) NightGround else NightInk,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
+                containerColor = if (on) NightInk else NightContainer,
+                contentColor = if (on) NightGround else NightInk,
+                border = if (on) null else BorderStroke(1.dp, NightOutlineVariant),
+            )
         }
     }
 }
