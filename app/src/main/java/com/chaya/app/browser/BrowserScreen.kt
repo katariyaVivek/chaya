@@ -19,6 +19,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -1522,11 +1523,12 @@ internal fun createChayaWebView(
         )
 
         settings.apply {
+            disableLocalAccess()
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = false
             loadsImagesAutomatically = true
-            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -1724,20 +1726,23 @@ internal fun createChayaWebView(
                 // Set once the window is sent somewhere or its renderer is lost: destroyed then, never twice.
                 var done = false
                 val tempWebView = WebView(view.context).apply {
+                    settings.disableLocalAccess()
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             wv: WebView?,
                             request: WebResourceRequest?
                         ): Boolean {
                             request?.url?.toString()?.let { target ->
-                                when {
+                                when (ExternalLinks.route(target, hasGesture = true, isRedirect = false, sinceTapMillis = null)) {
                                     // An app's link in a new window opens in its app, as from the page itself, when
                                     // it is a link the person tapped.
-                                    ExternalLinks.route(target, true, false, null) == ExternalLinks.Route.APP ->
+                                    ExternalLinks.Route.APP ->
                                         openOutside(target, hasGesture = true, isRedirect = false)
+                                    // Local file: and content: popups are dropped unconditionally.
+                                    ExternalLinks.Route.BLOCK -> Unit
                                     // An ad pop-up by the lists, or a window to another site the person did not tap a
                                     // link to (a pop-under), is blocked; a link they tapped opens in a new tab.
-                                    else -> when (adBlock.judgeWindow(target, page, userGesture = true)) {
+                                    ExternalLinks.Route.WEB -> when (adBlock.judgeWindow(target, page, userGesture = true)) {
                                         NavigationGuard.Verdict.ALLOW -> callbacks.onOpenInNewTab(target)
                                         NavigationGuard.Verdict.BLOCK_AND_OFFER -> onBlocked(BlockedPage(target, popup = true))
                                         NavigationGuard.Verdict.BLOCK_QUIETLY -> Unit
@@ -1829,6 +1834,20 @@ internal fun detectorScriptWithCapability(detectorJs: String, capability: String
 private fun signInPageOf(platform: Platform): String = when (platform) {
     Platform.TWITTER -> "https://x.com/i/flow/login"
     else -> "https://www.instagram.com/accounts/login/"
+}
+
+/**
+ * Disables file and content provider access so untrusted web pages cannot read app-private storage.
+ */
+private fun WebSettings.disableLocalAccess() {
+    allowFileAccess = false
+    allowContentAccess = false
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        @Suppress("DEPRECATION") // Deprecated in API 30; still configurable on API 26-29.
+        allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION") // Deprecated in API 30; still configurable on API 26-29.
+        allowUniversalAccessFromFileURLs = false
+    }
 }
 
 /**

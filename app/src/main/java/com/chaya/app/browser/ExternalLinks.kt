@@ -24,11 +24,11 @@ internal object ExternalLinks {
         BLOCK,
     }
 
-    /** What WebView itself loads. Everything else belongs to an app. */
-    private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript", "file")
+    /** What WebView itself loads. Everything else belongs to an app or is blocked. */
+    private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "javascript")
 
-    /** Local URI schemes that an external link must never pass to another app. */
-    private val BLOCKED_INTENT_SCHEMES = setOf("content", "file")
+    /** Local URI schemes that WebView must never load and external links must never pass to another app. */
+    private val BLOCKED_SCHEMES = setOf("file", "content")
 
     /** How long after a tap a redirect still counts as what the tap asked for (a "Get the app" link via a tracker). */
     const val TAP_LASTS_MILLIS = 5_000L
@@ -39,6 +39,7 @@ internal object ExternalLinks {
      */
     fun route(url: String, hasGesture: Boolean, isRedirect: Boolean, sinceTapMillis: Long?): Route {
         val scheme = schemeOf(url) ?: return Route.WEB
+        if (scheme in BLOCKED_SCHEMES) return Route.BLOCK
         if (scheme in WEB_SCHEMES) return Route.WEB
         val asked = hasGesture || (isRedirect && sinceTapMillis != null && sinceTapMillis in 0..TAP_LASTS_MILLIS)
         return if (asked) Route.APP else Route.BLOCK
@@ -66,7 +67,7 @@ internal object ExternalLinks {
             Intent(Intent.ACTION_VIEW, url.toUri())
         }
         val dataScheme = intent.data?.scheme?.lowercase(Locale.ROOT)
-        if (dataScheme in BLOCKED_INTENT_SCHEMES) return null
+        if (dataScheme in BLOCKED_SCHEMES) return null
         if (intent.`package` == ownPackage) return null
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
         intent.component = null
