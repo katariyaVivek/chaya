@@ -622,7 +622,10 @@ and search. [`../desktop/README.md`](../desktop/README.md) has the layout.
   (`chaya-core`'s `serve`). `subtitles` reads the SRT and VTT files next to a video into lines and a timeline
   of which line shows when, which the window draws over the video itself (not `<track>`, so two languages can
   stack later); it also picks which of a site's subtitles a video's download saves beside it as
-  "name.en.srt" (the engine lists them with `--subtitles`). `video` keeps what only Chaya needs about a saved
+  "name.en.srt" (the engine lists them with `--subtitles`). Once site subtitle handling finishes (or at once when a
+  download has no site subtitles), `DownloadManager` emits `Event::SubtitlesSettled` to drive the subtitle pipeline and
+  `every_download` transcription without blocking `State::Completed` or the download slot; chapters and pipeline plans
+  are persisted before a download starts. `video` keeps what only Chaya needs about a saved
   video in `videos/`: compact metadata per download in `videos/ID.json` (where playback stopped, speech
   metadata, highlights, clips, chapters, written subtitle names, and any subtitle pipeline plan), with
   sidecars beside it for the full transcript (`videos/ID.transcript.json`), translations

@@ -107,6 +107,14 @@ pub fn next_action(plan: &SubtitlePipeline, existing_tracks: &[Option<String>]) 
     PipelineAction::Complete
 }
 
+/// Decides the next step for a completed video at `video_path` with `plan`, inspecting the subtitle tracks currently
+/// on disk beside it.
+pub fn next_action_for_video(plan: &SubtitlePipeline, video_path: &std::path::Path) -> PipelineAction {
+    let existing: Vec<Option<String>> =
+        subtitles::tracks_for(video_path).into_iter().map(|track| track.language).collect();
+    next_action(plan, &existing)
+}
+
 /// Whether two BCP-47 language tags share the same base language ("en-US" and "en").
 fn same_language(a: Option<&str>, b: &str) -> bool {
     let Some(a) = a else { return false };

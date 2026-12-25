@@ -6,8 +6,7 @@ use std::sync::Mutex;
 
 use chaya_core::download::manager::{Kind, State as TaskState, Task};
 use chaya_core::jobs::{PipelineRuns, PipelineStageKind, PipelineStart, RunToken};
-use chaya_core::pipeline::{next_action, PipelineAction, PipelineStage, SubtitlePipeline};
-use chaya_core::subtitles;
+use chaya_core::pipeline::{next_action_for_video, PipelineAction, PipelineStage, SubtitlePipeline};
 use chaya_core::video::Videos;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -76,9 +75,9 @@ impl Pipeline {
         }
     }
 
-    /// Called whenever a download changes state. Only acts on completed video downloads (never local imports,
-    /// audio-only files, images, or archives).
-    pub fn on_download_changed(&self, app: &AppHandle, task: &Task) {
+    /// Called once a completed download's site subtitles have settled (either saved, failed, or none offered).
+    /// Only acts on completed video downloads (never local imports, audio-only files, images, or archives).
+    pub fn on_subtitles_settled(&self, app: &AppHandle, task: &Task) {
         if task.kind != Kind::Video || task.is_own() || task.state != TaskState::Completed {
             return;
         }
@@ -115,9 +114,7 @@ impl Pipeline {
 
     /// Evaluates `plan` against the subtitle files next to `task` and queues the next stage.
     fn advance(&self, app: &AppHandle, task: &Task, plan: &SubtitlePipeline) {
-        let existing: Vec<Option<String>> =
-            subtitles::tracks_for(&task.path).into_iter().map(|track| track.language).collect();
-        match next_action(plan, &existing) {
+        match next_action_for_video(plan, &task.path) {
             PipelineAction::None => {}
             PipelineAction::Transcribe => {
                 let PipelineStart::Started(token) = lock(&self.runs).begin(task.id, PipelineStageKind::Transcribing)
