@@ -329,8 +329,7 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             .weight(1f)
             .fillMaxHeight()
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .semantics { selected = true },
+            .background(MaterialTheme.colorScheme.primaryContainer),
     ) {
         PageButton(ChayaIcons.ArrowBack, "Back", enabled = page.canGoBack && !page.tabsShown, onClick = onBack)
         PageButton(ChayaIcons.ArrowForward, "Forward", enabled = page.canGoForward && !page.tabsShown, onClick = onForward)

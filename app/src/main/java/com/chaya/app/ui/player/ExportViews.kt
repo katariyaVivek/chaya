@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,11 +21,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.CaptionLook
 import com.chaya.app.subtitles.ClipExport
+import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -138,22 +137,16 @@ fun ExportPanel(
 
 @Composable
 private fun <T> Chips(options: List<T>, chosen: T, label: (T) -> String, onChoose: (T) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.selectableGroup().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { option ->
             val on = option == chosen
-            Surface(
+            RadioChoiceChip(
+                label = label(option),
+                selected = on,
                 onClick = { onChoose(option) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (on) NightInk else NightContainer,
-                modifier = Modifier.semantics { selected = on },
-            ) {
-                Text(
-                    label(option),
-                    color = if (on) NightGround else NightInk,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
+                containerColor = if (on) NightInk else NightContainer,
+                contentColor = if (on) NightGround else NightInk,
+            )
         }
     }
 }

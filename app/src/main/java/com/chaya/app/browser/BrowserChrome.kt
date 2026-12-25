@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,6 +67,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chaya.app.detection.MediaUrlClassifier
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.SiteMonogram
 import com.chaya.app.ui.components.TouchTargetBox
 import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.theme.ChayaIcons
@@ -432,25 +435,37 @@ private fun UrlPill(
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onEdit)
-            .padding(start = 16.dp, end = 4.dp),
+            .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (secure) ChayaIcons.Lock else ChayaIcons.Globe,
-            contentDescription = if (secure) "Secure connection" else "Not secure",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = host,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .defaultMinSize(minHeight = MinTouchTarget)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Edit address",
+                    onClick = onEdit,
+                )
+                .padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (secure) ChayaIcons.Lock else ChayaIcons.Globe,
+                contentDescription = if (secure) "Secure connection" else "Not secure",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = host,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (onToggleBookmark != null) {
             IconButton(onClick = onToggleBookmark) {
                 Icon(
@@ -638,22 +653,15 @@ private fun SiteTile(site: QuickSite, onClick: (String) -> Unit) {
             .width(if (isLargeText()) 120.dp else 72.dp)
             .pressScale()
             .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick(site.url) }
+            .clickable(role = Role.Button) { onClick(site.url) }
             .padding(vertical = 8.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = site.monogram,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        SiteMonogram(
+            text = site.monogram,
+            size = 52.dp,
+            shape = RoundedCornerShape(16.dp),
+            textStyle = MaterialTheme.typography.titleMedium,
+        )
         Spacer(Modifier.height(8.dp))
         Text(
             text = site.name,
