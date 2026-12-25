@@ -17,6 +17,7 @@ import com.chaya.app.ui.player.ClipEditor
 import com.chaya.app.ui.player.ExportKind
 import com.chaya.app.ui.player.ExportPanel
 import com.chaya.app.ui.player.Exporting
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -26,7 +27,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.File
 
 /** Shared cases from `desktop/core/tests/fixtures/export.json`, plus Android bitrate and Compose export panel tests. */
 @RunWith(RobolectricTestRunner::class)
@@ -88,6 +88,45 @@ class ClipExportTest {
     }
 
     @Test
+    fun `together and srt trim text, skip blank translations, and omit fully blank blocks`() {
+        val lines = listOf(
+            SubtitleLine(1_000, 4_000, "  Hello world.  "),
+            SubtitleLine(5_000, 8_000, "  Empty translation  "),
+            SubtitleLine(9_000, 12_000, "  Whitespace translation  "),
+            SubtitleLine(13_000, 16_000, "   "),
+            SubtitleLine(17_000, 20_000, "  \t\n  "),
+        )
+        val translated = listOf(
+            "  Bonjour le monde.  ",
+            "",
+            "   \t  ",
+            "  Seulement traduit.  ",
+            "   ",
+        )
+
+        assertEquals(
+            listOf(
+                SubtitleLine(1_000, 4_000, "Hello world.\nBonjour le monde."),
+                SubtitleLine(5_000, 8_000, "Empty translation"),
+                SubtitleLine(9_000, 12_000, "Whitespace translation"),
+                SubtitleLine(13_000, 16_000, "Seulement traduit."),
+            ),
+            ClipExport.together(lines, translated),
+        )
+
+        val expectedSrt =
+            "1\n00:00:00,000 --> 00:00:03,000\nHello world.\nBonjour le monde.\n\n" +
+                "2\n00:00:04,000 --> 00:00:07,000\nEmpty translation\n\n" +
+                "3\n00:00:08,000 --> 00:00:11,000\nWhitespace translation\n\n" +
+                "4\n00:00:12,000 --> 00:00:15,000\nSeulement traduit.\n\n"
+        assertEquals(expectedSrt, ClipExport.srt(lines, 1_000, 20_000, translated))
+
+        // Null or mismatched translation lists return lines unchanged.
+        assertEquals(lines, ClipExport.together(lines, null))
+        assertEquals(lines, ClipExport.together(lines, listOf("only one")))
+    }
+
+    @Test
     fun `shared file_names fixture cases match`() {
         for (case in fixture.objList("file_names")) {
             val dir = folder.newFolder()
@@ -114,13 +153,13 @@ class ClipExportTest {
                 onSave = { _, _ -> },
             )
         }
-        composeRule.onNodeWithText("STYLE").assertExists()
+        composeRule.onNodeWithText("Style").assertExists()
         composeRule.onNodeWithText("25 MB").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
         composeRule.onNodeWithText("Highlight").performClick()
         composeRule.onNodeWithText("Save clip").performClick()
         composeRule.onNodeWithText("Subtitles (SRT)").performClick()
-        composeRule.onNodeWithText("STYLE").assertDoesNotExist()
+        composeRule.onNodeWithText("Style").assertDoesNotExist()
         composeRule.onNodeWithText("Save clip").performClick()
         assertEquals(
             listOf(

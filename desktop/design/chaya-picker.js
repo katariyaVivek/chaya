@@ -97,8 +97,12 @@ export class Picker {
       label.htmlFor = this.button.id;
       name = label.id;
     } else if (!name && select.hasAttribute('aria-label')) {
-      this.list.setAttribute('aria-label', select.getAttribute('aria-label'));
-      this.button.setAttribute('aria-label', select.getAttribute('aria-label'));
+      const hiddenLabel = document.createElement('span');
+      hiddenLabel.id = `${id}-label`;
+      hiddenLabel.hidden = true;
+      hiddenLabel.textContent = select.getAttribute('aria-label');
+      this.root.append(hiddenLabel);
+      name = hiddenLabel.id;
     }
     if (name) {
       this.button.setAttribute('aria-labelledby', `${name} ${this.value.id}`);

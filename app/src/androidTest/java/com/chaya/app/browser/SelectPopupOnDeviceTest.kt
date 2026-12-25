@@ -13,7 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * A page's drop-down (`<select>`) opens without closing the app. WebView shows its list in a dialog that carries
@@ -43,10 +42,7 @@ class SelectPopupOnDeviceTest {
                 }
                 it.setContentView(web)
             }
-            assertTrue("the page did not load", loaded.await(30, TimeUnit.SECONDS))
-            assertTrue("the activity never had focus", waitFor { activity.hasWindowFocus() })
-            // Let the page draw once, so the tap lands on the drop-down rather than on nothing yet.
-            SystemClock.sleep(1_000)
+            awaitPageReadyForTap(activity, web, loaded, instrumentation)
 
             val at = IntArray(2)
             instrumentation.runOnMainSync { web.getLocationOnScreen(at) }

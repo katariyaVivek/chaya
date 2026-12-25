@@ -1,5 +1,8 @@
 package com.chaya.app.adblock.engine
 
+import java.util.Locale
+import java.util.regex.Pattern
+
 /**
  * Decides what to block and hide, from ad lists in the Adblock Plus format that EasyList and EasyPrivacy use
  * (the lists uBlock Origin starts with), with uBlock Origin's additions its own lists rely on.
@@ -40,7 +43,7 @@ class FilterEngine private constructor(
 
     /** What the lists say about the page at [url]. */
     fun page(url: String): PageContext {
-        val lower = url.lowercase()
+        val lower = url.lowercase(Locale.ROOT)
         val host = hostOf(lower)
         val site = if (host.isEmpty()) "" else resolver.siteOf(host)
         var flags = 0
@@ -65,7 +68,7 @@ class FilterEngine private constructor(
     /** The lists' answer to a request for [url], of kind [type], made by [page]: null to let it through. */
     fun block(url: String, type: Int, page: PageContext): Block? {
         if (page.allowAll) return null
-        val lower = url.lowercase()
+        val lower = url.lowercase(Locale.ROOT)
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return null
         val host = hostOf(lower)
         if (host.isEmpty()) return null
@@ -93,7 +96,7 @@ class FilterEngine private constructor(
     /** Whether a new window opening [url] from [page] is an ad pop-up. */
     fun shouldBlockPopup(url: String, page: PageContext): Boolean {
         if (page.allowAll) return false
-        val lower = url.lowercase()
+        val lower = url.lowercase(Locale.ROOT)
         val host = hostOf(lower)
         if (host.isEmpty()) return false
         val requestSite = { resolver.siteOf(host) }
@@ -108,7 +111,7 @@ class FilterEngine private constructor(
      */
     fun isBlockedPage(url: String, page: PageContext): Boolean {
         if (page.allowAll) return false
-        val lower = url.lowercase()
+        val lower = url.lowercase(Locale.ROOT)
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         val host = hostOf(lower)
         if (host.isEmpty()) return false
@@ -396,7 +399,7 @@ class FilterEngine private constructor(
                     val option = rawOption.trim()
                     if (option.isEmpty()) continue
                     val negated = option.startsWith("~")
-                    val name = (if (negated) option.substring(1) else option).substringBefore('=').lowercase()
+                    val name = (if (negated) option.substring(1) else option).substringBefore('=').lowercase(Locale.ROOT)
                     val value = option.substringAfter('=', "")
                     val kind = RequestType.ofOption(name)
                     when {
@@ -405,7 +408,7 @@ class FilterEngine private constructor(
                         name == "first-party" || name == "1p" || name == "strict1p" -> thirdParty = negated
                         name == "domain" || name == "from" -> domains = DomainConstraint.parse(value, '|')
                         name == "to" -> to = DomainConstraint.parse(value, '|') ?: return false
-                        name == "denyallow" -> denyAllow = value.lowercase().split('|').map { it.trim() }
+                        name == "denyallow" -> denyAllow = value.lowercase(Locale.ROOT).split('|').map { it.trim() }
                             .filter { it.isNotEmpty() && !it.startsWith("~") }.toTypedArray().takeIf { it.isNotEmpty() }
                             ?: return false
                         name == "important" -> important = true
@@ -415,7 +418,7 @@ class FilterEngine private constructor(
                         name == "elemhide" || name == "ehide" -> if (exception) pageFlags = pageFlags or PAGE_ELEMHIDE else return false
                         name == "generichide" || name == "ghide" -> if (exception) pageFlags = pageFlags or PAGE_GENERICHIDE else return false
                         // A blocking rule that hands the page a harmless stand-in: the stand-in when Chaya has it.
-                        name == "redirect" -> if (exception) return false else redirect = value.lowercase().substringBefore(':')
+                        name == "redirect" -> if (exception) return false else redirect = value.lowercase(Locale.ROOT).substringBefore(':')
                         name == "empty" -> if (exception) return false else redirect = "empty"
                         name == "mp4" -> if (exception) return false else redirect = "noopmp4-1s"
                         // Every kind of request, and pop-ups and pages too.
@@ -450,7 +453,7 @@ class FilterEngine private constructor(
                 }
                 while (pattern.startsWith("*") && !hostAnchored && !startAnchored) pattern = pattern.substring(1)
                 while (pattern.endsWith("*") && !endAnchored) pattern = pattern.dropLast(1)
-                if (!matchCase) pattern = pattern.lowercase()
+                if (!matchCase) pattern = pattern.lowercase(Locale.ROOT)
                 // A rule matching everything with nothing to narrow it would block the web; lists never mean that.
                 if (pattern.isEmpty() && domains == null && to == null && !popup && pageFlags == 0) return false
             }
@@ -595,11 +598,64 @@ class FilterEngine private constructor(
          * syntax the two disagree on is refused rather than read differently.
          */
         fun compileRegex(source: String, matchCase: Boolean): Regex? {
-            if (source.isEmpty() || source.contains("[^]") || source.contains("(?<") && !source.contains("(?<=") && !source.contains("(?<!")) return null
-            if (source.contains("&&") && source.contains('[')) return null // a class intersection in Java, literal in JavaScript
+            if (!isSupportedRegex(source)) return null
             return runCatching {
-                if (matchCase) Regex(source) else Regex(source, RegexOption.IGNORE_CASE)
+                if (matchCase) {
+                    Pattern.compile(source).toRegex()
+                } else {
+                    Pattern.compile(source, Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE).toRegex()
+                }
             }.getOrNull()
+        }
+
+        /**
+         * Whether this phone reads [source] as JavaScript does: not for an empty pattern, `[^]`, a named group, or a
+         * class intersection (`&&` inside `[...]`). Look-arounds and back-references mean the same in both, and uBlock
+         * Origin's lists use them, so they stay, though Windows' engine has neither and leaves those rules out.
+         * Escapes and what is inside a class are read as such, so `\\(?<` or `[(?<]` is no named group.
+         */
+        private fun isSupportedRegex(source: String): Boolean {
+            if (source.isEmpty()) return false
+            var inClass = false
+            var i = 0
+            while (i < source.length) {
+                val c = source[i]
+                if (inClass) {
+                    when {
+                        c == '\\' -> {
+                            if (i + 1 >= source.length) return false
+                            i += 2
+                        }
+                        c == '&' && i + 1 < source.length && source[i + 1] == '&' -> return false
+                        c == ']' -> {
+                            inClass = false
+                            i++
+                        }
+                        else -> i++
+                    }
+                } else {
+                    when (c) {
+                        '\\' -> {
+                            if (i + 1 >= source.length) return false
+                            i += 2
+                        }
+                        '[' -> {
+                            if (i + 2 < source.length && source[i + 1] == '^' && source[i + 2] == ']') return false
+                            inClass = true
+                            i++
+                            if (i < source.length && source[i] == '^') i++
+                            if (i < source.length && source[i] == ']') i++
+                        }
+                        '(' -> {
+                            if (source.startsWith("(?P<", i)) return false
+                            if (source.startsWith("(?<", i) && source.getOrNull(i + 3) != '=' && source.getOrNull(i + 3) != '!') return false
+                            i++
+                        }
+                        else -> i++
+                    }
+                }
+            }
+            return true
         }
 
         /**
@@ -719,7 +775,7 @@ class FilterEngine private constructor(
          * uncommon one, or null when there is none and the rule must be tried on every request.
          */
         fun bestToken(pattern: String, anchoredStart: Boolean, anchoredEnd: Boolean): String? {
-            val lower = pattern.lowercase()
+            val lower = pattern.lowercase(Locale.ROOT)
             var best: String? = null
             var bestScore = 0
             var start = -1
@@ -763,7 +819,7 @@ class FilterEngine private constructor(
                 while (i < pathStart && url[i] != ':') i++
                 i
             }
-            return url.substring(start, end).lowercase().trimEnd('.')
+            return url.substring(start, end).lowercase(Locale.ROOT).trimEnd('.')
         }
     }
 }

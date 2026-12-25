@@ -1,7 +1,5 @@
 package com.chaya.app.ui.player
 
-import com.chaya.app.ui.components.assertiveLiveRegion
-
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,12 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.chaya.app.subtitles.CaptionLook
 import com.chaya.app.subtitles.ClipExport
+import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -77,8 +74,8 @@ fun ExportPanel(
     var look by rememberSaveable { mutableStateOf(CaptionLook.BOX) }
     var size by rememberSaveable { mutableStateOf<Int?>(null) }
     val activeLook = if (hasWords || !look.byWord) look else CaptionLook.BOX
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Heading("SAVE AS")
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Heading("Save as")
         Chips(kinds, kind, { it.label }) { chosen ->
             if (chosen != kind) {
                 kind = chosen
@@ -86,7 +83,7 @@ fun ExportPanel(
             }
         }
         if (kind == ExportKind.WITH_SUBTITLES) {
-            Heading("STYLE")
+            Heading("Style")
             val looks = if (hasWords) CaptionLook.entries else CaptionLook.staticLooks
             Chips(looks, activeLook, { it.label }) { chosen ->
                 if (chosen != activeLook) {
@@ -98,7 +95,7 @@ fun ExportPanel(
                 Text(
                     "Word styles need subtitles made by Chaya.",
                     color = NightMuted,
-                    style = TextStyle(fontSize = 12.sp),
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
@@ -112,27 +109,27 @@ fun ExportPanel(
         }
         when (state) {
             is Exporting.Running -> {
-                Text("Making the clip · ${(state.progress * 100).toInt()}%", color = NightInk, style = TextStyle(fontSize = 15.sp))
+                Text("Making the clip · ${(state.progress * 100).toInt()}%", color = NightInk, style = MaterialTheme.typography.bodyLarge)
                 LinearProgressIndicator(progress = { state.progress }, color = StageAmber, trackColor = NightContainer, modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = TextStyle(fontWeight = FontWeight.SemiBold)) }
+                TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
             }
             is Exporting.Done -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Surface(onClick = { onShare(state.file, state.mimeType) }, shape = CircleShape, color = NightInk) {
-                        Text("Share", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
+                        Text("Share", color = NightGround, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     }
                     TextButton(onClick = { onSave(state.file, state.mimeType) }) { Text("Save to phone", color = NightInk) }
                 }
-                Text(state.file.name, color = NightMuted, style = TextStyle(fontSize = 13.sp))
+                Text(state.file.name, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
             }
             Exporting.Idle, is Exporting.Failed -> {
-                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = TextStyle(fontSize = 14.sp), modifier = Modifier.assertiveLiveRegion())
+                if (state is Exporting.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
                 Surface(
                     onClick = { onExport(kind, size.takeIf { kind != ExportKind.SRT }, activeLook) },
                     shape = CircleShape,
                     color = NightInk,
                 ) {
-                    Text("Save clip", color = NightGround, style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp))
+                    Text("Save clip", color = NightGround, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                 }
             }
         }
@@ -153,8 +150,8 @@ private fun <T> Chips(options: List<T>, chosen: T, label: (T) -> String, onChoos
                 Text(
                     label(option),
                     color = if (on) NightGround else NightInk,
-                    style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }

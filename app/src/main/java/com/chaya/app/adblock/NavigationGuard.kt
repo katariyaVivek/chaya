@@ -3,6 +3,7 @@ package com.chaya.app.adblock
 import com.chaya.app.adblock.engine.FilterEngine
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
+import java.util.Locale
 
 /**
  * Chaya's own pop-up and redirect blocker, for one browser view, beside the lists (which know ad hosts by name and
@@ -180,7 +181,7 @@ class NavigationGuard(
         }
 
     private fun siteOfUrl(url: String): String {
-        val host = FilterEngine.hostOf(url.lowercase())
+        val host = FilterEngine.hostOf(url.lowercase(Locale.ROOT))
         return if (host.isEmpty()) "" else siteOf(host)
     }
 
@@ -217,8 +218,8 @@ class NavigationGuard(
         /** Whether a link to [link] leads to [target]: the same address, the same page, or one carrying it. */
         fun leadsTo(link: String, target: String, targetHost: String): Boolean {
             if (link.substringBefore('#') == target.substringBefore('#')) return true
-            val linkLower = link.lowercase()
-            val targetLower = target.lowercase()
+            val linkLower = link.lowercase(Locale.ROOT)
+            val targetLower = target.lowercase(Locale.ROOT)
             if (FilterEngine.hostOf(linkLower) == targetHost && pathOf(linkLower) == pathOf(targetLower)) return true
             if (targetHost.length < 4) return false
             val query = linkLower.substringAfter('?', "")

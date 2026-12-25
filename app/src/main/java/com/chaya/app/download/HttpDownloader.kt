@@ -67,7 +67,8 @@ class HttpDownloader(
         fun stopCalls() = synchronized(this) { calls.toList() }.forEach { it.cancel() }
 
         fun cancel() {
-            synchronized(this) { cancelled = true }
+            // Before the lock: a restart holds it while it deletes the partial file, and must find this when it goes on
+            cancelled = true
             stopCalls()
         }
     }

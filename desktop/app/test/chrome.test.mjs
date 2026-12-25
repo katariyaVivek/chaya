@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SPEEDS, nextSpeed } from '../ui/shortcuts.js';
+import { rovingIndex, applyRovingTabIndex, moveRovingFocus } from '../ui/player-keys.js';
 
 const read = (name) => readFileSync(new URL(`../ui/${name}`, import.meta.url), 'utf8');
 const html = read('index.html');
@@ -864,4 +865,322 @@ test('desktop chrome, controls, and timeline lanes use scalable min-heights, rem
   assert.doesNotMatch(rule('.cut__lane') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
   assert.doesNotMatch(rulesBySelector.get('.cut__ruler') ?? '', /(?<![\w-])overflow\s*:\s*hidden\b/);
 });
+
+test('player seek bar, timeline chapters, and clip pills meet 24px minimum target sizes including multi-row lanes', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const space3 = Number(tokensCss.match(/--space-3\s*:\s*(\d+)px/)?.[1]);
+  assert.ok(space3 >= 24, `expected --space-3 >= 24px, got ${space3}`);
+
+  // 1. .controls__seek uses var(--space-3) (24px) while keeping its 4px visual track centered
+  const seekRule = rule('.controls__seek') ?? '';
+  assert.match(seekRule, /height:\s*var\(--space-3\)/);
+  const trackRule = rule('.controls__seek::before, .controls__buffered, .controls__played') ?? '';
+  assert.match(trackRule, /top:\s*50%/);
+  assert.match(trackRule, /height:\s*4px/);
+  assert.match(trackRule, /margin-top:\s*-2px/);
+
+  // 2. .cut lane tokens give >= 24px per chapter and per clip row (at 16px root)
+  const cutRule = rule('.cut') ?? '';
+  const chaptersRem = Number(cutRule.match(/--chapters\s*:\s*([\d.]+)rem/)?.[1]);
+  const clipsRem = Number(cutRule.match(/--clips\s*:\s*([\d.]+)rem/)?.[1]);
+  assert.ok(chaptersRem * 16 - 4 >= 24, `expected chapter button height >= 24px, got ${chaptersRem * 16 - 4}px`);
+  assert.ok(clipsRem * 16 - 1 >= 24, `expected clip row height >= 24px, got ${clipsRem * 16 - 1}px`);
+
+  // 3. .cut__clips scales its min-height by var(--rows, 1) so multi-row overlapping clips stay >= 24px tall
+  assert.match(rule('.cut__clips') ?? '', /min-height:\s*calc\(var\(--clips\)\s*\*\s*var\(--rows,\s*1\)\)/);
+
+  // 4. .cut__chapter and .cut__other enforce >= 24px min-width/min-height and visible :focus-visible outlines
+  const chapterRule = rule('.cut__chapter') ?? '';
+  assert.match(chapterRule, /min-width:\s*24px/);
+  assert.match(chapterRule, /min-height:\s*24px/);
+  const chapterFocus = rule('.cut__chapter:focus-visible') ?? '';
+  assert.match(chapterFocus, /outline:\s*2px solid var\(--focus\)/);
+
+  const otherRule = rule('.cut__other') ?? '';
+  assert.match(otherRule, /min-width:\s*24px/);
+  assert.match(otherRule, /min-height:\s*24px/);
+  const otherFocus = rule('.cut__other:focus-visible') ?? '';
+  assert.match(otherFocus, /outline:\s*2px solid var\(--focus\)/);
+});
+
+test('timeline chapters and clips expose roving tabindex and ArrowLeft/ArrowRight/Home/End keyboard navigation', () => {
+  const main = read('main.js');
+
+  // 1. #cut-chapters is not aria-hidden so its buttons are reachable and exposed to assistive technology
+  const chaptersLane = html.match(/<div[^>]*id="cut-chapters"[^>]*>/)?.[0] ?? '';
+  assert.ok(chaptersLane, 'expected #cut-chapters in index.html');
+  assert.doesNotMatch(chaptersLane, /\baria-hidden="true"/);
+
+  // 2. drawChapters() and drawClipsLane() do not hardcode el.tabIndex = -1 and use applyRovingTabIndex
+  const drawChaptersBlock = main.slice(main.indexOf('function drawChapters()'), main.indexOf('function showChapterClips()'));
+  assert.doesNotMatch(drawChaptersBlock, /el\.tabIndex\s*=\s*-1/);
+  assert.match(drawChaptersBlock, /applyRovingTabIndex\(/);
+
+  const drawClipsBlock = main.slice(main.indexOf('function drawClipsLane()'), main.indexOf('function drawRegion()'));
+  assert.doesNotMatch(drawClipsBlock, /el\.tabIndex\s*=\s*-1/);
+  assert.match(drawClipsBlock, /applyRovingTabIndex\(/);
+
+  // 3. Player capture-phase keydown wires moveRovingFocus for both #cut-chapters and #cut-clips
+  assert.match(main, /e\.target\.closest\('#cut-chapters \.cut__chapter'\)[\s\S]*?moveRovingFocus\(/);
+  assert.match(main, /e\.target\.closest\('#cut-clips \.cut__other'\)[\s\S]*?moveRovingFocus\(/);
+
+  // 4. Behavioral check of rovingIndex, applyRovingTabIndex, and moveRovingFocus
+  assert.equal(rovingIndex(3, 0, 'ArrowRight'), 1);
+  assert.equal(rovingIndex(3, 2, 'ArrowRight'), 0);
+  assert.equal(rovingIndex(3, 0, 'ArrowLeft'), 2);
+  assert.equal(rovingIndex(3, 1, 'Home'), 0);
+  assert.equal(rovingIndex(3, 0, 'End'), 2);
+  assert.equal(rovingIndex(3, 0, 'Enter'), null);
+  assert.equal(rovingIndex(0, 0, 'ArrowRight'), null);
+
+  let focused = null;
+  const items = [0, 1, 2].map((i) => ({
+    id: `item-${i}`,
+    tabIndex: -1,
+    focus() {
+      focused = this;
+    },
+  }));
+  assert.equal(applyRovingTabIndex(items, 1), 1);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, 0, -1]);
+
+  assert.equal(moveRovingFocus(items, items[1], 'ArrowRight'), true);
+  assert.equal(focused, items[2]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, -1, 0]);
+
+  assert.equal(moveRovingFocus(items, items[2], 'Home'), true);
+  assert.equal(focused, items[0]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [0, -1, -1]);
+
+  assert.equal(moveRovingFocus(items, items[0], 'End'), true);
+  assert.equal(focused, items[2]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, -1, 0]);
+
+  assert.equal(moveRovingFocus(items, items[2], 'ArrowLeft'), true);
+  assert.equal(focused, items[1]);
+  assert.deepEqual(items.map((el) => el.tabIndex), [-1, 0, -1]);
+});
+
+test('main.js wires shared side-sheet focus lifecycle, passive offerMedia, and speed popover focus restoration', () => {
+  const main = read('main.js');
+
+  // 1. onePanel is configured with panel resolver, modal fallback, and alwaysRestore
+  const panelsBlock = main.slice(main.indexOf('const panels = onePanel('), main.indexOf('const settingsButton ='));
+  assert.match(panelsBlock, /panels:\s*\(name\)\s*=>/);
+  assert.match(panelsBlock, /modals\.focusTop\(\)/);
+  assert.match(panelsBlock, /alwaysRestore:\s*\(\)\s*=>\s*modals\.size\s*>\s*0/);
+
+  // 2. drawSettings no longer duplicates focus restoration with settingsOpener
+  assert.doesNotMatch(main, /\blet settingsOpener\b/);
+
+  // 3. offerMedia() opens #media-panel passively without stealing focus
+  const offerBlock = main.slice(main.indexOf('function offerMedia()'), main.indexOf('function roomForPanel()'));
+  assert.match(offerBlock, /openMedia\(true,\s*\{\s*focus:\s*false\s*\}\)/);
+
+  // 4. openSpeeds(false) delegates focus restoration to restorePopoverFocus
+  const speedBlock = main.slice(main.indexOf('function openSpeeds('), main.indexOf("playerSpeedButton.addEventListener('click'"));
+  assert.match(speedBlock, /restorePopoverFocus\(\{\s*panel:\s*playerSpeedPanel,\s*trigger:\s*playerSpeedButton,\s*wasOpen,\s*active\s*\}\)/);
+});
+
+test('viewer, player, full-window toggle, and download row template expose expected ARIA semantics', () => {
+  const viewerTag = html.match(/<div[^>]*id="viewer"[^>]*>/)?.[0] ?? '';
+  assert.ok(viewerTag, 'expected #viewer in index.html');
+  assert.match(viewerTag, /aria-labelledby="viewer-title"/);
+  assert.doesNotMatch(viewerTag, /\baria-label=/);
+
+  const playerTag = html.match(/<div[^>]*id="player"[^>]*>/)?.[0] ?? '';
+  assert.ok(playerTag, 'expected #player in index.html');
+  assert.match(playerTag, /aria-labelledby="player-title"/);
+  assert.doesNotMatch(playerTag, /\baria-label=/);
+
+  const fullBtn = html.match(/<button[^>]*id="player-full"[^>]*>/)?.[0] ?? '';
+  assert.ok(fullBtn, 'expected #player-full in index.html');
+  assert.match(fullBtn, /aria-pressed="false"/);
+  assert.match(fullBtn, /aria-label="Full window \(F\)"/);
+
+  const rowTpl = html.slice(html.indexOf('id="row-template"'), html.indexOf('</template>', html.indexOf('id="row-template"')));
+  const rowTitleBtn = rowTpl.match(/<button[^>]*class="row__title"[^>]*>/)?.[0] ?? '';
+  assert.ok(rowTitleBtn, 'expected .row__title button in #row-template');
+  assert.match(rowTitleBtn, /\bdisabled\b/);
+});
+
+test('Library header wraps cleanly and lets .find shrink to fit narrow or 200%-scaled columns', () => {
+  const head = rule('.downloads__head') ?? '';
+  assert.match(head, /flex-wrap:\s*wrap\b/, '.downloads__head must wrap controls onto multiple lines');
+  assert.match(head, /gap:\s*var\(--space-/, '.downloads__head must keep consistent spacing when wrapped');
+
+  const find = rule('.find') ?? '';
+  assert.doesNotMatch(find, /width:\s*min\(\s*240px,\s*50%\s*\)/, '.find must not cap width at a rigid 50%');
+
+  const headFind = rule('.downloads__head .find') ?? '';
+  assert.doesNotMatch(headFind, /flex:\s*none\b/, '.downloads__head .find must not lock flex: none');
+  assert.match(headFind, /flex:\s*1\s+1\b/, '.downloads__head .find must flex to fit available space');
+  assert.match(headFind, /min-width:\s*0\b/, '.downloads__head .find must allow shrinking to min-width: 0');
+});
+
+test('narrow rem media query stacks standard and clip-editing player layouts and wraps tabs without ellipsis clipping', () => {
+  const remMediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width:\s*\d+(?:\.\d+)?rem\s*\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  assert.ok(remMediaBlocks.length > 0, 'expected at least one rem-based max-width media query');
+  const combined = remMediaBlocks.join('\n');
+
+  // 1. Standard player body stacks into a single column with vertical scrolling
+  assert.match(
+    combined,
+    /\.player:not\(\.player--full\)\s+\.player__body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    'standard player body must stack to one column at narrow rem breakpoint'
+  );
+  assert.match(
+    combined,
+    /\.player:not\(\.player--full\)\s+\.player__body\s*\{[^}]*overflow-y:\s*auto\b/,
+    'stacked player body must scroll vertically'
+  );
+
+  // 2. Clip-editing player body stacks into a single column and resets explicit two-column placements
+  assert.match(
+    combined,
+    /\.player--editing:not\(\.player--full\)\s+\.player__body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    'clip-editing player body must stack to one column at narrow rem breakpoint'
+  );
+  assert.match(
+    combined,
+    /\.player--editing:not\(\.player--full\)\s+:is\(\.player__stage,\s*\.clip-transport,\s*\.cut,\s*\.player__panel\)\s*\{[^}]*grid-column:\s*auto;[^}]*grid-row:\s*auto;/,
+    'stacked clip editor must reset explicit grid-column and grid-row placements'
+  );
+
+  // 3. Player tabs wrap cleanly, hide horizontal-only .tabs__light, and style selected tab directly
+  assert.match(
+    combined,
+    /\.player\s+\.tabs\s*\{[^}]*flex-wrap:\s*wrap\b/,
+    'player tabs must wrap in narrow/scaled layouts'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__light\s*\{[^}]*display:\s*none\b/,
+    'horizontal-only .tabs__light must be hidden when tabs wrap'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\s*\{[^}]*white-space:\s*normal\b/,
+    'wrapped tabs must allow labels to display without nowrap clipping'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\s*\{[^}]*text-overflow:\s*clip\b/,
+    'wrapped tabs must not clip labels with ellipsis'
+  );
+  assert.match(
+    combined,
+    /\.player\s+\.tabs__tab\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--text\)[^}]*color:\s*var\(--bg\)/,
+    'selected wrapped tab must be styled directly with --text background and --bg color'
+  );
+});
+
+test('Export dialog stacks to one column at narrow rem widths and wraps every segmented control without truncation', () => {
+  const remMediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width:\s*\d+(?:\.\d+)?rem\s*\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  const combined = remMediaBlocks.join('\n');
+
+  assert.match(
+    combined,
+    /\.export__form\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    '.export__form must collapse to a single column at narrow rem widths'
+  );
+  assert.match(
+    combined,
+    /\.export\s+\.seg\s+button\s*\{[^}]*white-space:\s*normal\b/,
+    '.export .seg button must allow label text to wrap at narrow rem widths'
+  );
+  assert.match(
+    combined,
+    /\.export\s+\.seg\s+button\s*\{[^}]*text-overflow:\s*clip\b/,
+    '.export .seg button must not truncate labels with ellipsis at narrow rem widths'
+  );
+
+  // Every segmented group inside .export__form carries seg--wrap, including quality, sound, and together
+  const exportForm = html.slice(html.indexOf('<div class="export__form">'), html.indexOf('<p class="export__where"'));
+  const segGroups = [...exportForm.matchAll(/<div\b([^>]*\bclass="[^"]*\bseg\b[^"]*"[^>]*)>/g)].map((m) => m[1]);
+  assert.ok(segGroups.length >= 10, `expected all export segmented groups, found ${segGroups.length}`);
+  for (const attrs of segGroups) {
+    assert.match(attrs, /\bclass="[^"]*\bseg--wrap\b/, `export segmented group must include seg--wrap: ${attrs}`);
+  }
+  for (const id of ['export-quality', 'export-sound', 'export-together']) {
+    const tag = exportForm.match(new RegExp(`<div[^>]*id="${id}"[^>]*>`))?.[0] ?? '';
+    assert.match(tag, /\bclass="[^"]*\bseg--wrap\b/, `#${id} must include seg--wrap`);
+  }
+});
+
+test('standalone desktop controls meet 24px minimum target size while inline .ai__link stays unchanged', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+  const space3 = Number(tokensCss.match(/--space-3\s*:\s*(\d+)px/)?.[1]);
+  assert.ok(space3 >= 24, `expected --space-3 >= 24px, got ${space3}`);
+
+  // 1. Standalone text actions use inline-flex vertical centering and var(--space-3) (24px) min-height
+  for (const selector of ['.shelf__all', '.downloads__all', '.notice__action', '.found__more', '#player-delete']) {
+    const decls = rule(selector) ?? '';
+    assert.ok(decls, `expected ${selector} rule in app.css`);
+    assert.match(decls, /display:\s*inline-flex\b/, `${selector} must use display: inline-flex`);
+    assert.match(decls, /align-items:\s*center\b/, `${selector} must vertically center its label`);
+    assert.match(decls, /min-height:\s*var\(--space-3\)/, `${selector} must enforce min-height: var(--space-3)`);
+  }
+
+  // .downloads__all also enforces 24px min-width for short labels like OK, and .tabpanel__headrow inherits it
+  const downloadsAll = rule('.downloads__all') ?? '';
+  assert.match(downloadsAll, /min-width:\s*var\(--space-3\)/, '.downloads__all must enforce min-width: var(--space-3)');
+  const tabpanelAction = rule('.tabpanel__headrow .downloads__all') ?? '';
+  assert.doesNotMatch(tabpanelAction, /\bmin-height\s*:/, '.tabpanel__headrow .downloads__all must inherit min-height');
+  assert.doesNotMatch(tabpanelAction, /\bmin-width\s*:/, '.tabpanel__headrow .downloads__all must inherit min-width');
+
+  // 2. Inline .ai__link stays untouched so sentence links in Settings remain within line height
+  const aiLink = rule('.ai__link') ?? '';
+  assert.ok(aiLink, 'expected .ai__link rule in app.css');
+  assert.doesNotMatch(aiLink, /\bmin-height\s*:/, '.ai__link must not set a standalone min-height');
+
+  // 3. .row__title meets 24px min-height without flex display so single-line ellipsis truncation keeps working
+  const rowTitle = rule('.row__title') ?? '';
+  assert.ok(rowTitle, 'expected .row__title rule in app.css');
+  assert.match(rowTitle, /min-height:\s*var\(--space-3\)/, '.row__title must enforce min-height: var(--space-3)');
+  assert.doesNotMatch(rowTitle, /display:\s*(?:inline-)?flex\b/, '.row__title must not use flex display');
+  assert.match(rowTitle, /line-height:\s*max\(var\(--space-3\),\s*var\(--leading-md\)\)/, '.row__title must vertically center text at >= 24px');
+
+  // 4. .paste-subs__toggle and .paste-subs__check meet 24px target height while keeping thumb centered and border intact
+  const pasteToggle = rule('.paste-subs__toggle') ?? '';
+  assert.match(pasteToggle, /min-height:\s*var\(--space-3\)/, '.paste-subs__toggle must enforce min-height: var(--space-3)');
+  const pasteCheck = rule('.paste-subs__check') ?? '';
+  assert.match(pasteCheck, /(?<![\w-])height:\s*var\(--space-3\)/, '.paste-subs__check must set height: var(--space-3)');
+  assert.match(pasteCheck, /border:\s*1\.5px solid var\(--muted\)/, '.paste-subs__check must keep its 1.5px solid var(--muted) border');
+  const pasteThumb = rule('.paste-subs__check::after') ?? '';
+  assert.match(pasteThumb, /top:\s*50%/, '.paste-subs__check::after thumb must stay vertically centered');
+
+  // 5. Static HTML placements across Home, Library, browser, and player views
+  assert.match(html, /id="page-notice"[^>]*>.*class="notice__action"/);
+  assert.match(html, /<button class="found__more"[^>]*>/);
+  assert.match(html, /id="own-note"[^>]*>.*<button class="downloads__all"[^>]*>OK<\/button>/);
+  assert.match(html, /id="downloads-none"[^>]*>.*<button class="downloads__all"[^>]*id="narrow-clear"/);
+  assert.match(html, /<button class="shelf__all\b[^"]*"[^>]*id="recent-all"/);
+  assert.match(html, /<button class="row__title"[^>]*>/);
+  for (const id of [
+    'player-restart',
+    'player-making-action',
+    'player-fixed-undo',
+    'player-translating-action',
+    'player-pick-clear',
+    'player-highlights-all',
+    'player-chapter-clips',
+  ]) {
+    assert.match(html, new RegExp(`<button class="downloads__all"[^>]*id="${id}"`), `expected .downloads__all on #${id}`);
+  }
+  assert.match(html, /<button class="ai__link"[^>]*id="player-delete"/);
+
+  // 6. Dynamic standalone placements and preserved inline .ai__link placements in main.js and search.js
+  const main = read('main.js');
+  const search = read('search.js');
+  assert.match(main, /className\s*=\s*'paste-subs__toggle'/);
+  assert.match(main, /className\s*=\s*'paste-subs__check'/);
+  assert.match(main, /className\s*=\s*'downloads__all export-job__stop'/);
+  assert.match(main, /remove\.className\s*=\s*'ai__link'/);
+  assert.match(main, /link\.className\s*=\s*'ai__link'/);
+  assert.match(search, /className\s*=\s*'downloads__all lines__retry'/);
+});
+
+
+
 

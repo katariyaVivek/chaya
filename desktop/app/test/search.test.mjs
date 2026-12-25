@@ -137,9 +137,12 @@ function makeSearchBox() {
   return { box, head, errorEl, list };
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const flush = async () => {
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+};
 
-test('a rejected search_lines clears stale hits, exposes failed, and lets Try again recover', async () => {
+test('a rejected search_lines clears stale hits, exposes failed, and lets Try again recover', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const prevDocument = globalThis.document;
   globalThis.document = { createElement: (tag) => fakeElement(tag) };
   try {
@@ -162,7 +165,7 @@ test('a rejected search_lines clears stale hits, exposes failed, and lets Try ag
 
     // First query succeeds and shows hits
     search.run('climate');
-    await new Promise((r) => setTimeout(r, PAUSE + 20));
+    t.mock.timers.tick(PAUSE);
     await flush();
     assert.equal(search.shown, 1);
     assert.equal(search.failed, false);
@@ -174,7 +177,7 @@ test('a rejected search_lines clears stale hits, exposes failed, and lets Try ag
     nextResult = () => Promise.reject("Couldn't search your subtitles right now.");
     const changesBeforeFail = changes;
     search.run('report');
-    await new Promise((r) => setTimeout(r, PAUSE + 20));
+    t.mock.timers.tick(PAUSE);
     await flush();
     assert.equal(search.shown, 0);
     assert.equal(search.failed, true);
@@ -201,7 +204,7 @@ test('a rejected search_lines clears stale hits, exposes failed, and lets Try ag
     // Clearing the query clears error state too
     nextResult = () => Promise.reject('transient error');
     search.run('again');
-    await new Promise((r) => setTimeout(r, PAUSE + 20));
+    t.mock.timers.tick(PAUSE);
     await flush();
     assert.equal(search.failed, true);
     search.run('');
@@ -215,7 +218,8 @@ test('a rejected search_lines clears stale hits, exposes failed, and lets Try ag
   }
 });
 
-test('a stale search_lines rejection does not overwrite a newer successful query', async () => {
+test('a stale search_lines rejection does not overwrite a newer successful query', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const prevDocument = globalThis.document;
   globalThis.document = { createElement: (tag) => fakeElement(tag) };
   try {
@@ -239,9 +243,9 @@ test('a stale search_lines rejection does not overwrite a newer successful query
     });
 
     search.run('first');
-    await new Promise((r) => setTimeout(r, PAUSE + 20));
+    t.mock.timers.tick(PAUSE);
     search.run('second');
-    await new Promise((r) => setTimeout(r, PAUSE + 20));
+    t.mock.timers.tick(PAUSE);
     await flush();
     assert.equal(search.shown, 1);
     assert.equal(search.failed, false);

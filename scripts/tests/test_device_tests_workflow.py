@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import importlib.util
 import os
 import re
@@ -9,6 +10,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -160,23 +163,207 @@ def test_speech_models_script_parses_tiny_and_parakeet_pins_from_kotlin():
     assert key_a == key_b
 
 
-def test_speech_models_verify_or_fetch_uses_cached_files_and_rejects_corrupt_downloads(tmp_path: Path):
+class _DaemonThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+class _LocalModelServer:
+    """In-process HTTP server bound to 127.0.0.1:0 for testing speech_models.verify_or_fetch."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._routes: dict[str, tuple[int, bytes]] = {}
+        self.requests: list[str] = []
+
+        owner = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002 - stdlib signature
+                return
+
+            def do_GET(self) -> None:
+                with owner._lock:
+                    owner.requests.append(self.path)
+                    status, body = owner._routes.get(self.path, (404, b'not found'))
+                self.send_response(status)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+
+        self._httpd = _DaemonThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+        self.port = self._httpd.server_address[1]
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={'poll_interval': 0.01},
+            daemon=True,
+        )
+        self._thread.start()
+
+    def set_route(self, path: str, body: bytes = b'', status: int = 200) -> None:
+        normalized = path if path.startswith('/') else f'/{path}'
+        with self._lock:
+            self._routes[normalized] = (status, body)
+
+    def url(self, path: str) -> str:
+        normalized = path if path.startswith('/') else f'/{path}'
+        return f'http://127.0.0.1:{self.port}{normalized}'
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+@pytest.fixture
+def model_http_server():
+    server = _LocalModelServer()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+def _pinned_file(
+    rel_path: str,
+    url: str,
+    payload: bytes,
+    model: str = 'TINY',
+) -> speech_models.PinnedModelFile:
+    return speech_models.PinnedModelFile(
+        model=model,
+        rel_path=rel_path,
+        url=url,
+        size=len(payload),
+        sha256=hashlib.sha256(payload).hexdigest(),
+    )
+
+
+def test_speech_models_verify_or_fetch_skips_http_for_valid_cached_file(
+    tmp_path: Path,
+    model_http_server: _LocalModelServer,
+):
     payload = b'verified-model-bytes'
-    digest = hashlib.sha256(payload).hexdigest()
-    cached_file = tmp_path / 'cache' / 'ggml-tiny.bin'
+    cache_dir = tmp_path / 'cache'
+    cached_file = cache_dir / 'ggml-tiny.bin'
     cached_file.parent.mkdir(parents=True)
     cached_file.write_bytes(payload)
 
-    # Cached valid file requires no network access at all.
-    item = speech_models.PinnedModelFile(
-        model='TINY',
-        rel_path='ggml-tiny.bin',
-        url='http://127.0.0.1:1/should-not-be-called',
-        size=len(payload),
-        sha256=digest,
-    )
-    speech_models.verify_or_fetch(tmp_path / 'cache', [item])
+    model_http_server.set_route('/ggml-tiny.bin', payload)
+    item = _pinned_file('ggml-tiny.bin', model_http_server.url('/ggml-tiny.bin'), payload)
+
+    speech_models.verify_or_fetch(cache_dir, [item])
+
+    assert model_http_server.requests == []
     assert cached_file.read_bytes() == payload
+    assert list(cache_dir.rglob('*.part')) == []
+
+
+def test_speech_models_verify_or_fetch_downloads_missing_and_nested_files(
+    tmp_path: Path,
+    model_http_server: _LocalModelServer,
+):
+    # Exceed the 256 KiB read chunk size in verify_or_fetch to exercise multi-chunk streaming.
+    tiny_payload = bytes(range(256)) * 1200
+    tokens_payload = b'blank 0\nhello 1\n'
+    cache_dir = tmp_path / 'cache'
+
+    model_http_server.set_route('/ggml-tiny.bin', tiny_payload)
+    model_http_server.set_route('/parakeet-tdt-0.6b-v3/tokens.txt', tokens_payload)
+
+    items = [
+        _pinned_file('ggml-tiny.bin', model_http_server.url('/ggml-tiny.bin'), tiny_payload),
+        _pinned_file(
+            'parakeet-tdt-0.6b-v3/tokens.txt',
+            model_http_server.url('/parakeet-tdt-0.6b-v3/tokens.txt'),
+            tokens_payload,
+            model='PARAKEET',
+        ),
+    ]
+
+    speech_models.verify_or_fetch(cache_dir, items)
+
+    assert model_http_server.requests == ['/ggml-tiny.bin', '/parakeet-tdt-0.6b-v3/tokens.txt']
+    assert (cache_dir / 'ggml-tiny.bin').read_bytes() == tiny_payload
+    assert (cache_dir / 'parakeet-tdt-0.6b-v3' / 'tokens.txt').read_bytes() == tokens_payload
+    assert list(cache_dir.rglob('*.part')) == []
+
+
+@pytest.mark.parametrize(
+    'corrupt_cached_bytes',
+    [
+        pytest.param(b'short', id='wrong-size'),
+        pytest.param(b'X' * len(b'verified-model-bytes'), id='wrong-sha256'),
+    ],
+)
+def test_speech_models_verify_or_fetch_recovers_from_corrupt_cached_file(
+    tmp_path: Path,
+    model_http_server: _LocalModelServer,
+    corrupt_cached_bytes: bytes,
+):
+    payload = b'verified-model-bytes'
+    cache_dir = tmp_path / 'cache'
+    cached_file = cache_dir / 'ggml-tiny.bin'
+    cached_file.parent.mkdir(parents=True)
+    cached_file.write_bytes(corrupt_cached_bytes)
+
+    model_http_server.set_route('/ggml-tiny.bin', payload)
+    item = _pinned_file('ggml-tiny.bin', model_http_server.url('/ggml-tiny.bin'), payload)
+
+    speech_models.verify_or_fetch(cache_dir, [item])
+
+    assert model_http_server.requests == ['/ggml-tiny.bin']
+    assert cached_file.read_bytes() == payload
+    assert list(cache_dir.rglob('*.part')) == []
+
+
+@pytest.mark.parametrize(
+    ('status', 'served_bytes', 'expected_exc'),
+    [
+        pytest.param(200, b'verified-model', RuntimeError, id='truncated-download'),
+        pytest.param(200, b'Y' * len(b'verified-model-bytes'), RuntimeError, id='wrong-sha256-download'),
+        pytest.param(500, b'internal server error', urllib.error.HTTPError, id='http-500'),
+    ],
+)
+@pytest.mark.parametrize(
+    'existing_bytes',
+    [
+        pytest.param(None, id='missing-target'),
+        pytest.param(b'stale-corrupt-cache', id='existing-target'),
+    ],
+)
+def test_speech_models_verify_or_fetch_rejects_bad_downloads_and_cleans_up_part(
+    tmp_path: Path,
+    model_http_server: _LocalModelServer,
+    status: int,
+    served_bytes: bytes,
+    expected_exc: type[Exception],
+    existing_bytes: bytes | None,
+):
+    payload = b'verified-model-bytes'
+    cache_dir = tmp_path / 'cache'
+    target = cache_dir / 'ggml-tiny.bin'
+    if existing_bytes is not None:
+        target.parent.mkdir(parents=True)
+        target.write_bytes(existing_bytes)
+
+    model_http_server.set_route('/ggml-tiny.bin', served_bytes, status=status)
+    item = _pinned_file('ggml-tiny.bin', model_http_server.url('/ggml-tiny.bin'), payload)
+
+    with pytest.raises(expected_exc) as exc_info:
+        speech_models.verify_or_fetch(cache_dir, [item])
+
+    if isinstance(exc_info.value, urllib.error.HTTPError):
+        assert exc_info.value.code == status
+    else:
+        assert 'Model verification failed' in str(exc_info.value)
+
+    assert model_http_server.requests == ['/ggml-tiny.bin']
+    assert list(cache_dir.rglob('*.part')) == []
+    if existing_bytes is None:
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == existing_bytes
 
 
 def test_speech_models_serve_background_serves_files_immediately_and_cleans_up(tmp_path: Path):

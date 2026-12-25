@@ -2,8 +2,6 @@ package com.chaya.app.ui.player
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -16,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -74,7 +73,7 @@ class PlayerTouchTargetTest {
         composeRule.setContent {
             ChayaTheme {
                 RoundButton(onClick = {}, label = "Full screen") {
-                    Icon(Icons.Default.Fullscreen, contentDescription = null)
+                    Icon(ChayaIcons.Fullscreen, contentDescription = null)
                 }
             }
         }

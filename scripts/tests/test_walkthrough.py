@@ -533,7 +533,7 @@ def test_monitor_download_dismisses_anr_dialog(monkeypatch):
             ],
             b"",
         ),
-        ([_node(text="Saved · 1.4 MB · 184p · 10.0.2.2")], b""),
+        ([_node(text="10.0.2.2 · 184p · 1.4 MB", desc="Saved · 10.0.2.2 · 184p · 1.4 MB")], b""),
     ])
 
     monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
@@ -585,7 +585,7 @@ def test_monitor_download_ignores_transient_empty_ui_dumps(monkeypatch):
     dumps = iter([
         ([], b""),
         ([], b""),
-        ([_node(text="Saved · 1.4 MB · 184p · 10.0.2.2")], b""),
+        ([_node(text="10.0.2.2 · 184p · 1.4 MB", desc="Saved · 10.0.2.2 · 184p · 1.4 MB")], b""),
     ])
     monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
 
@@ -669,3 +669,10 @@ def test_scenario_history_records_focus_failure_and_skips_typing_when_unfocused(
         not ok and "not focused" in detail.lower()
         for _step, ok, detail in walkthrough.results
     )
+
+
+def test_saved_size_is_read_past_the_address_it_came_from(monkeypatch):
+    monkeypatch.setattr(walkthrough, "READS_FILES", False)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(desc="Saved · 10.0.2.2 · 184p · 1.5 MB")], b""))
+
+    assert walkthrough.saved_kb() == 1536

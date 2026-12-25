@@ -8,11 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,19 +21,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Stream
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,8 +53,11 @@ import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaSheetModel
 import com.chaya.app.detection.RankedMedia
 import com.chaya.app.model.MediaKind
+import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.pressScale
+import com.chaya.app.ui.theme.rememberHaptics
 
 /**
  * Presents a page's media the way a person thinks about it: the main video
@@ -108,7 +106,10 @@ fun DetectedMediaSheet(
 
             if (model.others.isNotEmpty()) {
                 item(key = "others-label") {
-                    SectionLabel(if (model.primary != null) "More on this page" else "On this page")
+                    SectionLabel(
+                        if (model.primary != null) "More on this page" else "On this page",
+                        Modifier.padding(horizontal = PageMargin),
+                    )
                 }
                 items(model.others, key = { "other:" + it.media.normalizedUrl }) { item ->
                     MediaRow(item = item, onDownload = onDownload)
@@ -149,7 +150,7 @@ private fun SheetHeader(count: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 6.dp),
+            .padding(horizontal = PageMargin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Stage's name for it, as Chaya for Windows has it
@@ -176,6 +177,7 @@ private fun PrimaryMediaCard(
     onDownload: (RankedMedia) -> Unit,
     onChooseQuality: (RankedMedia) -> Unit,
 ) {
+    val haptics = rememberHaptics()
     var thumbnailFailed by remember(item.thumbnailUrl) { mutableStateOf(false) }
     val showStage = item.thumbnailUrl != null && !thumbnailFailed
 
@@ -183,7 +185,7 @@ private fun PrimaryMediaCard(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = PageMargin, vertical = 8.dp)
             .fillMaxWidth(),
     ) {
         Column {
@@ -197,7 +199,7 @@ private fun PrimaryMediaCard(
                         .aspectRatio(16f / 9f),
                 )
             }
-            Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp)) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (!showStage) {
                         MediaThumbnail(
@@ -206,7 +208,7 @@ private fun PrimaryMediaCard(
                             corner = 14.dp,
                             modifier = Modifier.size(52.dp),
                         )
-                        Spacer(Modifier.width(14.dp))
+                        Spacer(Modifier.width(12.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -230,7 +232,10 @@ private fun PrimaryMediaCard(
                 // Stage: one Save in ink, the strong control; for a stream, Quality beside it to pick another
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { onDownload(item) },
+                        onClick = {
+                            haptics.saved()
+                            onDownload(item)
+                        },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -238,11 +243,11 @@ private fun PrimaryMediaCard(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(54.dp)
+                            .heightIn(min = 52.dp)
                             .pressScale(0.98f),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.FileDownload,
+                            imageVector = ChayaIcons.Download,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )
@@ -255,7 +260,7 @@ private fun PrimaryMediaCard(
                             onClick = { onChooseQuality(item) },
                             shape = CircleShape,
                             modifier = Modifier
-                                .height(54.dp)
+                                .heightIn(min = 52.dp)
                                 .pressScale(0.98f),
                         ) {
                             Text("Quality", style = MaterialTheme.typography.titleMedium)
@@ -273,12 +278,16 @@ private fun MediaRow(
     onDownload: (RankedMedia) -> Unit,
     dimmed: Boolean = false,
 ) {
+    val haptics = rememberHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = MinTouchTarget)
-            .clickable { onDownload(item) }
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .clickable {
+                haptics.saved()
+                onDownload(item)
+            }
+            .padding(horizontal = PageMargin, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MediaThumbnail(
@@ -289,7 +298,7 @@ private fun MediaRow(
                 .then(if (dimmed) Modifier.alpha(0.72f) else Modifier),
             corner = 10.dp,
         )
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.title,
@@ -309,7 +318,7 @@ private fun MediaRow(
         }
         Spacer(Modifier.width(8.dp))
         Icon(
-            imageVector = Icons.Default.FileDownload,
+            imageVector = ChayaIcons.Download,
             contentDescription = "Save",
             tint = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(22.dp),
@@ -363,7 +372,7 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
             .fillMaxWidth()
             .defaultMinSize(minHeight = MinTouchTarget)
             .clickable(onClick = onToggle)
-            .padding(horizontal = 24.dp, vertical = 12.dp)
+            .padding(horizontal = PageMargin, vertical = 12.dp)
             .semantics { contentDescription = if (expanded) "Hide likely ads" else "Show likely ads" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,7 +383,7 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Icon(
-            imageVector = Icons.Default.ExpandMore,
+            imageVector = ChayaIcons.ChevronDown,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.rotate(rotation),
@@ -383,27 +392,17 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp).headingSemantics(),
-    )
-}
-
-@Composable
 private fun Note(text: String, small: Boolean = false) {
     Text(
         text = text,
         style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = if (small) 12.dp else 20.dp),
+        modifier = Modifier.padding(horizontal = PageMargin, vertical = if (small) 12.dp else 20.dp),
     )
 }
 
 private fun iconFor(kind: MediaKind): ImageVector = when (kind) {
-    MediaKind.AUDIO -> Icons.Default.MusicNote
-    MediaKind.STREAM -> Icons.Default.Stream
-    else -> Icons.Default.Movie
+    MediaKind.AUDIO -> ChayaIcons.MusicNote
+    MediaKind.STREAM -> ChayaIcons.Stream
+    else -> ChayaIcons.Movie
 }

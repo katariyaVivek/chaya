@@ -967,7 +967,7 @@ test('Picker sets WAI-ARIA combobox role, controls, expanded state, and preserve
     assert.equal(p2.list.getAttribute('aria-labelledby'), 'player-translate-label');
     assert.equal(p2.button.getAttribute('aria-label'), null);
 
-    // Pattern 3: aria-label on <select> (ARIA14)
+    // Pattern 3: aria-label on <select> (ARIA14 -> combined via hidden label + aria-labelledby)
     const s3 = makeSelect({
       id: 'player-find-count',
       ariaLabel: 'How many',
@@ -975,9 +975,15 @@ test('Picker sets WAI-ARIA combobox role, controls, expanded state, and preserve
     });
     const p3 = new Picker(s3);
     assert.equal(p3.button.getAttribute('role'), 'combobox');
-    assert.equal(p3.button.getAttribute('aria-label'), 'How many');
-    assert.equal(p3.list.getAttribute('aria-label'), 'How many');
-    assert.equal(p3.button.getAttribute('aria-labelledby'), null);
+    assert.equal(p3.button.getAttribute('aria-label'), null);
+    assert.equal(p3.list.getAttribute('aria-label'), null);
+    assert.equal(p3.button.getAttribute('aria-labelledby'), 'player-find-count-label player-find-count-value');
+    assert.equal(p3.list.getAttribute('aria-labelledby'), 'player-find-count-label');
+    const hiddenLabel = p3.root.children.find((el) => el.id === 'player-find-count-label');
+    assert.ok(hiddenLabel, 'expected hidden label span inside picker root');
+    assert.equal(hiddenLabel.tagName, 'SPAN');
+    assert.equal(hiddenLabel.hidden, true);
+    assert.equal(hiddenLabel.textContent, 'How many');
   });
 });
 

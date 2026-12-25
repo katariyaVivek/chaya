@@ -12,6 +12,9 @@ import com.chaya.app.streaming.StreamExportException
 import com.chaya.app.streaming.StreamExporter
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -85,6 +88,7 @@ class DownloadManagerStreamSaveTest {
         var holdId: Long? = null
         val gate = CompletableDeferred<Unit>()
         val held = CompletableDeferred<Unit>()
+        private val completedIds = MutableStateFlow<List<Long>>(emptyList())
 
         override suspend fun update(task: DownloadEntity) {
             if (task.id == holdId) {
@@ -92,6 +96,13 @@ class DownloadManagerStreamSaveTest {
                 gate.await()
             }
             real.update(task)
+            completedIds.update { it + task.id }
+        }
+
+        suspend fun awaitUpdateCompleted(id: Long) {
+            withTimeout(10_000) {
+                completedIds.first { id in it }
+            }
         }
     }
 
@@ -275,7 +286,14 @@ class DownloadManagerStreamSaveTest {
             state = DownloadState.COMPLETED,
             downloadedBytes = 5_000_000,
         )
+        val fence = other.copy(
+            id = 3,
+            url = "https://cdn.example/fence/master.m3u8",
+            pageUrl = "https://cdn.example/fence",
+            fileName = "Fence.mp4",
+        )
         dao.insert(DownloadEntity.fromTask(other))
+        dao.insert(DownloadEntity.fromTask(fence))
         stream(state = DownloadState.COMPLETED)
 
         // Another download's write holds Room: its save finds no room, so it stays in the cache and is stored.
@@ -293,8 +311,13 @@ class DownloadManagerStreamSaveTest {
         manager.saveAsFile(1)
         assertTrue(awaitUntil { task().step is DownloadStep.SavingAsMp4 })
 
+        holding.holdId = null
         holding.gate.complete(Unit)
-        delay(300)
+        holding.awaitUpdateCompleted(2)
+        // Queue a fence write behind any late persist(1) on rowWrites while exporter.gate stays open.
+        freeSpace = 0L
+        manager.saveAsFile(3)
+        holding.awaitUpdateCompleted(3)
         assertEquals(DownloadState.COMPLETED, dao.getById(1)!!.state)
     }
 
@@ -448,7 +471,7 @@ class DownloadManagerStreamSaveTest {
         holding.gate.complete(Unit)
 
         assertTrue(awaitUntil { exporter.removed.toList() == listOf(1L) })
-        delay(200)
+        manager.drainBackgroundWork()
         val saved = task()
         assertEquals(DownloadState.COMPLETED, saved.state)
         assertNotNull(saved.filePath)

@@ -7,6 +7,7 @@ import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadStep
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.library.LibraryItem
+import com.chaya.app.library.sourceName
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -117,13 +118,13 @@ fun displayTitle(task: DownloadTask): String =
 fun sourceHost(task: DownloadTask): String? =
     MediaUrlClassifier.hostOf(task.pageUrl ?: task.url)?.removePrefix("www.")
 
-/** Facts shown under a finished download: "48.0 MB · 720p · youtube.com". */
+/** Facts shown under a finished download, as on its card in the grid: "YouTube · 720p · 48.0 MB". */
 fun finishedDetails(task: DownloadTask): String {
     val size = (task.totalBytes?.takeIf { it > 0 } ?: task.downloadedBytes)
         .takeIf { it > 0 }
         ?.let { bytes -> formatFileSize(bytes) }
     val quality = task.qualityHeight?.takeIf { it >= 144 }?.let { "${it}p" }
-    return listOfNotNull(size, quality, sourceHost(task)).joinToString(" · ")
+    return listOfNotNull(sourceName(task), quality, size).joinToString(" · ")
 }
 
 /**
