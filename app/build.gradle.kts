@@ -84,6 +84,8 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.srcDir(layout.buildDirectory.dir("sherpa-onnx/jniLibs"))
+            // What search plugins run in (fetchPyodide, below)
+            assets.srcDir(layout.buildDirectory.dir("pyodide/assets"))
         }
     }
 
@@ -345,6 +347,35 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+/** A file fetched once into Gradle's home, and only as it was when it was pinned. */
+object PinnedFile {
+    fun fetch(url: String, sha256: String, file: File) {
+        if (file.isFile && sha256Of(file) == sha256) return
+        file.parentFile.mkdirs()
+        val part = File(file.path + ".part")
+        URI(url).toURL().openStream().use { input -> part.outputStream().use { output -> input.copyTo(output) } }
+        val got = sha256Of(part)
+        if (got != sha256) {
+            part.delete()
+            throw GradleException("$url is not the file that was pinned (SHA-256 $got)")
+        }
+        part.renameTo(file)
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1 shl 16)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
 // sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx) runs NVIDIA's Parakeet TDT 0.6B v3 for "Make subtitles": its
 // prebuilt Android libraries, from its author's own copy of the release on Hugging Face, pinned by SHA-256 and
 // fetched once into Gradle's home, never committed. Only what the offline recognizer needs is packaged: its JNI
@@ -363,29 +394,7 @@ val fetchSherpaOnnx by tasks.registering {
     inputs.property("sha256", sherpaOnnxSha256)
     outputs.dir(out)
     doLast {
-        fun sha256(file: File): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(1 shl 16)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    digest.update(buffer, 0, read)
-                }
-            }
-            return digest.digest().joinToString("") { "%02x".format(it) }
-        }
-        if (!archive.isFile || sha256(archive) != sherpaOnnxSha256) {
-            archive.parentFile.mkdirs()
-            val part = File(archive.path + ".part")
-            URI(sherpaOnnxUrl).toURL().openStream().use { input -> part.outputStream().use { output -> input.copyTo(output) } }
-            val got = sha256(part)
-            if (got != sherpaOnnxSha256) {
-                part.delete()
-                throw GradleException("sherpa-onnx $sherpaOnnxVersion's archive is not the one pinned (SHA-256 $got)")
-            }
-            part.renameTo(archive)
-        }
+        PinnedFile.fetch(sherpaOnnxUrl, sherpaOnnxSha256, archive)
         val target = out.get().asFile
         target.deleteRecursively()
         copy {
@@ -399,4 +408,32 @@ val fetchSherpaOnnx by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(fetchSherpaOnnx) }
+// Pyodide (https://github.com/pyodide/pyodide) is Python compiled to WebAssembly: what search plugins run in
+// (plugins/PluginBox.kt), so they never run in the app. Its npm package, pinned by SHA-256, fetched as above. A new version
+// changes `lockFileContents` in assets/plugins/worker.js too, which says what its pyodide-lock.json says of itself.
+val pyodideVersion = "314.0.8"
+val pyodideSha256 = "9a52704e0ae5b07aaacb8e4fed9f1658e8024694a078695ea45ac79dee4cefcb"
+
+val fetchPyodide by tasks.registering {
+    description = "Fetches Pyodide (pinned by SHA-256), which search plugins run in"
+    val out = layout.buildDirectory.dir("pyodide/assets")
+    val url = "https://registry.npmjs.org/pyodide/-/pyodide-$pyodideVersion.tgz"
+    val sha256 = pyodideSha256
+    val archive = File(gradle.gradleUserHomeDir, "caches/chaya/pyodide-$pyodideVersion.tgz")
+    inputs.property("sha256", sha256)
+    outputs.dir(out)
+    doLast {
+        PinnedFile.fetch(url, sha256, archive)
+        val target = out.get().asFile
+        target.deleteRecursively()
+        copy {
+            from(tarTree(resources.gzip(archive)))
+            listOf("pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip").forEach { include("package/$it") }
+            eachFile { path = path.replace("package/", "plugins/pyodide/") }
+            includeEmptyDirs = false
+            into(target)
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(fetchSherpaOnnx, fetchPyodide) }

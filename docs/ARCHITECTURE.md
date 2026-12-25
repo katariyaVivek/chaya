@@ -186,9 +186,17 @@ and video ads emptied on every site.
   changes, and forgets any site no longer in it: the app's list is the only list.
   It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
-  before it is kept, and run on its own thread with the `helpers` and `novaprinter` modules it expects made for that one
-  search. It cannot be stopped, so after 20 seconds its rows are taken and it is left to end at its next request. It is
-  not sandboxed: the apps' warning is the safeguard, and their `isPlugin` must cover every address `is_plugin` takes.
+  before it is kept, and never run in the engine on the phone but in `PluginBox` (`plugins/PluginBox.kt`,
+  `assets/plugins/`): Python compiled to WebAssembly (Pyodide, fetched by `fetchPyodide`, pinned by SHA-256), in a worker
+  of a hidden WebView, so in the process without permissions that Android gives web pages. Three walls, each enough by
+  itself: WebAssembly has no way out but what `worker.js` gives it, the page's Content-Security-Policy refuses scripts and
+  connections that are not its own, and `answerTo` answers nothing but the box's own files and `ask/<run>`. That is how a
+  plugin gets a page: a synchronous request, which `Pages` in `plugins.py` fetches from the public internet alone, without
+  cookies, 60 pages of 8 MB at most. What it tells is a stranger's words: rows are capped, and one that leads to a private
+  address is dropped. After 20 seconds its worker is ended. `runner.py` makes the `helpers` and `novaprinter` modules a
+  plugin expects, and `urllib`, ask that way. Windows has no box yet: `cli.py` passes `UNBOXED`, and the plugin runs in the
+  engine, as its warning says. The apps' `isPlugin` must cover every address `is_plugin` takes.
+  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is

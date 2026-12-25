@@ -107,8 +107,11 @@ These are deliberate scope decisions, not open bugs.
 - **Downloading torrents on Windows and Android 8.** There Chaya finds them and hands their links to your torrent app.
 - **Going on sharing a torrent.** Chaya gives others the parts it has only while the torrent downloads, at most 100 KB a
   second, and stops when it is done. It does not hide your IP address from them, which no torrent app can by itself.
-- **Vouching for a search plugin.** A plugin is a program somebody else wrote. It runs inside Chaya and can reach what
-  Chaya can (on Windows, what you can); Chaya says so before one is added and checks only that it is one. Chaya comes
+- **Vouching for a search plugin.** A plugin is a program somebody else wrote. On the phone it runs
+  sealed off, as a web page does: it cannot reach your files, sign-ins or network, and is stopped after 20 seconds. It can
+  still list results that are not what they say, and send your words to any site. It needs Android System WebView 112 or
+  newer; with an older one no plugin is run. On Windows a plugin is not sealed off yet and can reach what you can; Chaya
+  says so before one is added. Chaya comes
   with none, and suggests one (*Internet Archive torrents*), at the fixed version whose code was read. It keeps the copy it fetched when you added it; remove it and add it again for a newer one. Android may
   clear an app's cache when the phone is short of space, and then Chaya fetches the plugin again.
 - **Following links to other sites.** Of what a listed site links to elsewhere, only files are listed (many sites keep

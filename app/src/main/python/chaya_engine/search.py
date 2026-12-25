@@ -78,9 +78,10 @@ class _Refused(Exception):
         self.status = status
 
 
-def search(source, query, kind=None, cache_dir=None, newest=False, sites=()):
+def search(source, query, kind=None, cache_dir=None, newest=False, sites=(), box=None):
     """Asks [source] for files named like [query], only of [kind] (a key of `EXTENSIONS`) when one is given, the closest
-    names first or the [newest]. [sites] are the person's own, for `mine`: addresses, or a string of one on each line."""
+    names first or the [newest]. [sites] are the person's own, for `mine`: addresses, or a string of one on each line;
+    search plugins among them are run in [box] (`plugins`), and not at all without one."""
     if source not in SOURCES:
         raise ValueError(f'No such source: {source}')
     if kind and kind not in EXTENSIONS:
@@ -104,7 +105,7 @@ def search(source, query, kind=None, cache_dir=None, newest=False, sites=()):
         elif source == 'mine':
             from . import own_sites
 
-            found = own_sites.find(query, kind, cache_dir, newest, sites)
+            found = own_sites.find(query, kind, cache_dir, newest, sites, box)
         else:
             from . import catalogs
 

@@ -96,9 +96,9 @@ class EngineOnDeviceTest {
         }
     }
 
-    /** The phone's Python fetches a plugin, runs it, and the plugin reads its own page, all from a server on this device. */
+    /** The phone's Python fetches a plugin, has the box run it, and gives it its page, all from a server on this device. */
     @Test
-    fun aSearchPluginIsRunInsideTheApp() {
+    fun aSearchPluginIsRunInItsBox() {
         MockWebServer().use { server ->
             // By number: "localhost" is not a site's address
             val site = "http://127.0.0.1:${server.port}/"
@@ -116,9 +116,13 @@ class EngineOnDeviceTest {
             }
             val plugins = python().getModule("chaya_engine.plugins")
             val onGitHub = plugins["_raw"]
+            val search = python().getModule("chaya_engine.search")
+            val onTheInternet = search["_on_the_internet"]
             try {
                 // Plugins come from GitHub alone, which this server is not
                 plugins.put("_raw", python().builtins["str"])
+                // Nor is it given a page of a server on this device
+                search.put("_on_the_internet", python().builtins["bool"])
                 val engine = PlatformEngine(context)
                 val address = "${site}moonsite.py"
                 assertEquals(mapOf(address to SiteState.Plugin), runBlocking { engine.read(listOf(address)) })
@@ -127,6 +131,7 @@ class EngineOnDeviceTest {
                 assertEquals(emptyMap<String, SiteState>(), runBlocking { engine.read(emptyList()) })
             } finally {
                 plugins.put("_raw", onGitHub)
+                search.put("_on_the_internet", onTheInternet)
             }
         }
     }

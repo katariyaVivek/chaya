@@ -78,9 +78,10 @@ def main(argv=None):
 
         print(list_profile(args.site, args.username, args.cache, args.cookies, args.out, args.stop))
     elif args.command == 'search':
+        from .plugins import UNBOXED
         from .search import search
 
-        print(search(args.source, args.words, args.kind, args.cache, args.newest, args.site))
+        print(search(args.source, args.words, args.kind, args.cache, args.newest, args.site, UNBOXED))
     elif args.command == 'sites':
         from .own_sites import status
 
