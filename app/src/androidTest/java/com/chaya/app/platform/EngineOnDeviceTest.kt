@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.net.InetAddress
 
 /**
  * The engine on a real Android: Python starting, yt-dlp importing, the QuickJS engine running yt-dlp's
@@ -139,8 +140,10 @@ class EngineOnDeviceTest {
     @Test
     fun whatIsRememberedOfASiteIsFoundWithoutAskingIt() {
         MockWebServer().use { server ->
-            server.start()
-            val site = server.url("/").toString()
+            // By number: "localhost" is no address of a site, so it is not taken for one
+            val here = InetAddress.getByName("127.0.0.1")
+            server.start(here, 0)
+            val site = "http://127.0.0.1:${server.port}/"
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
                     if (request.path == "/") MockResponse().setHeader("Content-Type", "text/html").setBody("<a href='/moon-garden'>The moon garden</a>")
