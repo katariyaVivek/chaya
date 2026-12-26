@@ -1623,6 +1623,23 @@ body.finding-files :is(.hero, .shelf) { display: none; }
 .files__failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0; color: var(--muted); font-size: var(--text-md); line-height: var(--leading-md); }
 .files__failed[hidden] { display: none; }
 
+/* Narrow windows and 200% text scaling: wrap Find files headers, result rows, inline save choices, and Your sites */
+@media (max-width: 56rem) {
+  body.finding-files .main { grid-template-columns: minmax(0, 1fr); }
+  .files__head { flex-wrap: wrap; }
+  .files__found .found__item { flex-wrap: wrap; align-items: flex-start; }
+  .files__found .found__body { grid-template-columns: minmax(0, 1fr); }
+  .files__found .found__meta { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+  .files__found .found__state { min-width: 0; }
+  .files__found .found__state .card__meta { overflow-wrap: anywhere; }
+  .files__found .found__state .choice { box-sizing: border-box; flex-wrap: wrap; padding-block: var(--space-half); }
+  .files__list .found__action { flex: 1 0 100%; justify-content: flex-start; }
+  .files__site-add { grid-template-columns: minmax(0, 1fr); }
+  .files__site { flex-wrap: wrap; }
+  .files__site .found__name,
+  .files__site .found__meta { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+}
+
 /* ── Tabs: the title bar's row, as in any browser, whenever a tab is open ───────────────────────────────────── */
 
 .tabstrip { display: flex; align-items: center; gap: var(--space-half); min-width: 0; }
