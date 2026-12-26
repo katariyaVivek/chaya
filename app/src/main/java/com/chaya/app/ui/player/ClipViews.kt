@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Clip
 import com.chaya.app.subtitles.Clips
 import com.chaya.app.subtitles.PeakMeter
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
@@ -109,10 +110,11 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
         shadowElevation = 2.dp,
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
+        val summaryModifier = Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) {}.politeLiveRegion()
         if (isLargeText()) {
             Column(modifier = Modifier.padding(start = 16.dp, end = 4.dp, bottom = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Column(Modifier.weight(1f).then(summaryModifier)) {
                         Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
                         Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
                     }
@@ -128,7 +130,7 @@ fun ChosenBar(count: Int, start: Long, end: Long, onClip: () -> Unit, onFix: (()
             }
         } else {
             Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Column(Modifier.weight(1f).then(summaryModifier)) {
                     Text(if (count == 1) "1 line" else "$count lines", color = NightInk, style = MaterialTheme.typography.titleSmall)
                     Text(clipFacts(start, end), color = NightMuted, style = MaterialTheme.typography.bodySmall)
                 }

@@ -43,6 +43,7 @@ import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.components.headingSemantics
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
 import kotlinx.coroutines.launch
@@ -276,6 +277,7 @@ internal fun InsightsSection(
                     text = "Computing…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.politeLiveRegion(),
                 )
             } else {
                 val rate = data.successRate

@@ -111,7 +111,8 @@ class TranslateViewsTest {
                 onTranslate = {}, onStop = { stopped++ }, onShow = {}, onSetUp = {}, onDismiss = {},
             )
         }
-        composeRule.onNodeWithText("Translating into Spanish · 40 of 120 lines").assertExists()
+        composeRule.onNodeWithText("Translating into Spanish").assertExists()
+        composeRule.onNodeWithText(" · 40 of 120 lines").assertExists()
         composeRule.onNodeWithText("Stop").performClick()
         assertEquals(1, stopped)
     }

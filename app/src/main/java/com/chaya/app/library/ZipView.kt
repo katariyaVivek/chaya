@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.LocalChayaColors
 import com.chaya.app.ui.theme.PageMargin
@@ -103,6 +105,7 @@ fun ZipView(
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize()) {
             ScreenHeader(title = title, onBack = onClose)
+            val readyWithItems = state is ZipLoadState.Ready && state.items.isNotEmpty()
             Text(
                 text = when (state) {
                     ZipLoadState.Loading -> "Opening archive"
@@ -116,7 +119,9 @@ fun ZipView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = PageMargin, end = PageMargin, bottom = 8.dp),
+                modifier = Modifier
+                    .padding(start = PageMargin, end = PageMargin, bottom = 8.dp)
+                    .then(if (readyWithItems) Modifier.politeLiveRegion() else Modifier),
             )
             when (state) {
                 ZipLoadState.Loading -> ZipLoadingState(modifier = Modifier.weight(1f))
@@ -163,6 +168,7 @@ private fun ZipLoadingState(modifier: Modifier = Modifier) {
                 text = "Reading the ZIP",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.politeLiveRegion(),
             )
         }
     }
@@ -195,6 +201,7 @@ private fun ZipEmptyState(modifier: Modifier = Modifier) {
                     text = "No files in this ZIP",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.politeLiveRegion(),
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -247,7 +254,7 @@ private fun ZipErrorState(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 40.dp),
+                    modifier = Modifier.padding(horizontal = 40.dp).assertiveLiveRegion(),
                 )
                 Spacer(Modifier.height(20.dp))
                 Button(

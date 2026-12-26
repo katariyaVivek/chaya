@@ -3,6 +3,8 @@ package com.chaya.app.ui.player
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,6 +28,7 @@ import com.chaya.app.subtitles.CaptionLook
 import com.chaya.app.subtitles.ClipExport
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -57,6 +60,7 @@ fun sizeLabel(mb: Int?) = if (mb == null) "As it is" else "$mb MB"
  * *Stop*; then *Share* in ink beside *Save to phone* once made. Changing format, style, or size notifies
  * [onOptionsChanged] so any finished or running export clears.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportPanel(
     hasSubtitles: Boolean,
@@ -108,7 +112,19 @@ fun ExportPanel(
         }
         when (state) {
             is Exporting.Running -> {
-                Text("Making the clip · ${(state.progress * 100).toInt()}%", color = NightInk, style = MaterialTheme.typography.bodyLarge)
+                FlowRow {
+                    Text(
+                        "Making the clip",
+                        color = NightInk,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                    Text(
+                        " · ${(state.progress * 100).toInt()}%",
+                        color = NightInk,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
                 LinearProgressIndicator(progress = { state.progress }, color = StageAmber, trackColor = NightContainer, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
             }
@@ -119,7 +135,12 @@ fun ExportPanel(
                     }
                     TextButton(onClick = { onSave(state.file, state.mimeType) }) { Text("Save to phone", color = NightInk) }
                 }
-                Text(state.file.name, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    state.file.name,
+                    color = NightMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.politeLiveRegion(),
+                )
             }
             Exporting.Idle, is Exporting.Failed -> {
                 if (state is Exporting.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())

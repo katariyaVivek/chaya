@@ -8,6 +8,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -37,10 +39,19 @@ class TabSwipeTest {
     private val steps = mutableListOf<Int>()
     private var taps = 0
 
-    private fun showBar(reducedMotion: Boolean = false) {
+    private fun showBar(
+        reducedMotion: Boolean = false,
+        hasPrevious: Boolean = true,
+        hasNext: Boolean = true,
+    ) {
         composeRule.setContent {
             ChayaTheme(reducedMotion = reducedMotion) {
-                Box(Modifier.size(360.dp, 56.dp).testTag("bar").swipeBetweenTabs { steps += it }) {
+                Box(
+                    Modifier
+                        .size(360.dp, 56.dp)
+                        .testTag("bar")
+                        .swipeBetweenTabs(hasPrevious = hasPrevious, hasNext = hasNext) { steps += it },
+                ) {
                     Box(Modifier.fillMaxSize().testTag("barContent")) {
                         TextButton(onClick = { taps++ }) { Text("Back") }
                     }
@@ -162,5 +173,69 @@ class TabSwipeTest {
         val settledOffset = composeRule.onNodeWithTag("barContent").fetchSemanticsNode().boundsInRoot.left - restLeft
         assertTrue("Expected bar to settle at 0f (offset=$settledOffset)", abs(settledOffset) < 0.5f)
         assertEquals(if (cancel) emptyList() else listOf(1), steps)
+    }
+
+    @Test
+    fun `middle tab exposes Previous tab and Next tab custom actions that switch tabs and keep child buttons clickable`() {
+        showBar(hasPrevious = true, hasNext = true)
+
+        val actions = composeRule.onNodeWithTag("bar")
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(SemanticsActions.CustomActions)
+            .orEmpty()
+        assertEquals(listOf("Previous tab", "Next tab"), actions.map { it.label })
+
+        composeRule.runOnIdle {
+            assertTrue(actions.first { it.label == "Previous tab" }.action())
+            assertTrue(actions.first { it.label == "Next tab" }.action())
+        }
+        composeRule.onNodeWithText("Back").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(-1, 1), steps)
+        assertEquals(1, taps)
+    }
+
+    @Test
+    fun `first tab exposes only Next tab custom action`() {
+        showBar(hasPrevious = false, hasNext = true)
+
+        val actions = composeRule.onNodeWithTag("bar")
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(SemanticsActions.CustomActions)
+            .orEmpty()
+        assertEquals(listOf("Next tab"), actions.map { it.label })
+
+        composeRule.runOnIdle { assertTrue(actions.single().action()) }
+        assertEquals(listOf(1), steps)
+    }
+
+    @Test
+    fun `last tab exposes only Previous tab custom action`() {
+        showBar(hasPrevious = true, hasNext = false)
+
+        val actions = composeRule.onNodeWithTag("bar")
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(SemanticsActions.CustomActions)
+            .orEmpty()
+        assertEquals(listOf("Previous tab"), actions.map { it.label })
+
+        composeRule.runOnIdle { assertTrue(actions.single().action()) }
+        assertEquals(listOf(-1), steps)
+    }
+
+    @Test
+    fun `single tab exposes no tab-switching custom actions`() {
+        showBar(hasPrevious = false, hasNext = false)
+
+        val actions = composeRule.onNodeWithTag("bar")
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(SemanticsActions.CustomActions)
+            .orEmpty()
+        assertEquals(emptyList<String>(), actions.map { it.label })
     }
 }
