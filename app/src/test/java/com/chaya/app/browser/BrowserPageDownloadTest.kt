@@ -264,7 +264,7 @@ class BrowserPageDownloadTest {
         assertTrue("not before the person agreed", torrents.runs.isEmpty())
 
         follows(TORRENT, tapped = true)
-        rule.onNodeWithText("Download").performClick()
+        rule.onNodeWithText("Save").performClick()
         torrentsStarted(1)
         assertEquals(TORRENT, torrents.runs.single().magnet)
 
@@ -286,7 +286,7 @@ class BrowserPageDownloadTest {
     fun `a torrent link typed or shared to Chaya is downloaded, not searched for`() {
         rule.runOnIdle { PagesToOpen.open(TORRENT) }
         rule.waitForIdle()
-        rule.onNodeWithText("Download").performClick()
+        rule.onNodeWithText("Save").performClick()
         torrentsStarted(1)
         rule.runOnIdle { SharedLinks.offer("See this: ${TORRENT.replace("ab", "cd")}") }
         rule.waitForIdle()
@@ -299,7 +299,7 @@ class BrowserPageDownloadTest {
         allowNotifications(false)
         rule.runOnIdle { PagesToOpen.open(TORRENT) }
         rule.waitForIdle()
-        rule.onNodeWithText("Download").performClick()
+        rule.onNodeWithText("Save").performClick()
         rule.waitForIdle()
         val asked = shadowOf(rule.activity).lastRequestedPermission
         assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), asked.requestedPermissions.toList())
