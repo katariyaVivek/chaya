@@ -32,9 +32,11 @@ use serde::{Deserialize, Serialize};
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, Webview, WebviewUrl};
 
+use chaya_core::download::manager::{NewDownload, Task};
 use chaya_core::download::plan::plan;
 use chaya_core::lookup::Lookup;
-use chaya_core::media::{FailureKind, Media};
+use chaya_core::media::{Failure, FailureKind, Format, Media};
+use chaya_core::video::Videos;
 
 use crate::ads::{self, Ads};
 use crate::{Downloads, Lookups};
@@ -52,7 +54,7 @@ pub struct Bounds {
 }
 
 /// What the window hears about the page, as `page` events.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum PageEvent {
     /// The page started loading `url`.
@@ -170,7 +172,7 @@ impl Tabs {
 }
 
 /// A tab as the window shows it.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TabView {
     id: u64,
     title: String,
@@ -179,10 +181,176 @@ pub struct TabView {
 }
 
 /// Every tab, in order, and the one shown.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TabsView {
     tabs: Vec<TabView>,
     active: Option<u64>,
+}
+
+/// Host seam decoupling browser tab, fullscreen, navigation, and media handoffs from `tauri::AppHandle` and
+/// `tauri::Webview` so lifecycle tests run without a live window.
+trait BrowserHost: Sync {
+    fn tabs(&self) -> MutexGuard<'_, TabsInner>;
+    fn ad_blocker(&self) -> Arc<AdBlocker>;
+    fn emit_tabs(&self, view: TabsView);
+    fn emit_page(&self, tab: u64, event: PageEvent);
+    fn has_page(&self, id: u64) -> bool;
+    fn page_url(&self, id: u64) -> Option<String>;
+    fn navigate_page(&self, id: u64, url: Url) -> Result<(), String>;
+    fn show_page(&self, id: u64);
+    fn hide_page(&self, id: u64);
+    fn close_page(&self, id: u64);
+    fn place_page(&self, id: u64, bounds: Bounds);
+    fn eval_page(&self, id: u64, script: &str) -> Result<(), String>;
+    fn reload_page(&self, id: u64) -> Result<(), String>;
+    fn make_page(&self, id: u64, url: &str, bounds: Option<Bounds>) -> Result<(), String>;
+    async fn ask_page(&self, id: u64, call: String) -> Option<String>;
+    fn window_bounds(&self) -> Option<Bounds>;
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn window_is_fullscreen(&self) -> Option<bool>;
+    fn set_window_fullscreen(&self, fullscreen: bool);
+    fn downloads_folder(&self) -> PathBuf;
+    fn downloads_joins(&self) -> bool;
+    fn can_join(&self, format: &Format) -> bool;
+    fn add_download(&self, new: NewDownload) -> Task;
+    fn add_download_with_setup(&self, new: NewDownload, setup: impl FnOnce(u64)) -> Task;
+    fn videos(&self) -> &Videos;
+}
+
+impl BrowserHost for AppHandle {
+    fn tabs(&self) -> MutexGuard<'_, TabsInner> {
+        tabs(self)
+    }
+
+    fn ad_blocker(&self) -> Arc<AdBlocker> {
+        self.state::<Ads>().blocker.clone()
+    }
+
+    fn emit_tabs(&self, view: TabsView) {
+        let _ = self.emit("tabs", view);
+    }
+
+    fn emit_page(&self, tab: u64, event: PageEvent) {
+        let _ = self.emit("page", TabEvent { tab, event });
+    }
+
+    fn has_page(&self, id: u64) -> bool {
+        self.get_webview(&label(id)).is_some()
+    }
+
+    fn page_url(&self, id: u64) -> Option<String> {
+        self.get_webview(&label(id)).and_then(|p| p.url().ok()).map(|u| u.to_string())
+    }
+
+    fn navigate_page(&self, id: u64, url: Url) -> Result<(), String> {
+        self.get_webview(&label(id))
+            .ok_or_else(|| "The page couldn't be opened.".to_string())?
+            .navigate(url)
+            .map_err(|_| "The page couldn't be opened.".to_string())
+    }
+
+    fn show_page(&self, id: u64) {
+        if let Some(page) = self.get_webview(&label(id)) {
+            let _ = page.show();
+        }
+    }
+
+    fn hide_page(&self, id: u64) {
+        if let Some(page) = self.get_webview(&label(id)) {
+            let _ = page.hide();
+        }
+    }
+
+    fn close_page(&self, id: u64) {
+        if let Some(page) = self.get_webview(&label(id)) {
+            let _ = page.close();
+        }
+    }
+
+    fn place_page(&self, id: u64, bounds: Bounds) {
+        if let Some(page) = self.get_webview(&label(id)) {
+            place(&page, bounds);
+        }
+    }
+
+    fn eval_page(&self, id: u64, script: &str) -> Result<(), String> {
+        self.get_webview(&label(id))
+            .ok_or_else(|| "The page didn't respond.".to_string())?
+            .eval(script)
+            .map_err(|_| "The page didn't respond.".to_string())
+    }
+
+    fn reload_page(&self, id: u64) -> Result<(), String> {
+        self.get_webview(&label(id))
+            .ok_or_else(|| "The page didn't respond.".to_string())?
+            .reload()
+            .map_err(|_| "The page didn't respond.".to_string())
+    }
+
+    fn make_page(&self, id: u64, url: &str, bounds: Option<Bounds>) -> Result<(), String> {
+        make_page(self, id, url, bounds)
+    }
+
+    async fn ask_page(&self, id: u64, call: String) -> Option<String> {
+        let page = self.get_webview(&label(id))?;
+        ask(&page, call).await
+    }
+
+    fn window_bounds(&self) -> Option<Bounds> {
+        window_bounds(self)
+    }
+
+    fn window_is_fullscreen(&self) -> Option<bool> {
+        let window = self.get_window("main")?;
+        Some(window.is_fullscreen().unwrap_or(false))
+    }
+
+    fn set_window_fullscreen(&self, fullscreen: bool) {
+        if let Some(window) = self.get_window("main") {
+            let _ = window.set_fullscreen(fullscreen);
+        }
+    }
+
+    fn downloads_folder(&self) -> PathBuf {
+        self.state::<Downloads>().folder.clone()
+    }
+
+    fn downloads_joins(&self) -> bool {
+        self.state::<Downloads>().joins
+    }
+
+    fn can_join(&self, format: &Format) -> bool {
+        self.state::<Downloads>().can_join(format)
+    }
+
+    fn add_download(&self, new: NewDownload) -> Task {
+        self.state::<Downloads>().manager.add(new)
+    }
+
+    fn add_download_with_setup(&self, new: NewDownload, setup: impl FnOnce(u64)) -> Task {
+        self.state::<Downloads>().manager.add_with_setup(new, setup)
+    }
+
+    fn videos(&self) -> &Videos {
+        self.state::<Videos>().inner()
+    }
+}
+
+/// Async stream lookup seam decoupling `look_up_found` and `download_found` from cookie-file writing and the bundled
+/// engine so media handoff tests run without yt-dlp or a live cookie store.
+trait StreamLookup {
+    async fn stream_sign_in(&self, url: &str) -> Option<CookieFile>;
+    async fn stream_media(&self, url: String, referer: String, cookies: Option<CookieFile>) -> Result<Media, Failure>;
+}
+
+impl StreamLookup for AppHandle {
+    async fn stream_sign_in(&self, url: &str) -> Option<CookieFile> {
+        stream_sign_in(self, url).await
+    }
+
+    async fn stream_media(&self, url: String, referer: String, cookies: Option<CookieFile>) -> Result<Media, Failure> {
+        self.state::<Lookups>().stream_media(url, referer, cookies).await
+    }
 }
 
 fn tabs(app: &AppHandle) -> MutexGuard<'_, TabsInner> {
@@ -199,6 +367,12 @@ fn tab_of(page: &Webview) -> Option<u64> {
     page.label().strip_prefix("page-")?.parse().ok()
 }
 
+/// The tab shown, when its webview exists.
+fn active_tab(host: &impl BrowserHost) -> Option<u64> {
+    let id = host.tabs().active?;
+    host.has_page(id).then_some(id)
+}
+
 /// The tab shown, and its page.
 fn active_page(app: &AppHandle) -> Option<(u64, Webview)> {
     let id = tabs(app).active?;
@@ -210,14 +384,23 @@ pub fn tab_page(app: &AppHandle, id: u64) -> Option<Webview> {
     tabs(app).tabs.iter().any(|t| t.id == id && t.opened).then(|| app.get_webview(&label(id)))?
 }
 
+fn tab_blocker_with(host: &impl BrowserHost, id: u64) -> Option<Arc<AdBlocker>> {
+    host.tabs().tabs.iter().find(|t| t.id == id).map(|t| t.blocker.clone())
+}
+
 /// The ad blocker of the tab `id`; None once it is closed.
 pub fn tab_blocker(app: &AppHandle, id: u64) -> Option<Arc<AdBlocker>> {
-    tabs(app).tabs.iter().find(|t| t.id == id).map(|t| t.blocker.clone())
+    tab_blocker_with(app, id)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_active_with(host: &impl BrowserHost, id: u64) -> bool {
+    host.tabs().active == Some(id)
 }
 
 /// Whether the tab `id` is the one shown.
 pub fn is_active(app: &AppHandle, id: u64) -> bool {
-    tabs(app).active == Some(id)
+    is_active_with(app, id)
 }
 
 /// The ad blocker of the tab shown.
@@ -239,9 +422,9 @@ fn view(inner: &TabsInner) -> TabsView {
 }
 
 /// Tells the window how the tabs are now, and keeps them for the next run.
-fn tabs_changed(app: &AppHandle) {
+fn tabs_changed(host: &impl BrowserHost) {
     let (view, store, kept) = {
-        let inner = tabs(app);
+        let inner = host.tabs();
         let kept: Vec<Kept> = inner
             .tabs
             .iter()
@@ -250,7 +433,7 @@ fn tabs_changed(app: &AppHandle) {
             .collect();
         (view(&inner), inner.store.clone(), kept)
     };
-    let _ = app.emit("tabs", view);
+    host.emit_tabs(view);
     if let Some(store) = store {
         if let Ok(json) = serde_json::to_vec(&kept) {
             let saving = store.with_extension("json.saving");
@@ -262,19 +445,23 @@ fn tabs_changed(app: &AppHandle) {
 }
 
 /// Changes what the app knows of the tab `id`, then tells the window.
-fn update_tab(app: &AppHandle, id: u64, change: impl FnOnce(&mut Tab)) {
+fn update_tab(host: &impl BrowserHost, id: u64, change: impl FnOnce(&mut Tab)) {
     let found = {
-        let mut inner = tabs(app);
+        let mut inner = host.tabs();
         inner.tabs.iter_mut().find(|t| t.id == id).map(change).is_some()
     };
     if found {
-        tabs_changed(app);
+        tabs_changed(host);
     }
+}
+
+fn list_tabs_with(host: &impl BrowserHost) -> TabsView {
+    view(&host.tabs())
 }
 
 #[tauri::command]
 pub fn list_tabs(app: AppHandle) -> TabsView {
-    view(&tabs(&app))
+    list_tabs_with(&app)
 }
 
 /// The browser's user agent, sent with what a page downloads as its sign-in is.
@@ -312,8 +499,8 @@ pub async fn ask(page: &Webview, call: String) -> Option<String> {
     serde_json::from_str::<String>(&answer).ok()
 }
 
-fn emit(app: &AppHandle, tab: u64, event: PageEvent) {
-    let _ = app.emit("page", TabEvent { tab, event });
+fn emit(host: &impl BrowserHost, tab: u64, event: PageEvent) {
+    host.emit_page(tab, event);
 }
 
 /// Files dragged from Explorer over a page, as the window hears them (`page-drop` events): `kind` "enter", "over",
@@ -341,6 +528,38 @@ fn forward_drop(app: AppHandle) -> impl Fn(&tauri::WebviewEvent) + Send + 'stati
     }
 }
 
+fn open_page_with(
+    host: &impl BrowserHost,
+    text: String,
+    bounds: Bounds,
+    sign_in: Option<bool>,
+    new_tab: Option<bool>,
+) -> Result<String, String> {
+    // A video's link is looked up, not opened; only to sign in to its site is its page opened.
+    let link = links::recognise(&text);
+    let address = if sign_in.unwrap_or(false) { browse::sign_in_page(&link) } else { browse::page_for(&link) };
+    let address = address.ok_or("This is looked up, not opened.")?;
+    let url = Url::parse(&address).map_err(|_| "This isn't an address Chaya can open.".to_string())?;
+    if !browse::may_open(&url) {
+        return Err("Chaya opens only web pages.".into());
+    }
+    host.tabs().bounds = Some(bounds);
+    match active_tab(host).filter(|_| !new_tab.unwrap_or(false)) {
+        Some(id) => {
+            // The person's own: where the page sends them on at once from there is part of it.
+            if let Some(blocker) = tab_blocker_with(host, id) {
+                blocker.person_navigated(url.as_str());
+            }
+            host.navigate_page(id, url)?;
+            host.show_page(id);
+        }
+        None => {
+            new_tab_at(host, url)?;
+        }
+    }
+    Ok(address)
+}
+
 /// Opens what `text` names (an address, a site, an account, or words to search for): in the tab shown, or in a new
 /// tab when `new_tab` asks for one or none is shown (from the window's home). `bounds` is where the page goes. Returns
 /// the address opened, for the address bar.
@@ -352,59 +571,44 @@ pub async fn open_page(
     new_tab: Option<bool>,
     app: AppHandle,
 ) -> Result<String, String> {
-    // A video's link is looked up, not opened; only to sign in to its site is its page opened.
-    let link = links::recognise(&text);
-    let address = if sign_in.unwrap_or(false) { browse::sign_in_page(&link) } else { browse::page_for(&link) };
-    let address = address.ok_or("This is looked up, not opened.")?;
-    let url = Url::parse(&address).map_err(|_| "This isn't an address Chaya can open.".to_string())?;
+    open_page_with(&app, text, bounds, sign_in, new_tab)
+}
+
+fn open_blocked_with(host: &impl BrowserHost, tab: u64, url: String, popup: bool) -> Result<(), String> {
+    let url = Url::parse(&url).map_err(|_| "This isn't an address Chaya can open.".to_string())?;
     if !browse::may_open(&url) {
         return Err("Chaya opens only web pages.".into());
     }
-    tabs(&app).bounds = Some(bounds);
-    match active_page(&app).filter(|_| !new_tab.unwrap_or(false)) {
-        Some((id, page)) => {
-            // The person's own: where the page sends them on at once from there is part of it.
-            if let Some(blocker) = tab_blocker(&app, id) {
-                blocker.person_navigated(url.as_str());
-            }
-            page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())?;
-            let _ = page.show();
-        }
-        None => {
-            new_tab_at(&app, url)?;
-        }
+    if popup {
+        return new_tab_at(host, url).map(|_| ());
     }
-    Ok(address)
+    let opened = host.tabs().tabs.iter().any(|t| t.id == tab && t.opened);
+    if !(opened && host.has_page(tab)) {
+        return Err("This tab is closed.".into());
+    }
+    if let Some(blocker) = tab_blocker_with(host, tab) {
+        blocker.person_navigated(url.as_str());
+    }
+    host.navigate_page(tab, url)
 }
 
 /// Opens `url`, which Chaya's guard stopped tab `tab`'s page going to, or opening as a window (`popup`), and offered:
 /// the person chose it, so it goes. A window opens in a new tab; a redirect, in the tab.
 #[tauri::command]
 pub async fn open_blocked(tab: u64, url: String, popup: bool, app: AppHandle) -> Result<(), String> {
-    let url = Url::parse(&url).map_err(|_| "This isn't an address Chaya can open.".to_string())?;
-    if !browse::may_open(&url) {
-        return Err("Chaya opens only web pages.".into());
-    }
-    if popup {
-        return new_tab_at(&app, url).map(|_| ());
-    }
-    let page = tab_page(&app, tab).ok_or("This tab is closed.")?;
-    if let Some(blocker) = tab_blocker(&app, tab) {
-        blocker.person_navigated(url.as_str());
-    }
-    page.navigate(url).map_err(|_| "The page couldn't be opened.".to_string())
+    open_blocked_with(&app, tab, url, popup)
 }
 
 /// Opens `url` in a new tab and shows it.
-fn new_tab_at(app: &AppHandle, url: Url) -> Result<u64, String> {
+fn new_tab_at(host: &impl BrowserHost, url: Url) -> Result<u64, String> {
     let id = {
-        let mut inner = tabs(app);
+        let mut inner = host.tabs();
         if inner.tabs.len() >= MAX_TABS {
             return Err(format!("{MAX_TABS} tabs are open. Close one to open another."));
         }
         let id = inner.next;
         inner.next += 1;
-        let blocker = app.state::<Ads>().blocker.clone();
+        let blocker = host.ad_blocker();
         let tab = Tab::new(id, url.to_string(), String::new(), &blocker);
         // Beside the tab it came from, as browsers place a new tab; at the end from the home.
         let at =
@@ -412,37 +616,37 @@ fn new_tab_at(app: &AppHandle, url: Url) -> Result<u64, String> {
         inner.tabs.insert(at, tab);
         id
     };
-    show_tab(app, id)?;
+    show_tab(host, id)?;
     Ok(id)
 }
 
 /// Shows the tab `id` in the page's place, hiding the one shown before; its page is made the first time.
-fn show_tab(app: &AppHandle, id: u64) -> Result<(), String> {
-    if tabs(app).fullscreen.as_ref().is_some_and(|f| f.tab != id) {
-        leave_fullscreen(app);
+fn show_tab(host: &impl BrowserHost, id: u64) -> Result<(), String> {
+    if host.tabs().fullscreen.as_ref().is_some_and(|f| f.tab != id) {
+        leave_fullscreen(host);
     }
     let (previous, opened, url, bounds) = {
-        let mut inner = tabs(app);
+        let mut inner = host.tabs();
         let previous = inner.active.replace(id).filter(|p| *p != id);
         let tab = inner.tabs.iter_mut().find(|t| t.id == id).ok_or("This tab is closed.")?;
         let opened = std::mem::replace(&mut tab.opened, true);
         (previous, opened, tab.url.clone(), inner.bounds)
     };
-    if let Some(page) = previous.and_then(|p| app.get_webview(&label(p))) {
-        let _ = page.hide();
+    if let Some(p) = previous {
+        host.hide_page(p);
     }
     if opened {
-        if let Some(page) = app.get_webview(&label(id)) {
+        if host.has_page(id) {
             if let Some(bounds) = bounds {
-                place(&page, bounds);
+                host.place_page(id, bounds);
             }
-            let _ = page.show();
+            host.show_page(id);
         }
-    } else if let Err(error) = make_page(app, id, &url, bounds) {
-        update_tab(app, id, |t| t.opened = false);
+    } else if let Err(error) = host.make_page(id, &url, bounds) {
+        update_tab(host, id, |t| t.opened = false);
         return Err(error);
     }
-    tabs_changed(app);
+    tabs_changed(host);
     Ok(())
 }
 
@@ -553,24 +757,25 @@ fn make_page(app: &AppHandle, id: u64, url: &str, bounds: Option<Bounds>) -> Res
     Ok(())
 }
 
+fn switch_tab_with(host: &impl BrowserHost, id: u64, bounds: Bounds) -> Result<(), String> {
+    host.tabs().bounds = Some(bounds);
+    show_tab(host, id)
+}
+
 /// Shows the tab `id`, the page where `bounds` says. Async, as every command that may make a page must be: a tab kept
 /// from the last run has its page made here, and made on the window's own thread (a synchronous command's) WebView2
 /// waits for that thread while it waits for WebView2, and Chaya freezes.
 #[tauri::command]
 pub async fn switch_tab(id: u64, bounds: Bounds, app: AppHandle) -> Result<(), String> {
-    tabs(&app).bounds = Some(bounds);
-    show_tab(&app, id)
+    switch_tab_with(&app, id, bounds)
 }
 
-/// Closes the tab `id`. Closing the tab shown shows the one beside it, or the window's home when it was the last. Async
-/// as `switch_tab` is: the one beside it may be a tab kept from the last run, whose page is made here.
-#[tauri::command]
-pub async fn close_tab(id: u64, app: AppHandle) -> Result<(), String> {
-    if tabs(&app).fullscreen.as_ref().is_some_and(|f| f.tab == id) {
-        leave_fullscreen(&app);
+fn close_tab_with(host: &impl BrowserHost, id: u64) -> Result<(), String> {
+    if host.tabs().fullscreen.as_ref().is_some_and(|f| f.tab == id) {
+        leave_fullscreen(host);
     }
     let next = {
-        let mut inner = tabs(&app);
+        let mut inner = host.tabs();
         let Some(at) = inner.tabs.iter().position(|t| t.id == id) else { return Ok(()) };
         inner.tabs.remove(at);
         if inner.active == Some(id) {
@@ -580,27 +785,36 @@ pub async fn close_tab(id: u64, app: AppHandle) -> Result<(), String> {
             None
         }
     };
-    if let Some(page) = app.get_webview(&label(id)) {
-        let _ = page.close();
-    }
+    host.close_page(id);
     match next {
-        Some(next) => show_tab(&app, next),
+        Some(next) => show_tab(host, next),
         None => {
-            tabs_changed(&app);
+            tabs_changed(host);
             Ok(())
         }
     }
 }
 
+/// Closes the tab `id`. Closing the tab shown shows the one beside it, or the window's home when it was the last. Async
+/// as `switch_tab` is: the one beside it may be a tab kept from the last run, whose page is made here.
+#[tauri::command]
+pub async fn close_tab(id: u64, app: AppHandle) -> Result<(), String> {
+    close_tab_with(&app, id)
+}
+
+fn go_home_with(host: &impl BrowserHost) {
+    leave_fullscreen(host);
+    let previous = host.tabs().active.take();
+    if let Some(id) = previous {
+        host.hide_page(id);
+    }
+    tabs_changed(host);
+}
+
 /// The window's own home: every tab stays open behind it, hidden.
 #[tauri::command]
 pub fn go_home(app: AppHandle) {
-    leave_fullscreen(&app);
-    let previous = tabs(&app).active.take();
-    if let Some(page) = previous.and_then(|id| app.get_webview(&label(id))) {
-        let _ = page.hide();
-    }
-    tabs_changed(&app);
+    go_home_with(&app);
 }
 
 /// Reads the browser's user agent from the window's own content, once: the page's could be told anything.
@@ -691,20 +905,16 @@ async fn stream_sign_in(app: &AppHandle, url: &str) -> Option<CookieFile> {
     .flatten()
 }
 
-/// A download the page started: Chaya's own when it is media (`browse::page_download`), else the browser's.
-fn page_download(page: Webview, event: DownloadEvent<'_>) -> bool {
-    let DownloadEvent::Requested { url, .. } = event else { return true };
-    let app = page.app_handle();
-    let page_url = page.url().map(|u| u.to_string()).unwrap_or_default();
-    let id = tab_of(&page);
+fn page_download_with(host: &impl BrowserHost, id: Option<u64>, url: &str, page_url: &str) -> bool {
     let title =
-        id.and_then(|id| tabs(app).tabs.iter().find(|t| t.id == id).map(|t| t.title.clone())).unwrap_or_default();
-    let downloads = app.state::<Downloads>();
-    match browse::page_download(url.as_str(), &page_url, &title, &downloads.folder, downloads.joins) {
+        id.and_then(|id| host.tabs().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone())).unwrap_or_default();
+    let folder = host.downloads_folder();
+    let joins = host.downloads_joins();
+    match browse::page_download(url, page_url, &title, &folder, joins) {
         Some(new) => {
-            let task = downloads.manager.add(new);
+            let task = host.add_download(new);
             let name = task.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            emit(app, id.unwrap_or_default(), PageEvent::Saving { name });
+            emit(host, id.unwrap_or_default(), PageEvent::Saving { name });
             // The browser's own download is cancelled: Chaya's list has it.
             false
         }
@@ -712,23 +922,36 @@ fn page_download(page: Webview, event: DownloadEvent<'_>) -> bool {
     }
 }
 
-/// Moves the pages to where the window now leaves room for them: every open tab's, so a tab shown later is in place.
-#[tauri::command]
-pub fn place_page(bounds: Bounds, app: AppHandle) {
+/// A download the page started: Chaya's own when it is media (`browse::page_download`), else the browser's.
+fn page_download(page: Webview, event: DownloadEvent<'_>) -> bool {
+    let DownloadEvent::Requested { url, .. } = event else { return true };
+    let app = page.app_handle();
+    let page_url = page.url().map(|u| u.to_string()).unwrap_or_default();
+    let id = tab_of(&page);
+    page_download_with(app, id, url.as_str(), &page_url)
+}
+
+fn place_page_with(host: &impl BrowserHost, bounds: Bounds) {
     let (open, fullscreen) = {
-        let mut inner = tabs(&app);
+        let mut inner = host.tabs();
         inner.bounds = Some(bounds);
         let open: Vec<u64> = inner.tabs.iter().filter(|t| t.opened).map(|t| t.id).collect();
         (open, inner.fullscreen.as_ref().map(|f| f.tab))
     };
     // The window's layout changes as it goes fullscreen; the fullscreen page keeps covering all of it.
-    let window = window_bounds(&app);
+    let window = host.window_bounds();
     for id in open {
-        if let Some(page) = app.get_webview(&label(id)) {
+        if host.has_page(id) {
             let bounds = page_bounds(id, fullscreen, bounds, window);
-            place(&page, bounds);
+            host.place_page(id, bounds);
         }
     }
+}
+
+/// Moves the pages to where the window now leaves room for them: every open tab's, so a tab shown later is in place.
+#[tauri::command]
+pub fn place_page(bounds: Bounds, app: AppHandle) {
+    place_page_with(&app, bounds);
 }
 
 /// Where the tab `id`'s page goes: where the window leaves room for it (`bounds`), or, while it shows something
@@ -747,44 +970,56 @@ fn window_bounds(app: &AppHandle) -> Option<Bounds> {
     Some(Bounds { x: 0.0, y: 0.0, width: inner.width, height: inner.height })
 }
 
-/// The tab `tab`'s page shows something fullscreen (`on`), or no longer does. Only the tab shown may take the window.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn page_fullscreen(app: &AppHandle, tab: u64, on: bool) {
+fn page_fullscreen_with(host: &impl BrowserHost, tab: u64, on: bool) {
     if !on {
-        if tabs(app).fullscreen.as_ref().is_some_and(|f| f.tab == tab) {
-            leave_fullscreen(app);
+        if host.tabs().fullscreen.as_ref().is_some_and(|f| f.tab == tab) {
+            leave_fullscreen(host);
         }
         return;
     }
-    let Some(window) = app.get_window("main") else { return };
-    if !is_active(app, tab) {
+    let Some(window_was) = host.window_is_fullscreen() else { return };
+    if !is_active_with(host, tab) {
         return;
     }
-    let window_was = window.is_fullscreen().unwrap_or(false);
-    tabs(app).fullscreen.get_or_insert(Fullscreen { tab, window_was });
-    let _ = window.set_fullscreen(true);
-    if let (Some(page), Some(bounds)) = (app.get_webview(&label(tab)), window_bounds(app)) {
-        place(&page, bounds);
+    host.tabs().fullscreen.get_or_insert(Fullscreen { tab, window_was });
+    host.set_window_fullscreen(true);
+    if let (true, Some(bounds)) = (host.has_page(tab), host.window_bounds()) {
+        host.place_page(tab, bounds);
     }
+}
+
+/// The tab `tab`'s page shows something fullscreen (`on`), or no longer does. Only the tab shown may take the window.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn page_fullscreen(app: &AppHandle, tab: u64, on: bool) {
+    page_fullscreen_with(app, tab, on);
 }
 
 /// The window and the page as they were before a page went fullscreen; the page is asked to leave fullscreen too,
 /// for when it is shown again.
-fn leave_fullscreen(app: &AppHandle) {
+fn leave_fullscreen(host: &impl BrowserHost) {
     let (left, bounds) = {
-        let mut inner = tabs(app);
+        let mut inner = host.tabs();
         (inner.fullscreen.take(), inner.bounds)
     };
     let Some(left) = left else { return };
-    if let Some(window) = app.get_window("main") {
-        if !left.window_was {
-            let _ = window.set_fullscreen(false);
+    if !left.window_was {
+        host.set_window_fullscreen(false);
+    }
+    if host.has_page(left.tab) {
+        let _ = host.eval_page(left.tab, "document.fullscreenElement && document.exitFullscreen()");
+        if let Some(bounds) = bounds {
+            host.place_page(left.tab, bounds);
         }
     }
-    if let Some(page) = app.get_webview(&label(left.tab)) {
-        let _ = page.eval("document.fullscreenElement && document.exitFullscreen()");
-        if let Some(bounds) = bounds {
-            place(&page, bounds);
+}
+
+fn show_page_with(host: &impl BrowserHost, visible: bool) {
+    if let Some(id) = active_tab(host) {
+        if visible {
+            host.show_page(id);
+        } else {
+            host.hide_page(id);
         }
     }
 }
@@ -792,9 +1027,7 @@ fn leave_fullscreen(app: &AppHandle) {
 /// Shows or hides the tab shown's page, while the window shows something in its place (the downloads, a panel).
 #[tauri::command]
 pub fn show_page(visible: bool, app: AppHandle) {
-    if let Some((_, page)) = active_page(&app) {
-        let _ = if visible { page.show() } else { page.hide() };
-    }
+    show_page_with(&app, visible);
 }
 
 /// A still picture of the page as it is, as a `data:` address (a JPEG), for the window to show in the page's place
@@ -992,18 +1225,21 @@ mod page_input {
     }
 }
 
+fn page_action_with(host: &impl BrowserHost, action: String) -> Result<(), String> {
+    let id = active_tab(host).ok_or("No page is open.")?;
+    match action.as_str() {
+        "back" => host.eval_page(id, "history.back()"),
+        "forward" => host.eval_page(id, "history.forward()"),
+        "reload" => host.reload_page(id),
+        "stop" => host.eval_page(id, "window.stop()"),
+        _ => Err(format!("Unknown action: {action}")),
+    }
+}
+
 /// "back", "forward", "reload" or "stop".
 #[tauri::command]
 pub fn page_action(action: String, app: AppHandle) -> Result<(), String> {
-    let (_, page) = active_page(&app).ok_or("No page is open.")?;
-    let result = match action.as_str() {
-        "back" => page.eval("history.back()"),
-        "forward" => page.eval("history.forward()"),
-        "reload" => page.reload(),
-        "stop" => page.eval("window.stop()"),
-        _ => return Err(format!("Unknown action: {action}")),
-    };
-    result.map_err(|_| "The page didn't respond.".into())
+    page_action_with(&app, action)
 }
 
 /// Something found on the page, as the window lists it.
@@ -1031,18 +1267,17 @@ pub struct PageMedia {
     ads: Shield,
 }
 
-#[tauri::command]
-pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
-    let (id, page) = active_page(&app).ok_or("No page is open.")?;
+async fn page_media_with(host: &impl BrowserHost) -> Result<PageMedia, String> {
+    let id = active_tab(host).ok_or("No page is open.")?;
     let (key, blocker) = {
-        let inner = tabs(&app);
+        let inner = host.tabs();
         let tab = inner.tabs.iter().find(|t| t.id == id).ok_or("No page is open.")?;
         (tab.key.clone(), tab.blocker.clone())
     };
     // The page's own document runs this; a page whose detector is missing (a page that failed to load) has none.
     let call =
         format!("(function () {{ var read = window['{key}']; return typeof read === 'function' ? read() : ''; }})()");
-    let answer = ask(&page, call).await.ok_or("The page didn't respond.")?;
+    let answer = host.ask_page(id, call).await.ok_or("The page didn't respond.")?;
     // The page's word is checked by `found`.
     let mut report: Report = Some(answer)
         .filter(|text| text.len() <= 2 * 1024 * 1024)
@@ -1050,9 +1285,9 @@ pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
         .unwrap_or_default();
     // An ad the blocker stops is never offered, even where its address was seen.
     blocker.retain_unblocked(&mut report.items, kind::MEDIA, |seen| &seen.url);
-    let page_url = page.url().map(|u| u.to_string()).unwrap_or_default();
+    let page_url = host.page_url(id).unwrap_or_default();
     let list = found::found(&report, &page_url);
-    let joins = app.state::<Downloads>().joins;
+    let joins = host.downloads_joins();
     let views = list
         .iter()
         .map(|f| FoundView {
@@ -1066,10 +1301,26 @@ pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
             qualities: joins && matches!(f.kind, FoundKind::Stream | FoundKind::Dash),
         })
         .collect();
-    if let Some(tab) = tabs(&app).tabs.iter_mut().find(|t| t.id == id) {
+    if let Some(tab) = host.tabs().tabs.iter_mut().find(|t| t.id == id) {
         tab.found = list;
     }
     Ok(PageMedia { url: page_url, items: views, ads: blocker.shield() })
+}
+
+#[tauri::command]
+pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
+    page_media_with(&app).await
+}
+
+async fn look_up_found_with(host: &impl BrowserHost, lookup: &impl StreamLookup, url: String) -> Result<Lookup, ()> {
+    let Some(item) = found_stream(host, &url) else {
+        return Ok(Lookup::failed(FailureKind::Unsupported));
+    };
+    let sign_in = lookup.stream_sign_in(&item.url).await;
+    Ok(match lookup.stream_media(item.url.clone(), item.referer.clone(), sign_in).await {
+        Ok(media) => Lookup::from_media(&named(media, &item), |f| host.can_join(f), host.downloads_joins()),
+        Err(failure) => Lookup::from_failure(&failure),
+    })
 }
 
 /// The qualities of a stream found on the page (an HLS playlist or a DASH manifest), as the bundled engine reads
@@ -1077,36 +1328,25 @@ pub async fn page_media(app: AppHandle) -> Result<PageMedia, String> {
 /// looked up this way.
 #[tauri::command]
 pub async fn look_up_found(url: String, app: AppHandle) -> Result<Lookup, ()> {
-    let Some(item) = found_stream(&app, &url) else {
-        return Ok(Lookup::failed(FailureKind::Unsupported));
-    };
-    let lookups = app.state::<Lookups>();
-    let downloads = app.state::<Downloads>();
-    let sign_in = stream_sign_in(&app, &item.url).await;
-    Ok(match lookups.stream_media(item.url.clone(), item.referer.clone(), sign_in).await {
-        Ok(media) => Lookup::from_media(&named(media, &item), |f| downloads.can_join(f), downloads.joins),
-        Err(failure) => Lookup::from_failure(&failure),
-    })
+    look_up_found_with(&app, &app, url).await
 }
 
-/// Saves `choice` ("720p", "Audio only") of a stream found on the page, as `look_up_found` offered it.
-#[tauri::command]
-pub async fn download_found(
+async fn download_found_with(
+    host: &impl BrowserHost,
+    lookup: &impl StreamLookup,
     url: String,
     choice: String,
     subtitle_plan: Option<crate::pipeline::SubtitlePlanInput>,
-    app: AppHandle,
 ) -> Result<Vec<crate::TaskView>, String> {
-    let item = found_stream(&app, &url).ok_or("This is no longer on the page.")?;
-    let page_url = active_page(&app).and_then(|(_, p)| p.url().ok()).map(|u| u.to_string()).unwrap_or_default();
-    let lookups = app.state::<Lookups>();
-    let downloads = app.state::<Downloads>();
-    let videos = app.state::<chaya_core::video::Videos>();
-    let sign_in = stream_sign_in(&app, &item.url).await;
+    let item = found_stream(host, &url).ok_or("This is no longer on the page.")?;
+    let page_url = active_tab(host).and_then(|id| host.page_url(id)).unwrap_or_default();
+    let sign_in = lookup.stream_sign_in(&item.url).await;
     let media =
-        lookups.stream_media(item.url.clone(), item.referer.clone(), sign_in).await.map_err(|f| f.kind.message())?;
+        lookup.stream_media(item.url.clone(), item.referer.clone(), sign_in).await.map_err(|f| f.kind.message())?;
     let media = named(media, &item);
-    let mut plans = plan(&media, &choice, &page_url, &downloads.folder, |f| downloads.can_join(f), downloads.joins)
+    let folder = host.downloads_folder();
+    let joins = host.downloads_joins();
+    let mut plans = plan(&media, &choice, &page_url, &folder, |f| host.can_join(f), joins)
         .ok_or("This choice can't be saved any more. Look it up again.")?;
     // The stream is fetched as the page's player fetched it: with the browser's sign-in for its server.
     for new in &mut plans {
@@ -1116,12 +1356,13 @@ pub async fn download_found(
         }
     }
     let pipeline = subtitle_plan.map(crate::pipeline::SubtitlePlanInput::into_pipeline);
+    let videos = host.videos();
     Ok(plans
         .into_iter()
         .map(|p| {
             let video = p.kind == chaya_core::download::manager::Kind::Video;
             let plan = pipeline.clone();
-            let task = downloads.manager.add_with_setup(p, |id| {
+            let task = host.add_download_with_setup(p, |id| {
                 if video {
                     let _ = videos.keep_chapters(id, &media.chapters);
                     if let Some(plan) = plan {
@@ -1134,16 +1375,27 @@ pub async fn download_found(
         .collect())
 }
 
+/// Saves `choice` ("720p", "Audio only") of a stream found on the page, as `look_up_found` offered it.
+#[tauri::command]
+pub async fn download_found(
+    url: String,
+    choice: String,
+    subtitle_plan: Option<crate::pipeline::SubtitlePlanInput>,
+    app: AppHandle,
+) -> Result<Vec<crate::TaskView>, String> {
+    download_found_with(&app, &app, url, choice, subtitle_plan).await
+}
+
 /// What was last found on the tab shown at `url` that `wanted` accepts.
-fn found_on_page(app: &AppHandle, url: &str, wanted: impl Fn(&Found) -> bool) -> Option<Found> {
-    let inner = tabs(app);
+fn found_on_page(host: &impl BrowserHost, url: &str, wanted: impl Fn(&Found) -> bool) -> Option<Found> {
+    let inner = host.tabs();
     let id = inner.active?;
     inner.tabs.iter().find(|t| t.id == id)?.found.iter().find(|f| f.url == url && wanted(f)).cloned()
 }
 
 /// The stream at `url` in what the page was last found to hold.
-fn found_stream(app: &AppHandle, url: &str) -> Option<Found> {
-    found_on_page(app, url, |f| matches!(f.kind, FoundKind::Stream | FoundKind::Dash))
+fn found_stream(host: &impl BrowserHost, url: &str) -> Option<Found> {
+    found_on_page(host, url, |f| matches!(f.kind, FoundKind::Stream | FoundKind::Dash))
 }
 
 /// A stream's own address names nothing ("manifest", "index"): it is called what the page calls it.
@@ -1152,15 +1404,18 @@ fn named(mut media: Media, item: &Found) -> Media {
     media
 }
 
+fn save_found_with(host: &impl BrowserHost, url: String) -> Result<Vec<crate::TaskView>, String> {
+    let item = found_on_page(host, &url, |_| true).ok_or("This is no longer on the page.")?;
+    let page_url = active_tab(host).and_then(|id| host.page_url(id)).unwrap_or_default();
+    let new = browse::found_download(&item, &page_url, &host.downloads_folder(), host.downloads_joins())
+        .ok_or("Chaya can't save this yet.")?;
+    Ok(vec![crate::TaskView::from(&host.add_download(new))])
+}
+
 /// Saves what the window listed at `url` on the page.
 #[tauri::command]
 pub fn save_found(url: String, app: AppHandle) -> Result<Vec<crate::TaskView>, String> {
-    let item = found_on_page(&app, &url, |_| true).ok_or("This is no longer on the page.")?;
-    let page_url = active_page(&app).and_then(|(_, p)| p.url().ok()).map(|u| u.to_string()).unwrap_or_default();
-    let downloads = app.state::<Downloads>();
-    let new = browse::found_download(&item, &page_url, &downloads.folder, downloads.joins)
-        .ok_or("Chaya can't save this yet.")?;
-    Ok(vec![crate::TaskView::from(&downloads.manager.add(new))])
+    save_found_with(&app, url)
 }
 
 /// Puts `page` at `bounds` in one step: its place and size set apart, the page stood for a moment at its new place
@@ -1222,5 +1477,1069 @@ mod tests {
         let script = detector("__chaya_key1", "nonce1");
         assert!(script.contains("'__chaya_key1'") && script.contains("'nonce1'"));
         assert!(!script.contains("__CHAYA_KEY__") && !script.contains("__CHAYA_NONCE__"));
+    }
+
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use chaya_core::adblock::settings::Settings;
+    use chaya_core::adblock::{public_suffix_site, Builder as AdBuilder};
+    use chaya_core::chapters::Chapter;
+    use chaya_core::download::manager::{Kind as DownloadKind, State as DownloadState};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("chaya-browser-test-{label}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum WebviewCall {
+        Make { id: u64, url: String, bounds: Option<Bounds> },
+        Navigate { id: u64, url: String },
+        Show(u64),
+        Hide(u64),
+        Close(u64),
+        Place { id: u64, bounds: Bounds },
+        Eval { id: u64, script: String },
+        Reload(u64),
+        Ask { id: u64, call: String },
+    }
+
+    struct FakeBrowserHost {
+        tabs: Mutex<TabsInner>,
+        blocker: Arc<AdBlocker>,
+        pages: Mutex<HashSet<u64>>,
+        page_urls: Mutex<HashMap<u64, String>>,
+        make_page_error: Mutex<Option<String>>,
+        navigate_error: Mutex<Option<String>>,
+        eval_error: Mutex<Option<String>>,
+        reload_error: Mutex<Option<String>>,
+        ask_answer: Mutex<Option<String>>,
+        window_bounds: Mutex<Option<Bounds>>,
+        window_is_fullscreen: Mutex<Option<bool>>,
+        downloads_folder: PathBuf,
+        downloads_joins: Mutex<bool>,
+        videos: Videos,
+        next_task_id: AtomicU64,
+        webview_calls: Mutex<Vec<WebviewCall>>,
+        tabs_events: Mutex<Vec<TabsView>>,
+        page_events: Mutex<Vec<(u64, PageEvent)>>,
+        fullscreen_calls: Mutex<Vec<bool>>,
+        queued_downloads: Mutex<Vec<NewDownload>>,
+    }
+
+    impl FakeBrowserHost {
+        fn new(dir: &TestDir) -> Self {
+            Self::with_blocker(dir, test_blocker(dir, &[]))
+        }
+
+        fn with_blocker(dir: &TestDir, blocker: Arc<AdBlocker>) -> Self {
+            let downloads_folder = dir.0.join("downloads");
+            std::fs::create_dir_all(&downloads_folder).unwrap();
+            Self {
+                tabs: Mutex::new(TabsInner {
+                    tabs: Vec::new(),
+                    active: None,
+                    next: 1,
+                    bounds: None,
+                    store: Some(dir.0.join("tabs.json")),
+                    fullscreen: None,
+                }),
+                blocker,
+                pages: Mutex::new(HashSet::new()),
+                page_urls: Mutex::new(HashMap::new()),
+                make_page_error: Mutex::new(None),
+                navigate_error: Mutex::new(None),
+                eval_error: Mutex::new(None),
+                reload_error: Mutex::new(None),
+                ask_answer: Mutex::new(None),
+                window_bounds: Mutex::new(Some(Bounds { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 })),
+                window_is_fullscreen: Mutex::new(Some(false)),
+                downloads_folder,
+                downloads_joins: Mutex::new(true),
+                videos: Videos::in_folder(dir.0.join("videos")),
+                next_task_id: AtomicU64::new(1),
+                webview_calls: Mutex::new(Vec::new()),
+                tabs_events: Mutex::new(Vec::new()),
+                page_events: Mutex::new(Vec::new()),
+                fullscreen_calls: Mutex::new(Vec::new()),
+                queued_downloads: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_tabs(dir: &TestDir, tabs: Tabs, blocker: Arc<AdBlocker>) -> Self {
+            let host = Self::with_blocker(dir, blocker);
+            *crate::lock(&host.tabs) = crate::lock(&tabs.0).take_inner();
+            host
+        }
+
+        fn make_task(&self, new: &NewDownload) -> Task {
+            let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+            Task {
+                id,
+                title: new.title.clone(),
+                page_url: new.page_url.clone(),
+                lookup_from: new.lookup_from.clone(),
+                choice: new.choice.clone(),
+                kind: new.kind,
+                path: new.folder.join(&new.file_name),
+                source: new.source.clone(),
+                thumbnail: new.thumbnail.clone(),
+                group: new.group.clone(),
+                state: DownloadState::Queued,
+                done: 0,
+                total: None,
+                added: 0,
+                ended: None,
+                sound: new.sound.clone(),
+                step: None,
+                account: None,
+                archive: None,
+                subtitles: new.subtitles.clone(),
+            }
+        }
+
+        fn take_webview_calls(&self) -> Vec<WebviewCall> {
+            std::mem::take(&mut *crate::lock(&self.webview_calls))
+        }
+
+        fn take_fullscreen_calls(&self) -> Vec<bool> {
+            std::mem::take(&mut *crate::lock(&self.fullscreen_calls))
+        }
+
+        fn take_tabs_events(&self) -> Vec<TabsView> {
+            std::mem::take(&mut *crate::lock(&self.tabs_events))
+        }
+
+        fn take_page_events(&self) -> Vec<(u64, PageEvent)> {
+            std::mem::take(&mut *crate::lock(&self.page_events))
+        }
+    }
+
+    impl TabsInner {
+        fn take_inner(&mut self) -> TabsInner {
+            std::mem::take(self)
+        }
+    }
+
+    impl BrowserHost for FakeBrowserHost {
+        fn tabs(&self) -> MutexGuard<'_, TabsInner> {
+            crate::lock(&self.tabs)
+        }
+
+        fn ad_blocker(&self) -> Arc<AdBlocker> {
+            self.blocker.clone()
+        }
+
+        fn emit_tabs(&self, view: TabsView) {
+            crate::lock(&self.tabs_events).push(view);
+        }
+
+        fn emit_page(&self, tab: u64, event: PageEvent) {
+            crate::lock(&self.page_events).push((tab, event));
+        }
+
+        fn has_page(&self, id: u64) -> bool {
+            crate::lock(&self.pages).contains(&id)
+        }
+
+        fn page_url(&self, id: u64) -> Option<String> {
+            crate::lock(&self.page_urls).get(&id).cloned()
+        }
+
+        fn navigate_page(&self, id: u64, url: Url) -> Result<(), String> {
+            crate::lock(&self.webview_calls).push(WebviewCall::Navigate { id, url: url.to_string() });
+            if let Some(err) = crate::lock(&self.navigate_error).clone() {
+                return Err(err);
+            }
+            crate::lock(&self.page_urls).insert(id, url.to_string());
+            Ok(())
+        }
+
+        fn show_page(&self, id: u64) {
+            if self.has_page(id) {
+                crate::lock(&self.webview_calls).push(WebviewCall::Show(id));
+            }
+        }
+
+        fn hide_page(&self, id: u64) {
+            if self.has_page(id) {
+                crate::lock(&self.webview_calls).push(WebviewCall::Hide(id));
+            }
+        }
+
+        fn close_page(&self, id: u64) {
+            if crate::lock(&self.pages).remove(&id) {
+                crate::lock(&self.page_urls).remove(&id);
+                crate::lock(&self.webview_calls).push(WebviewCall::Close(id));
+            }
+        }
+
+        fn place_page(&self, id: u64, bounds: Bounds) {
+            if self.has_page(id) {
+                crate::lock(&self.webview_calls).push(WebviewCall::Place { id, bounds });
+            }
+        }
+
+        fn eval_page(&self, id: u64, script: &str) -> Result<(), String> {
+            crate::lock(&self.webview_calls).push(WebviewCall::Eval { id, script: script.to_string() });
+            if let Some(err) = crate::lock(&self.eval_error).clone() {
+                return Err(err);
+            }
+            Ok(())
+        }
+
+        fn reload_page(&self, id: u64) -> Result<(), String> {
+            crate::lock(&self.webview_calls).push(WebviewCall::Reload(id));
+            if let Some(err) = crate::lock(&self.reload_error).clone() {
+                return Err(err);
+            }
+            Ok(())
+        }
+
+        fn make_page(&self, id: u64, url: &str, bounds: Option<Bounds>) -> Result<(), String> {
+            crate::lock(&self.webview_calls).push(WebviewCall::Make { id, url: url.to_string(), bounds });
+            if let Some(err) = crate::lock(&self.make_page_error).clone() {
+                return Err(err);
+            }
+            crate::lock(&self.pages).insert(id);
+            crate::lock(&self.page_urls).insert(id, url.to_string());
+            Ok(())
+        }
+
+        async fn ask_page(&self, id: u64, call: String) -> Option<String> {
+            crate::lock(&self.webview_calls).push(WebviewCall::Ask { id, call });
+            crate::lock(&self.ask_answer).clone()
+        }
+
+        fn window_bounds(&self) -> Option<Bounds> {
+            *crate::lock(&self.window_bounds)
+        }
+
+        fn window_is_fullscreen(&self) -> Option<bool> {
+            *crate::lock(&self.window_is_fullscreen)
+        }
+
+        fn set_window_fullscreen(&self, fullscreen: bool) {
+            crate::lock(&self.fullscreen_calls).push(fullscreen);
+            let mut slot = crate::lock(&self.window_is_fullscreen);
+            if slot.is_some() {
+                *slot = Some(fullscreen);
+            }
+        }
+
+        fn downloads_folder(&self) -> PathBuf {
+            self.downloads_folder.clone()
+        }
+
+        fn downloads_joins(&self) -> bool {
+            *crate::lock(&self.downloads_joins)
+        }
+
+        fn can_join(&self, _: &Format) -> bool {
+            *crate::lock(&self.downloads_joins)
+        }
+
+        fn add_download(&self, new: NewDownload) -> Task {
+            let task = self.make_task(&new);
+            crate::lock(&self.queued_downloads).push(new);
+            task
+        }
+
+        fn add_download_with_setup(&self, new: NewDownload, setup: impl FnOnce(u64)) -> Task {
+            let task = self.make_task(&new);
+            setup(task.id);
+            crate::lock(&self.queued_downloads).push(new);
+            task
+        }
+
+        fn videos(&self) -> &Videos {
+            &self.videos
+        }
+    }
+
+    struct FakeStreamLookup {
+        sign_in_dir: Option<PathBuf>,
+        sign_in_calls: Mutex<Vec<String>>,
+        stream_calls: Mutex<Vec<(String, String, bool)>>,
+        result: Mutex<Result<Media, Failure>>,
+    }
+
+    impl FakeStreamLookup {
+        fn ok(media: Media) -> Self {
+            Self {
+                sign_in_dir: None,
+                sign_in_calls: Mutex::new(Vec::new()),
+                stream_calls: Mutex::new(Vec::new()),
+                result: Mutex::new(Ok(media)),
+            }
+        }
+
+        fn err(failure: Failure) -> Self {
+            Self {
+                sign_in_dir: None,
+                sign_in_calls: Mutex::new(Vec::new()),
+                stream_calls: Mutex::new(Vec::new()),
+                result: Mutex::new(Err(failure)),
+            }
+        }
+
+        fn with_sign_in_dir(mut self, dir: PathBuf) -> Self {
+            self.sign_in_dir = Some(dir);
+            self
+        }
+    }
+
+    impl StreamLookup for FakeStreamLookup {
+        async fn stream_sign_in(&self, url: &str) -> Option<CookieFile> {
+            crate::lock(&self.sign_in_calls).push(url.to_string());
+            let dir = self.sign_in_dir.as_ref()?;
+            let cookie = SessionCookie {
+                name: "sid".into(),
+                value: "secret".into(),
+                domain: Some("cdn.example.com".into()),
+                path: Some("/".into()),
+                secure: true,
+                http_only: true,
+                expires: None,
+            };
+            CookieFile::write(dir, &[cookie], "cdn.example.com").ok().flatten()
+        }
+
+        async fn stream_media(
+            &self,
+            url: String,
+            referer: String,
+            cookies: Option<CookieFile>,
+        ) -> Result<Media, Failure> {
+            crate::lock(&self.stream_calls).push((url, referer, cookies.is_some()));
+            crate::lock(&self.result).clone()
+        }
+    }
+
+    fn test_blocker(dir: &TestDir, rules: &[&str]) -> Arc<AdBlocker> {
+        let blocker = Arc::new(AdBlocker::new(Settings::open(dir.0.join("adblock.json")), public_suffix_site));
+        if !rules.is_empty() {
+            let mut builder = AdBuilder::new(public_suffix_site);
+            builder.add_list(rules.iter().copied());
+            blocker.use_engine(builder.build());
+        }
+        blocker
+    }
+
+    fn bar_bounds() -> Bounds {
+        Bounds { x: 0.0, y: 99.0, width: 1200.0, height: 700.0 }
+    }
+
+    fn run_async<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    fn sample_stream_media() -> Media {
+        Media {
+            title: "master".into(),
+            page_url: Some("https://cdn.example.com/live/master.m3u8".into()),
+            formats: vec![
+                Format {
+                    id: "v720".into(),
+                    url: "https://cdn.example.com/live/720.m3u8".into(),
+                    ext: Some("mp4".into()),
+                    protocol: Some("m3u8_native".into()),
+                    width: Some(1280),
+                    height: Some(720),
+                    video_codec: Some("avc1.64001f".into()),
+                    audio_codec: Some("none".into()),
+                    ..Format::default()
+                },
+                Format {
+                    id: "a128".into(),
+                    url: "https://cdn.example.com/live/audio.m3u8".into(),
+                    ext: Some("m4a".into()),
+                    protocol: Some("m3u8_native".into()),
+                    video_codec: Some("none".into()),
+                    audio_codec: Some("mp4a.40.2".into()),
+                    audio_bitrate_kbps: Some(128.0),
+                    ..Format::default()
+                },
+            ],
+            chapters: vec![
+                Chapter { start: 0, end: 30_000, title: "Intro".into() },
+                Chapter { start: 30_000, end: 90_000, title: "Main".into() },
+            ],
+            ..Media::default()
+        }
+    }
+
+    // --- Requirement 5: Tabs::open and tabs_changed ---
+
+    #[test]
+    fn tabs_open_recovers_from_malformed_json_and_filters_schemes_and_caps_at_max_tabs() {
+        let dir = TestDir::new("tabs-open");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+
+        // Malformed JSON falls back to empty state with next = 1.
+        std::fs::write(&store, b"{not valid json").unwrap();
+        let malformed = Tabs::open(store.clone(), &blocker);
+        let inner = crate::lock(&malformed.0);
+        assert!(inner.tabs.is_empty());
+        assert_eq!(inner.active, None);
+        assert_eq!(inner.next, 1);
+        drop(inner);
+
+        // Mix of disallowed schemes, about:blank, invalid URLs, and > MAX_TABS valid URLs.
+        let mut kept = vec![
+            Kept { url: "file:///etc/passwd".into(), title: "File".into() },
+            Kept { url: "javascript:alert(1)".into(), title: "JS".into() },
+            Kept { url: "about:blank".into(), title: "Blank".into() },
+            Kept { url: "not a url".into(), title: "Bad".into() },
+        ];
+        for i in 1..=(MAX_TABS + 3) {
+            kept.push(Kept { url: format!("https://example.com/{i}"), title: format!("Tab {i}") });
+        }
+        std::fs::write(&store, serde_json::to_vec(&kept).unwrap()).unwrap();
+
+        let opened = Tabs::open(store, &blocker);
+        let inner = crate::lock(&opened.0);
+        assert_eq!(inner.tabs.len(), MAX_TABS);
+        assert_eq!(inner.active, None);
+        assert_eq!(inner.next, MAX_TABS as u64 + 1);
+        for (idx, tab) in inner.tabs.iter().enumerate() {
+            assert_eq!(tab.id, idx as u64 + 1);
+            assert_eq!(tab.url, format!("https://example.com/{}", idx + 1));
+            assert_eq!(tab.title, format!("Tab {}", idx + 1));
+            assert!(!tab.opened);
+        }
+    }
+
+    #[test]
+    fn tabs_changed_filters_empty_and_about_urls_and_writes_atomically() {
+        let dir = TestDir::new("tabs-changed");
+        let host = FakeBrowserHost::new(&dir);
+        let store = dir.0.join("tabs.json");
+        let saving = store.with_extension("json.saving");
+        {
+            let mut inner = host.tabs();
+            inner.tabs.push(Tab::new(1, "https://example.com/one".into(), "One".into(), &host.blocker));
+            inner.tabs.push(Tab::new(2, "".into(), "Empty".into(), &host.blocker));
+            inner.tabs.push(Tab::new(3, "about:blank".into(), "Blank".into(), &host.blocker));
+            inner.tabs.push(Tab::new(4, "http://example.org/two".into(), "Two".into(), &host.blocker));
+            inner.active = Some(1);
+        }
+
+        tabs_changed(&host);
+
+        let events = host.take_tabs_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].active, Some(1));
+        assert_eq!(events[0].tabs.len(), 4);
+
+        assert!(store.exists(), "tabs.json should be written");
+        assert!(!saving.exists(), ".json.saving temp file should be renamed away");
+        let persisted: Vec<Kept> = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 2);
+        assert_eq!(persisted[0].url, "https://example.com/one");
+        assert_eq!(persisted[0].title, "One");
+        assert_eq!(persisted[1].url, "http://example.org/two");
+        assert_eq!(persisted[1].title, "Two");
+    }
+
+    // --- Requirement 6: Navigation guards, tab lifecycle, rollback, neighbor selection ---
+
+    #[test]
+    fn open_page_enforces_scheme_and_sign_in_guards_and_routes_in_place_or_new_tab() {
+        let dir = TestDir::new("open-page");
+        let host = FakeBrowserHost::new(&dir);
+        let bounds = bar_bounds();
+
+        // Media links are looked up, not opened unless sign_in = Some(true).
+        let yt = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string();
+        assert_eq!(open_page_with(&host, yt.clone(), bounds, None, None), Err("This is looked up, not opened.".into()));
+        assert!(list_tabs_with(&host).tabs.is_empty());
+
+        // With sign_in = Some(true), the media link opens in a new tab.
+        let opened = open_page_with(&host, yt.clone(), bounds, Some(true), None).unwrap();
+        assert_eq!(opened, yt);
+        assert_eq!(list_tabs_with(&host).tabs.len(), 1);
+        assert_eq!(list_tabs_with(&host).active, Some(1));
+
+        // Empty input is rejected before creating a tab.
+        assert_eq!(
+            open_page_with(&host, "   ".into(), bounds, None, None),
+            Err("This is looked up, not opened.".into())
+        );
+
+        // Non-web schemes typed into the bar are never opened directly; they fall back to a web search.
+        let searched = open_page_with(&host, "file:///C:/secret.txt".into(), bounds, None, Some(false)).unwrap();
+        assert!(searched.starts_with("https://www.google.com/search?q="));
+        assert!(!searched.starts_with("file:"));
+        let js_searched = open_page_with(&host, "javascript:alert(1)".into(), bounds, None, Some(false)).unwrap();
+        assert!(js_searched.starts_with("https://www.google.com/search?q="));
+        assert!(!js_searched.starts_with("javascript:"));
+
+        // Navigating with an active tab and new_tab != true navigates in-place and shows the page.
+        host.take_webview_calls();
+        let in_place = open_page_with(&host, "https://example.com/docs".into(), bounds, None, Some(false)).unwrap();
+        assert_eq!(in_place, "https://example.com/docs");
+        assert_eq!(list_tabs_with(&host).tabs.len(), 1);
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![WebviewCall::Navigate { id: 1, url: "https://example.com/docs".into() }, WebviewCall::Show(1),]
+        );
+
+        // With new_tab = Some(true), opens a second tab beside the active one.
+        let second = open_page_with(&host, "https://example.org/".into(), bounds, None, Some(true)).unwrap();
+        assert_eq!(second, "https://example.org/");
+        let view = list_tabs_with(&host);
+        assert_eq!(view.tabs.len(), 2);
+        assert_eq!(view.active, Some(2));
+    }
+
+    #[test]
+    fn open_blocked_validates_scheme_and_routes_popup_vs_redirect() {
+        let dir = TestDir::new("open-blocked");
+        let host = FakeBrowserHost::new(&dir);
+        let bounds = bar_bounds();
+
+        open_page_with(&host, "https://example.com/start".into(), bounds, None, None).unwrap();
+
+        // Invalid URL and non-web schemes are refused.
+        assert_eq!(
+            open_blocked_with(&host, 1, "not a url".into(), false),
+            Err("This isn't an address Chaya can open.".into())
+        );
+        assert_eq!(
+            open_blocked_with(&host, 1, "file:///etc/passwd".into(), false),
+            Err("Chaya opens only web pages.".into())
+        );
+
+        // Redirect on a closed/nonexistent tab is refused.
+        assert_eq!(
+            open_blocked_with(&host, 99, "https://example.com/next".into(), false),
+            Err("This tab is closed.".into())
+        );
+
+        // Redirect on an open tab navigates that tab in place.
+        host.take_webview_calls();
+        open_blocked_with(&host, 1, "https://example.com/redirect".into(), false).unwrap();
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![WebviewCall::Navigate { id: 1, url: "https://example.com/redirect".into() }]
+        );
+
+        // Popup opens a new tab.
+        open_blocked_with(&host, 1, "https://popup.example.com/".into(), true).unwrap();
+        let view = list_tabs_with(&host);
+        assert_eq!(view.tabs.len(), 2);
+        assert_eq!(view.active, Some(2));
+        assert_eq!(view.tabs[1].url, "https://popup.example.com/");
+    }
+
+    #[test]
+    fn new_tab_at_places_beside_active_or_at_end_from_home_and_enforces_max_tabs() {
+        let dir = TestDir::new("new-tab-at");
+        let host = FakeBrowserHost::new(&dir);
+
+        let t1 = new_tab_at(&host, Url::parse("https://example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://example.com/2").unwrap()).unwrap();
+        switch_tab_with(&host, t1, bar_bounds()).unwrap();
+
+        // Active is t1 (index 0): new tab inserts at index 1, between t1 and t2.
+        let t3 = new_tab_at(&host, Url::parse("https://example.com/3").unwrap()).unwrap();
+        let ids: Vec<u64> = list_tabs_with(&host).tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t1, t3, t2]);
+
+        // From home (active = None), new tab inserts at the end.
+        go_home_with(&host);
+        let t4 = new_tab_at(&host, Url::parse("https://example.com/4").unwrap()).unwrap();
+        let ids: Vec<u64> = list_tabs_with(&host).tabs.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![t1, t3, t2, t4]);
+
+        // Fill up to MAX_TABS, then the next one fails.
+        for i in 5..=MAX_TABS {
+            new_tab_at(&host, Url::parse(&format!("https://example.com/{i}")).unwrap()).unwrap();
+        }
+        assert_eq!(
+            new_tab_at(&host, Url::parse("https://example.com/overflow").unwrap()),
+            Err(format!("{MAX_TABS} tabs are open. Close one to open another."))
+        );
+    }
+
+    #[test]
+    fn show_tab_rolls_back_opened_on_make_page_error_and_reuses_opened_page() {
+        let dir = TestDir::new("show-tab-rollback");
+        let blocker = test_blocker(&dir, &[]);
+        let store = dir.0.join("tabs.json");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&vec![
+                Kept { url: "https://example.com/one".into(), title: "One".into() },
+                Kept { url: "https://example.com/two".into(), title: "Two".into() },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let host = FakeBrowserHost::with_tabs(&dir, Tabs::open(store, &blocker), blocker);
+
+        // First tab succeeds.
+        switch_tab_with(&host, 1, bar_bounds()).unwrap();
+        assert!(host.tabs().tabs[0].opened);
+
+        // Second tab fails in make_page: tab.opened must roll back to false.
+        *crate::lock(&host.make_page_error) = Some("The page couldn't be opened.".into());
+        host.take_webview_calls();
+        host.take_tabs_events();
+        let err = switch_tab_with(&host, 2, bar_bounds()).unwrap_err();
+        assert_eq!(err, "The page couldn't be opened.");
+        assert!(!host.tabs().tabs[1].opened, "tab.opened must roll back to false on make_page error");
+        assert_eq!(host.take_tabs_events().len(), 1, "rollback calls update_tab -> tabs_changed");
+        assert!(host.take_webview_calls().contains(&WebviewCall::Hide(1)));
+
+        // Switching back to already-opened tab 1 places and shows without calling make_page again.
+        *crate::lock(&host.make_page_error) = None;
+        let new_bounds = Bounds { x: 10.0, y: 80.0, width: 1000.0, height: 600.0 };
+        switch_tab_with(&host, 1, new_bounds).unwrap();
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![WebviewCall::Place { id: 1, bounds: new_bounds }, WebviewCall::Show(1)]
+        );
+    }
+
+    #[test]
+    fn close_tab_selects_right_neighbor_then_last_then_home_and_ignores_inactive() {
+        let dir = TestDir::new("close-tab");
+        let host = FakeBrowserHost::new(&dir);
+        let t1 = new_tab_at(&host, Url::parse("https://example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://example.com/2").unwrap()).unwrap();
+        let t3 = new_tab_at(&host, Url::parse("https://example.com/3").unwrap()).unwrap();
+        // Order: [t1, t2, t3], active = t3.
+        switch_tab_with(&host, t1, bar_bounds()).unwrap();
+
+        // Closing an inactive tab (t2) leaves active = t1.
+        close_tab_with(&host, t2).unwrap();
+        assert_eq!(list_tabs_with(&host).active, Some(t1));
+        assert_eq!(list_tabs_with(&host).tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t1, t3]);
+
+        // Add t4 beside t1 -> [t1, t4, t3], active = t4. Close t4 -> selects right neighbor t3.
+        let t4 = new_tab_at(&host, Url::parse("https://example.com/4").unwrap()).unwrap();
+        assert_eq!(list_tabs_with(&host).tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![t1, t4, t3]);
+        close_tab_with(&host, t4).unwrap();
+        assert_eq!(list_tabs_with(&host).active, Some(t3));
+
+        // Close rightmost active tab t3 -> falls back to last remaining tab t1.
+        close_tab_with(&host, t3).unwrap();
+        assert_eq!(list_tabs_with(&host).active, Some(t1));
+
+        // Close last tab t1 -> goes home (active = None).
+        close_tab_with(&host, t1).unwrap();
+        assert_eq!(list_tabs_with(&host).active, None);
+        assert!(list_tabs_with(&host).tabs.is_empty());
+
+        // Closing a nonexistent tab is a no-op.
+        close_tab_with(&host, 999).unwrap();
+    }
+
+    #[test]
+    fn go_home_show_page_page_action_and_page_download_delegate_cleanly() {
+        let dir = TestDir::new("home-actions");
+        let host = FakeBrowserHost::new(&dir);
+
+        // No active page -> page_action errors.
+        assert_eq!(page_action_with(&host, "reload".into()), Err("No page is open.".into()));
+
+        let t1 = new_tab_at(&host, Url::parse("https://example.com/video").unwrap()).unwrap();
+        update_tab(&host, t1, |t| t.title = "My Video".into());
+        host.take_webview_calls();
+
+        show_page_with(&host, false);
+        show_page_with(&host, true);
+        page_action_with(&host, "back".into()).unwrap();
+        page_action_with(&host, "forward".into()).unwrap();
+        page_action_with(&host, "reload".into()).unwrap();
+        page_action_with(&host, "stop".into()).unwrap();
+        assert_eq!(page_action_with(&host, "bogus".into()), Err("Unknown action: bogus".into()));
+
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Hide(t1),
+                WebviewCall::Show(t1),
+                WebviewCall::Eval { id: t1, script: "history.back()".into() },
+                WebviewCall::Eval { id: t1, script: "history.forward()".into() },
+                WebviewCall::Reload(t1),
+                WebviewCall::Eval { id: t1, script: "window.stop()".into() },
+            ]
+        );
+
+        // Media download is intercepted by Chaya (returns false) and emits PageEvent::Saving.
+        assert!(!page_download_with(&host, Some(t1), "https://example.com/clip.mp4", "https://example.com/video"));
+        assert_eq!(crate::lock(&host.queued_downloads).len(), 1);
+        assert_eq!(host.take_page_events(), vec![(t1, PageEvent::Saving { name: "clip.mp4".into() })]);
+        // Non-media download is left to the browser (returns true).
+        assert!(page_download_with(&host, Some(t1), "https://example.com/readme.pdf", "https://example.com/video"));
+
+        // go_home hides the active tab and clears active while keeping tabs open.
+        host.take_webview_calls();
+        go_home_with(&host);
+        assert_eq!(list_tabs_with(&host).active, None);
+        assert_eq!(list_tabs_with(&host).tabs.len(), 1);
+        assert_eq!(host.take_webview_calls(), vec![WebviewCall::Hide(t1)]);
+    }
+
+    // --- Requirement 7: page_fullscreen, leave_fullscreen, and place_page ---
+
+    #[test]
+    fn page_fullscreen_enforces_active_tab_captures_window_was_and_restores_on_exit() {
+        let dir = TestDir::new("fullscreen");
+        let host = FakeBrowserHost::new(&dir);
+        let bar = bar_bounds();
+        let window = Bounds { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 };
+
+        let t1 = new_tab_at(&host, Url::parse("https://example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://example.com/2").unwrap()).unwrap();
+        switch_tab_with(&host, t1, bar).unwrap();
+        host.take_webview_calls();
+        host.take_fullscreen_calls();
+
+        // Inactive tab t2 cannot take fullscreen.
+        page_fullscreen_with(&host, t2, true);
+        assert!(host.tabs().fullscreen.is_none());
+        assert!(host.take_fullscreen_calls().is_empty());
+
+        // Active tab t1 enters fullscreen when window was not fullscreen.
+        page_fullscreen_with(&host, t1, true);
+        {
+            let inner = host.tabs();
+            let fs = inner.fullscreen.as_ref().expect("fullscreen should be active");
+            assert_eq!(fs.tab, t1);
+            assert!(!fs.window_was);
+        }
+        assert_eq!(host.take_fullscreen_calls(), vec![true]);
+        assert_eq!(host.take_webview_calls(), vec![WebviewCall::Place { id: t1, bounds: window }]);
+
+        // Repeated on=true keeps original window_was = false (get_or_insert).
+        page_fullscreen_with(&host, t1, true);
+        assert!(!host.tabs().fullscreen.as_ref().unwrap().window_was);
+        host.take_webview_calls();
+        host.take_fullscreen_calls();
+
+        // place_page while fullscreen keeps fullscreen tab at window bounds and other open tab at bar bounds.
+        let resized = Bounds { x: 0.0, y: 120.0, width: 1400.0, height: 800.0 };
+        place_page_with(&host, resized);
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![WebviewCall::Place { id: t1, bounds: window }, WebviewCall::Place { id: t2, bounds: resized },]
+        );
+
+        // Non-fullscreen tab calling on=false does nothing.
+        page_fullscreen_with(&host, t2, false);
+        assert!(host.tabs().fullscreen.is_some());
+
+        // Fullscreen tab calling on=false restores window fullscreen=false, exits DOM fullscreen, restores bounds.
+        page_fullscreen_with(&host, t1, false);
+        assert!(host.tabs().fullscreen.is_none());
+        assert_eq!(host.take_fullscreen_calls(), vec![false]);
+        assert_eq!(
+            host.take_webview_calls(),
+            vec![
+                WebviewCall::Eval { id: t1, script: "document.fullscreenElement && document.exitFullscreen()".into() },
+                WebviewCall::Place { id: t1, bounds: resized },
+            ]
+        );
+    }
+
+    #[test]
+    fn leave_fullscreen_preserves_prior_window_fullscreen_and_triggers_on_switch_close_and_home() {
+        let dir = TestDir::new("fullscreen-transitions");
+        let host = FakeBrowserHost::new(&dir);
+        let bar = bar_bounds();
+
+        let t1 = new_tab_at(&host, Url::parse("https://example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://example.com/2").unwrap()).unwrap();
+        switch_tab_with(&host, t1, bar).unwrap();
+
+        // Case 1: Window was already fullscreen -> leaving does NOT call set_window_fullscreen(false).
+        *crate::lock(&host.window_is_fullscreen) = Some(true);
+        page_fullscreen_with(&host, t1, true);
+        assert!(host.tabs().fullscreen.as_ref().unwrap().window_was);
+        host.take_fullscreen_calls();
+        host.take_webview_calls();
+
+        // Switching to t2 leaves fullscreen on t1 without clearing window fullscreen.
+        switch_tab_with(&host, t2, bar).unwrap();
+        assert!(host.tabs().fullscreen.is_none());
+        assert!(host.take_fullscreen_calls().is_empty(), "window_was=true must not exit window fullscreen");
+        let calls = host.take_webview_calls();
+        assert!(calls.contains(&WebviewCall::Eval {
+            id: t1,
+            script: "document.fullscreenElement && document.exitFullscreen()".into(),
+        }));
+        assert!(calls.contains(&WebviewCall::Place { id: t1, bounds: bar }));
+
+        // Case 2: Window was not fullscreen; go_home leaves fullscreen and restores window.
+        *crate::lock(&host.window_is_fullscreen) = Some(false);
+        page_fullscreen_with(&host, t2, true);
+        host.take_fullscreen_calls();
+        go_home_with(&host);
+        assert!(host.tabs().fullscreen.is_none());
+        assert_eq!(host.take_fullscreen_calls(), vec![false]);
+
+        // Case 3: Closing the fullscreen tab leaves fullscreen and restores window.
+        switch_tab_with(&host, t2, bar).unwrap();
+        page_fullscreen_with(&host, t2, true);
+        host.take_fullscreen_calls();
+        close_tab_with(&host, t2).unwrap();
+        assert!(host.tabs().fullscreen.is_none());
+        assert_eq!(host.take_fullscreen_calls(), vec![false]);
+    }
+
+    // --- Requirement 8: page_media, look_up_found, download_found, save_found ---
+
+    #[test]
+    fn page_media_enforces_2mib_cap_filters_ads_and_stores_found_items() {
+        let dir = TestDir::new("page-media");
+        let blocker = test_blocker(&dir, &["||ads.example.com^"]);
+        let host = FakeBrowserHost::with_blocker(&dir, blocker);
+
+        // No active page -> error.
+        assert_eq!(run_async(page_media_with(&host)).err(), Some("No page is open.".into()));
+
+        let t1 = new_tab_at(&host, Url::parse("https://watch.example.com/show").unwrap()).unwrap();
+        host.tabs().tabs[0].blocker.begin_page("https://watch.example.com/show");
+
+        // Over-2-MiB JSON is rejected and treated as an empty report.
+        let huge = format!(
+            r#"{{"items":[{{"url":"https://cdn.example.com/a.mp4","how":"video","kind":"file"}}],"meta":{{"title":"{}"}}}}"#,
+            "x".repeat(2 * 1024 * 1024)
+        );
+        assert!(huge.len() > 2 * 1024 * 1024);
+        *crate::lock(&host.ask_answer) = Some(huge);
+        let empty = run_async(page_media_with(&host)).unwrap();
+        assert!(empty.items.is_empty());
+        assert!(host.tabs().tabs[0].found.is_empty());
+
+        // Normal report: ad-blocked media is stripped by blocker.retain_unblocked; stream + video kept.
+        let report_json = serde_json::json!({
+            "items": [
+                { "url": "https://ads.example.com/preroll.mp4", "how": "video", "kind": "file" },
+                { "url": "https://cdn.example.com/live/master.m3u8", "how": "fetch", "kind": "hls" },
+                { "url": "https://cdn.example.com/clip.mp4", "how": "video", "kind": "file" }
+            ],
+            "meta": { "title": "Evening Show" }
+        })
+        .to_string();
+        *crate::lock(&host.ask_answer) = Some(report_json);
+
+        let media = run_async(page_media_with(&host)).unwrap();
+        assert_eq!(media.url, "https://watch.example.com/show");
+        let urls: Vec<&str> = media.items.iter().map(|i| i.url.as_str()).collect();
+        assert!(!urls.contains(&"https://ads.example.com/preroll.mp4"), "ad-blocked media must be filtered");
+        assert!(urls.contains(&"https://cdn.example.com/live/master.m3u8"));
+        assert!(urls.contains(&"https://cdn.example.com/clip.mp4"));
+
+        let stream_view = media.items.iter().find(|i| i.url.ends_with("master.m3u8")).unwrap();
+        assert!(stream_view.savable);
+        assert!(stream_view.qualities);
+        let file_view = media.items.iter().find(|i| i.url.ends_with("clip.mp4")).unwrap();
+        assert!(file_view.savable);
+        assert!(!file_view.qualities);
+        assert_eq!(host.tabs().tabs.iter().find(|t| t.id == t1).unwrap().found.len(), 2);
+    }
+
+    #[test]
+    fn look_up_found_enforces_active_tab_stream_allowlist_and_maps_results() {
+        let dir = TestDir::new("look-up-found");
+        let host = FakeBrowserHost::new(&dir);
+        let t1 = new_tab_at(&host, Url::parse("https://watch.example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://watch.example.com/2").unwrap()).unwrap();
+
+        let stream_url = "https://cdn.example.com/live/master.m3u8".to_string();
+        let video_url = "https://cdn.example.com/clip.mp4".to_string();
+        {
+            let mut inner = host.tabs();
+            let tab1 = inner.tabs.iter_mut().find(|t| t.id == t1).unwrap();
+            tab1.found.push(Found {
+                url: stream_url.clone(),
+                kind: FoundKind::Stream,
+                name: "Evening Show".into(),
+                host: "cdn.example.com".into(),
+                main: true,
+                ad: false,
+                referer: "https://watch.example.com/1".into(),
+            });
+            tab1.found.push(Found {
+                url: video_url.clone(),
+                kind: FoundKind::Video,
+                name: "Clip".into(),
+                host: "cdn.example.com".into(),
+                main: false,
+                ad: false,
+                referer: "https://watch.example.com/1".into(),
+            });
+        }
+
+        // Active tab is t2, so t1's stream is rejected by active-tab allowlist.
+        let runner = FakeStreamLookup::ok(sample_stream_media()).with_sign_in_dir(dir.0.join("sign-in"));
+        let denied = run_async(look_up_found_with(&host, &runner, stream_url.clone())).unwrap();
+        assert_eq!(denied, Lookup::failed(FailureKind::Unsupported));
+        assert!(crate::lock(&runner.stream_calls).is_empty());
+
+        // Switch to t1: non-stream URL is still rejected; stream URL succeeds and uses item.name as title.
+        switch_tab_with(&host, t1, bar_bounds()).unwrap();
+        let non_stream = run_async(look_up_found_with(&host, &runner, video_url)).unwrap();
+        assert_eq!(non_stream, Lookup::failed(FailureKind::Unsupported));
+
+        let ok = run_async(look_up_found_with(&host, &runner, stream_url.clone())).unwrap();
+        match ok {
+            Lookup::Found(found) => {
+                assert_eq!(found.title, "Evening Show");
+                assert!(found.choices.iter().any(|c| c.label == "720p"));
+                assert!(found.choices.iter().any(|c| c.label == "Audio only"));
+            }
+            other => panic!("expected Lookup::Found, got {other:?}"),
+        }
+        assert_eq!(*crate::lock(&runner.sign_in_calls), vec![stream_url.clone()]);
+        assert_eq!(
+            *crate::lock(&runner.stream_calls),
+            vec![(stream_url.clone(), "https://watch.example.com/1".into(), true)]
+        );
+
+        // Failure from StreamLookup maps to Lookup::Failed.
+        let failing = FakeStreamLookup::err(Failure::new(FailureKind::Network, "offline"));
+        let failed = run_async(look_up_found_with(&host, &failing, stream_url)).unwrap();
+        assert!(matches!(failed, Lookup::Failed { reason: FailureKind::Network, .. }));
+        let _ = t2;
+    }
+
+    #[test]
+    fn download_found_sets_session_flags_and_attaches_chapters_and_pipeline_for_video() {
+        let dir = TestDir::new("download-found");
+        let host = FakeBrowserHost::new(&dir);
+        let t1 = new_tab_at(&host, Url::parse("https://watch.example.com/show").unwrap()).unwrap();
+        let stream_url = "https://cdn.example.com/live/master.m3u8".to_string();
+        {
+            let mut inner = host.tabs();
+            inner.tabs.iter_mut().find(|t| t.id == t1).unwrap().found.push(Found {
+                url: stream_url.clone(),
+                kind: FoundKind::Stream,
+                name: "Evening Show".into(),
+                host: "cdn.example.com".into(),
+                main: true,
+                ad: false,
+                referer: "https://watch.example.com/show".into(),
+            });
+        }
+
+        let runner = FakeStreamLookup::ok(sample_stream_media());
+
+        // Unknown URL is rejected by allowlist.
+        assert_eq!(
+            run_async(download_found_with(
+                &host,
+                &runner,
+                "https://cdn.example.com/other.m3u8".into(),
+                "720p".into(),
+                None,
+            )),
+            Err("This is no longer on the page.".into())
+        );
+
+        // Video choice ("720p") joins video + sound: both source.session and sound.session must be true,
+        // and add_with_setup attaches chapters + subtitle pipeline to Videos.
+        let sub_plan = crate::pipeline::SubtitlePlanInput { make_subtitles: true, target_language: Some("es".into()) };
+        let views =
+            run_async(download_found_with(&host, &runner, stream_url.clone(), "720p".into(), Some(sub_plan))).unwrap();
+        assert_eq!(views.len(), 1);
+        let video_id = views[0].id;
+        assert_eq!(views[0].kind, DownloadKind::Video);
+        {
+            let queued = crate::lock(&host.queued_downloads);
+            assert_eq!(queued.len(), 1);
+            assert!(queued[0].source.session, "video source must set session = true");
+            let sound = queued[0].sound.as_ref().expect("720p joined plan should include sound track");
+            assert!(sound.session, "joined sound track must set session = true");
+        }
+        let saved_video = host.videos.load_metadata(video_id);
+        assert_eq!(saved_video.chapters.len(), 2);
+        let saved_pipeline = saved_video.pipeline.expect("video pipeline should be attached");
+        assert!(saved_pipeline.make_subtitles);
+        assert_eq!(saved_pipeline.target_language.as_deref(), Some("es"));
+
+        // Audio-only choice sets source.session = true and does NOT attach chapters or subtitle pipeline.
+        let audio_views = run_async(download_found_with(
+            &host,
+            &runner,
+            stream_url,
+            "Audio only".into(),
+            Some(crate::pipeline::SubtitlePlanInput { make_subtitles: true, target_language: None }),
+        ))
+        .unwrap();
+        assert_eq!(audio_views.len(), 1);
+        let audio_id = audio_views[0].id;
+        assert_eq!(audio_views[0].kind, DownloadKind::Audio);
+        assert!(crate::lock(&host.queued_downloads)[1].source.session);
+        let saved_audio = host.videos.load_metadata(audio_id);
+        assert!(saved_audio.chapters.is_empty());
+        assert!(saved_audio.pipeline.is_none());
+    }
+
+    #[test]
+    fn save_found_enforces_active_tab_allowlist_and_queues_savable_media() {
+        let dir = TestDir::new("save-found");
+        let host = FakeBrowserHost::new(&dir);
+        let t1 = new_tab_at(&host, Url::parse("https://watch.example.com/1").unwrap()).unwrap();
+        let t2 = new_tab_at(&host, Url::parse("https://watch.example.com/2").unwrap()).unwrap();
+
+        let video_url = "https://cdn.example.com/clip.mp4".to_string();
+        let dash_url = "https://cdn.example.com/manifest.mpd".to_string();
+        {
+            let mut inner = host.tabs();
+            let tab1 = inner.tabs.iter_mut().find(|t| t.id == t1).unwrap();
+            tab1.found.push(Found {
+                url: video_url.clone(),
+                kind: FoundKind::Video,
+                name: "Clip".into(),
+                host: "cdn.example.com".into(),
+                main: true,
+                ad: false,
+                referer: "https://watch.example.com/1".into(),
+            });
+            tab1.found.push(Found {
+                url: dash_url.clone(),
+                kind: FoundKind::Dash,
+                name: "Dash Stream".into(),
+                host: "cdn.example.com".into(),
+                main: false,
+                ad: false,
+                referer: "https://watch.example.com/1".into(),
+            });
+        }
+
+        // Active tab is t2 -> t1's item is rejected.
+        assert_eq!(save_found_with(&host, video_url.clone()), Err("This is no longer on the page.".into()));
+
+        // Switch to t1 -> savable video queues download; unsavable DASH stream returns error.
+        switch_tab_with(&host, t1, bar_bounds()).unwrap();
+        let saved = save_found_with(&host, video_url).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].title, "Clip");
+        assert_eq!(crate::lock(&host.queued_downloads).len(), 1);
+
+        assert_eq!(save_found_with(&host, dash_url), Err("Chaya can't save this yet.".into()));
+        let _ = t2;
     }
 }
