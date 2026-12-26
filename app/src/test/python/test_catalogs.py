@@ -1,5 +1,6 @@
 """The sources that hold one kind of thing, and torrents, against a local server standing in for each."""
 import importlib
+import ipaddress
 import json
 import time
 
@@ -19,6 +20,11 @@ def web(monkeypatch):
         for name, path in names_of.items():
             monkeypatch.setattr(web.engine[module], name, web.address + path)
     monkeypatch.setattr(web.engine['search'], '_on_the_internet', lambda address: True)
+    real_addresses = web.engine['search']._addresses
+    monkeypatch.setattr(
+        web.engine['search'], '_addresses',
+        lambda host: [ipaddress.ip_address('93.184.216.34')] if host.endswith('.example') else real_addresses(host),
+    )
     # The stand-in has no https
     monkeypatch.setattr(web.engine['catalogs'], '_https', web.engine['search']._escaped)
     for name in ('NO_PROXY', 'no_proxy'):
