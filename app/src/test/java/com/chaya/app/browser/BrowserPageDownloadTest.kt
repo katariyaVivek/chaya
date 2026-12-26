@@ -41,6 +41,10 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -63,8 +67,11 @@ class BrowserPageDownloadTest {
 
     private val server = MockWebServer()
     private lateinit var nav: NavHostController
-    private lateinit var database: ChayaDatabase
+    private var database: ChayaDatabase? = null
     private lateinit var downloads: DownloadManager
+    private var activeDownloads: DownloadManager? = null
+    private var patchedApp: ChayaApplication? = null
+    private var originalDownloadManager: DownloadManager? = null
     private val torrents = FakeTorrents()
 
     @Before
@@ -76,12 +83,9 @@ class BrowserPageDownloadTest {
         allowNotifications(true)
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("chaya_prefs", Context.MODE_PRIVATE).edit().clear().commit()
-        database = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
-        downloads = DownloadManager(context, database.downloadDao(), torrents = torrents)
-        runBlocking { downloads.restore() }
         // AndroidX gives every view model the first application it was given, which here is the first test's
         val app = ViewModelProvider(rule.activity)[BrowserViewModel::class.java].getApplication<ChayaApplication>()
-        ChayaApplication::class.java.getDeclaredField("downloadManager").apply { isAccessible = true }.set(app, downloads)
+        attachTestDownloads(context, app)
         rule.setContent {
             nav = rememberNavController()
             ChayaTheme { ChayaNavHost(nav) }
@@ -94,12 +98,58 @@ class BrowserPageDownloadTest {
         rule.waitForIdle()
     }
 
+    private fun attachTestDownloads(context: Context, app: ChayaApplication) {
+        val db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        database = db
+        val manager = DownloadManager(context, db.downloadDao(), torrents = torrents)
+        downloads = manager
+        activeDownloads = manager
+        runBlocking { manager.restore() }
+        val field = ChayaApplication::class.java.getDeclaredField("downloadManager").apply { isAccessible = true }
+        originalDownloadManager = field.get(app) as? DownloadManager
+        patchedApp = app
+        field.set(app, manager)
+    }
+
     @After
-    fun tearDown() {
-        PagesToOpen.pending.value?.let(PagesToOpen::consume)
-        runBlocking { downloads.drainBackgroundWork() }
-        database.close()
-        server.shutdown()
+    fun tearDown() = runTearDown()
+
+    private fun runTearDown(beforeRestore: () -> Unit = {}) {
+        var firstFailure: Throwable? = null
+        fun step(action: () -> Unit) {
+            try {
+                action()
+            } catch (t: Throwable) {
+                val existing = firstFailure
+                if (existing == null) firstFailure = t else existing.addSuppressed(t)
+            }
+        }
+        step { SharedLinks.pending.value?.let(SharedLinks::consume) }
+        step { PagesToOpen.pending.value?.let(PagesToOpen::consume) }
+        step {
+            val manager = activeDownloads
+            activeDownloads = null
+            if (manager != null) runBlocking { manager.drainBackgroundWork() }
+        }
+        step { beforeRestore() }
+        step {
+            val app = patchedApp
+            val original = originalDownloadManager
+            patchedApp = null
+            originalDownloadManager = null
+            if (app != null && original != null) {
+                ChayaApplication::class.java.getDeclaredField("downloadManager")
+                    .apply { isAccessible = true }
+                    .set(app, original)
+            }
+        }
+        step {
+            val db = database
+            database = null
+            db?.close()
+        }
+        step { server.shutdown() }
+        firstFailure?.let { throw it }
     }
 
     private fun allowNotifications(allow: Boolean) = shadowOf(RuntimeEnvironment.getApplication()).run {
@@ -310,6 +360,80 @@ class BrowserPageDownloadTest {
             rule.activity.activityResultRegistry.dispatchResult(asked.requestCode, Activity.RESULT_OK, answer)
         }
         torrentsStarted(1)
+    }
+
+    @Test
+    fun `tearDown restores downloadManager and clears SharedLinks and PagesToOpen`() {
+        val app = ViewModelProvider(rule.activity)[BrowserViewModel::class.java].getApplication<ChayaApplication>()
+        val original = requireNotNull(originalDownloadManager)
+        val db = requireNotNull(database)
+        assertSame(downloads, app.downloadManager)
+        assertNotSame(original, app.downloadManager)
+
+        SharedLinks.offer("https://site.example/shared-unconsumed")
+        PagesToOpen.open("https://site.example/page-unconsumed")
+        assertEquals("https://site.example/shared-unconsumed", SharedLinks.pending.value)
+        assertEquals("https://site.example/page-unconsumed", PagesToOpen.pending.value?.text)
+
+        tearDown()
+
+        assertSame(original, app.downloadManager)
+        assertNull(SharedLinks.pending.value)
+        assertNull(PagesToOpen.pending.value)
+        assertFalse(db.isOpen)
+    }
+
+    @Test
+    fun `tearDown handles setup failing before or after downloadManager is patched`() {
+        val context = RuntimeEnvironment.getApplication()
+        val app = ViewModelProvider(rule.activity)[BrowserViewModel::class.java].getApplication<ChayaApplication>()
+        val original = requireNotNull(originalDownloadManager)
+        // Restore first so app.downloadManager holds the original manager
+        tearDown()
+        assertSame(original, app.downloadManager)
+
+        // Setup fails before database, downloads, or downloadManager are initialized
+        val beforePatch = BrowserPageDownloadTest()
+        SharedLinks.offer("https://site.example/before-patch")
+        PagesToOpen.open("https://site.example/page-before-patch")
+        beforePatch.tearDown()
+        assertSame(original, app.downloadManager)
+        assertNull(SharedLinks.pending.value)
+        assertNull(PagesToOpen.pending.value)
+
+        // Setup fails after downloadManager is patched, before Compose/UI setup finishes
+        val afterPatch = BrowserPageDownloadTest()
+        var partialDb: ChayaDatabase? = null
+        try {
+            afterPatch.attachTestDownloads(context, app)
+            partialDb = afterPatch.database
+            assertNotSame(original, app.downloadManager)
+            SharedLinks.offer("https://site.example/after-patch")
+            error("simulated mid-setup failure")
+        } catch (_: IllegalStateException) {
+            afterPatch.tearDown()
+        }
+        assertSame(original, app.downloadManager)
+        assertNull(SharedLinks.pending.value)
+        assertFalse(requireNotNull(partialDb).isOpen)
+    }
+
+    @Test
+    fun `tearDown still restores downloadManager and closes database when an earlier cleanup step fails`() {
+        val app = ViewModelProvider(rule.activity)[BrowserViewModel::class.java].getApplication<ChayaApplication>()
+        val original = requireNotNull(originalDownloadManager)
+        val db = requireNotNull(database)
+        SharedLinks.offer("https://site.example/cleanup-failure")
+
+        val failure = runCatching {
+            runTearDown(beforeRestore = { throw IllegalStateException("simulated cleanup failure") })
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+        assertEquals("simulated cleanup failure", failure?.message)
+        assertSame(original, app.downloadManager)
+        assertNull(SharedLinks.pending.value)
+        assertFalse(db.isOpen)
     }
 
     private companion object {
