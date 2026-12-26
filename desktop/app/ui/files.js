@@ -288,13 +288,19 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   }
 
   function close() {
+    if (!mine.hidden) {
+      pendingPlugin = null;
+      mineWrong.textContent = '';
+      mine.hidden = true;
+      manage.setAttribute('aria-expanded', 'false');
+    }
     run = null;
     number += 1;
     invoke('stop_finding_files', { run: number });
     items = new Map();
     list.replaceChildren();
-    draw();
     address.focus();
+    draw();
   }
 
   function draw() {
@@ -312,6 +318,9 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
       looking.replaceChildren(...(words ? [finding(words)] : []));
     }
     const wrong = problems(run);
+    if (wrong.length === 0 && failed.contains(document.activeElement)) {
+      (list.querySelector('.found__action button:not([disabled])') ?? list.querySelector('button:not([disabled])') ?? box.querySelector('.files__close')).focus();
+    }
     failed.hidden = wrong.length === 0;
     failed.querySelector('span').textContent = wrong.join(' ');
     drawFiles(filesOf(run));
@@ -400,18 +409,34 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   // The person's own sites: listed here, kept by the window, read by the engine
 
   const adding = mine.querySelector('form');
+  const mineAdd = adding.querySelector('button[type="submit"]');
+  const suggestedBox = mine.querySelector('.files__suggested');
+  /** The plugin address awaiting confirmation after PLUGIN_WARNING was shown; null otherwise. */
+  let pendingPlugin = null;
 
   function drawSites() {
-    mine.querySelector('.files__suggested').replaceChildren(
+    const active = document.activeElement;
+    let focusSnapshot = null;
+    if (suggestedBox.contains(active)) {
+      const buttons = [...suggestedBox.querySelectorAll('button[data-suggested-site]')];
+      focusSnapshot = { kind: 'suggested', address: active.dataset.suggestedSite, index: buttons.indexOf(active) };
+    } else if (mineList.contains(active)) {
+      const buttons = [...mineList.querySelectorAll('button[data-remove-site]')];
+      focusSnapshot = { kind: 'remove', address: active.dataset.removeSite, index: buttons.indexOf(active) };
+    }
+
+    suggestedBox.replaceChildren(
       ...Object.entries(SUGGESTED)
         .filter(([, address]) => !sites.includes(address))
-        .map(([name, address]) =>
-          pill(`Suggested plugin: ${name}`, () => {
+        .map(([name, address]) => {
+          const btn = pill(`Suggested plugin: ${name}`, () => {
+            if (pendingPlugin !== address) pendingPlugin = null;
             mineField.value = address;
-            mineWrong.textContent = '';
             adding.requestSubmit();
-          }),
-        ),
+          });
+          btn.dataset.suggestedSite = address;
+          return btn;
+        }),
     );
     mineList.replaceChildren(
       ...sites.map((address) => {
@@ -430,10 +455,29 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
           mineField.focus();
         });
         remove.setAttribute('aria-label', `Remove ${siteName(address)}`);
+        remove.dataset.removeSite = address;
         row.append(words, remove);
         return row;
       }),
     );
+
+    if (focusSnapshot) {
+      if (focusSnapshot.kind === 'suggested') {
+        const buttons = [...suggestedBox.querySelectorAll('button[data-suggested-site]')];
+        const target =
+          buttons.find((b) => b.dataset.suggestedSite === focusSnapshot.address) ??
+          buttons[Math.min(Math.max(focusSnapshot.index, 0), buttons.length - 1)] ??
+          mineField;
+        target.focus({ preventScroll: true });
+      } else if (focusSnapshot.kind === 'remove') {
+        const buttons = [...mineList.querySelectorAll('button[data-remove-site]')];
+        const target =
+          buttons.find((b) => b.dataset.removeSite === focusSnapshot.address) ??
+          buttons[Math.min(Math.max(focusSnapshot.index, 0), buttons.length - 1)] ??
+          mineField;
+        target.focus({ preventScroll: true });
+      }
+    }
   }
 
   function setSites(next) {
@@ -459,28 +503,55 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   }
 
   const manage = box.querySelector('.files__manage');
-  manage.addEventListener('click', () => {
-    mine.hidden = !mine.hidden;
-    manage.setAttribute('aria-expanded', String(!mine.hidden));
+  function closeSites() {
     if (mine.hidden) return;
+    const returnFocus = mine.contains(document.activeElement) || !document.activeElement || document.activeElement === document.body;
+    pendingPlugin = null;
+    mineWrong.textContent = '';
+    if (returnFocus) manage.focus();
+    mine.hidden = true;
+    manage.setAttribute('aria-expanded', 'false');
+  }
+  manage.addEventListener('click', () => {
+    if (!mine.hidden) {
+      closeSites();
+      return;
+    }
+    mine.hidden = false;
+    manage.setAttribute('aria-expanded', 'true');
     lookAtSites();
     mineField.focus();
   });
-  mineField.addEventListener('input', () => (mineWrong.textContent = ''));
+  mineField.addEventListener('input', () => {
+    mineWrong.textContent = '';
+    pendingPlugin = null;
+  });
   adding.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!mineField.value.trim()) return;
     const address = siteAddress(mineField.value);
+    const refused = siteRefused(address, sites);
+    if (refused) {
+      pendingPlugin = null;
+      mineWrong.textContent = refused;
+      return;
+    }
     // Add pressed again under the warning is the answer to it
-    const warn = !siteRefused(address, sites) && isPlugin(address) && mineWrong.textContent !== PLUGIN_WARNING;
-    mineWrong.textContent = siteRefused(address, sites) ?? (warn ? PLUGIN_WARNING : '');
-    if (mineWrong.textContent) return;
+    if (isPlugin(address) && pendingPlugin !== address) {
+      pendingPlugin = address;
+      mineWrong.textContent = PLUGIN_WARNING;
+      mineAdd.focus();
+      return;
+    }
+    pendingPlugin = null;
+    mineWrong.textContent = '';
     mineField.value = '';
     setSites([...sites, address]);
   });
 
   failed.append(
     pill('Try again', () => {
+      if (!run) return;
       const places = placesIn(run, 'failed');
       run = again(run);
       draw();
@@ -489,16 +560,33 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   );
   box.querySelector('.files__close').addEventListener('click', close);
 
+  function hideOffer() {
+    if (document.activeElement === offer) address.focus();
+    offer.hidden = true;
+  }
+
   /** The offer follows what is typed, never an address the window wrote there itself. */
   const showOffer = () => (offer.hidden = !looksLikeWords(address.value));
   address.addEventListener('input', showOffer);
   offer.addEventListener('click', () => {
     const words = address.value.trim();
+    if (!words) {
+      hideOffer();
+      return;
+    }
+    address.focus();
     home();
     address.value = words;
+    address.focus();
     offer.hidden = true;
     search(words);
   });
 
-  return { hideOffer: () => (offer.hidden = true) };
+  return {
+    hideOffer,
+    isOpen: () => Boolean(run),
+    close,
+    isSitesOpen: () => Boolean(run) && !mine.hidden,
+    closeSites,
+  };
 }

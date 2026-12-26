@@ -4299,14 +4299,18 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') {
     if (panels.open) panels.set(panels.open, false);
     else if (document.body.classList.contains('showing-downloads')) showDownloads(false);
+    else if (foundFiles.isSitesOpen()) foundFiles.closeSites();
+    else if (foundFiles.isOpen()) foundFiles.close();
     else if (document.activeElement === address && browsing) {
       // Back to the page's own address.
       setAddressEditing(false);
       address.value = pageUrl;
+      foundFiles.hideOffer();
       address.blur();
     } else if (document.activeElement === address) {
       setAddressEditing(false);
       address.value = '';
+      foundFiles.hideOffer();
       forget();
     }
   }
