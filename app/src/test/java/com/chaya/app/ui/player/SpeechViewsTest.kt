@@ -56,7 +56,8 @@ class SpeechViewsTest {
         composeRule.setContent {
             MakeSubtitlesCard(state = Making.Listening(42), fetched = { true }, onMake = {}, onStop = { stopped++ })
         }
-        composeRule.onNodeWithText("Listening · 42%").assertExists()
+        composeRule.onNodeWithText("Listening").assertExists()
+        composeRule.onNodeWithText(" · 42%").assertExists()
         composeRule.onNodeWithText("Stop").performClick()
         assertEquals(1, stopped)
     }
@@ -108,7 +109,8 @@ class SpeechViewsTest {
         composeRule.onNodeWithText("Set up AI model").performClick()
         assertEquals(1, setUp)
         state = Making.Listening(40, service = "Groq")
-        composeRule.onNodeWithText("Groq is listening · 40%").assertExists()
+        composeRule.onNodeWithText("Groq is listening").assertExists()
+        composeRule.onNodeWithText(" · 40%").assertExists()
         composeRule.onNodeWithText("The sound is sent to Groq five minutes at a time. You can leave Chaya; it carries on with a notification.").assertExists()
     }
 

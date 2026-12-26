@@ -39,6 +39,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       # The pins live in app/build.gradle.kts (val enginePackages = listOf("name==version", ...)); read them from there.
       - name: Install the packages the app ships, at its pinned versions
         run: |

@@ -11,6 +11,9 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.ui.theme.ChayaMotion
 import com.chaya.app.ui.theme.LocalReducedMotion
@@ -38,16 +41,43 @@ internal object TabSwipe {
 /**
  * Swiping sideways on this element shows the tab beside the one shown; [onSwipe] gets the step (see
  * [TabSwipe.stepFor]). Taps still reach the buttons inside: the swipe takes the touch only once it has moved
- * sideways past the touch slop.
+ * sideways past the touch slop. Also exposes conditional TalkBack custom actions for adjacent tabs without
+ * merging child buttons.
  */
-internal fun Modifier.swipeBetweenTabs(onSwipe: (step: Int) -> Unit): Modifier = composed {
+internal fun Modifier.swipeBetweenTabs(
+    hasPrevious: Boolean = true,
+    hasNext: Boolean = true,
+    onSwipe: (step: Int) -> Unit,
+): Modifier = composed {
     val reducedMotion = LocalReducedMotion.current
     val offset = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val currentOnSwipe by rememberUpdatedState(onSwipe)
     val distance = with(LocalDensity.current) { TabSwipe.DISTANCE.toPx() }
     // The touch is read outside the layer that moves, so the bar following the finger does not change the drag.
-    pointerInput(reducedMotion) {
+    semantics {
+        val actions = buildList {
+            if (hasPrevious) {
+                add(
+                    CustomAccessibilityAction("Previous tab") {
+                        currentOnSwipe(-1)
+                        true
+                    },
+                )
+            }
+            if (hasNext) {
+                add(
+                    CustomAccessibilityAction("Next tab") {
+                        currentOnSwipe(1)
+                        true
+                    },
+                )
+            }
+        }
+        if (actions.isNotEmpty()) {
+            customActions = actions
+        }
+    }.pointerInput(reducedMotion) {
         var dragged = 0f
         detectHorizontalDragGestures(
             onDragStart = { dragged = 0f },

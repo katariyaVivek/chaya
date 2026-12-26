@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +37,7 @@ import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -58,6 +61,7 @@ private val COMMON_LANGUAGES = listOf(
  * (a language and a model each), one shown with the video or none. The one shown goes under the original or in its
  * place, and a whole one can become the video's subtitles (*Keep only English*), which the player asks first.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TranslateSheet(
     from: String,
@@ -93,11 +97,19 @@ fun TranslateSheet(
         }
         when (state) {
             is Translating.Running -> {
-                Text(
-                    "Translating into ${languageName(state.to)} · ${state.done} of ${state.total} lines",
-                    color = NightInk,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                FlowRow {
+                    Text(
+                        "Translating into ${languageName(state.to)}",
+                        color = NightInk,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
+                    Text(
+                        " · ${state.done} of ${state.total} lines",
+                        color = NightInk,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
                 LinearProgressIndicator(
                     progress = { if (state.total == 0) 0f else state.done / state.total.toFloat() },
                     color = StageAmber,
