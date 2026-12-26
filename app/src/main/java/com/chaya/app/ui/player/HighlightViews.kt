@@ -37,6 +37,7 @@ import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Highlight
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
@@ -159,7 +160,12 @@ fun HighlightsSheet(
         }
         when (state) {
             Finding.Running -> {
-                Text("Finding highlights…", color = NightInk, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Finding highlights…",
+                    color = NightInk,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.politeLiveRegion(),
+                )
                 LinearProgressIndicator(color = StageAmber, trackColor = NightContainer, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
             }

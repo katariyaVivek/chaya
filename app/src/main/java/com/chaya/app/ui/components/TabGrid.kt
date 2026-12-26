@@ -202,6 +202,7 @@ fun TabGrid(
                     text = if (query.isBlank()) "No tabs open" else "No tab matches “${query.trim()}”",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.politeLiveRegion(),
                 )
             }
         } else {

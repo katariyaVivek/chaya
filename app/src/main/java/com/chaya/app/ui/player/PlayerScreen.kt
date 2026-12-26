@@ -129,6 +129,7 @@ import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.subtitles.keepOnlyTranslation
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.TouchTargetCircleButton
+import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.NightContainer
@@ -675,12 +676,10 @@ private fun PlayerScreenContent(
             )
             if (status == PlayerStatus.FAILED) {
                 val openCarefully = rememberCarefulOpener()
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                    Text(failure ?: "Chaya can't play this file.", color = NightInk, style = MaterialTheme.typography.bodyLarge)
-                    TextButton(onClick = { openCarefully(FileToOpen(task)) { openElsewhere(app, task) } }) {
-                        Text("Open in another app", color = NightInk, style = MaterialTheme.typography.titleSmall)
-                    }
-                }
+                PlayerFailureOverlay(
+                    failure = failure,
+                    onOpenElsewhere = { openCarefully(FileToOpen(task)) { openElsewhere(app, task) } },
+                )
             }
         }
     }
@@ -1762,6 +1761,26 @@ internal fun UprightMakeSubtitlesContainer(
             .padding(bottom = 150.dp),
         content = content,
     )
+}
+
+/** Failure overlay shown when [PlayerStatus.FAILED] is reached, announcing the failure assertively for TalkBack. */
+@Composable
+internal fun PlayerFailureOverlay(
+    failure: String?,
+    onOpenElsewhere: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier.padding(16.dp)) {
+        Text(
+            failure ?: "Chaya can't play this file.",
+            color = NightInk,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.assertiveLiveRegion(),
+        )
+        TextButton(onClick = onOpenElsewhere) {
+            Text("Open in another app", color = NightInk, style = MaterialTheme.typography.titleSmall)
+        }
+    }
 }
 
 /** The activity a composable's context belongs to, through any wrappers. */

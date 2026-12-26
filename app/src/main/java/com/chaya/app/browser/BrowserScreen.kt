@@ -1117,7 +1117,14 @@ fun BrowserScreen(
                 }
             },
             // Swipe sideways along the bar for the tab beside this one.
-            pillModifier = if (tabsShown) Modifier else Modifier.swipeBetweenTabs { step -> tabs.beside(step)?.let { showTab(it) } },
+            pillModifier = if (tabsShown) {
+                Modifier
+            } else {
+                Modifier.swipeBetweenTabs(
+                    hasPrevious = tabs.beside(-1) != null,
+                    hasNext = tabs.beside(1) != null,
+                ) { step -> tabs.beside(step)?.let { showTab(it) } }
+            },
         )
     }
 

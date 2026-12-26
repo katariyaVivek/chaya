@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Retime
 import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
@@ -218,7 +219,12 @@ fun FixedBar(said: String, canUndo: Boolean, onUndo: () -> Unit, modifier: Modif
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
         Row(modifier = Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(said, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
+            Text(
+                said,
+                color = NightInk,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f).padding(vertical = 12.dp).politeLiveRegion(),
+            )
             if (canUndo) {
                 TextButton(onClick = onUndo) {
                     Text("Undo", color = NightInk, style = MaterialTheme.typography.titleSmall)
