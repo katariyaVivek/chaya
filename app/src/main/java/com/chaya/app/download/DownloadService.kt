@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class DownloadService : Service() {
     private var observerJob: Job? = null
     private var waitingTimeoutJob: Job? = null
+    private var lastStartId: Int = 0
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -34,6 +35,7 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val app = application as ChayaApplication
 
         when (intent?.action) {
@@ -64,6 +66,17 @@ class DownloadService : Service() {
             }
         )
 
+        // Re-check even if observerJob is already active: StateFlow will not re-emit an unchanged empty state.
+        if (tasksNow.none { it.state.isUnderway }) {
+            // A small file can finish before the service starts, and no observer will see it.
+            announceFinished(app, tasksNow)
+            waitingTimeoutJob?.cancel()
+            waitingTimeoutJob = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(lastStartId)
+            return START_NOT_STICKY
+        }
+
         if (observerJob?.isActive != true) {
             observerJob = scope.launch {
                 app.downloadManager.downloads.collectLatest { tasks ->
@@ -71,12 +84,7 @@ class DownloadService : Service() {
                     val currentWaiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
 
                     // As each one finishes, not only when the last one does.
-                    app.completionNotices.toAnnounce(tasks).forEach { t ->
-                        safeNotify(
-                            (DownloadNotification.COMPLETE_ID_BASE + t.id).toInt(),
-                            DownloadNotification.buildCompleteNotification(this@DownloadService, t)
-                        )
-                    }
+                    announceFinished(app, tasks)
 
                     when {
                         currentActive.isNotEmpty() -> {
@@ -109,7 +117,7 @@ class DownloadService : Service() {
                             waitingTimeoutJob?.cancel()
                             waitingTimeoutJob = null
                             stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            stopSelf(lastStartId)
                         }
                     }
                 }
@@ -117,6 +125,15 @@ class DownloadService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun announceFinished(app: ChayaApplication, tasks: List<DownloadTask>) {
+        app.completionNotices.toAnnounce(tasks).forEach { t ->
+            safeNotify(
+                (DownloadNotification.COMPLETE_ID_BASE + t.id).toInt(),
+                DownloadNotification.buildCompleteNotification(this, t)
+            )
+        }
     }
 
     private fun safeNotify(id: Int, notification: android.app.Notification) {

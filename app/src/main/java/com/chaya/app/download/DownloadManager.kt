@@ -786,7 +786,6 @@ class DownloadManager(
             if (!canTake(current)) return
             current to runOf(id)
         }
-        ensureServiceRunning()
 
         scope.launch {
             val t = if (onlyIfWaiting) {
@@ -808,7 +807,10 @@ class DownloadManager(
                     runTorrent(id, newRun(id))
                     true
                 }
-                if (resumed) scope.launch { persist(id) }
+                if (resumed) {
+                    ensureServiceRunning()
+                    scope.launch { persist(id) }
+                }
             } else if (t.isArchive) {
                 downloader.awaitStopped(id)
                 beforeResumeTakes(id)
@@ -821,7 +823,10 @@ class DownloadManager(
                     runArchive(id, run)
                     true
                 }
-                if (resumed) scope.launch { persist(id) }
+                if (resumed) {
+                    ensureServiceRunning()
+                    scope.launch { persist(id) }
+                }
             } else if (t.isStream && t0.state == DownloadState.FAILED && t.lookup != null &&
                 t.error?.isDenied == true
             ) {
@@ -842,7 +847,10 @@ class DownloadManager(
                     )
                     true
                 }
-                if (resumed) scope.launch { persist(id) }
+                if (resumed) {
+                    ensureServiceRunning()
+                    scope.launch { persist(id) }
+                }
             } else if (t.hasOwnRequest || t.audioUrl != null) {
                 resumeEngineTask(t, startRun = startRun, onlyIfWaiting = onlyIfWaiting)
             } else {
@@ -892,7 +900,10 @@ class DownloadManager(
                         if (!hadFilePath) releaseReservedPath(f)
                     }
                 }
-                if (resumed) scope.launch { persist(id) }
+                if (resumed) {
+                    ensureServiceRunning()
+                    scope.launch { persist(id) }
+                }
             }
         }
     }
@@ -1423,6 +1434,7 @@ class DownloadManager(
         onlyIfWaiting: Boolean = false,
     ) {
         val (t, resumed, run) = takeForResume(asked.id, startRun = startRun, onlyIfWaiting = onlyIfWaiting) ?: return
+        ensureServiceRunning()
         // Eagerly look the link up only after a denial (401/403/RefusedAgain) when at least one track still needs to
         // be fetched: non-expiry failures and join-only retries keep their saved bytes and tracks on disk.
         val lookUpFirst = t.state == DownloadState.FAILED &&
@@ -1596,6 +1608,7 @@ class DownloadManager(
             apply(now.copy(state = DownloadState.DOWNLOADING, error = null))
             newRun(t.id)
         }
+        ensureServiceRunning()
         val fresh = try {
             relookup?.findStream(source)
         } catch (e: CancellationException) {
@@ -2355,7 +2368,6 @@ class DownloadManager(
         runAfterRestore {
             val t = find(id) ?: return@runAfterRestore
             if (!t.canSaveAsFile) return@runAfterRestore
-            ensureServiceRunning()
             startSavingAsFile(id)
         }
     }
@@ -2400,6 +2412,7 @@ class DownloadManager(
         try {
             val partial = File("${output.path}$SAVING_SUFFIX")
             apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+            ensureServiceRunning()
             val result = try {
                 activeExporter.export(id, partial) { fraction ->
                     _downloads.update { list ->
