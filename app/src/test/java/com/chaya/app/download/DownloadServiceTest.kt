@@ -350,6 +350,27 @@ class DownloadServiceTest {
     }
 
     @Test
+    fun `a download that finished before the service started is still announced, once`() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val finished = sampleTask(id = 45L, state = DownloadState.COMPLETED, title = "Small File")
+        downloadsFlow.value = listOf(finished)
+        val service = createController().get()
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+
+        val nm = shadowOf(notificationManager())
+        val expectedId = (DownloadNotification.COMPLETE_ID_BASE + finished.id).toInt()
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        assertNotNull(nm.getNotification(expectedId))
+
+        notificationManager().cancelAll()
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 2)
+        testDispatcher.scheduler.runCurrent()
+        assertNull(nm.getNotification(expectedId))
+    }
+
+    @Test
     fun `onBind returns null`() {
         val service = createController().get()
         assertNull(service.onBind(Intent(app, DownloadService::class.java)))
