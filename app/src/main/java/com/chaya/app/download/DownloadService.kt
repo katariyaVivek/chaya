@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class DownloadService : Service() {
     private var observerJob: Job? = null
     private var waitingTimeoutJob: Job? = null
+    private var lastStartId: Int = 0
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -34,6 +35,7 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val app = application as ChayaApplication
 
         when (intent?.action) {
@@ -63,6 +65,15 @@ class DownloadService : Service() {
                 DownloadNotification.buildIdleNotification(this)
             }
         )
+
+        // Re-check even if observerJob is already active: StateFlow will not re-emit an unchanged empty state.
+        if (tasksNow.none { it.state.isUnderway }) {
+            waitingTimeoutJob?.cancel()
+            waitingTimeoutJob = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(lastStartId)
+            return START_NOT_STICKY
+        }
 
         if (observerJob?.isActive != true) {
             observerJob = scope.launch {
@@ -109,7 +120,7 @@ class DownloadService : Service() {
                             waitingTimeoutJob?.cancel()
                             waitingTimeoutJob = null
                             stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            stopSelf(lastStartId)
                         }
                     }
                 }
