@@ -1169,9 +1169,12 @@ class DownloadManagerRacesTest {
             val releaseSecond = CountDownLatch(1)
             val mgr = newManager(
                 freeBytes = {
-                    if (checks.incrementAndGet() == 2) {
-                        secondInSpaceCheck.countDown()
-                        releaseSecond.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    when (checks.incrementAndGet()) {
+                        1 -> secondInSpaceCheck.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        2 -> {
+                            secondInSpaceCheck.countDown()
+                            releaseSecond.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        }
                     }
                     Long.MAX_VALUE
                 },
