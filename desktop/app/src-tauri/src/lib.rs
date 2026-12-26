@@ -60,6 +60,8 @@ struct Lookups {
     /// One lookup at a time: each is a Python process, and a second would only compete with the first.
     turn: Arc<Mutex<()>>,
     answers: Arc<Mutex<AnswerCache>>,
+    #[cfg(test)]
+    before_turn: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
 enum Answer {
@@ -133,10 +135,16 @@ impl Lookups {
         let cancel = cancel_flag();
         let _cancel_on_drop = CancelOnDrop::new(cancel.clone());
         let (engine, turn, answers) = (self.engine.clone(), self.turn.clone(), self.answers.clone());
+        #[cfg(test)]
+        let before_turn = self.before_turn.clone();
         // The engine blocks while it runs, so it gets a thread of its own and the window stays responsive.
         tauri::async_runtime::spawn_blocking(move || {
             if cancel.load(Ordering::Acquire) {
                 return Err(Failure::new(FailureKind::Network, "The lookup was cancelled."));
+            }
+            #[cfg(test)]
+            if let Some(ready) = lock(&before_turn).take() {
+                let _ = ready.send(());
             }
             let _turn = lock(&turn);
             if cancel.load(Ordering::Acquire) {
@@ -724,6 +732,8 @@ pub fn run() {
                 engine: Engine::in_folder(&engine_dir, cache_dir),
                 turn: Arc::new(Mutex::new(())),
                 answers: Arc::new(Mutex::new(AnswerCache::default())),
+                #[cfg(test)]
+                before_turn: Arc::new(Mutex::new(None)),
             });
 
             let client = chaya_core::reqwest::Client::builder()
@@ -953,7 +963,12 @@ mod tests {
             registry: chaya_core::engine::ProcessRegistry::new(),
         };
         Some((
-            Lookups { engine, turn: Arc::new(Mutex::new(())), answers: Arc::new(Mutex::new(AnswerCache::default())) },
+            Lookups {
+                engine,
+                turn: Arc::new(Mutex::new(())),
+                answers: Arc::new(Mutex::new(AnswerCache::default())),
+                before_turn: Arc::new(Mutex::new(None)),
+            },
             dir,
         ))
     }
@@ -1083,11 +1098,18 @@ print(json.dumps({"media": {"title": "OK", "formats": []}}))
         });
         locked_rx.recv().unwrap();
 
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        *lock(&lookups.before_turn) = Some(ready_tx);
+
         tauri::async_runtime::block_on(async {
             let queued = lookups.signed_in_answer(marker.display().to_string(), cookies, Answer::Refresh);
             tokio::select! {
                 _ = queued => panic!("queued lookup cannot complete while turn is held"),
-                _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+                ready = tokio::time::timeout(Duration::from_secs(5), ready_rx) => {
+                    ready
+                        .expect("queued lookup did not reach the pre-turn wait before timeout")
+                        .expect("queued lookup dropped readiness hook without signalling");
+                }
             }
             // `queued` is dropped while waiting for `turn`. Release `turn` and let its blocking thread wake up.
             let _ = release_tx.send(());
