@@ -614,20 +614,36 @@ print(json.dumps({"sites": [{"address": s, "count": 2, "whole": True, "problem":
 
     #[test]
     fn a_file_search_nobody_waits_for_is_stopped_and_a_broken_engine_is_no_answer() {
-        let Some((slow, _dir)) = fake_engine("import time; time.sleep(30)", LOOKUP_TIMEOUT) else {
+        let Some((slow, dir)) = fake_engine(
+            r#"
+import os, time
+with open(os.path.join(os.path.dirname(__file__), "started"), "w") as f:
+    f.write("1")
+time.sleep(30)
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
             return;
         };
+        let started_marker = dir.path().join("started");
         let moon = Query { words: "moon".into(), ..Query::default() };
-        let started = Instant::now();
         let cancel = cancel_flag();
         let stop = CancelOnDrop::new(cancel.clone());
+        let marker = started_marker.clone();
         let stopping = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !marker.is_file() {
+                assert!(Instant::now() < deadline, "slow file search never started");
+                thread::sleep(Duration::from_millis(10));
+            }
+            let cancelled_at = Instant::now();
             drop(stop);
+            cancelled_at
         });
         assert!(slow.search_files(Place::Archive, &moon, &cancel).is_err());
-        stopping.join().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10), "stopped, not waited for");
+        let cancelled_at = stopping.join().unwrap();
+        assert!(started_marker.is_file(), "child process must have started before cancellation");
+        assert!(cancelled_at.elapsed() < Duration::from_secs(10), "stopped, not waited for");
 
         let Some((broken, _dir)) = fake_engine("raise SystemExit(3)", LOOKUP_TIMEOUT) else {
             return;
