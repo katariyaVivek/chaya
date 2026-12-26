@@ -173,7 +173,7 @@ class DownloadServiceTest {
     }
 
     @Test
-    fun `onStartCommand returns START_NOT_STICKY and promotes immediately with idle notification when idle`() {
+    fun `onStartCommand returns START_NOT_STICKY and promotes immediately then stops foreground when idle`() {
         downloadsFlow.value = emptyList()
         val service = createController().get()
 
@@ -182,16 +182,10 @@ class DownloadServiceTest {
 
         val shadowService = shadowOf(service)
         assertEquals(DownloadNotification.NOTIFICATION_ID, shadowService.lastForegroundNotificationId)
-        val notification = shadowService.lastForegroundNotification
-        assertNotNull(notification)
-        assertEquals(
-            "Download manager",
-            notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString(),
-        )
-        assertEquals(
-            "Working…",
-            notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString(),
-        )
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.notificationShouldRemoved)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(1, shadowService.stopSelfId)
     }
 
     @Test
@@ -464,5 +458,129 @@ class DownloadServiceTest {
             "Download complete",
             completeNotification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString(),
         )
+    }
+
+    @Test
+    fun `late ACTION_PAUSE when observerJob is already active and no task is underway stops foreground and calls stopSelf with lastStartId`() {
+        val task = sampleTask(id = 70L, state = DownloadState.DOWNLOADING)
+        downloadsFlow.value = listOf(task)
+        val service = createController().get()
+        val shadowService = shadowOf(service)
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+        assertFalse(shadowService.isForegroundStopped)
+
+        // Task completes, observer stops service (startId = 1), then user taps Pause on stale notification (startId = 2).
+        downloadsFlow.value = listOf(task.copy(state = DownloadState.COMPLETED))
+        testDispatcher.scheduler.runCurrent()
+
+        val stalePause = Intent(app, DownloadService::class.java)
+            .setAction(DownloadNotification.ACTION_PAUSE)
+            .putExtra(DownloadNotification.EXTRA_DOWNLOAD_ID, task.id)
+        service.onStartCommand(stalePause, 0, 2)
+
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.notificationShouldRemoved)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(2, shadowService.stopSelfId)
+    }
+
+    @Test
+    fun `late ACTION_CANCEL when observerJob is already active and no task is underway stops foreground and calls stopSelf with lastStartId`() {
+        val task = sampleTask(id = 71L, state = DownloadState.DOWNLOADING)
+        downloadsFlow.value = listOf(task)
+        val service = createController().get()
+        val shadowService = shadowOf(service)
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+
+        downloadsFlow.value = emptyList()
+        testDispatcher.scheduler.runCurrent()
+
+        val staleCancel = Intent(app, DownloadService::class.java)
+            .setAction(DownloadNotification.ACTION_CANCEL)
+            .putExtra(DownloadNotification.EXTRA_DOWNLOAD_ID, task.id)
+        service.onStartCommand(staleCancel, 0, 3)
+
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.notificationShouldRemoved)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(3, shadowService.stopSelfId)
+    }
+
+    @Test
+    fun `bare start intent when observerJob is already active and no task is underway stops foreground and cancels waitingTimeoutJob`() {
+        DownloadService.offlineGraceMillis = 5_000L
+        val waitingTask = sampleTask(id = 72L, state = DownloadState.WAITING_FOR_NETWORK)
+        downloadsFlow.value = listOf(waitingTask)
+        val service = createController().get()
+        val shadowService = shadowOf(service)
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 1)
+        testDispatcher.scheduler.runCurrent()
+        assertFalse(shadowService.isForegroundStopped)
+
+        // Task becomes paused (no longer underway) and a bare start intent arrives before observer runs.
+        downloadsFlow.value = listOf(waitingTask.copy(state = DownloadState.PAUSED))
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 4)
+
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.notificationShouldRemoved)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(4, shadowService.stopSelfId)
+
+        testDispatcher.scheduler.advanceTimeBy(DownloadService.offlineGraceMillis + 1_000L)
+        testDispatcher.scheduler.runCurrent()
+        verify(exactly = 0) { mockDownloadManager.pauseWaitingTasks() }
+    }
+
+    @Test
+    fun `observerJob stops with lastStartId rather than bare stopSelf so a newer startId is not cancelled`() {
+        val task = sampleTask(id = 73L, state = DownloadState.DOWNLOADING)
+        downloadsFlow.value = listOf(task)
+        val service = createController().get()
+        val shadowService = shadowOf(service)
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 5)
+        testDispatcher.scheduler.runCurrent()
+        assertFalse(shadowService.isStoppedBySelf)
+
+        downloadsFlow.value = emptyList()
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(5, shadowService.stopSelfId)
+
+        // A newer onStartCommand arrives with startId = 6 and an active task: the earlier stopSelf(5) does not match 6,
+        // and the service promotes to the new active task's notification.
+        val nextTask = sampleTask(id = 74L, state = DownloadState.DOWNLOADING, title = "Next Video")
+        downloadsFlow.value = listOf(nextTask)
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 6)
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(5, shadowService.stopSelfId)
+        assertFalse(shadowService.isForegroundStopped)
+        assertEquals(
+            "Next Video",
+            shadowService.lastForegroundNotification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString(),
+        )
+    }
+
+    @Test
+    fun `fresh onStartCommand when idle promotes immediately then stops foreground with startId`() {
+        downloadsFlow.value = emptyList()
+        val service = createController().get()
+        val shadowService = shadowOf(service)
+
+        service.onStartCommand(Intent(app, DownloadService::class.java), 0, 9)
+
+        assertEquals(DownloadNotification.NOTIFICATION_ID, shadowService.lastForegroundNotificationId)
+        assertTrue(shadowService.isForegroundStopped)
+        assertTrue(shadowService.notificationShouldRemoved)
+        assertTrue(shadowService.isStoppedBySelf)
+        assertEquals(9, shadowService.stopSelfId)
     }
 }
