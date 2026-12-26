@@ -549,12 +549,17 @@ class HttpDownloader(
         toCancel.forEach { it.cancel() }
     }
 
-    override fun awaitIdle(taskId: Long) {
+    override fun awaitIdle(taskId: Long) = awaitWorkers(taskId, all = true)
+
+    override fun awaitStopped(taskId: Long) = awaitWorkers(taskId, all = false)
+
+    /** Waits for the live transfers of [taskId]: [all] of them, cancelled first, or only those cancelled already. */
+    private fun awaitWorkers(taskId: Long, all: Boolean) {
         val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(awaitIdleTimeoutMs)
         while (true) {
             val pending = synchronized(transfers) {
-                transfers.remove(taskId)
-                liveByTask[taskId]?.toList().orEmpty()
+                if (all) transfers.remove(taskId)
+                liveByTask[taskId]?.filter { all || it.cancelled }.orEmpty()
             }
             if (pending.isEmpty()) return
             pending.forEach { it.cancel() }

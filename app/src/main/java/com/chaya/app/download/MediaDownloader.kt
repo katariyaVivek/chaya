@@ -43,6 +43,13 @@ interface MediaDownloader {
     fun awaitIdle(taskId: Long) {}
 
     /**
+     * Waits, as [awaitIdle] does, for transfers of [taskId] that were already cancelled, and leaves alone one started
+     * since. A pause's wait may only get its turn after the person has pressed resume; cancelling there would leave the
+     * resumed download waiting for ever.
+     */
+    fun awaitStopped(taskId: Long) = awaitIdle(taskId)
+
+    /**
      * Whether the bytes already in [saveFile] are the same as the ones [url] serves at the same place: asks for
      * one range the file already holds (its last [SPOT_CHECK_BYTES], or all it has when fewer) and compares them
      * byte for byte. The answer must be exactly that range (and [expectedTotal] long when it is known). False on any difference, on any answer but 206 for exactly that range, and on failure; the

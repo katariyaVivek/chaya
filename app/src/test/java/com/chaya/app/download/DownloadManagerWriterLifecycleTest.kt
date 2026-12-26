@@ -329,6 +329,82 @@ class DownloadManagerWriterLifecycleTest {
         assertFalse(PieceLog.fileFor(savedFile).exists())
     }
 
+    /** The real downloader, with the first wait after [armed] is set held until [release]. */
+    private class HeldFirstWait(private val real: HttpDownloader) : MediaDownloader by real {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val left = CountDownLatch(1)
+        val armed = AtomicBoolean(false)
+
+        override fun awaitIdle(taskId: Long) = held { real.awaitIdle(taskId) }
+
+        override fun awaitStopped(taskId: Long) = held { real.awaitStopped(taskId) }
+
+        private fun held(wait: () -> Unit) {
+            val first = armed.getAndSet(false)
+            if (first) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            wait()
+            if (first) left.countDown()
+        }
+    }
+
+    @Test
+    fun `a pause whose wait comes late leaves the resumed download running`() = runBlocking {
+        val data = ByteArray(40_000) { (it * 23 % 251).toByte() }
+        val asked = AtomicInteger(0)
+        val firstAsked = CountDownLatch(1)
+        val resumedAsked = CountDownLatch(1)
+        val answerFirst = CountDownLatch(1)
+        val answerResumed = CountDownLatch(1)
+        val server = MockWebServer().also { servers += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (asked.getAndIncrement() == 0) {
+                    firstAsked.countDown()
+                    answerFirst.await(10, TimeUnit.SECONDS)
+                } else {
+                    resumedAsked.countDown()
+                    answerResumed.await(10, TimeUnit.SECONDS)
+                }
+                return MockResponse().setHeader("Content-Type", "video/mp4").setBody(Buffer().write(data))
+            }
+        }
+        server.start()
+        val downloader = HeldFirstWait(HttpDownloader(chunkBytesFor = { null }))
+        val manager = newManager(downloader)
+        manager.restore()
+        manager.startDownload(
+            DownloadRequest(
+                url = server.url("/clip.mp4").toString(),
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                title = "Clip",
+                pageUrl = "https://site.example/",
+            ),
+        )
+        assertTrue("the first transfer never asked the server", firstAsked.await(5, TimeUnit.SECONDS))
+
+        val taskId = manager.downloads.value.single().id
+        downloader.armed.set(true)
+        manager.pauseDownload(taskId)
+        assertTrue("pause never waited for its transfer", downloader.entered.await(5, TimeUnit.SECONDS))
+        manager.resumeDownload(taskId)
+        assertTrue("resume never asked the server", resumedAsked.await(5, TimeUnit.SECONDS))
+        // Only now does the pause's wait get its turn, with the resumed transfer under way.
+        downloader.release.countDown()
+        assertTrue("the pause's wait never ended", downloader.left.await(10, TimeUnit.SECONDS))
+        answerFirst.countDown()
+        answerResumed.countDown()
+
+        val completed = withTimeout(15_000) {
+            manager.downloads.first { it.singleOrNull()?.state == DownloadState.COMPLETED }.single()
+        }
+        assertArrayEquals(data, File(completed.filePath!!).readBytes())
+    }
+
     @Test
     fun `try again on denied two-track engine download awaits quiescence before holdsSameBytes and start`() = runBlocking {
         val downloader = RetiringWriterDownloader(
