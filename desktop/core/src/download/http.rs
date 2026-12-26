@@ -39,6 +39,18 @@ pub(crate) fn without_credentials(headers: &BTreeMap<String, String>) -> BTreeMa
         .collect()
 }
 
+/// Serializes `headers` without credential headers (`Cookie`, `Authorization`, `Proxy-Authorization`), so
+/// persisted lists never write sign-in credentials to disk while keeping them in memory for the running session.
+pub(crate) fn serialize_without_credentials<S>(
+    headers: &BTreeMap<String, String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    without_credentials(headers).serialize(serializer)
+}
+
 /// Whether `target` and `source` both use HTTP(S) and share the same `url::Origin`.
 pub(crate) fn same_http_origin(target: &Url, source: &Url) -> bool {
     matches!(target.scheme(), "http" | "https")
@@ -69,7 +81,7 @@ pub(crate) fn headers_for_url(
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub url: String,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_without_credentials")]
     pub headers: BTreeMap<String, String>,
     /// The size the site gave (exact or estimated), used for progress totals.
     #[serde(default)]
@@ -957,5 +969,42 @@ mod tests {
             assert_eq!(result, Err(DownloadError::Http(status)), "HTTP {status}");
             assert_eq!(server.requests().len(), 1, "HTTP {status} must not be retried");
         }
+    }
+
+    #[test]
+    fn source_serialization_strips_credential_headers_case_insensitively() {
+        let headers: BTreeMap<String, String> = [
+            ("Cookie", "sid=secret-1"),
+            ("cookie", "sid=secret-2"),
+            ("COOKIE", "sid=secret-3"),
+            ("Authorization", "Bearer secret-a"),
+            ("aUtHoRiZaTiOn", "Bearer secret-b"),
+            ("Proxy-Authorization", "Basic secret-p1"),
+            ("PROXY-AUTHORIZATION", "Basic secret-p2"),
+            ("User-Agent", "Chaya-test"),
+            ("Referer", "https://site.example/watch"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let source =
+            Source { url: "https://media.example/video.mp4".into(), headers: headers.clone(), ..Source::default() };
+
+        let json = serde_json::to_string(&source).unwrap();
+        let lower = json.to_ascii_lowercase();
+        for forbidden in ["secret-1", "secret-2", "secret-3", "secret-a", "secret-b", "secret-p1", "secret-p2"] {
+            assert!(!lower.contains(forbidden), "serialized Source leaked {forbidden}: {json}");
+        }
+
+        let decoded: Source = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.headers,
+            BTreeMap::from([
+                ("Referer".to_string(), "https://site.example/watch".to_string()),
+                ("User-Agent".to_string(), "Chaya-test".to_string()),
+            ])
+        );
+        // In-memory headers remain intact for the active session.
+        assert_eq!(source.headers, headers);
     }
 }
