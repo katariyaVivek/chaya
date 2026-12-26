@@ -25,6 +25,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -474,6 +475,54 @@ class DownloadManagerWriterLifecycleTest {
         val remaining = File(basePath).parentFile?.listFiles()?.filter { it.name.startsWith("deleted") }.orEmpty()
         assertEquals("no orphaned media, track, .pieces, or .pieces*.tmp files may remain", emptyList<File>(), remaining)
         assertEquals(null, dao.getById(task.id))
+    }
+
+    @Test
+    fun `a download started while a deleted one's writer is closing keeps its own file`() = runBlocking {
+        val downloader = RetiringWriterDownloader()
+        val manager = newManager(downloader)
+        manager.restore()
+
+        // Deleted before the server answers, so no file on disk marks the name as taken.
+        manager.startDownload(plainMedia())
+        downloader.awaitStarts(1)
+        val deleted = manager.downloads.value.single()
+        downloader.writerActive.set(true)
+        manager.deleteTask(deleted.id)
+        assertTrue(downloader.awaitIdleEntered.await(5, TimeUnit.SECONDS))
+
+        manager.startDownload(plainMedia())
+        val again = withTimeout(5_000) { manager.downloads.first { it.size == 1 }.single() }
+        assertNotEquals("the deleted download's name was given out while its files were still going", deleted.filePath, again.filePath)
+        val file = File(again.filePath!!)
+        file.parentFile?.mkdirs()
+        file.writeBytes(ByteArray(64) { 0x33 })
+
+        downloader.releaseWriter.countDown()
+        manager.drainBackgroundWork()
+        assertEquals("deleting the first download took the second one's file", 64L, file.length())
+    }
+
+    @Test
+    fun `a deleted download is forgotten even if the app closes while its writer is closing`() = runBlocking {
+        val downloader = RetiringWriterDownloader()
+        val manager = newManager(downloader)
+        manager.restore()
+        manager.startDownload(plainMedia())
+        downloader.awaitStarts(1)
+        val task = manager.downloads.value.single()
+        val file = File(task.filePath!!)
+        file.parentFile?.mkdirs()
+        file.writeBytes(ByteArray(64) { 0x11 })
+        downloader.writerActive.set(true)
+
+        manager.deleteTask(task.id)
+        assertTrue(downloader.awaitIdleEntered.await(5, TimeUnit.SECONDS))
+
+        // The writer has not let go yet: what a restart would read now.
+        assertEquals("a restart would bring the deleted download back", null, dao.getById(task.id))
+        assertFalse("a restart would leave the deleted file behind", file.exists())
+        downloader.releaseWriter.countDown()
     }
 
     @Test

@@ -916,6 +916,8 @@ class DownloadManager(
             galleryExports.remove(id)?.cancel()
             val latest = find(id)
             speedSamples.remove(id)
+            // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
+            latest?.filePath?.takeUnless { latest.isTorrent }?.let(::keepNameReserved)
             _downloads.update { list -> list.filterNot { it.id == id } }
             latest
         }
@@ -937,19 +939,27 @@ class DownloadManager(
             engineStreamDownloader?.deleteStream(id)
         }
         scope.launch {
-            downloader.awaitIdle(id)
-            if (current != null) {
-                current.filePath?.let { p ->
-                    runCatching { File(p).delete() }
-                    cleanWorkFiles(p, isArchive = current.isArchive)
-                }
-                deleteSavingFilesFor(current)
-                current.exportedUri?.let { u ->
-                    galleryExporter.delete(u)
-                }
-            }
+            // Before the wait: an app closed during it must not bring the deleted download back, or keep its files.
             rowWrites.withLock { dao.delete(id) }
+            try {
+                if (current != null) deleteFilesOf(current)
+                current?.exportedUri?.let { u -> galleryExporter.delete(u) }
+                // A writer still closing can put a file back; once it has gone, nothing does.
+                downloader.awaitIdle(id)
+                if (current != null) deleteFilesOf(current)
+            } finally {
+                current?.filePath?.let { releaseReservedPath(File(it)) }
+            }
         }
+    }
+
+    /** Deletes the file [t] was saved to and everything it was working on beside it. */
+    private fun deleteFilesOf(t: DownloadTask) {
+        t.filePath?.let { p ->
+            runCatching { File(p).delete() }
+            cleanWorkFiles(p, isArchive = t.isArchive)
+        }
+        deleteSavingFilesFor(t)
     }
 
     /**
@@ -2868,6 +2878,13 @@ class DownloadManager(
         }
         reservedPaths.add(chosen.absolutePath)
         chosen
+    }
+
+    /** Keeps the name of a download being deleted from new ones, until [releaseReservedPath]. */
+    private fun keepNameReserved(path: String) {
+        synchronized(fileNameLock) {
+            reservedPaths.add(File(path).absolutePath)
+        }
     }
 
     private fun releaseReservedPath(file: File) {
