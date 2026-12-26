@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -31,11 +32,17 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import android.graphics.Bitmap
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
+import com.chaya.app.ui.player.Watched
 import com.chaya.app.ui.theme.ChayaTheme
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,6 +65,7 @@ class HomeDeckTest {
     private val now = System.currentTimeMillis()
     private val events = mutableListOf<String>()
     private var tasks by mutableStateOf(listOf(task(3), task(2), task(1)))
+    private var watched by mutableStateOf<Map<Long, Watched>>(emptyMap())
     private var seenAt by mutableStateOf(0L)
     private var fontScale by mutableStateOf(1f)
 
@@ -76,6 +84,7 @@ class HomeDeckTest {
                         files = null,
                         onPlace = { events += "place $it" },
                         actions = DownloadActions(play = { events += "play $it" }, resume = { events += "again $it" }, pause = { events += "pause $it" }),
+                        watched = watched,
                         failuresSeenAt = seenAt,
                         onFailuresSeen = { seenAt = now },
                     )
@@ -390,5 +399,93 @@ class HomeDeckTest {
         composeRule.waitForIdle()
 
         card("Video 1").assertExists()
+    }
+
+    private fun createTallWhiteCover(): File {
+        val file = File.createTempFile("tall-white-cover-", ".png")
+        val bitmap = Bitmap.createBitmap(120, 240, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.WHITE)
+        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        return file
+    }
+
+    @Test
+    fun `partially watched tall card keeps text band, feather, and progress track displayed and unclipped at 1x and 2x text`() {
+        val coverFile = createTallWhiteCover()
+        try {
+            val title = "A tall bright cover with a long title for readability"
+            tasks = listOf(
+                task(1, title = title).copy(
+                    thumbnailUrl = coverFile.toURI().toString(),
+                ),
+            )
+            watched = mapOf(1L to Watched(atMs = 30_000L, lengthMs = 60_000L, stoppedAt = now - 60_000L))
+            composeRule.setContent(home)
+
+            for (scale in listOf(1f, 2f)) {
+                fontScale = scale
+                composeRule.waitForIdle()
+
+                val cardBounds = card(title).getUnclippedBoundsInRoot()
+                val feather = composeRule.onNodeWithTag(DECK_TEXT_FEATHER_TAG, useUnmergedTree = true)
+                val band = composeRule.onNodeWithTag(DECK_TEXT_BAND_TAG, useUnmergedTree = true)
+                val track = composeRule.onNodeWithTag(DECK_PROGRESS_TRACK_TAG, useUnmergedTree = true)
+                val whyNode = composeRule.onNodeWithText("You stopped at 0:30", useUnmergedTree = true)
+                val titleNode = composeRule.onNodeWithText(title, useUnmergedTree = true)
+
+                feather.assertIsDisplayed()
+                band.assertIsDisplayed()
+                track.assertIsDisplayed()
+                whyNode.assertIsDisplayed()
+                titleNode.assertIsDisplayed()
+
+                val featherBounds = feather.getUnclippedBoundsInRoot()
+                val bandBounds = band.getUnclippedBoundsInRoot()
+                val trackBounds = track.getUnclippedBoundsInRoot()
+                val whyBounds = whyNode.getUnclippedBoundsInRoot()
+                val titleBounds = titleNode.getUnclippedBoundsInRoot()
+
+                assertTrue(
+                    "At ${scale}x feather should be ~48dp tall, got ${featherBounds.height}",
+                    abs((featherBounds.height - 48.dp).value) <= 1f,
+                )
+                assertTrue(
+                    "At ${scale}x feather should sit directly above text band: feather.bottom=${featherBounds.bottom}, band.top=${bandBounds.top}",
+                    abs((featherBounds.bottom - bandBounds.top).value) <= 1f,
+                )
+                assertTrue(
+                    "At ${scale}x text band should stay inside card bounds: band=$bandBounds card=$cardBounds",
+                    bandBounds.top >= cardBounds.top - 1.dp && bandBounds.bottom <= cardBounds.bottom + 1.dp,
+                )
+                assertTrue(
+                    "At ${scale}x reason label should sit inside opaque text band: why=$whyBounds band=$bandBounds",
+                    whyBounds.top >= bandBounds.top - 1.dp && whyBounds.bottom <= bandBounds.bottom + 1.dp,
+                )
+                assertTrue(
+                    "At ${scale}x title should sit inside opaque text band: title=$titleBounds band=$bandBounds",
+                    titleBounds.top >= bandBounds.top - 1.dp && titleBounds.bottom <= bandBounds.bottom + 1.dp,
+                )
+                assertTrue(
+                    "At ${scale}x progress track should be ~4dp tall at card bottom inside opaque band: track=$trackBounds band=$bandBounds card=$cardBounds",
+                    abs((trackBounds.height - 4.dp).value) <= 1f &&
+                        trackBounds.top >= bandBounds.top - 1.dp &&
+                        trackBounds.bottom <= cardBounds.bottom + 1.dp,
+                )
+            }
+        } finally {
+            coverFile.delete()
+        }
+    }
+
+    @Test
+    fun `unwatched card hides the progress track while keeping the text band and feather`() {
+        tasks = listOf(task(1, title = "Unwatched clip"))
+        watched = mapOf(1L to Watched(atMs = 0L, lengthMs = 60_000L, stoppedAt = now - 60_000L))
+        composeRule.setContent(home)
+
+        composeRule.onNodeWithTag(DECK_TEXT_FEATHER_TAG, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(DECK_TEXT_BAND_TAG, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(DECK_PROGRESS_TRACK_TAG, useUnmergedTree = true).assertDoesNotExist()
     }
 }

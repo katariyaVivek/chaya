@@ -66,6 +66,12 @@ internal fun mimeTypeFor(extension: String, audioOnly: Boolean): String = when (
     "m4a" -> "audio/mp4"
     "mp3" -> "audio/mpeg"
     "ogg", "opus" -> "audio/ogg"
+    "flac" -> "audio/flac"
+    "wav" -> "audio/wav"
+    "aac" -> "audio/aac"
+    "mkv" -> "video/x-matroska"
+    "avi" -> "video/x-msvideo"
+    "3gp" -> "video/3gpp"
     "webm" -> if (audioOnly) "audio/webm" else "video/webm"
     "mov" -> "video/quicktime"
     else -> if (audioOnly) "audio/mp4" else "video/mp4"
@@ -84,7 +90,11 @@ fun PostItem.toDownloadRequest(
 ): DownloadRequest {
     val title = media.title.trim().ifEmpty { "Post" }
     val named = if (count > 1) "$title ($number of $count)" else title
-    val extension = ext.lowercase().takeIf { it.isNotEmpty() } ?: if (isVideo) "mp4" else "jpg"
+    val extension = ext.lowercase().takeIf { it.isNotEmpty() } ?: when (kind) {
+        ItemKind.PICTURE -> "jpg"
+        ItemKind.VIDEO -> "mp4"
+        ItemKind.SOUND -> "mp3"
+    }
     val page = pageUrl ?: media.pageUrl
     return DownloadRequest(
         url = url,
@@ -93,8 +103,8 @@ fun PostItem.toDownloadRequest(
         fileName = "$named.$extension",
         mimeType = mimeType,
         title = named,
-        // A picture is its own poster; a video in a post has none of its own, so the post's is used.
-        thumbnailUrl = if (isVideo) media.thumbnailUrl else url,
+        // A picture is its own poster; a video or a sound has none of its own, so the post's is used.
+        thumbnailUrl = if (kind == ItemKind.PICTURE) url else media.thumbnailUrl,
         // The post's address and title: its files share it, so the library shows them as one tile.
         groupKey = if (count > 1) groupKeyOf(page, title) else null,
         lookup = page?.let {

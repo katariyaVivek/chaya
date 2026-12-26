@@ -194,7 +194,13 @@ impl Engine {
 
     /// Looks `url` up, stopping promptly if `cancel` turns true.
     pub fn look_up_with_cancel(&self, url: &str, cancel: &CancelFlag) -> Result<Media, Failure> {
-        self.extract(url, None, None, cancel)
+        self.extract(url, None, None, false, cancel)
+    }
+
+    /// As `look_up_with_cancel`; when yt-dlp has no reader for the link's site, the page itself is read for what it
+    /// plays or shows (`chaya_engine.page_media`).
+    pub fn look_up_page_with_cancel(&self, url: &str, cancel: &CancelFlag) -> Result<Media, Failure> {
+        self.extract(url, None, None, true, cancel)
     }
 
     /// Looks `url` up with the person's sign-in for its site (`session::CookieFile`), only when they chose it.
@@ -209,7 +215,7 @@ impl Engine {
         cookies: &Path,
         cancel: &CancelFlag,
     ) -> Result<Media, Failure> {
-        self.extract(url, None, Some(cookies), cancel)
+        self.extract(url, None, Some(cookies), false, cancel)
     }
 
     /// Looks up a stream's own address, found on the page at `referer` (an HLS playlist, a DASH manifest), for its
@@ -227,7 +233,7 @@ impl Engine {
         cookies: Option<&Path>,
         cancel: &CancelFlag,
     ) -> Result<Media, Failure> {
-        self.extract(url, Some(referer), cookies, cancel)
+        self.extract(url, Some(referer), cookies, false, cancel)
     }
 
     fn extract(
@@ -235,6 +241,7 @@ impl Engine {
         url: &str,
         referer: Option<&str>,
         cookies: Option<&Path>,
+        page: bool,
         cancel: &CancelFlag,
     ) -> Result<Media, Failure> {
         let mut args: Vec<OsString> =
@@ -244,6 +251,9 @@ impl Engine {
         }
         if let Some(referer) = referer {
             args.extend(["--referer".into(), referer.into()]);
+        }
+        if page {
+            args.push("--page".into());
         }
         // DASH formats with their pieces listed: the app fetches those itself (`download::stream`). And the site's
         // subtitles, which a video's download saves beside it (`subtitles`).
@@ -295,7 +305,7 @@ impl Engine {
         if query.newest {
             args.push("--newest".into());
         }
-        if place == Place::Mine {
+        if matches!(place, Place::Mine | Place::Known) {
             args.extend(sites_args(&query.sites));
         }
         // After "--", so words that start with a dash are still words.
@@ -540,6 +550,8 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
             engine.js_runtime.as_ref().unwrap().display()
         );
         assert_eq!(media.title, expected);
+        let of_a_page = engine.look_up_page_with_cancel("https://youtu.be/x", &cancel_flag()).unwrap();
+        assert_eq!(of_a_page.title, expected.replace("--fragments", "--page --fragments"));
     }
 
     #[test]
@@ -576,6 +588,10 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
         assert_eq!(
             asked(Place::Mine),
             format!("search|mine|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
+        );
+        assert_eq!(
+            asked(Place::Known),
+            format!("search|known|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
         );
     }
 

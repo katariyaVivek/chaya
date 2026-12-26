@@ -237,13 +237,15 @@ class PlatformMediaParseTest {
                "http_headers": {}},
               {"url": "https://cdn.example/two.mp4", "kind": "video", "ext": "mp4", "width": null, "height": null,
                "http_headers": {"Referer": "https://www.instagram.com/"}},
-              {"kind": "image", "ext": "jpg"}
+              {"kind": "image", "ext": "jpg"},
+              {"url": "https://cdn.example/three.mp3", "kind": "audio", "ext": "mp3"}
             ]}}"""
         )
 
-        assertEquals(listOf("https://cdn.example/one.jpg", "https://cdn.example/two.mp4"), media.items.map { it.url })
-        assertFalse(media.items[0].isVideo)
-        assertTrue(media.items[1].isVideo)
+        assertEquals(listOf("one.jpg", "two.mp4", "three.mp3"), media.items.map { it.url.substringAfterLast('/') })
+        assertEquals(ItemKind.SOUND, media.items[2].kind)
+        assertEquals(ItemKind.PICTURE, media.items[0].kind)
+        assertEquals(ItemKind.VIDEO, media.items[1].kind)
         assertEquals(1350, media.items[0].height)
         assertNull(media.items[1].width)
         assertEquals(mapOf("Referer" to "https://www.instagram.com/"), media.items[1].headers)
@@ -407,7 +409,7 @@ class PlatformMediaParseTest {
                 val actual = media.items[i]
                 val ei = expItems[i]
                 assertEquals("$name item[$i]: url", ei.str("url"), actual.url)
-                assertEquals("$name item[$i]: is_video", ei.bool("is_video"), actual.isVideo)
+                assertEquals("$name item[$i]: kind", ei.str("kind"), actual.kind.noun)
                 assertEquals("$name item[$i]: ext", ei.str("ext"), actual.ext)
                 val expHeaders = ei.objList("headers").associate { it.str("name") to it.str("value") }
                 assertEquals("$name item[$i]: headers", expHeaders, actual.headers)

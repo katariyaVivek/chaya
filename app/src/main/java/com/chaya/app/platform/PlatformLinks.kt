@@ -63,6 +63,9 @@ sealed interface LinkState {
 fun interface LinkFinder {
     /** @throws PlatformException when the link can't be used. */
     suspend fun find(url: String, cookieFile: File?): PlatformMedia
+
+    /** As [find]; when the engine has no reader for the link's site, the page itself is read for what it plays or shows. */
+    suspend fun findOnPage(url: String, cookieFile: File?): PlatformMedia = find(url, cookieFile)
 }
 
 /** The browser's signed-in session for a site, in a form yt-dlp can use. */
@@ -92,6 +95,8 @@ class PlatformLinks(
     private val anyMatcher: (String) -> PlatformMatch? = PlatformMatcher::matchAny,
     private val canJoin: (PlatformFormat) -> Boolean = { Mp4Merger.canJoinPicture(it.videoCodec) },
     private val clock: () -> Long = System::currentTimeMillis,
+    /** Whether an ordinary page is read too ([LinkFinder.findOnPage]), not called unsupported. */
+    private val readsPages: Boolean = false,
 ) {
     private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
     val state: StateFlow<LinkState> = _state.asStateFlow()
@@ -168,7 +173,7 @@ class PlatformLinks(
     private suspend fun resolve(match: PlatformMatch, useSignIn: Boolean): LinkState {
         val cookies = if (useSignIn) signIn.cookieFile(match.platform) else null
         return try {
-            val media = finder.find(match.url, cookies)
+            val media = if (readsPages) finder.findOnPage(match.url, cookies) else finder.find(match.url, cookies)
             val choices = FormatSelector.choices(media, canJoin)
             when {
                 media.items.isNotEmpty() -> LinkState.FoundPost(match, media, cookies != null).also { remember(it) }
