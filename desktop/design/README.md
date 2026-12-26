@@ -209,6 +209,7 @@ While the field holds words, not a link, a chip at its end offers *Find files*, 
 found by name are Home's, in place of the video and the shelf until closed: *Newest first*, *Only your sites* and the
 kinds as chips, then rows as *Found on this page* has them, with a 104px 16:9 picture in place of the icon (which shows
 without one), each with *Open folder* and *Save*, *Look it up* for a video's page, *Open page*, or *Open in torrent app*.
+What is remembered of the person's sites is listed at once, and a row stays the same one when the sites' own answer adds to it.
 *Your sites* beside the title opens a panel above the chips: a field, the suggested plugin until it is added, and each site with what is known of it and *Remove*.
 A search plugin is warned of under the field, and added when Add is pressed again. A saved file that is a program is
 warned of the same way, in a notice, and opened when it is opened again.

@@ -81,12 +81,16 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
     private val searches = Dispatchers.IO.limitedParallelism(2 * FileSource.entries.size)
 
     /** Asks one source for files (`chaya_engine.search`). */
-    override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> =
+    override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> = ask(source.id, source, query)
+
+    override suspend fun known(query: FileQuery): List<FoundFile> = ask("known", FileSource.MINE, query)
+
+    private suspend fun ask(name: String, source: FileSource, query: FileQuery): List<FoundFile> =
         withContext(searches) {
             val answer = try {
                 python().getModule("chaya_engine.search")
                     .callAttr(
-                        "search", source.id, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
+                        "search", name, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
                         query.sites.joinToString("\n"), box,
                     )
                     .toString()

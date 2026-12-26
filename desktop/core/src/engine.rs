@@ -295,7 +295,7 @@ impl Engine {
         if query.newest {
             args.push("--newest".into());
         }
-        if place == Place::Mine {
+        if matches!(place, Place::Mine | Place::Known) {
             args.extend(sites_args(&query.sites));
         }
         // After "--", so words that start with a dash are still words.
@@ -576,6 +576,10 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
         assert_eq!(
             asked(Place::Mine),
             format!("search|mine|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
+        );
+        assert_eq!(
+            asked(Place::Known),
+            format!("search|known|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
         );
     }
 

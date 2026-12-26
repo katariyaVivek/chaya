@@ -93,6 +93,12 @@ export function answered(run, place, { files, problem }) {
   return { ...run, answers: { ...run.answers, [place]: answer } };
 }
 
+/** `run` with what is remembered of the person's sites, to show while they are asked; nothing once they have answered. */
+export function knownAlready(run, files) {
+  if (run.answers.mine?.state !== 'looking' || !files.length) return run;
+  return { ...run, answers: { ...run.answers, mine: { state: 'looking', files } } };
+}
+
 /** `run` with the places that failed looking again; what the others found is kept. */
 export function again(run) {
   const answers = Object.entries(run.answers).map(([place, a]) => [place, a.state === 'failed' ? { state: 'looking' } : a]);
@@ -108,8 +114,8 @@ export function placesIn(run, state) {
  * first. A file two places list shows once, a torrent as the one more people share. */
 export function filesOf(run) {
   const listed = new Map();
-  for (const place of placesIn(run, 'found')) {
-    for (const file of run.answers[place].files) {
+  for (const [place] of PLACES) {
+    for (const file of run.answers[place]?.files ?? []) {
       const same = /^magnet:.*[?&]xt=urn:btih:(\w+)/i.exec(file.url)?.[1].toLowerCase() ?? file.url;
       if (!listed.has(same) || (file.seeds ?? 0) > (listed.get(same).seeds ?? 0)) listed.set(same, { ...file, place });
     }
@@ -276,6 +282,14 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
 
   async function ask(place) {
     const { number: mine, query } = run;
+    if (place === 'mine') {
+      // The sites themselves are being asked, and say what is wrong
+      invoke('find_files', { run: mine, place: 'known', query }).catch(() => []).then((files) => {
+        if (run?.number !== mine) return;
+        run = knownAlready(run, files);
+        draw();
+      });
+    }
     let answer;
     try {
       answer = { files: await invoke('find_files', { run: mine, place, query }) };
@@ -319,7 +333,11 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   }
 
   function drawFiles(files) {
-    for (const file of files) if (!items.has(file.url)) items.set(file.url, item(file));
+    for (const file of files) {
+      const shown = items.get(file.url);
+      if (shown) describe(shown, file);
+      else items.set(file.url, item(file));
+    }
     const order = files.map((file) => items.get(file.url));
     if (order.length === list.children.length && order.every((el, i) => list.children[i] === el)) return;
     // Moving one makes room for closer names; only the new ones make their entrance, and the focus stays where it was.
@@ -329,10 +347,19 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     focused?.focus({ preventScroll: true });
   }
 
-  function item(file) {
-    const el = template.content.firstElementChild.cloneNode(true);
-    el.querySelector('use').setAttribute('href', `#${file.page ? 'i-page' : (FILE_ICON[file.kind] ?? 'i-file')}`);
-    if (file.thumbnail?.startsWith('https://')) {
+  /** What is said of `file`: a later answer may know more of it than the first, such as its size or picture. */
+  function describe(el, file) {
+    const name = el.querySelector('.found__name');
+    const meta = el.querySelector('.found__meta');
+    const detail = detailOf(file, { size, clock });
+    if (name.textContent !== file.name) {
+      name.textContent = file.name;
+      name.title = file.name;
+    }
+    if (meta.textContent !== detail) meta.textContent = detail;
+    if (file.thumbnail?.startsWith('https://') && el.pictured !== file.thumbnail) {
+      el.pictured = file.thumbnail;
+      el.querySelector('.found__icon img')?.remove();
       // The kind's icon stays under it, and shows when the picture cannot be had
       const picture = document.createElement('img');
       picture.alt = '';
@@ -342,10 +369,12 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
       picture.src = file.thumbnail;
       el.querySelector('.found__icon').append(picture);
     }
-    const name = el.querySelector('.found__name');
-    name.textContent = file.name;
-    name.title = file.name;
-    el.querySelector('.found__meta').textContent = detailOf(file, { size, clock });
+  }
+
+  function item(file) {
+    const el = template.content.firstElementChild.cloneNode(true);
+    el.querySelector('use').setAttribute('href', `#${file.page ? 'i-page' : (FILE_ICON[file.kind] ?? 'i-file')}`);
+    describe(el, file);
     const action = el.querySelector('.found__action');
     if (file.url.startsWith('magnet:')) {
       const state = el.querySelector('.found__state');

@@ -180,10 +180,14 @@ and video ads emptied on every site.
   names and addresses), `archive` (the Internet Archive's search with `~`, then the files inside each item), `eyedex`
   (its results page; it forgives no typo, so words it does not know are asked again as ODCrawler's names spell them) or
   `sites` (yt-dlp's `ytsearch` and `scsearch`), one of `catalogs.py` (Dailymotion, PeerTube, Audius, NASA, F-Droid,
-  arXiv), `torrents` (`torrents.py`) or `mine`, the person's own. It answers JSON: results, or why there are none.
+  arXiv), `torrents` (`torrents.py`), `mine`, the person's own, or `known`, what is remembered of those. It answers JSON: results, or why there are none.
 - `own_sites.py` reads the sites the person lists: front page, feeds, sitemap, then the pages these lead to, a few
   seconds at every search, remembered as one JSON file a site in the cache folder. `status` reads them when the list
-  changes, and forgets any site no longer in it: the app's list is the only list.
+  changes, and forgets any site no longer in it: the app's list is the only list. Pages come over six connections a
+  site, each used again for the next page, and are taken in in the order they were met.
+  Both apps ask `known` beside `mine`: it asks nobody, so its files show at once (`SourceAnswer.Known`, `knownAlready`)
+  until the full answer takes their place. `names.py` keeps the words of a site's names by length and picks the few worth
+  scoring; it may pick too many, never too few (`test_names.py` compares it with scoring every name).
   It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
   before it is kept, and never run in the engine on the phone but in `PluginBox` (`plugins/PluginBox.kt`,

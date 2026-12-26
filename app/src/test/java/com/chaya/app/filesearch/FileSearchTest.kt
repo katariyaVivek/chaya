@@ -136,6 +136,11 @@ class FileSearchTest {
             asked += source to query
             return withContext(NonCancellable) { answer(source, query.words).await() }
         }
+
+        val remembered = mutableMapOf<String, CompletableDeferred<List<FoundFile>>>()
+
+        override suspend fun known(query: FileQuery): List<FoundFile> =
+            withContext(NonCancellable) { remembered[query.words]?.await().orEmpty() }
     }
 
     private val sources = Sources()
@@ -166,6 +171,63 @@ class FileSearchTest {
         // ODCrawler comes first of two as close
         assertEquals(listOf("a", "b", "d", "c"), search.run.value!!.files.map { it.name })
         assertEquals(listOf(FileSource.EYEDEX, FileSource.SITES), search.run.value!!.looking)
+    }
+
+    @Test
+    fun `what is remembered of the person's sites shows at once, until they have answered`() = runTest {
+        val search = search()
+        val query = FileQuery("bunny", onlyMine = true, sites = listOf("https://a.example/"))
+        sources.remembered["bunny"] = CompletableDeferred(listOf(file("a", FileSource.MINE, 90), file("gone", FileSource.MINE, 80)))
+        search.search(query)
+        runCurrent()
+        assertEquals(listOf("a", "gone"), search.run.value!!.files.map { it.name })
+        assertEquals("still looking", listOf(FileSource.MINE), search.run.value!!.looking)
+
+        sources.answer(FileSource.MINE, "bunny").complete(listOf(file("a", FileSource.MINE, 90), file("new", FileSource.MINE, 70)))
+        runCurrent()
+        assertEquals(listOf("a", "new"), search.run.value!!.files.map { it.name })
+        assertNull(search.run.value!!.lookingWords)
+    }
+
+    @Test
+    fun `what is remembered is dropped when it comes after the full answer or for a search left`() = runTest {
+        val search = search()
+        val sites = listOf("https://a.example/")
+        val late = listOf("bunny", "moon").associateWith { CompletableDeferred<List<FoundFile>>() }
+        sources.remembered += late
+        sources.answer(FileSource.MINE, "bunny").complete(emptyList())
+        search.search(FileQuery("bunny", onlyMine = true, sites = sites))
+        runCurrent()
+        late.getValue("bunny").complete(listOf(file("late", FileSource.MINE, 90)))
+        runCurrent()
+        assertEquals(mapOf(FileSource.MINE to SourceAnswer.Found(emptyList())), search.run.value!!.answers)
+
+        search.search(FileQuery("moon", onlyMine = true, sites = sites))
+        runCurrent()
+        search.search(FileQuery("sun", onlyMine = true, sites = sites))
+        runCurrent()
+        late.getValue("moon").complete(listOf(file("late", FileSource.MINE, 90)))
+        runCurrent()
+        assertEquals(mapOf(FileSource.MINE to SourceAnswer.Looking), search.run.value!!.answers)
+    }
+
+    @Test
+    fun `memory that cannot be read leaves the sites to answer, and Try again shows what is remembered too`() = runTest {
+        val search = search()
+        val query = FileQuery("bunny", onlyMine = true, sites = listOf("https://a.example/"))
+        sources.remembered["bunny"] = CompletableDeferred<List<FoundFile>>().apply { completeExceptionally(FileSearchException(SearchProblem.UNAVAILABLE)) }
+        search.search(query)
+        runCurrent()
+        assertEquals(mapOf(FileSource.MINE to SourceAnswer.Looking), search.run.value!!.answers)
+        sources.answer(FileSource.MINE, "bunny").completeExceptionally(FileSearchException(SearchProblem.NETWORK))
+        runCurrent()
+        assertEquals(setOf(FileSource.MINE), search.run.value!!.failed.keys)
+
+        sources.forget(FileSource.MINE, "bunny")
+        sources.remembered["bunny"] = CompletableDeferred(listOf(file("a", FileSource.MINE, 90)))
+        search.tryAgain(query.sites)
+        runCurrent()
+        assertEquals(mapOf(FileSource.MINE to SourceAnswer.Known(listOf(file("a", FileSource.MINE, 90)))), search.run.value!!.answers)
     }
 
     @Test

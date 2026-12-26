@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.net.InetAddress
 
 /**
  * The engine on a real Android: Python starting, yt-dlp importing, the QuickJS engine running yt-dlp's
@@ -131,6 +132,35 @@ class EngineOnDeviceTest {
                 assertEquals(emptyMap<String, SiteState>(), runBlocking { engine.read(emptyList()) })
             } finally {
                 plugins.put("_raw", onGitHub)
+                search.put("_on_the_internet", onTheInternet)
+            }
+        }
+    }
+
+    @Test
+    fun whatIsRememberedOfASiteIsFoundWithoutAskingIt() {
+        MockWebServer().use { server ->
+            // By number: "localhost" is no address of a site, so it is not taken for one
+            val here = InetAddress.getByName("127.0.0.1")
+            server.start(here, 0)
+            val site = "http://127.0.0.1:${server.port}/"
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path == "/") MockResponse().setHeader("Content-Type", "text/html").setBody("<a href='/moon-garden'>The moon garden</a>")
+                    else MockResponse().setResponseCode(404)
+            }
+            val search = python().getModule("chaya_engine.search")
+            val onTheInternet = search["_on_the_internet"]
+            try {
+                search.put("_on_the_internet", python().builtins["bool"])
+                val engine = PlatformEngine(context)
+                runBlocking { engine.read(listOf(site)) }
+                val asked = server.requestCount
+                val found = runBlocking { engine.known(FileQuery("mon gardn", sites = listOf(site))) }.single()
+                assertEquals(listOf("The moon garden", FoundAs.PAGE, FileSource.MINE), listOf(found.name, found.foundAs, found.source))
+                assertEquals(asked, server.requestCount)
+                runBlocking { engine.read(emptyList()) }
+            } finally {
                 search.put("_on_the_internet", onTheInternet)
             }
         }

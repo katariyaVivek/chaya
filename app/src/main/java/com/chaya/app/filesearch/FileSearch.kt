@@ -13,6 +13,9 @@ import kotlinx.coroutines.launch
 fun interface FileFinder {
     /** @throws FileSearchException when the source has no answer. */
     suspend fun find(source: FileSource, query: FileQuery): List<FoundFile>
+
+    /** What is remembered of the person's own sites, at once: [find] asks the sites themselves, which takes seconds. */
+    suspend fun known(query: FileQuery): List<FoundFile> = emptyList()
 }
 
 /** What is searched for, and where. */
@@ -38,6 +41,9 @@ data class FileQuery(
 /** How one source is getting on with a search. */
 sealed interface SourceAnswer {
     data object Looking : SourceAnswer
+
+    /** Still looking, with what was remembered from before to show meanwhile. */
+    data class Known(val files: List<FoundFile>) : SourceAnswer
     data class Found(val files: List<FoundFile>) : SourceAnswer
     data class Failed(val problem: SearchProblem) : SourceAnswer
 }
@@ -53,7 +59,13 @@ data class FileSearchRun(
      * source asked first. A file two sources list is shown once, a torrent as the one more people share.
      */
     val files: List<FoundFile> = FileSource.entries
-        .flatMap { (answers[it] as? SourceAnswer.Found)?.files.orEmpty() }
+        .flatMap {
+            when (val answer = answers[it]) {
+                is SourceAnswer.Found -> answer.files
+                is SourceAnswer.Known -> answer.files
+                else -> emptyList()
+            }
+        }
         .groupBy { it.torrent ?: it.url }
         .map { (_, same) -> same.maxBy { it.seeds ?: 0 } }
         .sortedWith(
@@ -61,7 +73,8 @@ data class FileSearchRun(
             else compareByDescending { it.score },
         )
 
-    val looking: List<FileSource> get() = answers.filterValues { it is SourceAnswer.Looking }.keys.toList()
+    val looking: List<FileSource>
+        get() = answers.filterValues { it is SourceAnswer.Looking || it is SourceAnswer.Known }.keys.toList()
 
     val failed: Map<FileSource, SearchProblem>
         get() = buildMap { answers.forEach { (source, answer) -> if (answer is SourceAnswer.Failed) put(source, answer.problem) } }
@@ -147,6 +160,7 @@ class FileSearch(
     }
 
     private fun ask(run: FileSearchRun, source: FileSource) {
+        if (source == FileSource.MINE) jobs += scope.launch { showKnown(run) }
         jobs += scope.launch {
             val answer = try {
                 SourceAnswer.Found(finder.find(source, run.query))
@@ -163,6 +177,21 @@ class FileSearch(
             }
             // Python cannot be stopped halfway, so an old search's answer can still arrive
             _run.update { now -> if (now?.number == run.number) now.copy(answers = now.answers + (source to answer)) else now }
+        }
+    }
+
+    private suspend fun showKnown(run: FileSearchRun) {
+        val files = try {
+            finder.known(run.query)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return // The sites themselves are being asked, and say what is wrong
+        }
+        _run.update { now ->
+            // The full answer may have come first
+            val awaited = now?.number == run.number && now.query == run.query && now.answers[FileSource.MINE] == SourceAnswer.Looking
+            if (now != null && awaited && files.isNotEmpty()) now.copy(answers = now.answers + (FileSource.MINE to SourceAnswer.Known(files))) else now
         }
     }
 
