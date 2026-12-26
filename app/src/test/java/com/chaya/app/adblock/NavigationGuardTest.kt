@@ -262,6 +262,30 @@ class NavigationGuardTest {
     }
 
     @Test
+    fun `a magnet link opens only when the person tapped exactly it, or a link that redirected to it`() {
+        val magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Film"
+        assertFalse(guard.appLink(magnet, isRedirect = false))
+        assertFalse(guard.appLink(magnet, isRedirect = true))
+
+        tap("")
+        assertFalse("tapping a non-link element does not allow a magnet link", guard.appLink(magnet, isRedirect = false))
+
+        tap("https://www.movies.example/watch/2")
+        assertFalse("tapping a different link does not allow a magnet link", guard.appLink(magnet, isRedirect = false))
+
+        tap(magnet)
+        assertTrue(guard.appLink(magnet, isRedirect = false))
+
+        now += NavigationGuard.REDIRECT_CHAIN_MILLIS
+        val redirectedMagnet = "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=Redirected"
+        assertFalse(guard.appLink(redirectedMagnet, isRedirect = true))
+        tap("https://tracker.example/get")
+        assertEquals(ALLOW, go("https://tracker.example/get"))
+        now += 1_000
+        assertTrue(guard.appLink(redirectedMagnet, isRedirect = true))
+    }
+
+    @Test
     fun `leads to`() {
         assertTrue(NavigationGuard.leadsTo("https://a.example/x#top", "https://a.example/x", "a.example"))
         assertTrue(NavigationGuard.leadsTo("https://a.example/x/?q=1", "https://a.example/x?q=2", "a.example"))

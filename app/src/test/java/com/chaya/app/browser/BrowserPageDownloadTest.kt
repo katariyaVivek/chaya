@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
@@ -24,6 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.room.Room
 import com.chaya.app.ChayaApplication
 import com.chaya.app.SharedLinks
+import com.chaya.app.adblock.ScriptletBridge
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadState
@@ -295,8 +298,22 @@ class BrowserPageDownloadTest {
             override fun getMethod() = "GET"
             override fun getRequestHeaders() = emptyMap<String, String>()
         }
-        return rule.runOnUiThread<Boolean> { shownWebView().let { it.webViewClient.shouldOverrideUrlLoading(it, request) } }
-            .also { rule.waitForIdle() }
+        return rule.runOnUiThread<Boolean> {
+            shownWebView().let { web ->
+                if (tapped) {
+                    val now = SystemClock.uptimeMillis()
+                    val touch = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+                    try {
+                        web.onTouchEvent(touch)
+                    } finally {
+                        touch.recycle()
+                    }
+                    (shadowOf(web).getJavascriptInterface("ChayaScriptlets") as? ScriptletBridge)
+                        ?.tap(url, web.url.orEmpty(), top = true)
+                }
+                web.webViewClient.shouldOverrideUrlLoading(web, request)
+            }
+        }.also { rule.waitForIdle() }
     }
 
     private fun torrentsStarted(count: Int) = rule.waitUntil(10_000) {
