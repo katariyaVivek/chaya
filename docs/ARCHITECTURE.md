@@ -189,6 +189,12 @@ and video ads emptied on every site.
   until the full answer takes their place. `names.py` keeps the words of a site's names by length and picks the few worth
   scoring; it may pick too many, never too few (`test_names.py` compares it with scoring every name).
   It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
+- `page_media.py` reads an ordinary page for what it plays (yt-dlp's generic reader) or links to (`own_sites`' parser),
+  when `extract` is asked with `page` (`--page`): only for a result the person saves from the list, and when such a
+  download's address is looked up again. A pasted address without it is still `unsupported` at once and opens as a page.
+  Every connection yt-dlp makes for a page goes through `_PublicRH`, to the public internet alone and without cookies.
+  The phone shows the answer in `LinkSheet` over the results, with a `PlatformLinks` of the search's own; Windows in the
+  row (`lookUpResult`). `LinkSaving.kt` starts the download for both the browser and the search.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
   before it is kept, and never run in the engine on the phone but in `PluginBox` (`plugins/PluginBox.kt`,
   `assets/plugins/`): Python compiled to WebAssembly (Pyodide, fetched by `fetchPyodide`, pinned by SHA-256), in a worker

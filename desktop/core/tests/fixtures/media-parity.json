@@ -291,7 +291,7 @@
         "items": [
           {
             "url": "https://cdn.example/p1.jpg",
-            "is_video": false,
+            "kind": "picture",
             "ext": "jpg",
             "headers": [
               {"name": "Referer", "value": "https://www.instagram.com/"}

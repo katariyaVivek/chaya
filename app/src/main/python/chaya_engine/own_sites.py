@@ -305,14 +305,15 @@ def _read_pages(index, until):
     robots, seen = _robots(index), set(index['seen'])
     line = _Line(index['site'])
     # Pages that were not there, to be asked for once more after all the others; and how many in a row were not
-    again, lost, any_there = [], 0, False
+    again, lost, any_there, tried = [], 0, False, 0
     try:
         while True:
             in_time = time.monotonic() < until
-            # A few pages at least, however short the time, so every search comes further
-            if in_time or not any_there:
+            # A few pages at least, however short the time, so every search comes further; no more, were none of them there
+            few = PAGES_AT_ONCE if in_time else PAGES_AT_ONCE - tried
+            if in_time or (few > 0 and not any_there):
                 # None are added after one that is lost, until it shows whether the connection is
-                while index['queue'] and len(line) < (PAGES_AT_ONCE if lost else 2 * PAGES_AT_ONCE):
+                while index['queue'] and len(line) < (2 * PAGES_AT_ONCE if in_time and not lost else few):
                     line.ask(index['queue'].pop(0), robots)
             else:
                 index['queue'][:0] = line.leave_unasked()
@@ -322,6 +323,7 @@ def _read_pages(index, until):
                 index['queue'], again, any_there = again, [], False
                 continue
             url, page = line.next()
+            tried += 1
             first = url == index['site']
             if isinstance(page, str):
                 if first or page == 'rate_limited':

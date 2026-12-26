@@ -106,7 +106,7 @@ class LinkRelookupTest {
 
     @Test
     fun `a post's item keeps which item it was`() {
-        val item = PostItem("https://cdn.example/two.jpg", isVideo = false, ext = "jpg", width = 1, height = 1)
+        val item = PostItem("https://cdn.example/two.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1, height = 1)
 
         val request = item.toDownloadRequest(media(), number = 2, count = 3, pageUrl = "https://www.instagram.com/p/abc/")
 
@@ -118,6 +118,18 @@ class LinkRelookupTest {
     // ---- finding it again ---- //
 
     private fun relookup(finder: Finder, signIn: SignIn = SignIn.None) = LinkRelookup(finder, signIn, canJoin = { true })
+
+    @Test
+    fun `a file found in an ordinary page is found there again`() = runBlocking {
+        val address = "https://a.example/story"
+        val fresh = picture.copy(url = "https://cdn.example/moon.mp4?expires=2")
+        val finder = object : LinkFinder {
+            override suspend fun find(url: String, cookieFile: File?) = throw PlatformException(PlatformException.Kind.UNSUPPORTED)
+            override suspend fun findOnPage(url: String, cookieFile: File?) = media(fresh).also { assertEquals(address, url) }
+        }
+        val found = LinkRelookup(finder, SignIn.None, canJoin = { true }).find(LookupSource(address, picture = fresh.identity()), wantSound = false)
+        assertEquals(fresh.url, found?.picture?.url)
+    }
 
     @Test
     fun `the same format is found by its id, with its fresh address and headers`() = runBlocking {
@@ -175,8 +187,8 @@ class LinkRelookupTest {
     @Test
     fun `a post's item is found again by its number`() = runBlocking {
         val items = listOf(
-            PostItem("https://cdn.example/one.jpg", false, "jpg", 1, 1),
-            PostItem("https://cdn.example/two-fresh.jpg", false, "jpg", 1, 1, headers = mapOf("Referer" to "r")),
+            PostItem("https://cdn.example/one.jpg", ItemKind.PICTURE, "jpg", 1, 1),
+            PostItem("https://cdn.example/two-fresh.jpg", ItemKind.PICTURE, "jpg", 1, 1, headers = mapOf("Referer" to "r")),
         )
         val finder = Finder { media(items = items).copy(formats = emptyList()) }
         val source = LookupSource("https://www.instagram.com/p/abc/", choice = LinkRelookup.itemChoice(1))

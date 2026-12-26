@@ -110,12 +110,20 @@ impl Format {
     }
 }
 
-/// One picture or video in a post: an Instagram carousel, or a tweet with several photos.
+/// What one file of a post is. A sound comes only from an ordinary page read for what it has, such as an album's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Picture,
+    Video,
+    Sound,
+}
+
+/// One picture, video or sound in a post: an Instagram carousel, a tweet with several photos, a page's files.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PostItem {
     pub url: String,
-    #[serde(rename = "isVideo")]
-    pub is_video: bool,
+    pub kind: ItemKind,
     pub ext: String,
     pub width: Option<i64>,
     pub height: Option<i64>,
@@ -172,6 +180,8 @@ pub enum FailureKind {
     NeedsLogin,
     Geo,
     Unsupported,
+    /// An ordinary page was read, and has nothing Chaya can save.
+    NothingHere,
     Unavailable,
     Live,
     NoFormat,
@@ -193,6 +203,9 @@ impl FailureKind {
             FailureKind::NeedsLogin => "This needs a signed-in account.",
             FailureKind::Geo => "This video isn't available in your country.",
             FailureKind::Unsupported => "This link isn't supported.",
+            FailureKind::NothingHere => {
+                "Nothing to save was found in this page. Open it and play the video: Chaya looks again as it plays."
+            }
             FailureKind::Unavailable => "This video is unavailable or has been removed.",
             FailureKind::Live => "This is a live broadcast. Live videos can't be saved yet.",
             FailureKind::NoFormat => "Chaya can't save any of this video's formats yet.",
@@ -211,6 +224,7 @@ impl FailureKind {
             "needs_login" => FailureKind::NeedsLogin,
             "geo" => FailureKind::Geo,
             "unsupported" => FailureKind::Unsupported,
+            "nothing_here" => FailureKind::NothingHere,
             "unavailable" => FailureKind::Unavailable,
             "live" => FailureKind::Live,
             "no_format" => FailureKind::NoFormat,
@@ -318,7 +332,11 @@ fn format(f: &Map<String, Value>) -> Option<Format> {
 fn item(i: &Map<String, Value>) -> Option<PostItem> {
     Some(PostItem {
         url: text(i, "url")?,
-        is_video: text(i, "kind").as_deref() == Some("video"),
+        kind: match text(i, "kind").as_deref() {
+            Some("video") => ItemKind::Video,
+            Some("audio") => ItemKind::Sound,
+            _ => ItemKind::Picture,
+        },
         ext: text(i, "ext").unwrap_or_else(|| "jpg".into()),
         width: integer(i, "width"),
         height: integer(i, "height"),
@@ -524,6 +542,7 @@ mod tests {
             ("needs_login", FailureKind::NeedsLogin),
             ("geo", FailureKind::Geo),
             ("unsupported", FailureKind::Unsupported),
+            ("nothing_here", FailureKind::NothingHere),
             ("unavailable", FailureKind::Unavailable),
             ("live", FailureKind::Live),
             ("rate_limited", FailureKind::RateLimited),
@@ -554,7 +573,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(media.items.len(), 2);
-        assert!(!media.items[0].is_video && media.items[1].is_video);
+        assert_eq!((media.items[0].kind, media.items[1].kind), (ItemKind::Picture, ItemKind::Video));
         assert_eq!(media.items[0].headers.get("Referer").map(String::as_str), Some("https://www.instagram.com/"));
     }
 
@@ -606,6 +625,7 @@ mod tests {
             FailureKind::NeedsLogin,
             FailureKind::Geo,
             FailureKind::Unsupported,
+            FailureKind::NothingHere,
             FailureKind::Unavailable,
             FailureKind::Live,
             FailureKind::NoFormat,
@@ -711,7 +731,7 @@ mod tests {
             assert_eq!(media.items.len(), exp_items.len(), "{name}: items len");
             for (i, (actual, ei)) in media.items.iter().zip(exp_items).enumerate() {
                 assert_eq!(actual.url, ei["url"].as_str().unwrap(), "{name} item[{i}]: url");
-                assert_eq!(actual.is_video, ei["is_video"].as_bool().unwrap(), "{name} item[{i}]: is_video");
+                assert_eq!(serde_json::json!(actual.kind), ei["kind"], "{name} item[{i}]: kind");
                 assert_eq!(actual.ext, ei["ext"].as_str().unwrap(), "{name} item[{i}]: ext");
                 let exp_headers: BTreeMap<String, String> = ei["headers"]
                     .as_array()

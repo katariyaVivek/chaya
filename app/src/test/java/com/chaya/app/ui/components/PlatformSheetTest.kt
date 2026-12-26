@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PlatformException
@@ -271,7 +272,7 @@ class PlatformSheetTest {
         ),
     )
 
-    private fun picture(n: Int) = PostItem("https://cdn.example/$n.jpg", isVideo = false, ext = "jpg", width = 1, height = 1)
+    private fun picture(n: Int) = PostItem("https://cdn.example/$n.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1, height = 1)
 
     @Test
     fun `a post shows its caption, what it holds, and saves everything from the main button`() {
@@ -286,9 +287,21 @@ class PlatformSheetTest {
     }
 
     @Test
+    fun `an album's songs are counted and saved as sounds`() {
+        val songs = (1..2).map { PostItem("https://cdn.example/$it.flac", kind = ItemKind.SOUND, ext = "flac", width = null, height = null) }
+        val saved = mutableListOf<List<Int>>()
+        show(post(*songs.toTypedArray()), onSavePost = { saved += it })
+
+        composeRule.onNodeWithText("someone · 2 sounds · Instagram").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Save sound 1 of 2").performClick()
+        assertEquals(listOf(listOf(0)), saved)
+        assertEquals("audio/flac", songs[0].mimeType)
+    }
+
+    @Test
     fun `tapping one item saves just that one`() {
         val saved = mutableListOf<List<Int>>()
-        val clip = PostItem("https://cdn.example/clip.mp4", isVideo = true, ext = "mp4", width = 1, height = 1)
+        val clip = PostItem("https://cdn.example/clip.mp4", kind = ItemKind.VIDEO, ext = "mp4", width = 1, height = 1)
         show(post(picture(1), clip), onSavePost = { saved += it })
 
         composeRule.onNodeWithText("someone · 2 items · Instagram").assertIsDisplayed()

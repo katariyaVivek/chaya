@@ -42,6 +42,7 @@ import com.chaya.app.library.ViewerPage
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.MediaKind
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.EngineSets
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
@@ -333,8 +334,8 @@ class AccessibilitySemanticsTest {
                         isLive = false,
                         formats = emptyList(),
                         items = listOf(
-                            PostItem(url = "https://cdn.example/1.jpg", ext = "jpg", isVideo = false, width = 1, height = 1),
-                            PostItem(url = "https://cdn.example/2.jpg", ext = "jpg", isVideo = false, width = 1, height = 1),
+                            PostItem(url = "https://cdn.example/1.jpg", ext = "jpg", kind = ItemKind.PICTURE, width = 1, height = 1),
+                            PostItem(url = "https://cdn.example/2.jpg", ext = "jpg", kind = ItemKind.PICTURE, width = 1, height = 1),
                         ),
                     ),
                 ),

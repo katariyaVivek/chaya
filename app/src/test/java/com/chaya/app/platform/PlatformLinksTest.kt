@@ -61,6 +61,23 @@ class PlatformLinksTest {
     }
 
     @Test
+    fun `an ordinary page is read for what it has only by those that ask for it`() = runTest {
+        val pages = mutableListOf<String>()
+        val finder = object : LinkFinder {
+            override suspend fun find(url: String, cookieFile: File?) = throw PlatformException(PlatformException.Kind.UNSUPPORTED)
+            override suspend fun findOnPage(url: String, cookieFile: File?) = media(complete("m", 1280, 720)).also { pages += url }
+        }
+        val pasted = PlatformLinks(backgroundScope, finder)
+        val result = PlatformLinks(backgroundScope, finder, readsPages = true)
+        listOf(pasted, result).forEach { it.look("https://a.example/story", allowOther = true) }
+        runCurrent()
+
+        assertEquals(PlatformException.Kind.UNSUPPORTED, (pasted.state.value as LinkState.Failed).problem.kind)
+        assertTrue(result.state.value is LinkState.Found)
+        assertEquals(listOf("https://a.example/story"), pages)
+    }
+
+    @Test
     fun `the same video is not looked up twice, however its link is spelled`() = runTest {
         val finder = finder { media(complete("m", 1280, 720)) }
         val links = PlatformLinks(backgroundScope, finder)
@@ -392,8 +409,8 @@ class PlatformLinksTest {
     fun `a post with pictures is found as a post, and coming back to it is instant`() = runTest {
         val post = "https://www.instagram.com/p/Cabc123/"
         val pictures = listOf(
-            PostItem("https://cdn.example/one.jpg", isVideo = false, ext = "jpg", width = 1080, height = 1080),
-            PostItem("https://cdn.example/two.jpg", isVideo = false, ext = "jpg", width = 1080, height = 1080),
+            PostItem("https://cdn.example/one.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1080, height = 1080),
+            PostItem("https://cdn.example/two.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1080, height = 1080),
         )
         val finder = finderByUrl { url ->
             if (url == post) media(title = "Sunset").copy(formats = emptyList(), items = pictures)

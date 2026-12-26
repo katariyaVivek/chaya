@@ -120,7 +120,7 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 
 Both apps are level again (Android 0.5.0, Windows 0.3.0). Merged since, on both: *Find files*, which finds files on the
 internet by name, misspelled or not, in eleven free places and in the person's own sites and search plugins, the closest
-names or the newest first, with pictures, and saves them; no key and no server of Chaya's. On the phone, Back in the
+names or the newest first, with pictures, and saves them, a web page's video or pictures too without opening it; no key and no server of Chaya's. On the phone, Back in the
 browser goes back the way the person came and reaches Home last, and a file saved by a site's own Download button is in the
 Library with the rest. Search plugins run sealed off on both (`PluginBox`, `box.py`). Both say when a saved file is a program before opening it
 (`FileRisk.kt`, `risk.rs`). The phone downloads torrents itself (Android 9 and newer), from *Find files* or a `magnet:` link;
