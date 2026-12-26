@@ -71,6 +71,16 @@ class PluginBoxTest {
             run.hear(said)
             assertEquals("It said what no plugin says", JSONObject(run.await(0, 0)).getString("over"))
         }
+        val deep = "[".repeat(15_000) + "]".repeat(15_000)
+        listOf("""{"row":{"name":$deep}}""", """{"row":$deep}""", """{"over":$deep}""", deep, """{"row":{"name":{"a":[1]}}}""",
+            // Android's reader takes these for words and remarks too, so a quote in one hides nothing
+            """{'"':$deep}""", "{#\"\n\"row\":$deep}", "{/*\"*/\"row\":$deep}", """{"row":{"name":'"',"b":$deep}}""").forEach { said ->
+            val run = PluginRun("1", JSONObject()) { ByteArray(0) }
+            run.hear(said)
+            assertEquals(said.take(20), "It said what no plugin says", JSONObject(run.await(0, 0)).getString("over"))
+        }
+        // Brackets in what it found are only letters
+        run.hear("""{"row":{"name":"[[[{{{ \"Moon\" [[["}}""")
         repeat(PluginRun.MOST_ROWS + 10) { run.hear("""{"row":{"name":"Moon $it"}}""") }
         val answer = answer()
         assertTrue(answer.isNull("over"))

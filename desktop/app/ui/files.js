@@ -199,7 +199,8 @@ export const SUGGESTED = {
 
 /** Said before a plugin is added. */
 const PLUGIN_WARNING =
-  'This is a search plugin: a program that runs on this PC and can reach everything you can. Add it only if you trust who wrote it. Press Add again to add it.';
+  'This is a search plugin: a program somebody else wrote. Chaya runs it sealed off from your files, downloads and sign-ins. ' +
+  'It does see the words you search for, and can send them to any site. Press Add again to add it.';
 
 /** Why `address` cannot be added to `sites`; null when it can. */
 export function siteRefused(address, sites) {

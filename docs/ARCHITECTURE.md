@@ -194,9 +194,11 @@ and video ads emptied on every site.
   plugin gets a page: a synchronous request, which `Pages` in `plugins.py` fetches from the public internet alone, without
   cookies, 60 pages of 8 MB at most. What it tells is a stranger's words: rows are capped, and one that leads to a private
   address is dropped. After 20 seconds its worker is ended. `runner.py` makes the `helpers` and `novaprinter` modules a
-  plugin expects, and `urllib`, ask that way. Windows has no box yet: `cli.py` passes `UNBOXED`, and the plugin runs in the
-  engine, as its warning says. The apps' `isPlugin` must cover every address `is_plugin` takes.
-  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView.
+  plugin expects, and `urllib`, ask that way.
+  On Windows the same runner is held by `box.py`: a process of the engine's own that runs CPython compiled to WASI in
+  Wasmtime, given its library to read and two pipes to ask and tell through, and nothing else; no window is needed. The first plugin takes some seconds,
+  while that Python is made ready for the processor, and it is kept in the cache folder. The apps' `isPlugin` must cover every address `is_plugin` takes.
+  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView, `desktop/engine/test_box.py` at Windows' own.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is

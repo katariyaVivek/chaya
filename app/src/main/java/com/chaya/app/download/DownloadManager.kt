@@ -2523,9 +2523,13 @@ class DownloadManager(
         }
     }
 
-    /** Resumes all tasks waiting for connectivity once validated internet returns. */
+    /**
+     * Resumes all tasks waiting for connectivity once validated internet returns. Told late, the connection may be
+     * gone again: they go on waiting, and the next one tells ([AndroidNetworkMonitor] leaves its debounce between).
+     */
     private suspend fun resumeWaitingTasks() {
         ready.await()
+        if (networkMonitor?.isCurrentlyOnline() != true) return
         val waiting = _downloads.value.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
         for (task in waiting) {
             resumeDownloadInternal(task.id, onlyIfWaiting = true, expectedRun = null)

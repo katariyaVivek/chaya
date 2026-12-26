@@ -1,6 +1,8 @@
 package com.chaya.app.browser
 
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaya.app.ChayaApplication
@@ -11,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A page's renderer that stops takes only the page with it, not the app. `chrome://crash` makes WebView's
@@ -51,19 +54,32 @@ class RendererGoneOnDeviceTest {
 
         assertTrue("the renderer's loss was never reported", gone.await(30, TimeUnit.SECONDS))
 
-        // Still here: a new WebView works after the old one's renderer went.
+        // Still here: a new WebView works after the old one's renderer went. It is held until it has loaded: one that
+        // nothing holds may be collected, and its renderer ended, before it does.
         val loaded = CountDownLatch(1)
+        val goneToo = AtomicBoolean()
+        lateinit var next: WebView
         instrumentation.runOnMainSync {
             web.destroy()
-            WebView(instrumentation.targetContext).apply {
-                webViewClient = object : android.webkit.WebViewClient() {
+            next = WebView(instrumentation.targetContext).apply {
+                webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         loaded.countDown()
+                    }
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        goneToo.set(true)
+                        return true
                     }
                 }
                 loadData("<p>back</p>", "text/html", null)
             }
         }
-        assertTrue("a new WebView did not load after the crash", loaded.await(30, TimeUnit.SECONDS))
+        try {
+            val hasLoaded = loaded.await(30, TimeUnit.SECONDS)
+            assertTrue("a new WebView did not load after the crash (its renderer went too: ${goneToo.get()})", hasLoaded)
+        } finally {
+            instrumentation.runOnMainSync { next.destroy() }
+        }
     }
 }

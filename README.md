@@ -168,7 +168,8 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
 - On Windows, [FFmpeg](https://ffmpeg.org/) (LGPL-2.1) with FreeType, FriBidi, HarfBuzz and libass,
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
   (MIT), each built from its pinned release by the scripts in `desktop/engine/`, with its licence and the way to its
-  source in the installer's `engine/licenses/`.
+  source in the installer's `engine/licenses/`; and [Python](https://www.python.org/) (PSF) as WebAssembly with
+  [Wasmtime](https://wasmtime.dev/) (Apache 2.0), which search plugins run in.
 - On Android, [libtorrent](https://libtorrent.org/) (BSD) through
   [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), which downloads torrents, and
   [Pyodide](https://github.com/pyodide/pyodide) (MPL-2.0), shipped unmodified, which search plugins run in.

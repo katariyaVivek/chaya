@@ -1,23 +1,46 @@
-"""Runs one search plugin of qBittorrent's kind inside the box (worker.js): Python in WebAssembly, with no files, no
+"""Runs one search plugin of qBittorrent's kind inside the box (worker.js; on Windows, `chaya_engine/box.py`): Python in WebAssembly, with no files, no
 network and no threads. Gives the plugin the two modules qBittorrent does, `helpers` and `novaprinter`, and has every
 way it may ask for a page (`retrieve_url`, `urllib`) ask Chaya instead.
 
 Nothing here keeps the plugin in: the box does. This only makes the plugin work.
 """
+import sys
+from types import ModuleType
+
+
+class _Nothing:
+    """Whatever is asked of a module that is not here."""
+
+    def __call__(self, *_, **__):
+        return self
+
+    def __getattr__(self, name):
+        if name.startswith('__'):
+            raise AttributeError(name)
+        return self
+
+
+# Windows' box has Python without these. Plugins import them for connections and packed pages, both of which are Chaya's
+# to see to; put here before `urllib`, which looks for them too.
+for missing in ('ssl', 'zlib'):
+    try:
+        __import__(missing)
+    except ImportError:
+        sys.modules[missing] = module = ModuleType(missing)
+        module.__getattr__ = _Nothing().__getattr__
+        module.SSLError = module.error = OSError
+
 import base64
 import concurrent.futures
 import email.message
-import gzip
 import html
 import io
 import json
 import re
-import sys
 import threading
 import urllib.error
 import urllib.request
 import urllib.response
-from types import ModuleType
 from urllib.parse import quote
 
 import _chaya
@@ -69,8 +92,6 @@ def retrieve_url(url, custom_headers=None, request_data=None, ssl_context=None, 
     except OSError:
         return ''
     body = reply.read()
-    if body[:2] == b'\x1f\x8b':
-        body = gzip.decompress(body)
     try:
         text = body.decode(reply.headers.get_content_charset() or 'utf-8', 'replace')
     except LookupError:
@@ -155,4 +176,4 @@ def run(name, source, query):
     _chaya.tell(json.dumps({'over': over}))
 
 
-run(plugin['name'], plugin['source'], plugin['query'])  # noqa: F821 (given by worker.js)
+run(plugin['name'], plugin['source'], plugin['query'])  # noqa: F821 (given by the box)

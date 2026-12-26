@@ -265,7 +265,7 @@ Chaya for Windows keeps the same promises, with these differences:
 - **Finding files by name** works as on the phone, only when you press *Find files*: the words go to the same places,
   the sites and search plugins you list under *Your sites* are read and asked in the same way, from your PC, and the
   servers of the files found are asked for each file's first byte. The list of your sites is kept in Chaya's own window
-  storage, and what is remembered of them in Chaya's own folder. A search plugin runs as a program of yours on the PC. A file saved this way is fetched without the
+  storage, and what is remembered of them in Chaya's own folder. A search plugin runs sealed off, as on the phone: Chaya fetches the pages it asks for, and it reaches nothing else of yours. A file saved this way is fetched without the
   browser's cookies.
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never
