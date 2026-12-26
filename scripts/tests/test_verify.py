@@ -528,6 +528,8 @@ def test_desktop_packaging_runs_engine_and_tour_tests(monkeypatch):
 
 def test_desktop_setup_provisions_python_and_deduplicates_across_areas(tmp_path, monkeypatch, capsys):
     assert verify.SETUP['desktop'] == (verify.setup_python, verify.setup_desktop)
+    assert verify.SETUP['engine'] == (verify.setup_python, verify.setup_node)
+    assert verify.SETUP['site'] == (verify.setup_node,)
     calls = []
 
     def fake_python():
@@ -538,9 +540,14 @@ def test_desktop_setup_provisions_python_and_deduplicates_across_areas(tmp_path,
         calls.append('desktop')
         return 'Rust crates fetched'
 
+    def fake_node():
+        calls.append('node')
+        return 'Node ready'
+
     replacements = {
         verify.setup_python: fake_python,
         verify.setup_desktop: fake_desktop,
+        verify.setup_node: fake_node,
     }
     monkeypatch.setattr(verify, 'OUT', tmp_path)
     monkeypatch.setattr(verify, 'changed_paths', lambda base: [])
@@ -555,7 +562,11 @@ def test_desktop_setup_provisions_python_and_deduplicates_across_areas(tmp_path,
 
     calls.clear()
     assert verify.main(['--only', 'engine,desktop', '--setup']) == 0
-    assert calls == ['python', 'desktop']
+    assert calls == ['python', 'node', 'desktop']
+
+    calls.clear()
+    assert verify.main(['--only', 'engine,site', '--setup']) == 0
+    assert calls == ['python', 'node']
 
     calls.clear()
     capsys.readouterr()
@@ -885,4 +896,41 @@ def test_robolectric_sdks_are_pinned_offline_and_preview_writes_gradle_cache():
     )
     assert re.search(r'^\s*cache-read-only:\s*false\b', preview_job, re.M), (
         'preview job must set cache-read-only: false on setup-gradle'
+    )
+
+
+def test_engine_tests_require_test_tools_and_engine_workflow_provisions_node(monkeypatch):
+    recorded = {}
+
+    def fake_plain_check(name, command, cwd=verify.ROOT, reader=None, env=None):
+        recorded[name] = (command, cwd, reader, env)
+        return verify.Result(name, 'passed')
+
+    monkeypatch.setattr(verify, 'plain_check', fake_plain_check)
+    for check in verify.checks_for('engine', [], False):
+        check()
+
+    assert recorded['engine-tests'] == (
+        [str(verify.venv_python()), '-m', 'pytest', 'app/src/test/python', '-q'],
+        verify.ROOT,
+        verify.pytest_counts,
+        {'CHAYA_REQUIRE_TEST_TOOLS': '1'},
+    )
+
+    monkeypatch.setattr(verify.shutil, 'which', lambda name: '/usr/bin/node' if name == 'node' else None)
+    assert verify.setup_node() == 'Node ready'
+    monkeypatch.setattr(verify.shutil, 'which', lambda name: None)
+    assert 'no node here' in verify.setup_node()
+
+    engine_yml = (ROOT / '.github' / 'workflows' / 'engine.yml').read_text(encoding='utf-8')
+    pytest_job = _workflow_job_block(engine_yml, 'pytest')
+    setup_node_match = re.search(
+        r"uses:\s*actions/setup-node@v4\s*\n\s*with:\s*\n\s*node-version:\s*'22'",
+        pytest_job,
+    )
+    assert setup_node_match, 'engine.yml pytest job must set up Node 22 via actions/setup-node@v4'
+    pytest_run_match = re.search(r'run:\s*pytest app/src/test/python -q', pytest_job)
+    assert pytest_run_match, 'engine.yml pytest job must run pytest app/src/test/python -q'
+    assert setup_node_match.start() < pytest_run_match.start(), (
+        'engine.yml must provision Node before running pytest'
     )

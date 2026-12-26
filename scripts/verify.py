@@ -309,15 +309,15 @@ def linux_app_libraries() -> bool:
         ['pkg-config', '--exists', 'webkit2gtk-4.1', 'gtk+-3.0']).returncode == 0
 
 
-def setup_site() -> str:
-    return 'Node ready' if shutil.which('node') else 'no node here: the site checks will not run'
+def setup_node() -> str:
+    return 'Node ready' if shutil.which('node') else 'no node here: checks that need Node will fail or not run'
 
 
 SETUP = {
     'android': (setup_android,),
-    'engine': (setup_python,),
+    'engine': (setup_python, setup_node),
     'desktop': (setup_python, setup_desktop),
-    'site': (setup_site,),
+    'site': (setup_node,),
     'kit': (setup_python,),
 }
 
@@ -415,8 +415,12 @@ def checks_for(area: str, paths: list[str], everything: bool) -> list:
             checks.append(lambda: plain_check('android-lint', [*GRADLE, 'lintDebug']))
         return checks
     if area == 'engine':
-        return [lambda: plain_check('engine-tests', [py, '-m', 'pytest', 'app/src/test/python', '-q'],
-                                    reader=pytest_counts)]
+        return [lambda: plain_check(
+            'engine-tests',
+            [py, '-m', 'pytest', 'app/src/test/python', '-q'],
+            reader=pytest_counts,
+            env={'CHAYA_REQUIRE_TEST_TOOLS': '1'},
+        )]
     if area == 'desktop':
         desktop = ROOT / 'desktop'
         model_pins = [py, 'desktop/engine/check_models.py']
