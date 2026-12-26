@@ -901,6 +901,13 @@ class DownloadManagerStreamRestartTest {
             "Room must persist PAUSED for stream paused during startup",
             awaitUntil { dao.getAllOnce().firstOrNull { it.id == waitingId }?.state == DownloadState.PAUSED },
         )
+        // Media3 removes an entry in its own time: draining releases it, which would stop the removal half way.
+        assertTrue(
+            "orphaned stream must be removed from Media3's index",
+            awaitUntil {
+                manager.streamDownloaderForTest()?.downloadManager?.downloadIndex?.getDownload("chaya_task_$orphanId") == null
+            },
+        )
         manager.drainBackgroundWork()
 
         assertEquals(Download.STATE_STOPPED, inspectMedia3Download(waitingId)?.state)
@@ -979,6 +986,13 @@ class DownloadManagerStreamRestartTest {
         assertTrue(
             "Room must persist CANCELLED for stream cancelled during startup",
             awaitUntil { dao.getAllOnce().firstOrNull { it.id == waitingId }?.state == DownloadState.CANCELLED },
+        )
+        // Media3 removes an entry in its own time: draining releases it, which would stop the removal half way.
+        assertTrue(
+            "orphaned stream must be removed from Media3's index",
+            awaitUntil {
+                manager.streamDownloaderForTest()?.downloadManager?.downloadIndex?.getDownload("chaya_task_$orphanId") == null
+            },
         )
         manager.drainBackgroundWork()
 

@@ -730,7 +730,7 @@ class DownloadManager(
         } else if (t.isArchive) {
             stopArchive(t)
             scope.launch {
-                downloader.awaitIdle(id)
+                downloader.awaitStopped(id)
                 synchronized(lockOf(id)) {
                     if (runOf(id) == stopRun) {
                         find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
@@ -747,7 +747,7 @@ class DownloadManager(
             downloader.cancel(id)
             // Refresh downloadedBytes off the main thread once writers have closed their files, only if this pause still owns the download.
             scope.launch {
-                downloader.awaitIdle(id)
+                downloader.awaitStopped(id)
                 synchronized(lockOf(id)) {
                     if (runOf(id) == stopRun) {
                         find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
@@ -810,7 +810,7 @@ class DownloadManager(
                 }
                 if (resumed) scope.launch { persist(id) }
             } else if (t.isArchive) {
-                downloader.awaitIdle(id)
+                downloader.awaitStopped(id)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -847,7 +847,7 @@ class DownloadManager(
                 resumeEngineTask(t, startRun = startRun, onlyIfWaiting = onlyIfWaiting)
             } else {
                 val (ua, ck) = sessionHeaders(t.url)
-                downloader.awaitIdle(id)
+                downloader.awaitStopped(id)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -1440,7 +1440,7 @@ class DownloadManager(
             }
         }
         // Paused, cancelled or removed while the link was looked up: the person's choice stands.
-        downloader.awaitIdle(t.id)
+        downloader.awaitStopped(t.id)
         withRun(t.id, run) { transfer(find(t.id) ?: resumed) }
     }
 
@@ -1468,7 +1468,7 @@ class DownloadManager(
     ): Triple<DownloadTask, DownloadTask, Long>? {
         while (true) {
             handovers[id]?.await()
-            downloader.awaitIdle(id)
+            downloader.awaitStopped(id)
             beforeResumeTakes(id)
             val taken = synchronized(lockOf(id)) {
                 if (runOf(id) != startRun) return null
@@ -1717,7 +1717,7 @@ class DownloadManager(
         }
         if (!stillRunning(t.id, run)) return Refresh.Stale
         if (fresh == null) return Refresh.Unavailable
-        downloader.awaitIdle(t.id)
+        downloader.awaitStopped(t.id)
         if (!stillRunning(t.id, run)) return Refresh.Stale
 
         // (the files of a track, whether they are rejected)
@@ -1773,7 +1773,7 @@ class DownloadManager(
             handovers.remove(t.id, handover)
             handover.complete(Unit)
         }
-        downloader.awaitIdle(t.id)
+        downloader.awaitStopped(t.id)
         return if (withRun(t.id, run) { transfer(find(t.id) ?: given) }) Refresh.Done else Refresh.Stale
     }
 
