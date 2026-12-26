@@ -14,6 +14,8 @@ The result is desktop/app/src-tauri/engine/, which the installer carries (tauri.
                         (build_whisper.sh makes it; without it, Make subtitles is not offered)
     engine/whisper-cli-vulkan.exe  the same, on the graphics card, when given with --whisper-vulkan (build_whisper.sh
                         windows-vulkan; without it, subtitles are made on the processor)
+    engine/box/         the Python search plugins run in, sealed off (chaya_engine/box.py): python.wasm, its library, and
+                        the runner the phone's box uses too
     engine/run.py       what the app starts: `python -I run.py extract URL --cache DIR ...`
     engine/engine.json  what is in it, read by the app and shown in diagnostics
 
@@ -53,6 +55,16 @@ QUICKJS = {
     'sha256': '2aeabf0092c3262d6b2609824418f7dd7ed1f1df939f73b2b15645230cac0d77',
 }
 
+# What search plugins run in, never on the PC itself: CPython compiled to WebAssembly (WASI) by one of its developers, and
+# Wasmtime, which runs it. box.py names the version's folder (/lib/python3.14).
+BOX = {
+    'version': '3.14.2',
+    'url': 'https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.2/python-3.14.2-wasi_sdk-24.zip',
+    'sha256': 'af31d6d63f8833fbaba7cd8013893fc06fdf9af3f6abfb14223d061858ac4a4f',
+}
+WASMTIME = 'wasmtime==51.0.0'
+RUNNER = REPO / 'app' / 'src' / 'main' / 'assets' / 'plugins' / 'runner.py'
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
@@ -61,6 +73,7 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, default=OUT)
     parser.add_argument('--python-zip', type=Path, help='a downloaded copy of the embeddable package')
     parser.add_argument('--qjs', type=Path, help='a downloaded copy of qjs-windows-x86_64.exe')
+    parser.add_argument('--box-zip', type=Path, help="a downloaded copy of the plugins' Python")
     parser.add_argument('--ffmpeg', type=Path,
                         help='the ffmpeg build_ffmpeg.sh made, with its ffmpeg-LICENSE.txt beside it')
     parser.add_argument('--whisper', type=Path,
@@ -75,7 +88,7 @@ def main(argv=None):
     out.mkdir(parents=True)
 
     manifest = {'packages': {}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-                'whisper_vulkan': None}
+                'whisper_vulkan': None, 'box': BOX['version']}
     if not args.host:
         unpack_python(args.python_zip or download(PYTHON), out / 'python')
         manifest['python'] = PYTHON['version']
@@ -96,6 +109,7 @@ def main(argv=None):
         print('No --whisper-vulkan: subtitles are made on the processor only.')
     manifest['packages'] = install_packages(out / 'packages', for_windows=not args.host)
     copy_engine(out / 'packages' / 'chaya_engine')
+    place_box(args.box_zip or download(BOX), out / 'box')
     shutil.copy2(HERE / 'run.py', out / 'run.py')
     shutil.copytree(HERE / 'licenses', out / 'licenses', dirs_exist_ok=True)
     if not args.host and sys.platform == 'win32':
@@ -145,6 +159,15 @@ def place_quickjs(program, target):
     shutil.copy2(program, target)
 
 
+def place_box(archive, target):
+    check_sha256(archive, BOX['sha256'])
+    with zipfile.ZipFile(archive) as zipped:
+        # Not what no plugin has a use for: Python's documentation, its installer and its editor
+        zipped.extractall(target, [name for name in zipped.namelist() if name == 'python.wasm' or (
+            name.startswith('lib/') and not name.startswith(('lib/pydoc_data/', 'lib/ensurepip/', 'lib/idlelib/', 'lib/site-packages/')))])
+    shutil.copy2(RUNNER, target / 'runner.py')
+
+
 def place_ffmpeg(program, out):
     """Copies the ffmpeg build_ffmpeg.sh made, and its licence, into the engine; returns the FFmpeg version."""
     return place_program(program, out, 'ffmpeg', r'FFmpeg (\S+), built from')
@@ -166,7 +189,7 @@ def place_program(program, out, name, version):
 def install_packages(target, for_windows):
     """Installs the pinned packages and what they need into [target]; returns {name: version} of all of them."""
     command = [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check',
-               '--no-compile', '--only-binary=:all:', '--target', str(target), *pins()]
+               '--no-compile', '--only-binary=:all:', '--target', str(target), *pins(), WASMTIME]
     if for_windows:
         # Wheels for the bundled Python, whatever computer this runs on.
         command[4:4] = ['--platform', 'win_amd64', '--python-version', PYTHON['version'].rsplit('.', 1)[0],

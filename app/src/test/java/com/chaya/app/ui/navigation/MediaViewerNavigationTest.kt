@@ -194,7 +194,7 @@ class MediaViewerNavigationTest {
                         files = files,
                         onClose = { nav.popBackStack() },
                         onOpenPicture = { zipId, index -> nav.navigate(Screen.zipPictureRoute(zipId, index)) },
-                        onOpenFile = { file, mime, _ -> events += "open file ${file.name} $mime" },
+                        onOpenFile = { _, file, mime, _ -> events += "open file ${file.name} $mime" },
                         onShareFile = { file, _, _ -> events += "share file ${file.name}" },
                         onSaveFile = { file, name, _, _ -> events += "save file ${file.name} as $name" },
                     )

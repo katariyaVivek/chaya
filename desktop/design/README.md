@@ -210,7 +210,8 @@ found by name are Home's, in place of the video and the shelf until closed: *New
 kinds as chips, then rows as *Found on this page* has them, with a 104px 16:9 picture in place of the icon (which shows
 without one), each with *Open folder* and *Save*, *Look it up* for a video's page, *Open page*, or *Open in torrent app*.
 *Your sites* beside the title opens a panel above the chips: a field, the suggested plugin until it is added, and each site with what is known of it and *Remove*.
-A search plugin is warned of under the field, and added when Add is pressed again.
+A search plugin is warned of under the field, and added when Add is pressed again. A saved file that is a program is
+warned of the same way, in a notice, and opened when it is opened again.
 The *Looking in …* pill stands under what is already found.
 
 ### d. Download row

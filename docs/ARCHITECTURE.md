@@ -194,9 +194,11 @@ and video ads emptied on every site.
   plugin gets a page: a synchronous request, which `Pages` in `plugins.py` fetches from the public internet alone, without
   cookies, 60 pages of 8 MB at most. What it tells is a stranger's words: rows are capped, and one that leads to a private
   address is dropped. After 20 seconds its worker is ended. `runner.py` makes the `helpers` and `novaprinter` modules a
-  plugin expects, and `urllib`, ask that way. Windows has no box yet: `cli.py` passes `UNBOXED`, and the plugin runs in the
-  engine, as its warning says. The apps' `isPlugin` must cover every address `is_plugin` takes.
-  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView.
+  plugin expects, and `urllib`, ask that way.
+  On Windows the same runner is held by `box.py`: a process of the engine's own that runs CPython compiled to WASI in
+  Wasmtime, given its library to read and two pipes to ask and tell through, and nothing else; no window is needed. The first plugin takes some seconds,
+  while that Python is made ready for the processor, and it is kept in the cache folder. The apps' `isPlugin` must cover every address `is_plugin` takes.
+  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView, `desktop/engine/test_box.py` at Windows' own.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
@@ -366,6 +368,9 @@ faster than APKs ship, so the app fetches newer releases itself.
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
   for the videos the kind and site chips leave in view; `SaidRow` says how often the words are said and `SaidSheet`
   lists the lines, a tap playing from that time (`Screen.playerRoute(id, atMs)`).
+- **Files that are programs** (`library/FileRisk.kt`): `rememberCarefulOpener` stands before every place that opens a saved
+  file in another app, and asks first when the file's name or first bytes say it is an app. A new such place goes through it.
+  On Windows `open_download` does it with `core/src/risk.rs`, and opens the file when it is asked for again (`Warned`).
 - **The person's own videos** (`download/OwnVideo.kt`): The Library header's *Import from this phone* opens the picker
   (`OpenDocument`); `DownloadsViewModel.addOwnVideo` keeps the read permission and `DownloadManager.addOwnVideo` lists
   the file as a finished download whose address is `chaya-own:` plus the document's (`isOwn`, `ownUri`), playing

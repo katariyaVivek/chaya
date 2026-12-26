@@ -63,11 +63,15 @@ class DownloadManagerNetworkResumeTest {
         private val _lastObserved = MutableStateFlow<Boolean?>(null)
         private val collectors = AtomicInteger(0)
 
+        /** Until this is completed, being online is told to nobody: a phone too busy to pass it on in time. */
+        var tellOnline: CompletableDeferred<Unit> = CompletableDeferred(Unit)
+
         override val isOnline: StateFlow<Boolean> = object : StateFlow<Boolean> by _isOnline.asStateFlow() {
             override suspend fun collect(collector: FlowCollector<Boolean>): Nothing {
                 collectors.incrementAndGet()
                 try {
                     _isOnline.collect { value ->
+                        if (value) tellOnline.await()
                         collector.emit(value)
                         _lastObserved.value = value
                     }
@@ -293,6 +297,37 @@ class DownloadManagerNetworkResumeTest {
             assertTrue("resume request must use Range header", rangeHeaders.any { it != null && it.startsWith("bytes=") })
             assertEquals(secondHalf.size + firstHalf.size, File(done.filePath).length().toInt())
         }
+
+    @Test
+    fun `hearing late of a connection that is gone again does not start a waiting download`() = runBlocking {
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        monitor.tellOnline = CompletableDeferred()
+        val downloader = ScriptedDownloader { _, _, saveFile, _ ->
+            saveFile.writeText("partial")
+            monitor.setOnline(false)
+            Result.failure(SocketTimeoutException("network lost"))
+        }
+        val manager = newManager(downloader = downloader, networkMonitor = monitor)
+        manager.restore()
+        monitor.awaitCollectors(1)
+        manager.startDownload(
+            DetectedMedia(
+                url = "https://cdn.example.com/clip.mp4",
+                mimeType = "video/mp4",
+                pageUrl = "https://example.com",
+                source = DetectionSource.NETWORK,
+            )
+        )
+        awaitTask(manager) { it.state == DownloadState.WAITING_FOR_NETWORK }
+
+        // Only now is it told of the connection it started with, which is lost by then.
+        monitor.tellOnline.complete(Unit)
+        monitor.awaitObserved(false)
+        manager.drainBackgroundWork()
+
+        assertEquals(DownloadState.WAITING_FOR_NETWORK, manager.downloads.value.single().state)
+        assertEquals("started without a connection", 1, downloader.starts.size)
+    }
 
     @Test
     fun `manual pause on WAITING_FOR_NETWORK prevents auto-resume when connectivity returns`() = runBlocking {

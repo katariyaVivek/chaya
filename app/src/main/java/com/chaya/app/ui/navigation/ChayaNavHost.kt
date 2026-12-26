@@ -40,10 +40,12 @@ import com.chaya.app.history.PagesToOpen
 import com.chaya.app.home.HomeScreen
 import com.chaya.app.home.Place
 import com.chaya.app.home.PlaceStep
+import com.chaya.app.library.FileToOpen
 import com.chaya.app.library.PictureViewerRoute
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.ZipViewerRoute
 import com.chaya.app.library.openTargetOf
+import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.settings.SettingsScreen
 import com.chaya.app.ui.player.PlayerScreen
 import com.chaya.app.ui.theme.ChayaMotion
@@ -257,6 +259,7 @@ fun ChayaNavHost(navController: NavHostController) {
                 val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
                 val tasks by app.downloadManager.downloads.collectAsState()
                 val restored by app.downloadManager.restored.collectAsState()
+                val openCarefully = rememberCarefulOpener()
                 PictureViewerRoute(
                     taskId = taskId,
                     mode = mode,
@@ -265,7 +268,7 @@ fun ChayaNavHost(navController: NavHostController) {
                     files = app.libraryFiles,
                     onClose = { navController.popBackStack() },
                     onPlay = { id -> navController.navigate(Screen.playerRoute(id)) },
-                    onOpenExternal = { task, onError -> downloadsViewModel.open(task, onError) },
+                    onOpenExternal = { task, onError -> openCarefully(FileToOpen(task)) { downloadsViewModel.open(task, onError) } },
                     onShareTasks = { chosen, onError -> downloadsViewModel.share(chosen, onError) },
                     onShareFile = { file, mime, onError -> downloadsViewModel.shareFile(file, mime, onError) },
                     onSaveFile = { file, name, mime, onMessage -> downloadsViewModel.saveFile(file, name, mime, onMessage) },
@@ -281,13 +284,14 @@ fun ChayaNavHost(navController: NavHostController) {
                 val downloadsViewModel: DownloadsViewModel = viewModel(viewModelStoreOwner = activityOwner)
                 val tasks by app.downloadManager.downloads.collectAsState()
                 val restored by app.downloadManager.restored.collectAsState()
+                val openCarefully = rememberCarefulOpener()
                 ZipViewerRoute(
                     taskId = taskId,
                     tasks = tasks.takeIf { restored },
                     files = app.libraryFiles,
                     onClose = { navController.popBackStack() },
                     onOpenPicture = { zipId, index -> navController.navigate(Screen.zipPictureRoute(zipId, index)) },
-                    onOpenFile = { file, mime, onError -> downloadsViewModel.openFile(file, mime, onError) },
+                    onOpenFile = { name, file, mime, onError -> openCarefully(FileToOpen(name, mime, file)) { downloadsViewModel.openFile(file, mime, onError) } },
                     onShareFile = { file, mime, onError -> downloadsViewModel.shareFile(file, mime, onError) },
                     onSaveFile = { file, name, mime, onMessage -> downloadsViewModel.saveFile(file, name, mime, onMessage) },
                 )

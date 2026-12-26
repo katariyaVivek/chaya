@@ -25,6 +25,7 @@ pub mod own;
 pub mod pipeline;
 pub mod placement;
 pub mod program;
+pub mod risk;
 pub mod search;
 pub mod serve;
 pub mod session;

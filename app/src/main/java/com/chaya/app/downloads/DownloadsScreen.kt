@@ -107,6 +107,7 @@ import com.chaya.app.home.ChayaBarClearance
 import com.chaya.app.home.Saving
 import com.chaya.app.home.Place
 import com.chaya.app.library.FileKind
+import com.chaya.app.library.FileToOpen
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.LibraryFilter
 import com.chaya.app.library.LibraryGrid
@@ -119,6 +120,7 @@ import com.chaya.app.library.kindOf
 import com.chaya.app.library.libraryItems
 import com.chaya.app.library.narrowChoices
 import com.chaya.app.library.openTargetOf
+import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.library.rememberCover
 import com.chaya.app.library.unfinishedCount
 import com.chaya.app.speech.Making
@@ -188,6 +190,7 @@ fun DownloadsScreen(
         if (uri != null) viewModel.addOwnVideo(uri, ::message)
     }
 
+    val openCarefully = rememberCarefulOpener()
     DownloadsContent(
         onPlace = onPlace,
         tasks = shown,
@@ -203,7 +206,7 @@ fun DownloadsScreen(
             resume = viewModel::resume,
             cancel = viewModel::cancel,
             delete = requestDelete,
-            open = { task -> viewModel.open(task, ::message) },
+            open = { task -> openCarefully(FileToOpen(task)) { viewModel.open(task, ::message) } },
             play = onPlay,
             playAt = onPlayAt,
             viewPictures = onViewPictures,

@@ -103,7 +103,9 @@ import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.download.isOwn
 import com.chaya.app.downloads.displayTitle
+import com.chaya.app.library.FileToOpen
 import com.chaya.app.library.SourceSite
+import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.library.siteOf
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.Whisper
@@ -672,9 +674,10 @@ private fun PlayerScreenContent(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = subtitlesLift),
             )
             if (status == PlayerStatus.FAILED) {
+                val openCarefully = rememberCarefulOpener()
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
                     Text(failure ?: "Chaya can't play this file.", color = NightInk, style = MaterialTheme.typography.bodyLarge)
-                    TextButton(onClick = { openElsewhere(app, task) }) {
+                    TextButton(onClick = { openCarefully(FileToOpen(task)) { openElsewhere(app, task) } }) {
                         Text("Open in another app", color = NightInk, style = MaterialTheme.typography.titleSmall)
                     }
                 }
