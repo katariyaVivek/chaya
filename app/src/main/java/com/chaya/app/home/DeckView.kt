@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -202,9 +203,18 @@ internal fun DeckView(
                         if (item == null) {
                             EndCard(
                                 all = cards.size >= items.size,
+                                inHand = inHand,
                                 onAgain = { goTo(0, from = Deck.deal(items, watched, today, zone)) },
                                 onOpenLibrary = onOpenLibrary,
-                                modifier = cardModifier.then(if (inHand) Modifier else Modifier.clearAndSetSemantics {}),
+                                modifier = cardModifier.then(
+                                    when {
+                                        !inHand -> Modifier.clearAndSetSemantics {}
+                                        index > 0 -> Modifier.semantics {
+                                            customActions = listOf(CustomAccessibilityAction("Card before") { goTo(index - 1); true })
+                                        }
+                                        else -> Modifier
+                                    },
+                                ),
                             )
                         } else {
                             val why = whyOf(item, watched, today, zone)
@@ -304,12 +314,8 @@ private fun DeckCard(item: LibraryItem, why: String, watched: Watched?, files: L
                 else -> Icon(iconFor(kind), contentDescription = null, tint = CardQuiet, modifier = Modifier.align(Alignment.Center).size(56.dp))
             }
         }
-        Row(
-            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val titleBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+            Column(blockModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(why, style = MaterialTheme.typography.bodyMedium.tabular, color = CardQuiet)
                 Text(
                     item.title,
@@ -319,6 +325,8 @@ private fun DeckCard(item: LibraryItem, why: String, watched: Watched?, files: L
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        val playCircle: @Composable () -> Unit = {
             // What a tap anywhere on the card does
             Box(Modifier.size(56.dp).background(CardWords, CircleShape), contentAlignment = Alignment.Center) {
                 val icon = when {
@@ -327,6 +335,24 @@ private fun DeckCard(item: LibraryItem, why: String, watched: Watched?, files: L
                     else -> iconFor(kind)
                 }
                 Icon(icon, contentDescription = null, tint = CardGround, modifier = Modifier.size(28.dp))
+            }
+        }
+        if (isLargeText()) {
+            Column(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                titleBlock(Modifier.fillMaxWidth())
+                playCircle()
+            }
+        } else {
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                titleBlock(Modifier.weight(1f))
+                playCircle()
             }
         }
         if (watched != null && watched.lengthMs > 0) {
@@ -339,11 +365,12 @@ private fun DeckCard(item: LibraryItem, why: String, watched: Watched?, files: L
 
 /** After the last card: the deck is short on purpose, and says so. */
 @Composable
-private fun EndCard(all: Boolean, onAgain: () -> Unit, onOpenLibrary: () -> Unit, modifier: Modifier) {
+private fun EndCard(all: Boolean, inHand: Boolean, onAgain: () -> Unit, onOpenLibrary: () -> Unit, modifier: Modifier) {
     Column(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CardShape)
+            .verticalScroll(rememberScrollState(), enabled = inHand)
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
