@@ -7,7 +7,8 @@
 //!   either within moments.
 //! - **Not asked for**: a page sending itself to another site when the person clicked something that is not a link
 //!   to it (the play button of a page whose click handler goes to an ad instead), or long after anything was
-//!   clicked; a window a page opens to another site on a click that was not on a link to it (a pop-under).
+//!   clicked; a window a page opens to another site on a click that was not on a link to it (a pop-under). A video
+//!   or sound file on another site is no ad's page: a Download button's script may go there on a click.
 //!
 //! What was not asked for is blocked, and the person is offered the way through ([`Verdict::BlockAndOffer`]), since a
 //! guess can be wrong; the same site, a site this tab came from (a sign-in returning), and well-known sign-in pages
@@ -47,6 +48,10 @@ pub const OFFER_QUIET_MILLIS: u64 = 60_000;
 const MAX_TAPS: usize = 8;
 const MAX_OFFERED: usize = 64;
 const MAX_VISITED: usize = 32;
+
+/// Video and sound file extensions a Download button's script may navigate or open a window to on another site.
+const MEDIA_FILES: [&str; 15] =
+    ["mp4", "m4v", "webm", "mkv", "mov", "avi", "3gp", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"];
 
 /// Sign-in and payment pages a site sends the person to on a click, never an ad's destination.
 const SIGN_IN_HOSTS: [&str; 14] = [
@@ -208,6 +213,7 @@ impl Guard {
                 && (!self.reporting || self.matches_tap(target, &target_host, &target_site, &page_site, now)))
             || in_chain
             || (SIGN_IN_HOSTS.contains(&target_host.as_str()) && (has_gesture || is_redirect || self.loading(now)))
+            || (has_gesture && saves_media(target))
             || self.visited.contains(&target_site);
         if !asked {
             return self.offer_if(true, &target_host, now);
@@ -234,7 +240,12 @@ impl Guard {
         if listed {
             return self.offer_if(tapped_link, &target_host, now);
         }
-        if tapped_link || !self.reporting || target_site == page_site || SIGN_IN_HOSTS.contains(&target_host.as_str()) {
+        if tapped_link
+            || !self.reporting
+            || target_site == page_site
+            || SIGN_IN_HOSTS.contains(&target_host.as_str())
+            || saves_media(target)
+        {
             return Verdict::Allow;
         }
         self.offer_if(true, &target_host, now)
@@ -307,6 +318,22 @@ pub(crate) fn leads_to(link: &str, target: &str, target_host: &str) -> bool {
     decoded.match_indices(target_host).any(|(at, found)| {
         before(decoded[..at].chars().next_back()) && after(decoded[at + found.len()..].chars().next())
     })
+}
+
+/// Whether `target` is a video or sound file by its path's last segment, which sites keep on a server of another
+/// name. Strips query and fragment before looking for a path and does not trim trailing slashes, so host-only URLs,
+/// query-only extensions, and directory paths like `/clip.mp4/` do not match.
+fn saves_media(target: &str) -> bool {
+    let after_scheme = target.split_once("://").map_or(target, |(_, rest)| rest);
+    let before_query = after_scheme.split(['?', '#']).next().unwrap_or("");
+    let Some((_, path)) = before_query.split_once('/') else {
+        return false;
+    };
+    let file_name = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    MEDIA_FILES.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
 fn path_of(url: &str) -> &str {
