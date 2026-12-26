@@ -360,7 +360,7 @@ class DownloadManager(
     private fun cleanWorkFiles(path: String, isArchive: Boolean) {
         (trackFiles(path) + File("$path$JOINING_SUFFIX") + File("$path$ZIPPING_SUFFIX") + File("$path$SAVING_SUFFIX"))
             .forEach { runCatching { it.delete() } }
-        (listOf(File(path)) + trackFiles(path)).forEach { runCatching { PieceLog.fileFor(it).delete() } }
+        (listOf(File(path)) + trackFiles(path)).forEach { PieceLog.deleteRecordAndTemps(it) }
         if (isArchive) {
             runCatching { File("$path$ITEMS_SUFFIX").deleteRecursively() }
         }
@@ -608,7 +608,6 @@ class DownloadManager(
             val stopRun = newRun(id)
             val paused = current.copy(
                 state = DownloadState.PAUSED,
-                downloadedBytes = if (current.isStream || current.isTorrent) current.downloadedBytes else partialBytes(current),
                 bytesPerSecond = 0L,
                 updatedAt = System.currentTimeMillis(),
             )
@@ -618,22 +617,38 @@ class DownloadManager(
 
         if (t.isTorrent) {
             torrents?.stop(id)
+            scope.launch { persist(id) }
         } else if (t.isArchive) {
             stopArchive(t)
-        } else if (t.isStream) {
-            obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).pauseStream(id)
-        } else {
-            downloader.cancel(id)
-            // Refresh downloadedBytes once the transfer has stopped, only if this pause still owns the download.
-            synchronized(lockOf(id)) {
-                if (runOf(id) == stopRun) {
-                    find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
-                        apply(current.copy(downloadedBytes = partialBytes(current)))
+            scope.launch {
+                downloader.awaitIdle(id)
+                synchronized(lockOf(id)) {
+                    if (runOf(id) == stopRun) {
+                        find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
+                            apply(current.copy(downloadedBytes = partialBytes(current)))
+                        }
                     }
                 }
+                persist(id)
+            }
+        } else if (t.isStream) {
+            obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).pauseStream(id)
+            scope.launch { persist(id) }
+        } else {
+            downloader.cancel(id)
+            // Refresh downloadedBytes off the main thread once writers have closed their files, only if this pause still owns the download.
+            scope.launch {
+                downloader.awaitIdle(id)
+                synchronized(lockOf(id)) {
+                    if (runOf(id) == stopRun) {
+                        find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
+                            apply(current.copy(downloadedBytes = partialBytes(current)))
+                        }
+                    }
+                }
+                persist(id)
             }
         }
-        scope.launch { persist(id) }
     }
 
     /** Moves all tasks waiting for connectivity to PAUSED (used when the offline grace window expires). */
@@ -680,6 +695,7 @@ class DownloadManager(
                 }
                 if (resumed) scope.launch { persist(id) }
             } else if (t.isArchive) {
+                downloader.awaitIdle(id)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -716,6 +732,7 @@ class DownloadManager(
                 resumeEngineTask(t, startRun = startRun, onlyIfWaiting = onlyIfWaiting)
             } else {
                 val (ua, ck) = sessionHeaders(t.url)
+                downloader.awaitIdle(id)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
@@ -899,6 +916,8 @@ class DownloadManager(
             galleryExports.remove(id)?.cancel()
             val latest = find(id)
             speedSamples.remove(id)
+            // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
+            latest?.filePath?.takeUnless { latest.isTorrent }?.let(::keepNameReserved)
             _downloads.update { list -> list.filterNot { it.id == id } }
             latest
         }
@@ -906,7 +925,11 @@ class DownloadManager(
             deleteTorrent(current)
             return
         }
-        downloader.cancel(id)
+        if (current != null && current.isArchive) {
+            stopArchive(current)
+        } else {
+            downloader.cancel(id)
+        }
         if (current != null && current.isStream) {
             obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
         } else if (current != null) {
@@ -915,20 +938,28 @@ class DownloadManager(
             streamDownloader?.deleteStream(id)
             engineStreamDownloader?.deleteStream(id)
         }
-        if (current != null) {
-            current.filePath?.let { p ->
-                runCatching { File(p).delete() }
-                if (current.isArchive) {
-                    stopArchive(current)
-                }
-                cleanWorkFiles(p, isArchive = current.isArchive)
-            }
-            deleteSavingFilesFor(current)
-            current.exportedUri?.let { u ->
-                galleryExporter.delete(u)
+        scope.launch {
+            // Before the wait: an app closed during it must not bring the deleted download back, or keep its files.
+            rowWrites.withLock { dao.delete(id) }
+            try {
+                if (current != null) deleteFilesOf(current)
+                current?.exportedUri?.let { u -> galleryExporter.delete(u) }
+                // A writer still closing can put a file back; once it has gone, nothing does.
+                downloader.awaitIdle(id)
+                if (current != null) deleteFilesOf(current)
+            } finally {
+                current?.filePath?.let { releaseReservedPath(File(it)) }
             }
         }
-        scope.launch { dao.delete(id) }
+    }
+
+    /** Deletes the file [t] was saved to and everything it was working on beside it. */
+    private fun deleteFilesOf(t: DownloadTask) {
+        t.filePath?.let { p ->
+            runCatching { File(p).delete() }
+            cleanWorkFiles(p, isArchive = t.isArchive)
+        }
+        deleteSavingFilesFor(t)
     }
 
     /**
@@ -1232,6 +1263,7 @@ class DownloadManager(
         val file = t.filePath?.let(::File) ?: return
         val headers = headersFor(t.requestHeaders, t.pageUrl)
         val run = runOf(t.id)
+        downloader.awaitIdle(t.id)
         downloader.start(
             taskId = t.id,
             url = t.url,
@@ -1282,6 +1314,7 @@ class DownloadManager(
             }
         }
         // Paused, cancelled or removed while the link was looked up: the person's choice stands.
+        downloader.awaitIdle(t.id)
         withRun(t.id, run) { transfer(find(t.id) ?: resumed) }
     }
 
@@ -1309,6 +1342,7 @@ class DownloadManager(
     ): Triple<DownloadTask, DownloadTask, Long>? {
         while (true) {
             handovers[id]?.await()
+            downloader.awaitIdle(id)
             beforeResumeTakes(id)
             val taken = synchronized(lockOf(id)) {
                 if (runOf(id) != startRun) return null
@@ -1557,6 +1591,8 @@ class DownloadManager(
         }
         if (!stillRunning(t.id, run)) return Refresh.Stale
         if (fresh == null) return Refresh.Unavailable
+        downloader.awaitIdle(t.id)
+        if (!stillRunning(t.id, run)) return Refresh.Stale
 
         // (the files of a track, whether they are rejected)
         val decisions = mutableListOf<Pair<List<File>, Boolean>>()
@@ -1611,6 +1647,7 @@ class DownloadManager(
             handovers.remove(t.id, handover)
             handover.complete(Unit)
         }
+        downloader.awaitIdle(t.id)
         return if (withRun(t.id, run) { transfer(find(t.id) ?: given) }) Refresh.Done else Refresh.Stale
     }
 
@@ -1621,6 +1658,7 @@ class DownloadManager(
      * only when it passes. Whole files are never hashed. Nothing saved means nothing to reject.
      */
     private fun savedBytesAreSame(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
+        downloader.awaitIdle(t.id)
         val held = files.filter { it.exists() }
         if (held.isEmpty()) return true
         val headers = headersFor(fresh.headers, t.pageUrl)
@@ -1631,10 +1669,8 @@ class DownloadManager(
 
     /** Deletes a partial file and the record of its pieces; false if any is still there. */
     private fun discard(file: File): Boolean {
-        val record = PieceLog.fileFor(file)
-        val leftovers = listOf(file, record, File(record.path + ".tmp"))
-        leftovers.forEach { it.delete() }
-        return leftovers.none { it.exists() }
+        file.delete()
+        return !file.exists() && PieceLog.deleteRecordAndTemps(file)
     }
 
     private fun DownloadTask.isHttp416Failure(): Boolean =
@@ -1684,6 +1720,7 @@ class DownloadManager(
         val part = File("${whole.path}$PART_SUFFIX")
         val headers = headersFor(requestHeaders, t.pageUrl)
         val run = runOf(t.id)
+        downloader.awaitIdle(t.id)
         downloader.start(
             taskId = t.id,
             url = url,
@@ -2841,6 +2878,13 @@ class DownloadManager(
         }
         reservedPaths.add(chosen.absolutePath)
         chosen
+    }
+
+    /** Keeps the name of a download being deleted from new ones, until [releaseReservedPath]. */
+    private fun keepNameReserved(path: String) {
+        synchronized(fileNameLock) {
+            reservedPaths.add(File(path).absolutePath)
+        }
     }
 
     private fun releaseReservedPath(file: File) {

@@ -1,6 +1,9 @@
 package com.chaya.app.download
 
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Which pieces of a file fetched several pieces at a time are on disk, kept beside it as `<file>.pieces`.
@@ -76,11 +79,20 @@ internal class PieceLog private constructor(
 
     private fun save() {
         val text = "$pieceBytes ${total ?: -1}\n${finished.sorted().joinToString(",")}\n"
-        val temp = File(record.path + ".tmp")
-        temp.writeText(text)
-        if (!temp.renameTo(record)) {
-            record.delete()
-            temp.renameTo(record)
+        val parent = record.parentFile ?: File(".")
+        parent.mkdirs()
+        val temp = Files.createTempFile(parent.toPath(), "${record.name}.", ".tmp")
+        var moved = false
+        try {
+            temp.toFile().writeText(text)
+            try {
+                Files.move(temp, record.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, record.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            moved = true
+        } finally {
+            if (!moved) runCatching { Files.deleteIfExists(temp) }
         }
     }
 
@@ -88,6 +100,17 @@ internal class PieceLog private constructor(
         const val SUFFIX = ".pieces"
 
         fun fileFor(saveFile: File) = File(saveFile.path + SUFFIX)
+
+        /** Deletes the piece record for [saveFile] and any leftover temporary files (`*.pieces*.tmp`). */
+        fun deleteRecordAndTemps(saveFile: File): Boolean {
+            val record = fileFor(saveFile)
+            val temps = record.parentFile?.listFiles { _, name ->
+                name.startsWith(record.name) && name.endsWith(".tmp")
+            }.orEmpty()
+            val targets = listOf(record) + temps
+            targets.forEach { runCatching { it.delete() } }
+            return targets.none { it.exists() }
+        }
 
         /**
          * The record for [saveFile], fetched in [pieceBytes] pieces. Without a usable one (none, unreadable,

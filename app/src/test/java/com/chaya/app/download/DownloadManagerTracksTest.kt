@@ -264,6 +264,7 @@ class DownloadManagerTracksTest {
             partialSound.writeBytes(ByteArray(30))
 
             manager.pauseDownload(1)
+            manager.drainBackgroundWork()
 
             val paused = awaitTask { it.state == DownloadState.PAUSED }
             assertEquals(listOf(1L), downloader.cancelled)
@@ -343,6 +344,7 @@ class DownloadManagerTracksTest {
         manager.deleteTask(1)
 
         assertTrue(manager.downloads.value.isEmpty())
+        manager.drainBackgroundWork()
         listOf("", ".video", ".video.part", ".audio", ".audio.part", ".audio.part.pieces", ".joining").forEach { suffix ->
             assertFalse("left behind: $suffix", File("$path$suffix").exists())
         }
@@ -362,6 +364,7 @@ class DownloadManagerTracksTest {
         }
 
         manager.pauseDownload(1)
+        manager.drainBackgroundWork()
 
         val paused = awaitTask { it.state == DownloadState.PAUSED }
         assertEquals(40L, paused.downloadedBytes)
