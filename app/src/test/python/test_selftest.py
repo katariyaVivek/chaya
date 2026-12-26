@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shutil
 import subprocess
 import urllib.request
@@ -9,10 +10,39 @@ import pytest
 from chaya_engine import jsc_provider, selftest
 
 
+def _is_ci() -> bool:
+    """Mirrors is_ci() in desktop/core/src/test_tools.rs."""
+    value = os.environ.get('CI')
+    if value is None:
+        return False
+    trimmed = value.strip()
+    return bool(trimmed) and trimmed != '0' and trimmed.lower() != 'false'
+
+
+def _require_test_tools() -> bool:
+    """Mirrors require_test_tools() in desktop/core/src/test_tools.rs."""
+    value = os.environ.get('CHAYA_REQUIRE_TEST_TOOLS')
+    if value is None:
+        return False
+    trimmed = value.strip()
+    return trimmed == '1' or trimmed.lower() == 'true'
+
+
+def _strict_tool_reason() -> str | None:
+    if _is_ci():
+        return 'CI is set'
+    if _require_test_tools():
+        return 'CHAYA_REQUIRE_TEST_TOOLS=1 is set'
+    return None
+
+
 def _run_in_bare_js(script):
     """Runs [script] in a bare Node vm context matching JsSolver.kt (only console bound)."""
     node = shutil.which('node')
     if node is None:
+        reason = _strict_tool_reason()
+        if reason is not None:
+            pytest.fail(f'node is required for bare-JS solver tests because {reason}, but it is not installed')
         pytest.skip('node is not installed')
     runner = (
         "const fs = require('fs');\n"
@@ -303,6 +333,82 @@ def test_player_benchmark_runs_cleanly_in_bare_js_sandbox(fake_java, monkeypatch
     assert result['player_id'] == 'a1b2c3d4'
     assert result['player_bytes'] == len('var player_marker = 7;')
     assert result['script_bytes'] > 100_000
+
+
+def _assert_bare_js_outcome(call, expected_exc, expected_match):
+    try:
+        call()
+    except expected_exc as exc:
+        assert expected_match in str(exc)
+    except pytest.skip.Exception as exc:
+        raise AssertionError(f'expected {expected_exc.__name__}, got pytest.skip({exc!r})') from None
+    except pytest.fail.Exception as exc:
+        raise AssertionError(f'expected {expected_exc.__name__}, got pytest.fail({exc!r})') from None
+    else:
+        raise AssertionError(f'expected {expected_exc.__name__}, but call succeeded')
+
+
+@pytest.mark.parametrize('env_var, value, expected_reason', [
+    ('CI', 'true', 'CI is set'),
+    ('CI', '1', 'CI is set'),
+    ('CHAYA_REQUIRE_TEST_TOOLS', '1', 'CHAYA_REQUIRE_TEST_TOOLS=1 is set'),
+    ('CHAYA_REQUIRE_TEST_TOOLS', 'true', 'CHAYA_REQUIRE_TEST_TOOLS=1 is set'),
+])
+def test_bare_js_runner_fails_in_strict_mode_when_node_is_missing(monkeypatch, env_var, value, expected_reason):
+    monkeypatch.delenv('CI', raising=False)
+    monkeypatch.delenv('CHAYA_REQUIRE_TEST_TOOLS', raising=False)
+    monkeypatch.setenv(env_var, value)
+    monkeypatch.setattr(shutil, 'which', lambda name: None)
+
+    _assert_bare_js_outcome(lambda: _run_in_bare_js('console.log(1);'), pytest.fail.Exception, expected_reason)
+
+
+@pytest.mark.parametrize('env_updates', [
+    {},
+    {'CI': '0'},
+    {'CI': 'false'},
+    {'CI': 'FALSE'},
+    {'CI': '   '},
+    {'CI': ''},
+    {'CHAYA_REQUIRE_TEST_TOOLS': '0'},
+    {'CHAYA_REQUIRE_TEST_TOOLS': 'false'},
+    {'CHAYA_REQUIRE_TEST_TOOLS': '   '},
+])
+def test_bare_js_runner_skips_in_local_mode_when_node_is_missing(monkeypatch, env_updates):
+    monkeypatch.delenv('CI', raising=False)
+    monkeypatch.delenv('CHAYA_REQUIRE_TEST_TOOLS', raising=False)
+    for key, value in env_updates.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(shutil, 'which', lambda name: None)
+
+    _assert_bare_js_outcome(lambda: _run_in_bare_js('console.log(1);'), pytest.skip.Exception, 'node is not installed')
+
+
+@pytest.mark.parametrize('env_updates, expected_exc, expected_match', [
+    ({'CI': 'true'}, pytest.fail.Exception, 'CI is set'),
+    ({'CHAYA_REQUIRE_TEST_TOOLS': '1'}, pytest.fail.Exception, 'CHAYA_REQUIRE_TEST_TOOLS=1 is set'),
+    ({}, pytest.skip.Exception, 'node is not installed'),
+    ({'CI': '0'}, pytest.skip.Exception, 'node is not installed'),
+])
+def test_both_bare_js_solver_tests_enforce_node_policy_when_node_is_missing(
+    fake_java, monkeypatch, env_updates, expected_exc, expected_match
+):
+    monkeypatch.delenv('CI', raising=False)
+    monkeypatch.delenv('CHAYA_REQUIRE_TEST_TOOLS', raising=False)
+    for key, value in env_updates.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(shutil, 'which', lambda name: None)
+
+    _assert_bare_js_outcome(
+        lambda: test_solver_check_runs_cleanly_in_bare_js_sandbox(fake_java),
+        expected_exc,
+        expected_match,
+    )
+    _assert_bare_js_outcome(
+        lambda: test_player_benchmark_runs_cleanly_in_bare_js_sandbox(fake_java, monkeypatch),
+        expected_exc,
+        expected_match,
+    )
 
 
 def test_solver_check_rejects_malformed_construct_stdin_tail(fake_java, monkeypatch):
