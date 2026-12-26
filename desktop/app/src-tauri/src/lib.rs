@@ -943,14 +943,8 @@ mod tests {
         }
     }
 
-    fn test_python() -> Option<PathBuf> {
-        ["python3", "python"].into_iter().map(PathBuf::from).find(|p| {
-            chaya_core::program::program_blocking(p).arg("--version").output().is_ok_and(|o| o.status.success())
-        })
-    }
-
-    fn fake_lookups(script_body: &str, timeout: Duration) -> Option<(Lookups, TestDir)> {
-        let python = test_python()?;
+    fn fake_lookups(test: &str, script_body: &str, timeout: Duration) -> Option<(Lookups, TestDir)> {
+        let python = chaya_core::test_tools::python(test)?;
         let dir = TestDir::new("lookups");
         let script = dir.0.join("run.py");
         std::fs::write(&script, script_body).unwrap();
@@ -997,6 +991,7 @@ mod tests {
     #[test]
     fn dropping_lookups_future_kills_python_releases_turn_and_deletes_cookie_file() {
         let Some((lookups, dir)) = fake_lookups(
+            "dropping_lookups_future_kills_python_releases_turn_and_deletes_cookie_file",
             r#"
 import json, sys, time
 url = sys.argv[2]
@@ -1060,6 +1055,7 @@ print(json.dumps({"media": {"title": "Second", "formats": []}}))
     #[test]
     fn queued_cancelled_lookup_exits_without_spawning_python() {
         let Some((lookups, dir)) = fake_lookups(
+            "queued_cancelled_lookup_exits_without_spawning_python",
             r#"
 import json, sys
 marker = sys.argv[2]
@@ -1130,6 +1126,7 @@ print(json.dumps({"media": {"title": "OK", "formats": []}}))
     #[test]
     fn a_results_page_is_read_and_kept_apart_from_the_same_address_pasted() {
         let Some((lookups, _dir)) = fake_lookups(
+            "a_results_page_is_read_and_kept_apart_from_the_same_address_pasted",
             r#"
 import json, sys
 if "--page" in sys.argv:
