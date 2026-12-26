@@ -184,6 +184,17 @@ print(json.dumps({{'row': {GOOD!r}}}), flush=True)
     assert answer['rows'] == [GOOD] and over in answer['over']
 
 
+@pytest.mark.parametrize('said', ['{"row": {"name": ' + '[' * 100_000 + ']' * 100_000 + '}}', '{"row": ' + '[' * 900 + ']' * 900 + '}', '{"row": {"name": {"a": 1}}}',
+                                  '{"over": ' + '[' * 100_000 + ']' * 100_000 + '}', '{"over": [[1]]}', '{"ask": ' + '[' * 900 + ']' * 900 + '}', '{"row": 7}'],
+                         ids=['deep row', 'less deep row', 'nested row', 'deep over', 'nested over', 'nested ask', 'no row'])
+def test_what_no_plugin_says_costs_only_that_plugin(web, said, tmp_path):
+    (tmp_path / 'said').write_text(json.dumps({'row': GOOD}) + '\n' + said + '\n')
+    program = f"print(open({str(tmp_path / 'said')!r}).read(), end='', flush=True)"
+    pages = web.plugins.Pages(20)
+    answer = json.loads(box.Box([sys.executable, '-c', program], '').run('moonsite', '', 'moon', pages))
+    assert answer['rows'] == [GOOD] and 'It said what no plugin says' in answer['over']
+
+
 def test_one_that_floods_is_ended_with_as_many_rows_as_are_taken(web):
     program = 'while True: print(\'{"row": {}}\', flush=True)'
     answer = json.loads(box.Box([sys.executable, '-c', program], '').run('moonsite', '', 'moon', None))

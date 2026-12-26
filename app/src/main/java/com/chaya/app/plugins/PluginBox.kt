@@ -39,7 +39,7 @@ internal class PluginRun(val id: String, val plugin: JSONObject, val pages: (Str
     /** What the plugin's worker says: anything at all may be in it. */
     fun hear(said: String) = lock.withLock {
         val told = try {
-            if (said.length > LONGEST_ROW) null else JSONObject(said)
+            if (said.length > LONGEST_ROW || !isFlat(said)) null else JSONObject(said)
         } catch (_: JSONException) {
             null
         }
@@ -85,6 +85,28 @@ internal class PluginRun(val id: String, val plugin: JSONObject, val pages: (Str
         /** As many as the engine takes (`plugins.MOST_ROWS`). */
         const val MOST_ROWS = 500
         const val LONGEST_ROW = 32_000
+
+        /**
+         * Whether [said] holds a row at most, and nothing in that: all `runner.py` says. Told before it is read, as reading
+         * JSON nested thousands deep would end the app (StackOverflowError).
+         */
+        internal fun isFlat(said: String): Boolean {
+            var depth = 0
+            var isWord = false
+            var isEscaped = false
+            for (letter in said) {
+                when {
+                    isEscaped -> isEscaped = false
+                    isWord -> if (letter == '\\') isEscaped = true else if (letter == '"') isWord = false
+                    letter == '"' -> isWord = true
+                    letter == '{' -> if (++depth > 2) return false
+                    letter == '}' -> depth--
+                    // Lists, and what Android's reader takes besides JSON: 'words' and remarks, where a quote opens nothing
+                    letter in "['#/\\" -> return false
+                }
+            }
+            return true
+        }
     }
 }
 

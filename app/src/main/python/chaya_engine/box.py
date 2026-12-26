@@ -81,9 +81,7 @@ class Box:
                     if not line:
                         over = 'late' if process.wait() == LATE else 'Its process ended'
                         break
-                    told = json.loads(line)  # one too long is cut, and no JSON
-                    if not isinstance(told, dict):
-                        raise TypeError('No object')
+                    told = _told(line)
                     if 'ask' in told:
                         _give(process, pages.answer(told['ask']))
                     elif 'row' in told:
@@ -91,7 +89,7 @@ class Box:
                     elif 'over' in told:
                         over = told['over']
                         break
-            except (OSError, ValueError, TypeError) as error:
+            except (OSError, ValueError, TypeError, RecursionError) as error:
                 over = f'It said what no plugin says ({type(error).__name__})'
             finally:
                 watch.cancel()
@@ -105,6 +103,19 @@ def here(cache_dir):
         return None
     return Box([sys.executable, '-I', str(ENGINE / 'run.py'), 'box', '--cache', cache_dir],
                (HOME / 'runner.py').read_text(encoding='utf-8'))
+
+
+def _told(line):
+    """What a plugin said, if it is what `runner.py` says: one that writes to the pipe itself may say anything."""
+    told = json.loads(line)  # one too long is cut, and no JSON
+    if not isinstance(told, dict):
+        raise TypeError('No object')
+    row = told.get('row', {})
+    if not isinstance(row, dict) or not isinstance(told.get('ask', ''), str):
+        raise TypeError('Neither a row nor a request')
+    if any(isinstance(value, (dict, list)) for value in (*row.values(), told.get('over'))):
+        raise TypeError('More in it than a plugin tells')
+    return told
 
 
 def _give(process, said):
