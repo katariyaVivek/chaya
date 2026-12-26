@@ -1663,13 +1663,89 @@ test('Find files and Your sites reflow inside @media (max-width: 56rem) without 
   assert.match(filesJs, /files__site/);
 });
 
+function isCiEnv(env) {
+  const raw = env.CI;
+  if (raw == null) return false;
+  const trimmed = String(raw).trim();
+  return trimmed !== '' && trimmed !== '0' && trimmed.toLowerCase() !== 'false';
+}
+
+function requireTestToolsEnv(env) {
+  const raw = env.CHAYA_REQUIRE_TEST_TOOLS;
+  if (raw == null) return false;
+  const trimmed = String(raw).trim();
+  return trimmed === '1' || trimmed.toLowerCase() === 'true';
+}
+
+function resolveChromeBin(env = process.env, existsFn = existsSync) {
+  if (Object.prototype.hasOwnProperty.call(env, 'CHROME_PATH') && env.CHROME_PATH !== undefined) {
+    const configured = String(env.CHROME_PATH);
+    if (configured.trim() === '') {
+      throw new Error('CHROME_PATH is set to an empty value; unset it to skip locally or point it to a Chromium binary.');
+    }
+    if (!existsFn(configured)) {
+      throw new Error(`CHROME_PATH points to ${configured}, which does not exist.`);
+    }
+    return configured;
+  }
+
+  const candidates = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+  const found = candidates.find((p) => existsFn(p));
+  if (found) return found;
+
+  if (isCiEnv(env) || requireTestToolsEnv(env)) {
+    const reason = isCiEnv(env) ? 'CI is set' : 'CHAYA_REQUIRE_TEST_TOOLS=1 is set';
+    throw new Error(
+      `Headless Chromium binary is required because ${reason}, but CHROME_PATH is unset and none of ${candidates.join(', ')} exist.`,
+    );
+  }
+
+  return null;
+}
+
+test('resolveChromeBin enforces strict CI / CHAYA_REQUIRE_TEST_TOOLS and validates CHROME_PATH while allowing plain local skips', () => {
+  const none = () => false;
+  const only = (...paths) => (p) => paths.includes(p);
+
+  // Configured CHROME_PATH: valid passes; empty or missing throws even locally and even if default Chrome exists.
+  assert.equal(resolveChromeBin({ CHROME_PATH: '/custom/chrome' }, only('/custom/chrome')), '/custom/chrome');
+  assert.throws(() => resolveChromeBin({ CHROME_PATH: '' }, only('/usr/bin/google-chrome')), /empty value/);
+  assert.throws(() => resolveChromeBin({ CHROME_PATH: '   ' }, only('/usr/bin/google-chrome')), /empty value/);
+  assert.throws(
+    () => resolveChromeBin({ CHROME_PATH: '/missing/chrome' }, only('/usr/bin/google-chrome')),
+    /CHROME_PATH points to \/missing\/chrome, which does not exist/,
+  );
+
+  // Default Linux candidate fallback when CHROME_PATH is unset.
+  assert.equal(resolveChromeBin({}, only('/usr/bin/google-chrome')), '/usr/bin/google-chrome');
+  assert.equal(resolveChromeBin({ CI: 'true' }, only('/usr/bin/chromium')), '/usr/bin/chromium');
+  assert.equal(resolveChromeBin({ CHAYA_REQUIRE_TEST_TOOLS: '1' }, only('/usr/bin/chromium-browser')), '/usr/bin/chromium-browser');
+
+  // Strict mode throws when no binary is available.
+  assert.throws(() => resolveChromeBin({ CI: 'true' }, none), /required because CI is set/);
+  assert.throws(() => resolveChromeBin({ CI: '1' }, none), /required because CI is set/);
+  assert.throws(
+    () => resolveChromeBin({ CHAYA_REQUIRE_TEST_TOOLS: '1' }, none),
+    /required because CHAYA_REQUIRE_TEST_TOOLS=1 is set/,
+  );
+  assert.throws(
+    () => resolveChromeBin({ CHAYA_REQUIRE_TEST_TOOLS: 'true' }, none),
+    /required because CHAYA_REQUIRE_TEST_TOOLS=1 is set/,
+  );
+
+  // Non-strict CI / CHAYA_REQUIRE_TEST_TOOLS values and plain local runs skip cleanly (return null).
+  assert.equal(resolveChromeBin({}, none), null);
+  assert.equal(resolveChromeBin({ CHROME_PATH: undefined }, none), null);
+  for (const value of ['', '0', 'false', 'FALSE', ' false ']) {
+    assert.equal(resolveChromeBin({ CI: value }, none), null);
+  }
+  for (const value of ['', '0', 'false', 'FALSE']) {
+    assert.equal(resolveChromeBin({ CHAYA_REQUIRE_TEST_TOOLS: value }, none), null);
+  }
+});
+
 test('Find files and Your sites render with zero horizontal overflow at 720px, 640px, and 200% text scaling while keeping wide layout unchanged', async (t) => {
-  const chromeBin = [
-    process.env.CHROME_PATH,
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].find((p) => p && existsSync(p));
+  const chromeBin = resolveChromeBin();
   if (!chromeBin) {
     t.skip('headless Chromium binary not installed');
     return;
