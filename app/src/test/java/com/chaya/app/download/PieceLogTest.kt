@@ -113,4 +113,56 @@ class PieceLogTest {
         assertEquals(2, log.count(50))
         assertEquals(40L until 50L, log.range(1, 50))
     }
+
+    @Test
+    fun `save replaces record atomically without leaving temp files or unreadable window`() {
+        val log = PieceLog.load(file, 10, fromBytes = 0)
+        log.begin(100)
+        val record = PieceLog.fileFor(file)
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val unreadable = java.util.concurrent.atomic.AtomicBoolean(false)
+        val readerStarted = java.util.concurrent.CountDownLatch(1)
+
+        val reader = Thread {
+            readerStarted.countDown()
+            while (!stop.get()) {
+                if (!record.exists() || !PieceLog.isReadable(file, 10)) {
+                    unreadable.set(true)
+                    break
+                }
+            }
+        }
+        reader.start()
+        assertTrue(readerStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            for (piece in 0 until 10) {
+                log.markDone(piece)
+            }
+        } finally {
+            stop.set(true)
+            reader.join(5_000)
+        }
+
+        assertFalse("reader observed missing or torn .pieces record during atomic save", unreadable.get())
+        assertTrue(PieceLog.isReadable(file, 10))
+        val leftoverTemps = dir.listFiles { _, name -> name.endsWith(".tmp") }.orEmpty()
+        assertEquals("no .tmp files left behind", 0, leftoverTemps.size)
+    }
+
+    @Test
+    fun `deleteRecordAndTemps removes piece record and all pieces tmp leftovers`() {
+        val log = PieceLog.load(file, 40, fromBytes = 0)
+        log.begin(100)
+        val record = PieceLog.fileFor(file)
+        val legacyTmp = File(record.path + ".tmp").apply { writeText("legacy") }
+        val uniqueTmp = File(record.path + ".123456.tmp").apply { writeText("unique") }
+        val unrelated = File(dir, "other.mp4.pieces.tmp").apply { writeText("keep") }
+
+        assertTrue(PieceLog.deleteRecordAndTemps(file))
+
+        assertFalse(record.exists())
+        assertFalse(legacyTmp.exists())
+        assertFalse(uniqueTmp.exists())
+        assertTrue("unrelated file must remain untouched", unrelated.exists())
+    }
 }

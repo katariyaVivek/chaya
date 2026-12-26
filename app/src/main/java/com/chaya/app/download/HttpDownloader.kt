@@ -10,7 +10,9 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URLDecoder
 import java.util.ArrayDeque
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -38,13 +40,21 @@ class HttpDownloader(
     private val chunkBytesFor: (url: String) -> Long? = ::youTubeChunkBytes,
     /** How many pieces of a file fetched in pieces are asked for at once; 1 fetches them one after another. */
     private val piecesAtOnce: Int = 1,
+    /** Upper bound on waiting for a retiring transfer's writers to close their files and exit. */
+    private val awaitIdleTimeoutMs: Long = DEFAULT_AWAIT_IDLE_TIMEOUT_MS,
 ) : MediaDownloader {
 
     private val client: OkHttpClient = client.withSafeRedirects()
 
-    /** Everything one download has open, so cancel reaches every piece on the way. */
-    private class Transfer {
+    /** Everything one download has open, so cancel reaches every piece on the way and callers can await writer exit. */
+    private class Transfer(
+        val taskId: Long,
+        val path: String,
+        private val onIdle: (Transfer) -> Unit,
+    ) {
         private val calls = mutableSetOf<okhttp3.Call>()
+        private val activeWorkers = AtomicInteger(1)
+        private val idle = CountDownLatch(1)
 
         @Volatile
         var cancelled = false
@@ -67,17 +77,61 @@ class HttpDownloader(
         fun stopCalls() = synchronized(this) { calls.toList() }.forEach { it.cancel() }
 
         /**
-         * Marks the download cancelled before waiting for the lock, so a restart holding it sends nothing more; returns
-         * once that restart has let go of the file.
+         * Marks the download cancelled before waiting for the lock, so a restart holding it sends nothing more;
+         * non-blocking so UI callers can stop a transfer without waiting on I/O threads.
          */
         fun cancel() {
             // Before the lock: a restart holds it while it deletes the partial file, and must find this when it goes on
             cancelled = true
             stopCalls()
         }
+
+        fun enterWorker() {
+            activeWorkers.incrementAndGet()
+        }
+
+        fun leaveWorker() {
+            if (activeWorkers.decrementAndGet() == 0) {
+                idle.countDown()
+                onIdle(this)
+            }
+        }
+
+        /** Cancels active calls and waits up to [timeoutMs] for every worker to close its files and exit. */
+        fun awaitIdle(timeoutMs: Long): Boolean {
+            cancel()
+            if (idle.count == 0L) return true
+            if (timeoutMs <= 0L) return false
+            return try {
+                idle.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                idle.count == 0L
+            }
+        }
     }
 
     private val transfers = mutableMapOf<Long, Transfer>()
+    private val liveByTask = mutableMapOf<Long, MutableSet<Transfer>>()
+    private val liveByPath = mutableMapOf<String, MutableSet<Transfer>>()
+
+    private fun canonicalPath(file: File): String = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    private fun onTransferIdle(transfer: Transfer) {
+        synchronized(transfers) {
+            if (transfers[transfer.taskId] === transfer) {
+                transfers.remove(transfer.taskId)
+            }
+            liveByTask[transfer.taskId]?.let { set ->
+                set.remove(transfer)
+                if (set.isEmpty()) liveByTask.remove(transfer.taskId)
+            }
+            liveByPath[transfer.path]?.let { set ->
+                set.remove(transfer)
+                if (set.isEmpty()) liveByPath.remove(transfer.path)
+            }
+        }
+    }
 
     /**
      * Start downloading [url] into [saveFile].
@@ -113,8 +167,15 @@ class HttpDownloader(
         // The headers every piece is asked with; each gets its own Range.
         val base = requestBuilder.build()
 
-        val transfer = Transfer()
-        synchronized(transfers) { transfers.put(taskId, transfer) }?.cancel()
+        val path = canonicalPath(saveFile)
+        val transfer = Transfer(taskId, path, ::onTransferIdle)
+        val prior = synchronized(transfers) {
+            val existing = (liveByTask[taskId].orEmpty() + liveByPath[path].orEmpty()).distinct()
+            transfers[taskId] = transfer
+            liveByTask.getOrPut(taskId) { mutableSetOf() }.add(transfer)
+            liveByPath.getOrPut(path) { mutableSetOf() }.add(transfer)
+            existing
+        }
 
         val chunkBytes: Long?
         val from: Long
@@ -122,13 +183,31 @@ class HttpDownloader(
         val firstPiece: Int?
         val call: okhttp3.Call
         try {
+            if (prior.isNotEmpty()) {
+                prior.forEach { it.cancel() }
+                val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(awaitIdleTimeoutMs)
+                for (old in prior) {
+                    if (transfer.cancelled) {
+                        transfer.leaveWorker()
+                        return
+                    }
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                    if (remainingMs <= 0L) break
+                    old.awaitIdle(remainingMs)
+                    if (Thread.currentThread().isInterrupted) break
+                }
+            }
+            if (transfer.cancelled) {
+                transfer.leaveWorker()
+                return
+            }
             saveFile.parentFile?.mkdirs()
             chunkBytes = chunkBytesFor(url)
             // A record of pieces that cannot be used (unreadable, another piece size, or not fetched in pieces any more)
             // leaves a file whose length proves nothing, since pieces are written at their place beyond a gap: start over.
             from = if (PieceLog.fileFor(saveFile).exists() && !recordUsable(saveFile, chunkBytes)) {
                 saveFile.delete()
-                PieceLog.fileFor(saveFile).delete()
+                PieceLog.deleteRecordAndTemps(saveFile)
                 0L
             } else {
                 fromBytes
@@ -139,33 +218,39 @@ class HttpDownloader(
             firstPiece = pieces?.firstMissing()
             call = client.newCall(buildRequest(base, chunkBytes, pieces, firstPiece, from))
             if (!transfer.add(call)) {
-                release(taskId, transfer)
+                transfer.leaveWorker()
                 return
             }
         } catch (t: Throwable) {
-            release(taskId, transfer)
+            transfer.leaveWorker()
             throw t
         }
 
         call.enqueue(object : okhttp3.Callback {
             override fun onFailure(call: okhttp3.Call, e: IOException) {
-                release(taskId, transfer)
+                val report = try {
+                    !call.isCanceled() && !transfer.cancelled
+                } finally {
+                    transfer.leaveWorker()
+                }
                 // Silent when cancelled — manager owns the state machine.
-                if (call.isCanceled() || transfer.cancelled) return
-                onComplete(Result.failure(e))
+                if (report && !transfer.cancelled) onComplete(Result.failure(e))
             }
 
             // The call stays registered until its body is fully read: it used to be dropped as soon as
             // the headers arrived, so a pause, cancel or delete during the transfer found nothing to
             // cancel and the body kept streaming into the file, then reported success.
             override fun onResponse(call: okhttp3.Call, response: Response) {
-                try {
+                val completion = try {
                     transfer(call, response, from, pieces, firstPiece)
                 } catch (e: IOException) {
                     // Lost while the start of the answer was looked at. OkHttp only logs what is thrown here.
-                    if (!call.isCanceled() && !transfer.cancelled) onComplete(Result.failure(e))
+                    if (!call.isCanceled() && !transfer.cancelled) Result.failure(e) else null
                 } finally {
-                    release(taskId, transfer)
+                    transfer.leaveWorker()
+                }
+                if (completion != null && !transfer.cancelled) {
+                    onComplete(completion)
                 }
             }
 
@@ -176,19 +261,18 @@ class HttpDownloader(
                 pieces: PieceLog?,
                 firstPiece: Int?,
                 restarted: Boolean = false,
-            ) {
+            ): Result<File>? {
                 // The call fetching right now: a download fetched in pieces moves on to a new call for each one.
                 var current = call
                 var restart = false
                 response.use { resp ->
-                    if (current.isCanceled() || transfer.cancelled) return
+                    if (current.isCanceled() || transfer.cancelled) return null
 
                     if (resp.code == 416 && from > 0 && isWhole(resp, saveFile, from)) {
                         // Asked for bytes past the end of a file that is all here: nothing is left to fetch.
                         onProgress(from, from)
-                        if (current.isCanceled() || transfer.cancelled) return
-                        onComplete(Result.success(saveFile))
-                        return
+                        if (current.isCanceled() || transfer.cancelled) return null
+                        return Result.success(saveFile)
                     }
 
                     if (resp.code == 416 && !restarted && (from > 0 || PieceLog.fileFor(saveFile).exists())) {
@@ -198,24 +282,27 @@ class HttpDownloader(
                     }
 
                     if (!resp.isSuccessful) {
-                        if (!current.isCanceled() && !transfer.cancelled) {
-                            onComplete(Result.failure(IOException("HTTP ${resp.code}: ${resp.message}")))
+                        return if (!current.isCanceled() && !transfer.cancelled) {
+                            Result.failure(IOException("HTTP ${resp.code}: ${resp.message}"))
+                        } else {
+                            null
                         }
-                        return
                     }
 
                     // Anything but a 206 is written from the start, over what is here
                     if ((from == 0L || resp.code != 206) && isWebPage(resp, saveFile)) {
-                        if (!current.isCanceled() && !transfer.cancelled) onComplete(Result.failure(WebPageInsteadException()))
-                        return
+                        return if (!current.isCanceled() && !transfer.cancelled) {
+                            Result.failure(WebPageInsteadException())
+                        } else {
+                            null
+                        }
                     }
 
                     if (pieces != null && firstPiece != null) {
                         if (resp.code == 206) {
                             onMeta?.invoke(parseContentDisposition(resp.header("Content-Disposition")))
-                            if (current.isCanceled() || transfer.cancelled) return
-                            fetchInPieces(transfer, base, resp, firstPiece, pieces, saveFile, onProgress, onComplete)
-                            return
+                            if (current.isCanceled() || transfer.cancelled) return null
+                            return fetchInPieces(transfer, base, resp, firstPiece, pieces, saveFile, onProgress)
                         }
                         // The server sends the whole file whatever was asked: written from the start, below.
                         pieces.delete()
@@ -224,10 +311,11 @@ class HttpDownloader(
                     if (resp.code == 206 && contentRangeStart(resp.header("Content-Range")) != from) {
                         // Not the bytes asked for: they cannot be appended to what is here.
                         if (from == 0L) {
-                            if (!current.isCanceled() && !transfer.cancelled) {
-                                onComplete(Result.failure(IOException("The server answered a different range than asked for")))
+                            return if (!current.isCanceled() && !transfer.cancelled) {
+                                Result.failure(IOException("The server answered a different range than asked for"))
+                            } else {
+                                null
                             }
-                            return
                         }
                         restart = true
                         return@use
@@ -240,10 +328,11 @@ class HttpDownloader(
                     val pieceBytes = chunkBytes.takeIf { resp.code == 206 }
 
                     val body = resp.body ?: run {
-                        if (!current.isCanceled() && !transfer.cancelled) {
-                            onComplete(Result.failure(IOException("Empty response body")))
+                        return if (!current.isCanceled() && !transfer.cancelled) {
+                            Result.failure(IOException("Empty response body"))
+                        } else {
+                            null
                         }
-                        return
                     }
 
                     val totalBytes: Long? = when {
@@ -258,7 +347,7 @@ class HttpDownloader(
 
                     // Report server-suggested name before first write so callers can rename.
                     onMeta?.invoke(parseContentDisposition(resp.header("Content-Disposition")))
-                    if (current.isCanceled() || transfer.cancelled) return
+                    if (current.isCanceled() || transfer.cancelled) return null
 
                     val append = resumed
                     var downloaded = if (resumed) from else 0L
@@ -272,9 +361,9 @@ class HttpDownloader(
                     try {
                         FileOutputStream(saveFile, append).use { stream ->
                             while (true) {
-                                if (current.isCanceled() || transfer.cancelled) return  // silent cancel
+                                if (current.isCanceled() || transfer.cancelled) return null  // silent cancel
                                 val read = source.read(buffer)
-                                if (current.isCanceled() || transfer.cancelled) return  // silent cancel
+                                if (current.isCanceled() || transfer.cancelled) return null  // silent cancel
                                 if (read == -1) {
                                     val total = totalBytes
                                     if (pieceBytes == null || total == null || downloaded >= total) break
@@ -284,10 +373,10 @@ class HttpDownloader(
                                         base.newBuilder().header("Range", rangeFrom(downloaded, pieceBytes, total)).build()
                                     )
                                     transfer.remove(current)
-                                    if (!transfer.add(next)) return  // cancelled between pieces
+                                    if (!transfer.add(next)) return null  // cancelled between pieces
                                     current = next
                                     piece = next.execute()
-                                    if (current.isCanceled() || transfer.cancelled) return
+                                    if (current.isCanceled() || transfer.cancelled) return null
                                     if (piece.code != 206) {
                                         throw IOException("HTTP ${piece.code}: ${piece.message} for bytes $downloaded-")
                                     }
@@ -301,20 +390,22 @@ class HttpDownloader(
                                 if (downloaded - lastReportBytes >= 64 * 1024 ||
                                     now - lastReportTime >= 300
                                 ) {
-                                    if (current.isCanceled() || transfer.cancelled) return
+                                    if (current.isCanceled() || transfer.cancelled) return null
                                     lastReportBytes = downloaded
                                     lastReportTime = now
                                     onProgress(downloaded, totalBytes)
                                 }
                             }
                         }
-                        if (current.isCanceled() || transfer.cancelled) return
+                        if (current.isCanceled() || transfer.cancelled) return null
                         onProgress(downloaded, totalBytes)
-                        if (current.isCanceled() || transfer.cancelled) return
-                        onComplete(Result.success(saveFile))
+                        if (current.isCanceled() || transfer.cancelled) return null
+                        return Result.success(saveFile)
                     } catch (e: Exception) {
-                        if (!current.isCanceled() && !transfer.cancelled) {
-                            onComplete(Result.failure(e))
+                        return if (!current.isCanceled() && !transfer.cancelled) {
+                            Result.failure(e)
+                        } else {
+                            null
                         }
                     } finally {
                         if (piece !== resp) piece.close()
@@ -324,28 +415,28 @@ class HttpDownloader(
                     val nextPieces: PieceLog?
                     val nextFirstPiece: Int?
                     val nextCall = synchronized(transfer) {
-                        if (current.isCanceled() || transfer.cancelled) return
+                        if (current.isCanceled() || transfer.cancelled) return null
                         saveFile.delete()
-                        val record = PieceLog.fileFor(saveFile)
-                        record.delete()
-                        File(record.path + ".tmp").delete()
+                        PieceLog.deleteRecordAndTemps(saveFile)
                         nextPieces = chunkBytes?.takeIf { piecesAtOnce > 1 }?.let { PieceLog.load(saveFile, it, 0L) }
                         nextFirstPiece = nextPieces?.firstMissing()
                         val next = client.newCall(buildRequest(base, chunkBytes, nextPieces, nextFirstPiece, 0L))
                         transfer.remove(current)
-                        if (!transfer.add(next)) return
+                        if (!transfer.add(next)) return null
                         next
                     }
                     val nextResponse = try {
                         nextCall.execute()
                     } catch (e: IOException) {
-                        if (!nextCall.isCanceled() && !transfer.cancelled) {
-                            onComplete(Result.failure(e))
+                        return if (!nextCall.isCanceled() && !transfer.cancelled) {
+                            Result.failure(e)
+                        } else {
+                            null
                         }
-                        return
                     }
-                    transfer(nextCall, nextResponse, from = 0L, pieces = nextPieces, firstPiece = nextFirstPiece, restarted = true)
+                    return transfer(nextCall, nextResponse, from = 0L, pieces = nextPieces, firstPiece = nextFirstPiece, restarted = true)
                 }
+                return null
             }
         })
     }
@@ -449,28 +540,53 @@ class HttpDownloader(
         return start until end
     }
 
-    /** Silently stop the transfer for [taskId]. Partial file is preserved. */
+    /** Silently stop the transfer for [taskId] without blocking the caller. Partial file is preserved. */
     override fun cancel(taskId: Long) {
-        synchronized(transfers) { transfers.remove(taskId) }?.cancel()
+        val toCancel = synchronized(transfers) {
+            transfers.remove(taskId)
+            liveByTask[taskId]?.toList().orEmpty()
+        }
+        toCancel.forEach { it.cancel() }
+    }
+
+    override fun awaitIdle(taskId: Long) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(awaitIdleTimeoutMs)
+        while (true) {
+            val pending = synchronized(transfers) {
+                transfers.remove(taskId)
+                liveByTask[taskId]?.toList().orEmpty()
+            }
+            if (pending.isEmpty()) return
+            pending.forEach { it.cancel() }
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs <= 0L) return
+            var allIdle = true
+            for (t in pending) {
+                val leftMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (leftMs <= 0L) {
+                    allIdle = false
+                    break
+                }
+                if (!t.awaitIdle(leftMs)) allIdle = false
+                if (Thread.currentThread().isInterrupted) return
+            }
+            if (!allIdle) return
+        }
     }
 
     fun cancelAll() {
-        val all = synchronized(transfers) { transfers.values.toList().also { transfers.clear() } }
-        all.forEach { it.cancel() }
-    }
-
-    /** Forgets [transfer] once it has ended, unless a resume has already started a newer one for [taskId]. */
-    private fun release(taskId: Long, transfer: Transfer) {
-        synchronized(transfers) {
-            if (transfers[taskId] === transfer) transfers.remove(taskId)
+        val all = synchronized(transfers) {
+            transfers.clear()
+            (liveByTask.values.flatten() + liveByPath.values.flatten()).distinct()
         }
+        all.forEach { it.cancel() }
     }
 
     /**
      * Fetches the pieces [log] lacks, [piecesAtOnce] at a time, each written at its place in [saveFile]; [first]
      * is the server's answer for piece [firstIndex], already here. A piece answered with anything but its range
      * puts the rest one at a time; a piece that fails then fails the download. Runs on the first answer's thread
-     * and reports once, when every piece has ended, unless the download was cancelled.
+     * and returns once, when every piece has ended, unless the download was cancelled.
      */
     private fun fetchInPieces(
         transfer: Transfer,
@@ -480,13 +596,13 @@ class HttpDownloader(
         log: PieceLog,
         saveFile: File,
         onProgress: (Long, Long?) -> Unit,
-        onComplete: (Result<File>) -> Unit,
-    ) {
+    ): Result<File>? {
         val total = contentRangeTotal(first.header("Content-Range")) ?: run {
-            if (!transfer.cancelled) {
-                onComplete(Result.failure(IOException("The server did not say how big the file is")))
+            return if (!transfer.cancelled) {
+                Result.failure(IOException("The server did not say how big the file is"))
+            } else {
+                null
             }
-            return
         }
         log.begin(total)
         val missing = ArrayDeque((0 until log.count(total)).filter { it != firstIndex && it !in log.done })
@@ -557,35 +673,53 @@ class HttpDownloader(
         }
 
         val helpers = (1 until piecesAtOnce).map { n ->
-            thread(name = "chaya-piece-$n", isDaemon = true) { fetch(null, null, alone = false) }
+            transfer.enterWorker()
+            try {
+                thread(name = "chaya-piece-$n", isDaemon = true) {
+                    try {
+                        fetch(null, null, alone = false)
+                    } finally {
+                        transfer.leaveWorker()
+                    }
+                }
+            } catch (t: Throwable) {
+                transfer.leaveWorker()
+                throw t
+            }
         }
-        fetch(firstIndex, first, alone = false)
-        helpers.forEach { it.join() }
+        try {
+            fetch(firstIndex, first, alone = false)
+        } finally {
+            helpers.forEach { helper ->
+                try {
+                    helper.join()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
         // A server that refused a piece's range: the rest, one at a time.
         if (oneAtATime && !stopping()) fetch(null, null, alone = true)
 
-        if (transfer.cancelled) return
+        if (transfer.cancelled) return null
         failure.get()?.let {
-            onComplete(Result.failure(it))
-            return
+            return Result.failure(it)
         }
         if (!log.isComplete()) {
-            onComplete(Result.failure(IOException("Some pieces of the file are missing")))
-            return
+            return Result.failure(IOException("Some pieces of the file are missing"))
         }
         try {
             // A longer file left from before (a different size) is cut to this one.
             RandomAccessFile(saveFile, "rw").use { it.setLength(total) }
         } catch (e: IOException) {
-            if (!transfer.cancelled) onComplete(Result.failure(e))
-            return
+            return if (!transfer.cancelled) Result.failure(e) else null
         }
-        if (transfer.cancelled) return
+        if (transfer.cancelled) return null
         log.delete()
-        if (transfer.cancelled) return
+        if (transfer.cancelled) return null
         onProgress(total, total)
-        if (transfer.cancelled) return
-        onComplete(Result.success(saveFile))
+        if (transfer.cancelled) return null
+        return Result.success(saveFile)
     }
 
     /** Progress for pieces written on several threads: at most every 64 KB or 300 ms, from whichever thread. */
@@ -639,6 +773,9 @@ class HttpDownloader(
     }
 
     companion object {
+        /** Bounded wait for retiring transfer writers to close files and exit so a hung socket cannot wedge I/O. */
+        const val DEFAULT_AWAIT_IDLE_TIMEOUT_MS = 5_000L
+
         /** yt-dlp's piece size for YouTube, which serves one long request at about the speed of playback. */
         const val YOUTUBE_CHUNK_BYTES = 10L * 1024 * 1024
 
