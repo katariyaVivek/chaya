@@ -231,8 +231,12 @@ class PlatformLinksTest {
 
     @Test
     fun `a video none of whose formats can be saved is explained`() = runTest {
-        // Only an unsupported picture codec, which the join cannot carry, and no sound to offer on its own.
-        val links = PlatformLinks(backgroundScope, finder { media(unjoinablePicture()) })
+        // Only a silent streaming manifest, which cannot be saved on its own.
+        val silentStream = PlatformFormatFixtures.format(
+            id = "hls-v", ext = "mp4", protocol = "m3u8_native", width = 1920, height = 1080,
+            url = "https://cdn.example/hls-v/index.m3u8", vcodec = "avc1.640028", acodec = "none",
+        )
+        val links = PlatformLinks(backgroundScope, finder { media(silentStream) })
         links.look(video)
         runCurrent()
 
