@@ -79,6 +79,14 @@ def test_a_file_a_page_only_links_to_is_found(web, name, sound):
     assert one['http_headers']['Referer'] == web.address + '/moon'
 
 
+def test_an_albums_songs_are_all_found_with_its_cover(web):
+    page(web, '/moon', ''.join(f'<a href="/{n}.mp3">Track {n}</a>' for n in range(2)) + '<a href="/cover.jpg"><img src="/small.jpg"></a>')
+    assert [(item['kind'], item['url'].rsplit('/', 1)[1]) for item in media(web)['items']] == [
+        ('audio', '0.mp3'), ('audio', '1.mp3'), ('image', 'cover.jpg')]
+    page(web, '/moon', '<audio src="/one.mp3"></audio><audio src="/two.mp3"></audio>')
+    assert [(item['kind'], item['ext']) for item in media(web)['items']] == [('audio', 'mp3')] * 2
+
+
 def test_an_albums_pictures_are_found(web):
     page(web, '/moon', ''.join(f'<a href="/full/{n}.jpg"><img src="/small/{n}.jpg"></a>' for n in range(3)))
     assert [(item['kind'], item['url']) for item in media(web)['items']] == [('image', f'{web.address}/full/{n}.jpg') for n in range(3)]
@@ -148,6 +156,21 @@ def test_a_page_cannot_make_chaya_call_the_persons_network(web, monkeypatch, bod
         assert [item['url'] for item in media(web)['items']] == [web.address + '/2.jpg']
         page(web, '/moon', f'<a href="{at}/off.mp4">Film</a>')
         assert problem(web) == 'nothing_here'
+        page(web, '/moon', f'''<video src="/moon.mp4"><track kind="subtitles" srclang="en" src="{at}/en.vtt">
+            <track kind="subtitles" srclang="fr" src="/fr.vtt"></video>''')
+        assert [track['language'] for track in media(web, subtitles=True)['subtitles']] == ['fr']
+        # A stream's pieces, which Windows fetches one by one
+        page(web, '/moon', '<video><source src="/moon.mpd" type="application/dash+xml"></video>')
+        web.pages['/moon.mpd'] = (200, {'Content-Type': 'application/dash+xml'}, f'''<?xml version="1.0"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period>
+            <AdaptationSet mimeType="video/mp4">
+            <Representation id="near" bandwidth="900000" width="1280" height="720" codecs="avc1.4d401f"><SegmentList duration="2">
+            <SegmentURL media="{at}/1.m4s"/><SegmentURL media="{at}/2.m4s"/></SegmentList></Representation>
+            <Representation id="far" bandwidth="500000" width="640" height="360" codecs="avc1.4d401f"><SegmentList duration="2">
+            <SegmentURL media="{web.address}/1.m4s"/><SegmentURL media="{web.address}/2.m4s"/></SegmentList></Representation>
+            </AdaptationSet></Period></MPD>'''.strip().encode())
+        assert [f['format_id'] for f in media(web, fragments=True)['formats']] == ['far']
+        assert not asked
     finally:
         router.shutdown()
         router.server_close()

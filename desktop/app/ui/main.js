@@ -451,8 +451,9 @@ function showFound(card, lookup, found) {
   const state = card.querySelector('.card__state');
   const parts = [];
   if (found.post) {
-    const { pictures, videos } = found.post;
-    const counted = [count(pictures, 'picture'), count(videos, 'video')].filter(Boolean).join(' and ');
+    const { pictures, videos, sounds = 0 } = found.post;
+    const counts = [count(pictures, 'picture'), count(videos, 'video'), count(sounds, 'sound')].filter(Boolean);
+    const counted = counts.length > 2 ? `${counts[0]}, ${counts[1]} and ${counts[2]}` : counts.join(' and ');
     const row = document.createElement('div');
     row.className = 'choice';
     row.append(span('choice__label', counted), span('choice__detail', 'each saved as it is'));

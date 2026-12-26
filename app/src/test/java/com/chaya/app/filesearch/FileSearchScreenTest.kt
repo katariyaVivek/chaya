@@ -20,6 +20,7 @@ import com.chaya.app.ChayaApplication
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.isWords
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkFinder
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformException
@@ -190,7 +191,7 @@ class FileSearchScreenTest {
 
     @Test
     fun `a page's pictures are saved together, or the page is opened for the rest`() {
-        val picture = PostItem("https://127.0.0.1:1/moon.jpg", isVideo = false, ext = "jpg", width = null, height = null)
+        val picture = PostItem("https://127.0.0.1:1/moon.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = null, height = null)
         val viewModel = showLookedUp { pageWith(listOf(picture)) }
         composeRule.onNodeWithText("Open webpage").assertExists()
         assertTrue(viewModel.savePost(listOf(0)))

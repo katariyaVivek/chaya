@@ -118,3 +118,22 @@ test('a page with nothing says so in its row, and another lookup takes away only
   await press(first, 'Open page');
   assert.equal((await opened).args.text, 'https://a.example/a');
 });
+
+test("an album's songs and cover are counted and saved together", async (t) => {
+  const saved = [];
+  const { press, rows: [row] } = await searchFor(t, [found('album', { page: true })], {
+    look_up: () => ({
+      kind: 'found', title: 'Moon songs', author: null, duration: null, thumbnail: null, signIn: null, choices: [],
+      post: { pictures: 1, videos: 0, sounds: 9 },
+    }),
+    download: ({ choice, page }) => {
+      saved.push([choice, page]);
+      return [];
+    },
+  });
+  await press(row, 'Save…');
+  assert.match(row.querySelector('.found__state').textContent, /1 picture and 9 sounds/);
+  row.querySelector('.found__state .dl').click();
+  await tick();
+  assert.deepEqual(saved, [['post', true]]);
+});

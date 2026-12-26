@@ -409,8 +409,8 @@ class PlatformLinksTest {
     fun `a post with pictures is found as a post, and coming back to it is instant`() = runTest {
         val post = "https://www.instagram.com/p/Cabc123/"
         val pictures = listOf(
-            PostItem("https://cdn.example/one.jpg", isVideo = false, ext = "jpg", width = 1080, height = 1080),
-            PostItem("https://cdn.example/two.jpg", isVideo = false, ext = "jpg", width = 1080, height = 1080),
+            PostItem("https://cdn.example/one.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1080, height = 1080),
+            PostItem("https://cdn.example/two.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1080, height = 1080),
         )
         val finder = finderByUrl { url ->
             if (url == post) media(title = "Sunset").copy(formats = emptyList(), items = pictures)

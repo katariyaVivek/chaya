@@ -89,10 +89,18 @@ data class PlatformFormat(
         }
 }
 
-/** One picture or video in a post: an Instagram carousel, or a tweet with several photos. */
+/** What one file of a post is, and what it is called on the sheet. */
+enum class ItemKind(val noun: String) {
+    PICTURE("picture"),
+    VIDEO("video"),
+    /** Only from an ordinary page read for what it has, such as an album's. */
+    SOUND("sound"),
+}
+
+/** One picture, video or sound in a post: an Instagram carousel, a tweet with several photos, a page's files. */
 data class PostItem(
     val url: String,
-    val isVideo: Boolean,
+    val kind: ItemKind,
     /** "jpg", "webp", "mp4"... as the site serves it. */
     val ext: String,
     val width: Int?,
@@ -107,15 +115,13 @@ data class PostItem(
             "webp" -> "image/webp"
             "gif" -> "image/gif"
             "heic" -> "image/heic"
-            "mov" -> "video/quicktime"
-            "webm" -> "video/webm"
-            else -> if (isVideo) "video/mp4" else "image/jpeg"
+            else -> if (kind == ItemKind.PICTURE) "image/jpeg" else mimeTypeFor(ext.lowercase(Locale.ROOT), kind == ItemKind.SOUND)
         }
 }
 
 /**
  * Everything the app needs to know about a link: what it is and what it can be saved as. A post with pictures
- * has [items], every picture and video in it, and no [formats].
+ * has [items], every file in it, and no [formats].
  */
 data class PlatformMedia(
     val id: String?,
@@ -206,7 +212,11 @@ data class PlatformMedia(
             val url = item.str("url") ?: return null
             return PostItem(
                 url = url,
-                isVideo = item.str("kind") == "video",
+                kind = when (item.str("kind")) {
+                    "video" -> ItemKind.VIDEO
+                    "audio" -> ItemKind.SOUND
+                    else -> ItemKind.PICTURE
+                },
                 ext = item.str("ext") ?: "jpg",
                 width = item.int("width"),
                 height = item.int("height"),

@@ -44,16 +44,24 @@ def reader(options):
 
 def media_on(url, options, shape):
     """What the page at [url] has (`_read`), without what lies on the person's own network: the app fetches and shows
-    each address it is given."""
+    each address it is given, a stream's pieces and the subtitles among them."""
     media = _read(url, options, shape)
     listed = 'items' if media.get('items') else 'formats'
-    public = _on_the_internet([one.get('url') for one in media.get(listed) or []] + [media.get('thumbnail')])
-    media[listed] = [one for one in media.get(listed) or [] if one.get('url') in public]
+    media.setdefault(listed, [])
+    fetched = [one for name in (listed, 'subtitles') for one in media.get(name) or []]
+    public = _on_the_internet([address for one in fetched for address in _addresses_of(one)] + [media.get('thumbnail')])
+    for name in (listed, 'subtitles'):
+        if media.get(name):
+            media[name] = [one for one in media[name] if public.issuperset(_addresses_of(one))]
     if not media[listed]:
         raise Nothing('Nothing on the internet')
     if media.get('thumbnail') not in public:
         media['thumbnail'] = None
     return media
+
+
+def _addresses_of(one):
+    return [one['url'], *(one.get('fragments') or [])]
 
 
 def _on_the_internet(addresses):
@@ -88,15 +96,17 @@ def _read(url, options, shape):
 
 
 def _plain_file(entry):
-    """The best file of [entry] with picture and sound at one address, as a post's item; None without one."""
+    """The best file of [entry] at one address, with picture and sound or a sound alone, as a post's item; None without
+    one."""
     formats = entry.get('formats') or ([entry] if entry.get('url') else [])
     whole = [f for f in formats if f.get('url') and (f.get('protocol') or 'https') in ('http', 'https')
-             and f.get('vcodec') != 'none' and f.get('acodec') != 'none'
-             and s._KIND_OF.get(f.get('ext') or '') == 'video']
+             and f.get('acodec') != 'none' and s._KIND_OF.get(f.get('ext') or '') in ('video', 'audio')]
+    kind = 'video' if any(f.get('vcodec') != 'none' and s._KIND_OF[f['ext']] == 'video' for f in whole) else 'audio'
+    whole = [f for f in whole if kind == 'audio' or (f.get('vcodec') != 'none' and s._KIND_OF[f['ext']] == 'video')]
     if not whole:
         return None
     best = whole[-1]  # yt-dlp lists the best last
-    return {'url': best['url'], 'kind': 'video', 'ext': best['ext'], 'width': best.get('width'), 'height': best.get('height'),
+    return {'url': best['url'], 'kind': kind, 'ext': best['ext'], 'width': best.get('width'), 'height': best.get('height'),
             'http_headers': best.get('http_headers') or {}}
 
 
@@ -114,16 +124,16 @@ def _linked(url):
              for kind in ('video', 'audio', 'picture')}
     headers = {**s._HEADERS, 'Referer': page.url}
     headers.pop('Accept-Encoding')
-    if len(files['video']) == 1 or (len(files['audio']) == 1 and not files['video']):
+    if len(files['video'] + files['audio']) == 1:
         address, entry = (files['video'] or files['audio'])[0]
         sound = not files['video']
         return {
             'id': None, 'title': title, 'webpage_url': url, 'thumbnail': itself.get('picture') or entry.get('picture'),
             'formats': [{'url': address, 'ext': s._extension(urlsplit(address).path), 'protocol': 'https', 'format_id': None,
                          'vcodec': 'none' if sound else None, 'http_headers': headers}]}
-    items = [{'url': address, 'kind': 'video' if kind == 'video' else 'image', 'ext': s._extension(urlsplit(address).path),
+    items = [{'url': address, 'kind': 'image' if kind == 'picture' else kind, 'ext': s._extension(urlsplit(address).path),
               'width': None, 'height': None, 'http_headers': headers}
-             for kind in ('video', 'picture') for address, _ in files[kind]]
+             for kind in ('video', 'audio', 'picture') for address, _ in files[kind]]
     if not items and itself.get('picture') and itself['kind'] != 'video':
         # A photo's page names it for whoever shares the page; a video's names only its poster
         extension = s._extension(urlsplit(itself['picture']).path)

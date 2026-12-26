@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.download.DownloadNotification.formatFileSize
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
@@ -650,7 +651,7 @@ private fun Post(state: LinkState.FoundPost, onSaveThese: (List<Int>) -> Unit, o
                     row.forEach { (index, item) ->
                         PostTile(
                             item = item,
-                            description = "Save ${kindOf(item)} ${index + 1} of ${postItems.size}",
+                            description = "Save ${item.kind.noun} ${index + 1} of ${postItems.size}",
                             onClick = { onSave(listOf(index)) },
                             modifier = Modifier.weight(1f),
                         )
@@ -675,7 +676,7 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        if (!item.isVideo && !failed) {
+        if (item.kind == ItemKind.PICTURE && !failed) {
             AsyncImage(
                 model = item.url,
                 contentDescription = null,
@@ -685,7 +686,11 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
             )
         } else {
             Icon(
-                imageVector = if (item.isVideo) ChayaIcons.Play else ChayaIcons.Download,
+                imageVector = when (item.kind) {
+                    ItemKind.PICTURE -> ChayaIcons.Download
+                    ItemKind.VIDEO -> ChayaIcons.Play
+                    ItemKind.SOUND -> ChayaIcons.MusicNote
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp),
@@ -710,18 +715,16 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
 
 private const val POST_COLUMNS = 3
 
-private fun kindOf(item: PostItem) = if (item.isVideo) "video" else "picture"
-
 /** "4 pictures", "3 videos", "5 items" for a mix. */
 private fun countOf(items: List<PostItem>): String {
-    val kinds = items.map { kindOf(it) }.distinct()
+    val kinds = items.map { it.kind.noun }.distinct()
     val noun = if (kinds.size == 1) kinds.single() else "item"
     return if (items.size == 1) "1 $noun" else "${items.size} ${noun}s"
 }
 
 /** "Save picture", "Save video", or "Save all 5". */
 private fun saveAllLabel(items: List<PostItem>): String =
-    if (items.size == 1) "Save ${kindOf(items.single())}" else "Save all ${items.size}"
+    if (items.size == 1) "Save ${items.single().kind.noun}" else "Save all ${items.size}"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

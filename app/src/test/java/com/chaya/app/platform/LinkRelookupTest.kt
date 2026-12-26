@@ -106,7 +106,7 @@ class LinkRelookupTest {
 
     @Test
     fun `a post's item keeps which item it was`() {
-        val item = PostItem("https://cdn.example/two.jpg", isVideo = false, ext = "jpg", width = 1, height = 1)
+        val item = PostItem("https://cdn.example/two.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1, height = 1)
 
         val request = item.toDownloadRequest(media(), number = 2, count = 3, pageUrl = "https://www.instagram.com/p/abc/")
 
@@ -187,8 +187,8 @@ class LinkRelookupTest {
     @Test
     fun `a post's item is found again by its number`() = runBlocking {
         val items = listOf(
-            PostItem("https://cdn.example/one.jpg", false, "jpg", 1, 1),
-            PostItem("https://cdn.example/two-fresh.jpg", false, "jpg", 1, 1, headers = mapOf("Referer" to "r")),
+            PostItem("https://cdn.example/one.jpg", ItemKind.PICTURE, "jpg", 1, 1),
+            PostItem("https://cdn.example/two-fresh.jpg", ItemKind.PICTURE, "jpg", 1, 1, headers = mapOf("Referer" to "r")),
         )
         val finder = Finder { media(items = items).copy(formats = emptyList()) }
         val source = LookupSource("https://www.instagram.com/p/abc/", choice = LinkRelookup.itemChoice(1))
