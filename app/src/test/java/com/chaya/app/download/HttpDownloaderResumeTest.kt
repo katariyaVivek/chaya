@@ -80,6 +80,31 @@ class HttpDownloaderResumeTest {
         return result!!
     }
 
+    private fun awaitCanceller(
+        deleteEntered: CountDownLatch,
+        canceller: Thread,
+        cancelObserved: AtomicBoolean,
+    ) {
+        deleteEntered.countDown()
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < until) {
+            val state = canceller.state
+            if (state == Thread.State.BLOCKED || state == Thread.State.TERMINATED) {
+                cancelObserved.set(true)
+                return
+            }
+            Thread.sleep(5)
+        }
+    }
+
+    private fun awaitDispatcherDrain(client: OkHttpClient) {
+        client.dispatcher.executorService.shutdown()
+        assertTrue(
+            "OkHttp dispatcher tasks did not finish in time",
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS),
+        )
+    }
+
     // ---- 416 ---- //
 
     @Test
@@ -532,18 +557,21 @@ class HttpDownloaderResumeTest {
         }
 
         val deleteEntered = CountDownLatch(1)
+        val cancelObserved = AtomicBoolean(false)
+        lateinit var downloader: HttpDownloader
+        val canceller = Thread { downloader.cancel(3L) }
         val firstFile = object : File(tempDir, "p.bin") {
             override fun delete(): Boolean {
-                deleteEntered.countDown()
-                // Hold the delete window open so pause + rapid resume races the mismatched 206 restart.
-                Thread.sleep(100)
+                // Hold the delete window open until cancel races the mismatched 206 restart.
+                awaitCanceller(deleteEntered, canceller, cancelObserved)
                 return super.delete()
             }
         }
         firstFile.writeBytes(body.copyOf(400))
 
-        val downloader = HttpDownloader(chunkBytesFor = { null })
-        val oldCompleted = CountDownLatch(1)
+        val client = OkHttpClient.Builder().build()
+        downloader = HttpDownloader(client, chunkBytesFor = { null })
+        val oldCompleted = AtomicBoolean(false)
         val resumedCompleted = CountDownLatch(1)
         val resumedResult = AtomicReference<Result<File>?>(null)
 
@@ -556,12 +584,15 @@ class HttpDownloaderResumeTest {
             referer = null,
             fromBytes = 400,
             onProgress = { _, _ -> },
-            onComplete = { oldCompleted.countDown() },
+            onComplete = { oldCompleted.set(true) },
         )
 
         assertTrue("first transfer never reached mismatched 206 delete", deleteEntered.await(5, TimeUnit.SECONDS))
         // Pause cancels transfer 1 (must wait for any in-progress delete), then rapid resume starts transfer 2.
-        downloader.cancel(3L)
+        canceller.start()
+        canceller.join(TimeUnit.SECONDS.toMillis(5))
+        assertFalse("canceller thread did not finish in time", canceller.isAlive)
+        assertTrue("delete() must observe canceller before deadline", cancelObserved.get())
         val resumedFile = File(tempDir, "p.bin").also { it.writeBytes(body.copyOf(400)) }
         downloader.start(
             taskId = 3L,
@@ -581,7 +612,8 @@ class HttpDownloaderResumeTest {
         assertTrue("resumed transfer must complete", resumedCompleted.await(5, TimeUnit.SECONDS))
         assertTrue(resumedResult.get()?.exceptionOrNull()?.toString(), resumedResult.get()?.isSuccess == true)
         assertArrayEquals(body, resumedFile.readBytes())
-        assertFalse("old transfer callback must never fire", oldCompleted.await(500, TimeUnit.MILLISECONDS))
+        awaitDispatcherDrain(client)
+        assertFalse("old transfer callback must never fire", oldCompleted.get())
     }
 
     @Test
@@ -627,9 +659,10 @@ class HttpDownloaderResumeTest {
         val body = bytes(1000)
         serve(body)
         val file = File(tempDir, "whole.bin").also { it.writeBytes(body) }
-        val downloader = HttpDownloader(chunkBytesFor = { null })
+        val client = OkHttpClient.Builder().build()
+        val downloader = HttpDownloader(client, chunkBytesFor = { null })
         val progressCalled = CountDownLatch(1)
-        val completed = CountDownLatch(1)
+        val completed = AtomicBoolean(false)
 
         downloader.start(
             taskId = 5L,
@@ -643,11 +676,12 @@ class HttpDownloaderResumeTest {
                 downloader.cancel(5L)
                 progressCalled.countDown()
             },
-            onComplete = { completed.countDown() },
+            onComplete = { completed.set(true) },
         )
 
         assertTrue("onProgress never ran", progressCalled.await(5, TimeUnit.SECONDS))
-        assertFalse("onComplete must not fire after cancel in 416 path", completed.await(500, TimeUnit.MILLISECONDS))
+        awaitDispatcherDrain(client)
+        assertFalse("onComplete must not fire after cancel in 416 path", completed.get())
     }
 
     @Test
@@ -787,17 +821,20 @@ class HttpDownloaderResumeTest {
         }
 
         val deleteEntered = CountDownLatch(1)
+        val cancelObserved = AtomicBoolean(false)
+        lateinit var downloader: HttpDownloader
+        val canceller = Thread { downloader.cancel(8L) }
         val firstFile = object : File(tempDir, "p416-rapid.bin") {
             override fun delete(): Boolean {
-                deleteEntered.countDown()
-                Thread.sleep(100)
+                awaitCanceller(deleteEntered, canceller, cancelObserved)
                 return super.delete()
             }
         }
         firstFile.writeBytes(bytes(1000))
 
-        val downloader = HttpDownloader(chunkBytesFor = { null })
-        val oldCompleted = CountDownLatch(1)
+        val client = OkHttpClient.Builder().build()
+        downloader = HttpDownloader(client, chunkBytesFor = { null })
+        val oldCompleted = AtomicBoolean(false)
         val resumedCompleted = CountDownLatch(1)
         val resumedResult = AtomicReference<Result<File>?>(null)
 
@@ -810,11 +847,14 @@ class HttpDownloaderResumeTest {
             referer = null,
             fromBytes = 1000,
             onProgress = { _, _ -> },
-            onComplete = { oldCompleted.countDown() },
+            onComplete = { oldCompleted.set(true) },
         )
 
         assertTrue("first transfer never reached 416 delete", deleteEntered.await(5, TimeUnit.SECONDS))
-        downloader.cancel(8L)
+        canceller.start()
+        canceller.join(TimeUnit.SECONDS.toMillis(5))
+        assertFalse("canceller thread did not finish in time", canceller.isAlive)
+        assertTrue("delete() must observe canceller before deadline", cancelObserved.get())
         val resumedFile = File(tempDir, "p416-rapid.bin").also { it.writeBytes(body.copyOf(400)) }
         downloader.start(
             taskId = 8L,
@@ -834,7 +874,8 @@ class HttpDownloaderResumeTest {
         assertTrue("resumed transfer must complete", resumedCompleted.await(5, TimeUnit.SECONDS))
         assertTrue(resumedResult.get()?.exceptionOrNull()?.toString(), resumedResult.get()?.isSuccess == true)
         assertArrayEquals(body, resumedFile.readBytes())
-        assertFalse("old transfer callback must never fire", oldCompleted.await(500, TimeUnit.MILLISECONDS))
+        awaitDispatcherDrain(client)
+        assertFalse("old transfer callback must never fire", oldCompleted.get())
     }
 
     // ---- what the spot check accepts ---- //
