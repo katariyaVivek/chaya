@@ -3,6 +3,7 @@ package com.chaya.app.browser
 import com.chaya.app.ChayaApplication
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkFinder
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
@@ -12,6 +13,7 @@ import com.chaya.app.platform.PlatformFormatFixtures
 import com.chaya.app.platform.PlatformLinks
 import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.platform.PostItem
+import com.chaya.app.platform.streamMediaFor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -418,9 +420,9 @@ class BrowserViewModelLinksTest {
                 title = "Sunset at the lake",
                 formats = emptyList(),
                 items = listOf(
-                    PostItem("https://cdn.example/one.jpg", isVideo = false, ext = "jpg", width = 1, height = 1),
-                    PostItem("https://cdn.example/two.mp4", isVideo = true, ext = "mp4", width = 1, height = 1),
-                    PostItem("https://cdn.example/three.jpg", isVideo = false, ext = "jpg", width = 1, height = 1),
+                    PostItem("https://cdn.example/one.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1, height = 1),
+                    PostItem("https://cdn.example/two.mp4", kind = ItemKind.VIDEO, ext = "mp4", width = 1, height = 1),
+                    PostItem("https://cdn.example/three.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = 1, height = 1),
                 ),
             )
         }

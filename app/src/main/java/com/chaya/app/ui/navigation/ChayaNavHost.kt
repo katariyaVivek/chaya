@@ -315,7 +315,7 @@ fun ChayaNavHost(navController: NavHostController) {
                     words = backStackEntry.arguments?.getString(Screen.FIND_WORDS).orEmpty(),
                     onNavigateBack = { navController.popBackStack() },
                     onOpenPage = PagesToOpen::openInNewTab,
-                    onOpenLink = SharedLinks::offer,
+                    onOpenAiModel = { navController.navigate(Screen.AiModel.route) },
                     // The search is this entry's own: another Find files, opened from a result's page, can be over it
                     sites = viewModel(viewModelStoreOwner = activityOwner),
                 )

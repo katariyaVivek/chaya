@@ -482,8 +482,30 @@ EXPECTED_LOCAL_STEPS = {
 }
 
 
+SCREENSHOT_ONLY_LOCAL_STEPS = frozenset({
+    'night',
+    'maximize',
+})
+
+
+def _unguarded_local_steps():
+    return tour.LOCAL_STEPS - set(tour.STEP_INVARIANTS) - SCREENSHOT_ONLY_LOCAL_STEPS
+
+
 def test_local_steps_constant_matches_required_set():
     assert tour.LOCAL_STEPS == EXPECTED_LOCAL_STEPS
+
+
+def test_every_local_step_has_invariant_or_explicit_screenshot_exemption():
+    unguarded = _unguarded_local_steps()
+    assert not unguarded, f'LOCAL_STEPS missing STEP_INVARIANTS validator or screenshot-only exemption: {sorted(unguarded)}'
+    assert SCREENSHOT_ONLY_LOCAL_STEPS <= tour.LOCAL_STEPS
+    assert SCREENSHOT_ONLY_LOCAL_STEPS.isdisjoint(tour.STEP_INVARIANTS)
+
+
+def test_local_step_drift_guard_catches_new_unguarded_step(monkeypatch):
+    monkeypatch.setattr(tour, 'LOCAL_STEPS', tour.LOCAL_STEPS | {'unverified-local-step'})
+    assert _unguarded_local_steps() == {'unverified-local-step'}
 
 
 @pytest.mark.parametrize('step_name', sorted(EXPECTED_LOCAL_STEPS))
@@ -521,9 +543,9 @@ def test_exit_code_checks_restored_and_ai_key_removed_booleans():
 
 def test_exit_code_ignores_other_soft_boolean_fields():
     steps = [
-        {'step': 'back-from-downloads', 'to the page': False},
-        {'step': 'viewer-closed', 'closed': False},
         {'step': 'reload', 'button': False, 'f5': False, 'window kept': False},
+        {'step': 'link-looked-up', 'choices': False},
+        {'step': 'pin-looked-up', 'found': False},
     ]
     assert tour.exit_code(steps) == 0
 
@@ -674,12 +696,42 @@ def _valid_local_steps():
         {'step': 'own-video-removed', 'row_gone': True, 'file_kept': True},
         {'step': 'search-lines', 'found': 3},
         {'step': 'restored', 'restored': True},
+        {'step': 'ctrl-l-from-downloads', 'library': False, 'address': True},
+        {'step': 'back-from-downloads', 'to the page': True},
+        {
+            'step': 'tab-switch-and-close',
+            'first tab': 'https://en.wikipedia.org/wiki/Cat',
+            'tabs before': 2,
+            'tabs left': 1,
+            'strip shown': True,
+        },
+        {'step': 'closed', 'strip_hidden': True, 'browse_offered': True},
+        {'step': 'downloads-narrowed', 'chips': ['Videos'], 'chosen': 'Videos', 'shown': 1, 'of': 2},
+        {'step': 'downloads-found', 'words': 'A', 'shown': 2, 'of': 2},
+        {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 2, 'posters': 2},
+        {'step': 'viewer-closed', 'closed': True},
     ]
 
 
 def test_exit_code_returns_zero_when_all_local_invariants_pass():
     assert tour.step_failures(_valid_local_steps()) == []
     assert tour.exit_code(_valid_local_steps()) == 0
+
+
+def test_exit_code_allows_closing_last_tab_and_full_match_filter_counts():
+    steps = [
+        {
+            'step': 'tab-switch-and-close',
+            'first tab': 'https://en.wikipedia.org/wiki/Cat',
+            'tabs before': 1,
+            'tabs left': 0,
+            'strip shown': False,
+        },
+        {'step': 'downloads-narrowed', 'chips': ['Videos'], 'chosen': 'Videos', 'shown': 2, 'of': 2},
+        {'step': 'downloads-found', 'words': 'A', 'shown': 2, 'of': 2},
+    ]
+    assert tour.step_failures(steps) == []
+    assert tour.exit_code(steps) == 0
 
 
 def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_steps_fail():
@@ -692,8 +744,6 @@ def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_
         {'step': 'reload', 'failed': 'timeout'},
         {'step': 'shield', 'failed': 'timeout'},
         {'step': 'tabs', 'failed': 'timeout'},
-        {'step': 'back-from-downloads', 'to the page': False},
-        {'step': 'viewer-closed', 'closed': False},
     ]
     assert tour.step_failures(steps) == []
     assert tour.exit_code(steps) == 0
@@ -794,12 +844,240 @@ def test_exit_code_returns_zero_when_all_local_invariants_pass_and_live_network_
     # search-lines
     {'step': 'search-lines', 'found': 0},
     {'step': 'search-lines', 'found': None},
+    # ctrl-l-from-downloads
+    {'step': 'ctrl-l-from-downloads', 'library': True, 'address': True},
+    {'step': 'ctrl-l-from-downloads', 'library': None, 'address': True},
+    {'step': 'ctrl-l-from-downloads', 'library': False, 'address': False},
+    {'step': 'ctrl-l-from-downloads', 'library': False, 'address': None},
+    # back-from-downloads
+    {'step': 'back-from-downloads', 'to the page': False},
+    {'step': 'back-from-downloads', 'to the page': None},
+    # tab-switch-and-close
+    {'step': 'tab-switch-and-close', 'first tab': '', 'tabs before': 2, 'tabs left': 1, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': '   ', 'tabs before': 2, 'tabs left': 1, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': None, 'tabs before': 2, 'tabs left': 1, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 2, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 0, 'strip shown': False},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 0, 'tabs left': -1, 'strip shown': False},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs left': 1, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': None, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 1, 'strip shown': False},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 1, 'tabs left': 0, 'strip shown': True},
+    {'step': 'tab-switch-and-close', 'first tab': 'https://example.com', 'tabs before': 2, 'tabs left': 1, 'strip shown': None},
+    # closed
+    {'step': 'closed', 'strip_hidden': False, 'browse_offered': True},
+    {'step': 'closed', 'strip_hidden': None, 'browse_offered': True},
+    {'step': 'closed', 'strip_hidden': True, 'browse_offered': False},
+    {'step': 'closed', 'strip_hidden': True, 'browse_offered': None},
+    # downloads-narrowed
+    {'step': 'downloads-narrowed', 'shown': 0, 'of': 2},
+    {'step': 'downloads-narrowed', 'shown': None, 'of': 2},
+    {'step': 'downloads-narrowed', 'shown': 3, 'of': 2},
+    {'step': 'downloads-narrowed', 'shown': 1, 'of': 0},
+    {'step': 'downloads-narrowed', 'shown': 1, 'of': None},
+    {'step': 'downloads-narrowed', 'shown': True, 'of': 1},
+    # downloads-found
+    {'step': 'downloads-found', 'shown': 0, 'of': 2},
+    {'step': 'downloads-found', 'shown': None, 'of': 2},
+    {'step': 'downloads-found', 'shown': 3, 'of': 2},
+    {'step': 'downloads-found', 'shown': 1, 'of': 0},
+    {'step': 'downloads-found', 'shown': 1, 'of': None},
+    # downloads-grid
+    {'step': 'downloads-grid', 'tiles': [], 'pictures_shown': 2, 'posters': 2},
+    {'step': 'downloads-grid', 'tiles': None, 'pictures_shown': 2, 'posters': 2},
+    {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 0, 'posters': 2},
+    {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': None, 'posters': 2},
+    {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 2, 'posters': 0},
+    {'step': 'downloads-grid', 'tiles': ['A walk in the park'], 'pictures_shown': 2, 'posters': None},
+    # viewer-closed
+    {'step': 'viewer-closed', 'closed': False},
+    {'step': 'viewer-closed', 'closed': None},
 ])
 def test_exit_code_fails_on_broken_local_step_invariant(broken_entry):
     failures = tour.step_failures([broken_entry])
     assert failures, f'Expected invariant failure for {broken_entry}'
     assert any(f.startswith(f"{broken_entry['step']}:") for f in failures)
     assert tour.exit_code([broken_entry]) == 1
+
+
+@pytest.mark.parametrize('close_succeeds,expected_rc', [
+    (True, 0),
+    (False, 1),
+])
+def test_run_records_tabs_before_and_finishes_all_screenshots(fake_clock, tmp_path, monkeypatch, close_succeeds, expected_rc):
+    shots = []
+    monkeypatch.setattr(tour, 'screenshot', lambda path: shots.append(path.name))
+    monkeypatch.setattr(tour, 'download_and_cancel', lambda t: None)
+    monkeypatch.setattr(tour, 'maximize_and_restore', lambda t: t.steps.append({'step': 'restored', 'restored': True}))
+    monkeypatch.setattr(tour, 'poster_steps', lambda t: [])
+
+    class FakeRunWindow:
+        def __init__(self):
+            self.showing_downloads = False
+            self.address_focused = False
+            self.browsing = False
+            self.address = ''
+            self.tabs = []
+            self.active_tab = -1
+            self.settings_open = False
+            self.shield_open = False
+            self.chip_pressed = False
+            self.find_value = ''
+            self.viewer_hidden = True
+
+        def run(self, script):
+            click_match = re.search(r"document\.querySelectorAll\((.+?)\)\[(\d+)\].*e\.click\(\)", script)
+            if click_match:
+                selector = json.loads(click_match.group(1))
+                index = int(click_match.group(2))
+                if selector == '#place-library':
+                    self.showing_downloads = True
+                    self.address_focused = False
+                elif selector == '#place-browse':
+                    self.showing_downloads = False
+                    self.browsing = True
+                elif selector == '#place-home':
+                    self.showing_downloads = False
+                    self.browsing = False
+                elif selector == '#page-shield':
+                    self.shield_open = not self.shield_open
+                elif selector == '#settings-button':
+                    self.settings_open = not self.settings_open
+                elif selector == '#tabstrip .tab .tab__title':
+                    self.active_tab = index
+                    self.address = self.tabs[index]
+                elif selector == '#downloads-narrow .chip':
+                    self.chip_pressed = True
+                elif selector == '#downloads-narrow .chip[aria-pressed="true"]':
+                    self.chip_pressed = False
+                elif selector == '#narrow-clear':
+                    self.find_value = ''
+                return True
+
+            if "document.getElementById('address')?.offsetParent" in script:
+                return True
+            if script == 'return document.title':
+                return 'Chaya'
+            if "const field = document.getElementById('address'); field.focus();" in script:
+                val_match = re.search(r"field\.value = (\"[^\"]*\")", script)
+                url = json.loads(val_match.group(1))
+                self.address = url
+                if 'youtube.com' not in url and 'pinterest.com' not in url:
+                    was_browsing = self.browsing
+                    self.browsing = True
+                    self.showing_downloads = False
+                    if not self.tabs or not was_browsing:
+                        self.tabs.append(url)
+                        self.active_tab = len(self.tabs) - 1
+                    else:
+                        self.tabs[self.active_tab] = url
+                return True
+            if "new KeyboardEvent('keydown', {key: 'l', ctrlKey: true" in script:
+                self.showing_downloads = False
+                self.address_focused = True
+                return 1
+            if "new KeyboardEvent('keydown', {key: 'w', ctrlKey: true" in script:
+                if close_succeeds and self.tabs:
+                    self.tabs.pop(self.active_tab)
+                    self.active_tab = max(0, len(self.tabs) - 1) if self.tabs else -1
+                return 1
+            if "new KeyboardEvent('keydown', {key: 'Escape'" in script:
+                self.viewer_hidden = True
+                return 1
+            if "document.activeElement?.blur()" in script:
+                self.address_focused = False
+                return 1
+            if "library: document.body.classList.contains('showing-downloads')" in script:
+                return {'library': self.showing_downloads, 'address': self.address_focused}
+            if "!document.body.classList.contains('showing-downloads') && document.activeElement === document.getElementById('address')" in script:
+                return (not self.showing_downloads) and self.address_focused
+            if "return !document.body.classList.contains('showing-downloads')" in script:
+                return not self.showing_downloads
+            if "return document.body.classList.contains('showing-downloads')" in script:
+                return self.showing_downloads
+            if "return !document.body.classList.contains('browsing') && document.getElementById('tabstrip').hidden" in script:
+                return not self.browsing
+            if "return !document.body.classList.contains('browsing')" in script:
+                return not self.browsing
+            if "return document.body.classList.contains('browsing')" in script:
+                return self.browsing
+            if "document.querySelectorAll('#tabstrip .tab').length" in script:
+                return len(self.tabs)
+            if "document.querySelectorAll('#tabstrip .tab')].map(t => t.innerText.trim())" in script:
+                return list(self.tabs)
+            if "document.getElementById('tabstrip').hidden" in script:
+                return (not self.browsing) or self.showing_downloads or len(self.tabs) == 0
+            if "document.getElementById('place-browse').hidden" in script:
+                return len(self.tabs) == 0
+            if "document.getElementById('address').value" in script:
+                return self.address
+            if "document.getElementById('settings-panel').hidden" in script:
+                return not self.settings_open
+            if "document.getElementById('shield-panel').hidden" in script:
+                return not self.shield_open
+            if "document.getElementById('downloads-narrow .chip[aria-pressed=\"true\"]')" in script or "#downloads-narrow .chip[aria-pressed=\"true\"]" in script:
+                return self.chip_pressed
+            if "document.querySelectorAll('#downloads-narrow .chip')].map" in script:
+                return ['Videos']
+            if "document.querySelectorAll('#download-list .row')].filter(r => !r.hidden).length" in script:
+                return 1 if (self.chip_pressed or self.find_value) else 2
+            if "document.querySelector('#download-list .row__title')?.textContent" in script:
+                return 'A'
+            if "document.getElementById('downloads-find-field').hidden" in script:
+                return False
+            if "const f = document.getElementById('downloads-find'); f.value =" in script:
+                val_match = re.search(r"f\.value = (\"[^\"]*\")", script)
+                self.find_value = json.loads(val_match.group(1))
+                return 1
+            if "document.getElementById('downloads-find').value" in script:
+                return self.find_value
+            if "document.getElementById('downloads-view').hidden" in script:
+                return False
+            if "document.querySelectorAll('#download-grid .tile').length" in script:
+                return 2
+            if "document.querySelectorAll('#download-grid .tile img')" in script and "every(i => i.complete)" in script:
+                return True
+            if "document.querySelectorAll('#download-grid .tile')].map" in script:
+                return ['A walk in the park', 'Ask not']
+            if "poster-" in script:
+                return 2
+            if "naturalWidth > 0).length" in script:
+                return 2
+            if "t.click(); return true;" in script:
+                self.viewer_hidden = False
+                return True
+            if "document.getElementById('viewer').hidden" in script:
+                return self.viewer_hidden
+            if "document.getElementById('viewer-title').textContent" in script:
+                return 'A walk in the park'
+            if "document.getElementById('viewer-count').textContent" in script:
+                return '1 / 1'
+            if "document.getElementById('page-media').hidden" in script:
+                return True
+            if "document.getElementById('media-panel').hidden" in script:
+                return True
+            if "document.querySelector('#result .card__state')" in script:
+                return True
+            if "document.getElementById('result')?.innerText" in script:
+                return 'Card'
+            if "document.getElementById('page').getBoundingClientRect().top" in script:
+                return 48
+            if "document.querySelector('.urlbar').getClientRects().length" in script:
+                return 0 if self.showing_downloads else 1
+            if "return { tab: r('#tabstrip .tab')" in script:
+                return {}
+            return ''
+
+    t = tour.Tour(FakeRunWindow(), tmp_path)
+    tour.run(t, tour.SITES, seeded=None)
+
+    tab_step = next(s for s in t.steps if s.get('step') == 'tab-switch-and-close')
+    assert tab_step['tabs before'] == 2
+    assert tab_step['tabs left'] == (1 if close_succeeds else 2)
+    # Even when a local invariant fails, the tour finishes and saves later screenshots.
+    assert any(name.endswith('-downloads-grid.png') for name in shots)
+    assert any(name.endswith('-viewer.png') for name in shots)
+    assert tour.exit_code(t.steps) == expected_rc
 
 
 def test_main_prints_failed_invariants_to_stderr_before_returning_one(monkeypatch, tmp_path, capsys):

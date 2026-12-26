@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  again, answered, begin, dateLabel, detailOf, filesOf, lookingWords, looksLikeWords, placesFor, placesIn, problems, siteAddress,
+  again, answered, begin, dateLabel, detailOf, filesOf, knownAlready, lookingWords, looksLikeWords, placesFor, placesIn, problems, siteAddress,
   isPlugin, SUGGESTED, siteName, siteRefused, siteWords, summary,
 } from '../ui/files.js';
 
@@ -45,6 +45,22 @@ test('files show as they come, the closest names first, one that two places list
   assert.deepEqual(filesOf(run).map((f) => [f.name, f.place]), [['moon.mp4', 'odcrawler'], ['moons.mp4', 'odcrawler'], ['moon 2.mp4', 'eyedex']]);
   assert.equal(lookingWords(run), 'Looking in 9 places…');
   assert.equal(summary(run), '3 found, the closest names first');
+});
+
+test('what is remembered of the person\'s sites shows while they are asked, and their full answer takes its place', () => {
+  const start = begin('moon', { onlyMine: true, sites: ['https://a.example/'] });
+  let run = knownAlready(start, [file('moon.mp4', 100), file('gone moon.mp4', 90)]);
+  assert.deepEqual(filesOf(run).map((f) => [f.name, f.place]), [['moon.mp4', 'mine'], ['gone moon.mp4', 'mine']]);
+  assert.equal(lookingWords(run), 'Looking in your sites…');
+  assert.equal(summary(run), '2 found, the closest names first');
+  run = answered(run, 'mine', { files: [file('moon.mp4', 100, { size: 5 })] });
+  assert.deepEqual(filesOf(run).map((f) => [f.name, f.size]), [['moon.mp4', 5]]);
+  assert.equal(lookingWords(run), null);
+
+  assert.equal(knownAlready(run, [file('late.mp4', 100)]), run, 'told after the full answer');
+  assert.equal(knownAlready(start, []), start, 'nothing remembered: still only looking');
+  const failed = answered(start, 'mine', { problem: 'network' });
+  assert.equal(knownAlready(failed, [file('late.mp4', 100)]), failed);
 });
 
 test('a torrent two places list shows once, as the one more people share', () => {

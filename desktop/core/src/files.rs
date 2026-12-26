@@ -28,6 +28,8 @@ pub enum Place {
     Torrents,
     /// The person's own sites, listed in the window.
     Mine,
+    /// What is remembered of those sites, at once and without asking them; `Mine` is asked beside it.
+    Known,
 }
 
 impl Place {
@@ -45,6 +47,7 @@ impl Place {
             Place::Arxiv => "arxiv",
             Place::Torrents => "torrents",
             Place::Mine => "mine",
+            Place::Known => "known",
         }
     }
 }
@@ -59,7 +62,7 @@ pub struct Query {
     /// The latest first, not the closest names.
     #[serde(default)]
     pub newest: bool,
-    /// The person's own sites, for [`Place::Mine`].
+    /// The person's own sites, for [`Place::Mine`] and [`Place::Known`].
     #[serde(default)]
     pub sites: Vec<String>,
 }
@@ -276,6 +279,7 @@ mod tests {
             Place::Arxiv,
             Place::Torrents,
             Place::Mine,
+            Place::Known,
         ] {
             assert_eq!(serde_json::to_value(place).unwrap(), place.id());
         }

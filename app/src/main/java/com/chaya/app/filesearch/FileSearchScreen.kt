@@ -74,6 +74,7 @@ import coil3.compose.AsyncImage
 import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.IconEdge
+import com.chaya.app.ui.components.LinkSheet
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
 import com.chaya.app.ui.components.assertiveLiveRegion
@@ -93,8 +94,7 @@ fun FileSearchScreen(
     onNavigateBack: () -> Unit,
     /** Opens a file's folder in the browser. */
     onOpenPage: (String) -> Unit,
-    /** Opens a video's sheet in the browser, as a shared link does. */
-    onOpenLink: (String) -> Unit,
+    onOpenAiModel: () -> Unit,
     viewModel: FileSearchViewModel = viewModel(),
     sites: MySitesViewModel = viewModel(),
 ) {
@@ -112,16 +112,27 @@ fun FileSearchScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    fun start(file: FoundFile) {
-        viewModel.save(file)
-        scope.launch { snackbarHostState.showSnackbar("Saving ${file.name}") }
+    fun say(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
-    // The file waiting for Android's question about notifications; saved whatever the answer is
-    var waiting by remember { mutableStateOf<FoundFile?>(null) }
+    // What waits for Android's question about notifications; started whatever the answer is
+    var waiting by remember { mutableStateOf<(() -> Unit)?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        waiting?.let(::start)
+        waiting?.invoke()
         waiting = null
+    }
+
+    fun askThen(start: () -> Unit) {
+        val notificationsOn = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (notificationsOn) {
+            start()
+        } else {
+            waiting = start
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     val startTorrent = rememberTorrentStarter(snackbarHostState, viewModel::startTorrent)
@@ -140,22 +151,37 @@ fun FileSearchScreen(
         onSearch = viewModel::search,
         onTryAgain = viewModel::tryAgain,
         onSave = { file ->
-            val notificationsOn = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (notificationsOn) {
-                start(file)
-            } else {
-                waiting = file
-                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            askThen {
+                viewModel.save(file)
+                say("Saving ${file.name}")
             }
         },
         onOpenPage = onOpenPage,
-        onOpenLink = onOpenLink,
+        onLookUp = { url -> if (!viewModel.lookUp(url)) onOpenPage(url) },
         onTorrent = { startTorrent(it.url, it.name) },
         onManageSites = { managing = true },
         onNavigateBack = onNavigateBack,
         snackbarHostState = snackbarHostState,
+    )
+
+    val link by viewModel.linkState.collectAsState()
+    LinkSheet(
+        state = link,
+        onDismiss = viewModel::closeLink,
+        onChoose = { choice, pipeline -> askThen { if (viewModel.saveLink(choice, pipeline)) say("Saving ${choice.label}") } },
+        onSavePost = { indices ->
+            askThen { if (viewModel.savePost(indices)) say(if (indices.size == 1) "Saving 1 item" else "Saving ${indices.size} items") }
+        },
+        onRetry = { viewModel.retryLink() },
+        onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
+        onOpenWebpage = { url ->
+            viewModel.closeLink()
+            onOpenPage(url)
+        },
+        onOpenAiModel = {
+            viewModel.closeLink()
+            onOpenAiModel()
+        },
     )
 }
 
@@ -169,7 +195,7 @@ internal fun FileSearchContent(
     onTryAgain: () -> Unit,
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
-    onOpenLink: (String) -> Unit,
+    onLookUp: (String) -> Unit,
     onTorrent: (FoundFile) -> Unit,
     onManageSites: () -> Unit,
     onNavigateBack: () -> Unit,
@@ -247,7 +273,7 @@ internal fun FileSearchContent(
                     )
                 }
             } else {
-                Results(run, saved, onTryAgain, onSave, onOpenPage, onOpenLink, onTorrent)
+                Results(run, saved, onTryAgain, onSave, onOpenPage, onLookUp, onTorrent)
             }
         }
     }
@@ -305,7 +331,7 @@ private fun Results(
     onTryAgain: () -> Unit,
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
-    onOpenLink: (String) -> Unit,
+    onLookUp: (String) -> Unit,
     onTorrent: (FoundFile) -> Unit,
 ) {
     val looking = run.lookingWords
@@ -339,11 +365,17 @@ private fun Results(
             FileRow(
                 file = file,
                 saved = inLibrary,
-                onSave = { onSave(file) },
+                onSave = {
+                    when (file.foundAs) {
+                        FoundAs.FILE -> onSave(file)
+                        FoundAs.VIDEO_PAGE, FoundAs.PAGE -> onLookUp(file.url)
+                        FoundAs.TORRENT -> onTorrent(file)
+                    }
+                },
                 onOpen = {
                     when (file.foundAs) {
                         FoundAs.FILE -> onOpenPage(file.folder ?: file.url)
-                        FoundAs.VIDEO_PAGE -> onOpenLink(file.url)
+                        FoundAs.VIDEO_PAGE -> onLookUp(file.url)
                         FoundAs.PAGE -> onOpenPage(file.url)
                         FoundAs.TORRENT -> if (!inLibrary) onTorrent(file)
                     }
@@ -406,20 +438,12 @@ private fun FileRow(file: FoundFile, saved: Boolean, onSave: () -> Unit, onOpen:
                     FileDetail(file.detail, maxLines = 2)
                 }
             }
-            when (file.foundAs) {
-                FoundAs.FILE, FoundAs.TORRENT -> IconButton(onClick = if (file.foundAs == FoundAs.FILE) onSave else onOpen, enabled = !saved) {
-                    Icon(
-                        imageVector = if (saved) ChayaIcons.Done else ChayaIcons.Download,
-                        contentDescription = if (saved) "${file.name} is in the Library" else "Save ${file.name}",
-                        tint = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                FoundAs.VIDEO_PAGE -> IconButton(onClick = onOpen) {
-                    Icon(ChayaIcons.Download, contentDescription = "Save ${file.name}", tint = MaterialTheme.colorScheme.onSurface)
-                }
-                FoundAs.PAGE -> IconButton(onClick = onOpen) {
-                    Icon(ChayaIcons.OpenInNew, contentDescription = "Open ${file.name}", tint = MaterialTheme.colorScheme.onSurface)
-                }
+            IconButton(onClick = onSave, enabled = !saved) {
+                Icon(
+                    imageVector = if (saved) ChayaIcons.Done else ChayaIcons.Download,
+                    contentDescription = if (saved) "${file.name} is in the Library" else "Save ${file.name}",
+                    tint = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
         if (detailBelow) {

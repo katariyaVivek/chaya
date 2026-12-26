@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::formats;
 use crate::lookup::can_save;
-use crate::media::{Format, LookupFrom, Media};
+use crate::media::{Format, ItemKind, LookupFrom, Media};
 use crate::subtitles;
 
 use super::http::Source;
@@ -48,11 +48,18 @@ pub fn plan(
         let several = media.items.len() > 1;
         let plans = media.items.iter().enumerate().map(|(i, item)| {
             let n = (i + 1).to_string();
-            let (kind, word) = if item.is_video { (Kind::Video, "Video") } else { (Kind::Picture, "Picture") };
+            let (kind, word) = match item.kind {
+                ItemKind::Picture => (Kind::Picture, "Picture"),
+                ItemKind::Video => (Kind::Video, "Video"),
+                ItemKind::Sound => (Kind::Audio, "Sound"),
+            };
             let name = names::file_name(&media.title, several.then_some(n.as_str()), &item.ext);
             let source = Source { url: item.url.clone(), headers: item.headers.clone(), ..Source::default() };
             NewDownload {
-                thumbnail: if item.is_video { media.thumbnail_url.clone() } else { Some(item.url.clone()) },
+                thumbnail: match item.kind {
+                    ItemKind::Picture => Some(item.url.clone()),
+                    ItemKind::Video | ItemKind::Sound => media.thumbnail_url.clone(),
+                },
                 group: Some(page_url.to_string()),
                 ..base(format!("{word} {n}"), kind, name, source)
             }
@@ -443,10 +450,10 @@ mod tests {
     }
 
     #[test]
-    fn a_post_saves_every_picture_and_video_numbered_and_together() {
-        let item = |url: &str, is_video, ext: &str| PostItem {
+    fn a_post_saves_every_file_in_it_numbered_and_together() {
+        let item = |url: &str, kind, ext: &str| PostItem {
             url: url.into(),
-            is_video,
+            kind,
             ext: ext.into(),
             width: None,
             height: None,
@@ -456,21 +463,23 @@ mod tests {
             title: "Monsoon trip".into(),
             thumbnail_url: Some("https://cdn.example/poster.jpg".into()),
             items: vec![
-                item("https://cdn.example/1.jpg", false, "jpg"),
-                item("https://cdn.example/2.mp4", true, "mp4"),
+                item("https://cdn.example/1.jpg", ItemKind::Picture, "jpg"),
+                item("https://cdn.example/2.mp4", ItemKind::Video, "mp4"),
+                item("https://cdn.example/3.mp3", ItemKind::Sound, "mp3"),
             ],
             ..Media::default()
         };
         let plans = plan(&media, WHOLE_POST, "https://www.instagram.com/p/C1/", Path::new("D"), NEVER, false).unwrap();
         let names: Vec<&str> = plans.iter().map(|p| p.file_name.as_str()).collect();
-        assert_eq!(names, ["Monsoon trip (1).jpg", "Monsoon trip (2).mp4"]);
-        assert_eq!(plans.iter().map(|p| p.choice.as_str()).collect::<Vec<_>>(), ["Picture 1", "Video 2"]);
+        assert_eq!(names, ["Monsoon trip (1).jpg", "Monsoon trip (2).mp4", "Monsoon trip (3).mp3"]);
+        assert_eq!(plans.iter().map(|p| p.choice.as_str()).collect::<Vec<_>>(), ["Picture 1", "Video 2", "Sound 3"]);
+        assert_eq!((plans[2].kind, plans[2].thumbnail.clone()), (Kind::Audio, media.thumbnail_url.clone()));
         assert_eq!(plans[0].kind, Kind::Picture);
         assert_eq!(plans[0].thumbnail.as_deref(), Some("https://cdn.example/1.jpg"));
         assert!(plans.iter().all(|p| p.group.as_deref() == Some("https://www.instagram.com/p/C1/")));
         assert_eq!(plans[1].source.headers.get("Referer").map(String::as_str), Some("https://www.instagram.com/"));
 
-        let single = Media { items: vec![item("https://cdn.example/1.jpg", false, "jpg")], ..media };
+        let single = Media { items: vec![item("https://cdn.example/1.jpg", ItemKind::Picture, "jpg")], ..media };
         assert_eq!(
             plan(&single, WHOLE_POST, "u", Path::new("D"), NEVER, false).unwrap()[0].file_name,
             "Monsoon trip.jpg"

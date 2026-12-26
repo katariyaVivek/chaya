@@ -1237,6 +1237,44 @@ def _check_export_options(entry):
     return problems
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_tab_switch_and_close(entry):
+    """Invariants for tab-switch-and-close: non-empty first tab, count drops by 1, strip matches remaining tabs."""
+    problems = []
+    first = entry.get('first tab')
+    if not isinstance(first, str) or not first.strip():
+        problems.append('first tab address is empty')
+    before = entry.get('tabs before')
+    left = entry.get('tabs left')
+    if not _is_int(before) or before < 1 or not _is_int(left) or left != before - 1:
+        problems.append(f'tab count did not decrease by one (before={before!r}, left={left!r})')
+    strip_shown = entry.get('strip shown')
+    if _is_int(left) and left >= 0:
+        expected_strip = left > 0
+        if strip_shown is not expected_strip:
+            problems.append(f'tab strip shown={strip_shown!r}, expected {expected_strip!r} for {left} tabs left')
+    elif not isinstance(strip_shown, bool):
+        problems.append(f'tab strip shown is not a boolean ({strip_shown!r})')
+    return problems
+
+
+def _check_downloads_filter(entry):
+    """Invariants shared by downloads-narrowed and downloads-found: 0 < shown <= of."""
+    problems = []
+    shown = entry.get('shown')
+    total = entry.get('of')
+    if not _is_int(shown) or shown <= 0:
+        problems.append(f'no downloads shown (shown={shown!r})')
+    if not _is_int(total) or total <= 0:
+        problems.append(f'invalid total downloads count (of={total!r})')
+    elif _is_int(shown) and shown > total:
+        problems.append(f'shown ({shown}) exceeds total ({total})')
+    return problems
+
+
 # Declarative invariants for mandatory local steps recorded in steps.json.
 # Each entry maps a step name to either a callable(entry) -> list[str] of failure reasons,
 # or a sequence of (predicate, reason) pairs where predicate(entry) returning False records a failure.
@@ -1300,6 +1338,28 @@ STEP_INVARIANTS = {
     ),
     'search-lines': (
         (lambda e: bool(e.get('found')), 'no matching transcript lines found'),
+    ),
+    'ctrl-l-from-downloads': (
+        (lambda e: e.get('library') is False, 'Ctrl+L did not leave Library'),
+        (lambda e: e.get('address') is True, 'Ctrl+L did not focus address field'),
+    ),
+    'back-from-downloads': (
+        (lambda e: e.get('to the page') is True, 'Browse did not return from Library to page'),
+    ),
+    'tab-switch-and-close': _check_tab_switch_and_close,
+    'closed': (
+        (lambda e: e.get('strip_hidden') is True, 'tab strip remained visible on Home'),
+        (lambda e: e.get('browse_offered') is True, 'Browse place was not offered in sidebar'),
+    ),
+    'downloads-narrowed': _check_downloads_filter,
+    'downloads-found': _check_downloads_filter,
+    'downloads-grid': (
+        (lambda e: isinstance(e.get('tiles'), list) and len(e.get('tiles')) > 0, 'no tiles shown in downloads grid'),
+        (lambda e: _is_int(e.get('pictures_shown')) and e.get('pictures_shown') > 0, 'no pictures rendered in downloads grid'),
+        (lambda e: _is_int(e.get('posters')) and e.get('posters') > 0, 'no video posters rendered in downloads grid'),
+    ),
+    'viewer-closed': (
+        (lambda e: e.get('closed') is True, 'viewer did not close on Escape'),
     ),
 }
 
@@ -1550,7 +1610,8 @@ def run(tour, sites, seeded=None):
         tour.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'w', ctrlKey: true, bubbles: true, cancelable: true})); return 1")
         tour.wait(lambda: tour.js("return document.querySelectorAll('#tabstrip .tab').length") < before_close, 10)
         left = tour.js("return document.querySelectorAll('#tabstrip .tab').length")
-        tour.steps.append({'step': 'tab-switch-and-close', 'first tab': first, 'tabs left': left,
+        tour.steps.append({'step': 'tab-switch-and-close', 'first tab': first, 'tabs before': before_close,
+                           'tabs left': left,
                            'strip shown': not tour.js("return document.getElementById('tabstrip').hidden")})
         print(f'tabs: switched to {first}, {left} left', flush=True)
     except Exception as e:

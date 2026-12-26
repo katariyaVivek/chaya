@@ -10,6 +10,7 @@ Each source is asked on its own, so an app shows what one found while the others
 - `dailymotion`, `peertube`, `audius`, `nasa`, `fdroid` and `arxiv`: `catalogs`.
 - `torrents`: `torrents`, as magnet links with their `seeds`, for the person's torrent app.
 - `mine`: the sites the person listed themselves, read and remembered by `own_sites`.
+- `known`: what is remembered of those sites already, at once and without asking them; `mine` is asked beside it.
 
 `search` returns a JSON string: {"results": [...]} with the closest names first, or the newest when they are asked for,
 or {"error": {"kind": ..., "detail": ...}} with a kind of "network", "rate_limited" or "unavailable". A result has
@@ -27,7 +28,7 @@ import re
 import socket
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from functools import lru_cache
@@ -40,7 +41,7 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import HTTPError
 
 CATALOGS = ('dailymotion', 'peertube', 'audius', 'nasa', 'fdroid', 'arxiv')
-SOURCES = ('odcrawler', 'archive', 'eyedex', 'sites', *CATALOGS, 'torrents', 'mine')
+SOURCES = ('odcrawler', 'archive', 'eyedex', 'sites', *CATALOGS, 'torrents', 'mine', 'known')
 
 ODCRAWLER = 'https://search.odcrawler.xyz/elastic/links/_search'
 ARCHIVE = 'https://archive.org'
@@ -69,6 +70,8 @@ LOWEST_SCORE = 60
 _TIMEOUT = (6, 15)
 _CHECK_TIMEOUT = (4, 5)
 _MOST_BYTES = 8 * 1024 * 1024
+# What is known shows at once: a picture whose server's address is not found by then comes with the full answer
+_PATIENCE = 0.3
 _HEADERS = {'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip, deflate'}
 
 
@@ -80,7 +83,7 @@ class _Refused(Exception):
 
 def search(source, query, kind=None, cache_dir=None, newest=False, sites=(), box=None):
     """Asks [source] for files named like [query], only of [kind] (a key of `EXTENSIONS`) when one is given, the closest
-    names first or the [newest]. [sites] are the person's own, for `mine`: addresses, or a string of one on each line;
+    names first or the [newest]. [sites] are the person's own, for `mine` and `known`: addresses, or a string of one on each line;
     search plugins among them are run in [box] (`plugins`), and not at all without one."""
     if source not in SOURCES:
         raise ValueError(f'No such source: {source}')
@@ -106,6 +109,10 @@ def search(source, query, kind=None, cache_dir=None, newest=False, sites=(), box
             from . import own_sites
 
             found = own_sites.find(query, kind, cache_dir, newest, sites, box)
+        elif source == 'known':
+            from . import own_sites
+
+            found = own_sites.known(query, kind, cache_dir, newest, sites)
         else:
             from . import catalogs
 
@@ -119,20 +126,24 @@ def search(source, query, kind=None, cache_dir=None, newest=False, sites=(), box
         return _failure('unavailable', error)
     found = [result for result in found if result['link'] or not _is_playlist(result)]
     found.sort(key=lambda result: order(result['score'], result['date'], newest))
-    return json.dumps({'results': _with_public_pictures(found[:MOST_RESULTS])})
+    return json.dumps({'results': _with_public_pictures(found[:MOST_RESULTS], _PATIENCE if source == 'known' else None)})
 
 
-def _with_public_pictures(found):
+def _with_public_pictures(found, patience=None):
     """[found] without the pictures on the person's own network: the apps load each picture as its result shows, and a
-    page anyone wrote must not be able to make them call the person's router."""
+    page anyone wrote must not be able to make them call the person's router. Those not told within [patience] seconds
+    are left out too."""
     servers = {}
     for result in found:
         if result['thumbnail']:
             servers.setdefault(urlsplit(result['thumbnail']).netloc, result['thumbnail'])
-    with ThreadPoolExecutor(8) as pool:
-        public = dict(zip(servers, pool.map(_is_public, servers.values())))
-    return [result if public.get(urlsplit(result['thumbnail'] or '').netloc, True) else {**result, 'thumbnail': None}
-            for result in found]
+    pool = ThreadPoolExecutor(8)
+    asked = {pool.submit(_is_public, picture): server for server, picture in servers.items()}
+    told, _ = wait(asked, patience)
+    pool.shutdown(wait=False, cancel_futures=True)
+    public = {asked[answer] for answer in told if answer.result()}
+    return [result if not result['thumbnail'] or urlsplit(result['thumbnail']).netloc in public
+            else {**result, 'thumbnail': None} for result in found]
 
 
 def order(points, date, newest):
@@ -147,9 +158,15 @@ def _failure(kind, error):
 # --- How close a name is to what was typed ---------------------------------------------------------------------------
 
 
+_CAMEL = re.compile(r'(?<=[a-z])(?=[A-Z])')
+_PLAIN = re.compile('[a-z0-9]+')
+
+
 def words_of(text):
     """[text]'s words: lower case, without accents, split wherever a letter or digit ends, and at "camelCase"."""
-    text = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', text)
+    text = _CAMEL.sub(' ', text)
+    if text.isascii():
+        return _PLAIN.findall(text.lower())
     letters = []
     for c in unicodedata.normalize('NFKD', text.casefold()):
         if unicodedata.combining(c) >= 200:
@@ -181,7 +198,7 @@ def typos_between(a, b, most):
 
 
 @lru_cache(maxsize=65536)
-def _likeness(word, other):
+def likeness(word, other):
     if word == other:
         return 1.0
     if len(word) >= 3 and other.startswith(word):
@@ -191,14 +208,19 @@ def _likeness(word, other):
     return 1 - typos / len(word) if typos <= most else 0.0
 
 
+def weights_of(words):
+    """How much each word counts. A number is short but says which one ("apollo 11" is not "apollo 13"), so it weighs as
+    a word does."""
+    return [max(len(word), 4) if word.isdigit() else len(word) for word in words]
+
+
 def score(words, name):
     """How well [name] answers [words], 0 to 100: every word counts by its length, however it is spelled there, and
     of two names holding them all, the one with the words together and little else comes first."""
     named = words_of(name)
     if not words or not named:
         return 0
-    # A number is short but says which one ("apollo 11" is not "apollo 13"), so it weighs as a word does.
-    weights = [max(len(word), 4) if word.isdigit() else len(word) for word in words]
+    weights = weights_of(words)
     run_together = ''.join(words)
     if len(words) > 1 and len(run_together) >= 6 and any(run_together in word for word in named):
         matched, together = 1.0, True  # "BigBuckBunny" and "bigbuckbunny" for "big buck bunny"
@@ -206,8 +228,8 @@ def score(words, name):
         # Two words of the name may be typed as one: "newpipe" for "NewPipe", "linuxmint" for "Linux Mint"
         pairs = [(place, a + b) for place, (a, b) in enumerate(zip(named, named[1:])) if len(a + b) >= 5]
         parts = [*enumerate(named), *pairs]
-        best = [max((_likeness(word, other), -place) for place, other in parts) for word in words]
-        matched = sum(likeness * weight for (likeness, _), weight in zip(best, weights)) / sum(weights)
+        best = [max((likeness(word, other), -place) for place, other in parts) for word in words]
+        matched = sum(like * weight for (like, _), weight in zip(best, weights)) / sum(weights)
         places = [-place for _, place in best]
         together = all(b - a == 1 for a, b in zip(places, places[1:]))
     focus = min(1.0, len(words) / len(named))
