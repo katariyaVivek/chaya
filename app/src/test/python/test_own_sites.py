@@ -554,6 +554,18 @@ def test_a_picture_whose_server_is_slow_to_be_found_does_not_hold_up_what_is_kno
 # --- Reading fast ---
 
 
+def test_pages_that_are_gone_do_not_keep_a_search_beyond_its_time(web, monkeypatch):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(60)))
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 0)
+    status(web)  # the front page and little more; none of the others is there
+    web.asked.clear()
+    status(web)
+    asked = [request for request in web.asked if request['path'].startswith('/p')]
+    assert 0 < len(asked) <= web.own.PAGES_AT_ONCE
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 25)
+    assert status(web)[0]['whole']
+
+
 def test_a_sites_pages_come_over_a_few_connections_used_again(web, monkeypatch):
     web.server.RequestHandlerClass.protocol_version = 'HTTP/1.1'
     connections, connected = [], web.server.process_request
