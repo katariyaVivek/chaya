@@ -1161,4 +1161,509 @@ test('clip Play buttons expose per-clip aria-label for named and unnamed clips',
   }
 });
 
+test('#find-files keeps focus on #address from Home and browsing, and ignores stale empty queries', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      recognise_link: ({ text }) => ({ kind: 'search', query: text }),
+      open_page: ({ text }) => `https://${text}`,
+      go_home: () => null,
+      stop_finding_files: () => null,
+    },
+  });
 
+  try {
+    const address = app.doc.getElementById('address');
+    const offer = app.doc.getElementById('find-files');
+    const filesBox = app.doc.getElementById('files');
+
+    // 1. Entry path: Home -> type words -> focus & click #find-files
+    address.value = 'moon landing';
+    address.dispatchEvent(app.makeEvent('input'));
+    assert.equal(offer.hidden, false, '#find-files should appear for words on Home');
+    offer.focus();
+    assertSameEl(app.doc.activeElement, offer, '#find-files should be focused before activation');
+    offer.click();
+    assert.equal(offer.hidden, true, '#find-files should hide after activation');
+    assert.equal(filesBox.hidden, false, '#files should open on Home');
+    assertSameEl(app.doc.activeElement, address, 'activating #find-files on Home must keep focus on #address');
+    assert.ok(
+      app.invokeCalls.some((c) => c.cmd === 'find_files' && c.args.query.words === 'moon landing'),
+      'find_files should be invoked for "moon landing"',
+    );
+
+    // Close #files before testing browsing mode
+    filesBox.querySelector('.files__close').click();
+    assert.equal(filesBox.hidden, true);
+
+    // 2. Entry path: Browsing -> type words -> focus & click #find-files
+    address.value = 'example.com';
+    app.doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+    await until(() => app.doc.body.classList.contains('browsing'), 'browsing mode');
+
+    address.focus();
+    address.value = 'apollo 11';
+    address.dispatchEvent(app.makeEvent('input'));
+    assert.equal(offer.hidden, false, '#find-files should appear while browsing');
+    offer.focus();
+    offer.click();
+    assert.equal(offer.hidden, true, '#find-files should hide after activation from browsing');
+    assert.equal(filesBox.hidden, false, '#files should open after leaving browsing');
+    assertSameEl(app.doc.activeElement, address, 'activating #find-files while browsing must keep focus on #address');
+    assert.ok(
+      app.invokeCalls.some((c) => c.cmd === 'find_files' && c.args.query.words === 'apollo 11'),
+      'find_files should be invoked for "apollo 11"',
+    );
+
+    // 3. Stale activation with empty query must not call find_files('') and must keep focus on #address
+    filesBox.querySelector('.files__close').click();
+    const callsBefore = app.invokeCalls.filter((c) => c.cmd === 'find_files').length;
+    offer.hidden = false;
+    address.value = '   ';
+    offer.focus();
+    offer.click();
+    assert.equal(offer.hidden, true, 'stale #find-files chip should hide when query is empty');
+    assertSameEl(app.doc.activeElement, address, 'stale #find-files activation must return focus to #address');
+    assert.equal(
+      app.invokeCalls.filter((c) => c.cmd === 'find_files').length,
+      callsBefore,
+      'stale empty activation must not invoke find_files',
+    );
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('Try again transfers focus to first result action when partial results exist, or .files__close when none do', async () => {
+  let mode = 'partial';
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: ({ place }) => {
+        if (mode === 'partial') {
+          if (place === 'archive') {
+            return [{ name: 'moon.mp4', url: 'https://archive.org/moon.mp4', score: 100, link: false, host: 'archive.org', kind: 'video' }];
+          }
+          if (place === 'eyedex') return Promise.reject('network');
+          return [];
+        }
+        return Promise.reject('network');
+      },
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const offer = app.doc.getElementById('find-files');
+    const filesBox = app.doc.getElementById('files');
+    const failed = filesBox.querySelector('.files__failed');
+    const foundList = filesBox.querySelector('.files__found');
+    const closeBtn = filesBox.querySelector('.files__close');
+
+    // 1. With partial results: Try again moves focus to first action in .files__found before .files__failed hides
+    address.value = 'moon';
+    address.dispatchEvent(app.makeEvent('input'));
+    offer.click();
+    await until(() => !failed.hidden && foundList.querySelectorAll('li').length === 1, 'partial results and failed notice');
+
+    const tryAgainBtn = failed.querySelector('button');
+    assert.ok(tryAgainBtn, 'expected Try again button inside .files__failed');
+    const firstResultAction = foundList.querySelector('.found__action button');
+    assert.ok(firstResultAction, 'expected action button in .files__found');
+
+    tryAgainBtn.focus();
+    assertSameEl(app.doc.activeElement, tryAgainBtn, 'Try again should be focused');
+    tryAgainBtn.click();
+    assert.equal(failed.hidden, true, '.files__failed should hide on Try again');
+    assertSameEl(app.doc.activeElement, firstResultAction, 'Try again with partial results must focus first result action');
+
+    // 2. Without any results: Try again moves focus to .files__close before .files__failed hides
+    closeBtn.click();
+    mode = 'all-failed';
+    address.value = 'nothing';
+    address.dispatchEvent(app.makeEvent('input'));
+    offer.click();
+    await until(() => !failed.hidden && foundList.children.length === 0, 'all-failed state with empty results');
+
+    tryAgainBtn.focus();
+    assertSameEl(app.doc.activeElement, tryAgainBtn, 'Try again should be focused before empty retry');
+    tryAgainBtn.click();
+    assert.equal(failed.hidden, true, '.files__failed should hide on empty Try again');
+    assertSameEl(app.doc.activeElement, closeBtn, 'Try again without results must fall back to .files__close');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('drawSites() preserves focus across async read_sites on suggested plugin and Remove buttons without stealing focus', async () => {
+  const siteA = 'https://alpha.example/';
+  const siteB = 'https://beta.example/';
+  const reads = [];
+  const app2 = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: ({ sites }) => new Promise((resolve) => {
+        reads.push({ sites, resolve });
+      }),
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app2.doc.getElementById('address');
+    const offer = app2.doc.getElementById('find-files');
+    const filesBox = app2.doc.getElementById('files');
+    const manage = filesBox.querySelector('.files__manage');
+    const sitesPanel = app2.doc.getElementById('files-sites');
+    const mineField = sitesPanel.querySelector('input');
+    const mineAdd = sitesPanel.querySelector('button[type="submit"]');
+    const suggestedBox = sitesPanel.querySelector('.files__suggested');
+    const mineList = sitesPanel.querySelector('ul');
+    const closeBtn = filesBox.querySelector('.files__close');
+
+    // Open Find files and Your sites, add two normal sites
+    address.value = 'archive';
+    address.dispatchEvent(app2.makeEvent('input'));
+    offer.click();
+    manage.click();
+    assert.equal(reads.length, 1);
+    reads.shift().resolve([]);
+    await tick();
+
+    for (const s of [siteA, siteB]) {
+      mineField.value = s;
+      mineAdd.click();
+    }
+    while (reads.length) reads.shift().resolve([]);
+    await tick();
+    assert.equal(mineList.querySelectorAll('button[data-remove-site]').length, 2, 'two site Remove buttons with data-remove-site');
+
+    // 1. Async read_sites completion while focused on Suggested plugin button restores focus to rebuilt button
+    manage.click(); // close
+    manage.click(); // reopen -> triggers read_sites
+    assert.equal(reads.length, 1);
+    const suggestedBefore = suggestedBox.querySelector('button[data-suggested-site]');
+    assert.ok(suggestedBefore, 'expected suggested plugin button with data-suggested-site');
+    const suggestedAddr = suggestedBefore.dataset.suggestedSite;
+    suggestedBefore.focus();
+    assertSameEl(app2.doc.activeElement, suggestedBefore, 'suggested plugin button should be focused');
+
+    reads.shift().resolve([
+      { address: siteA, count: 12, whole: true, plugin: false, problem: null },
+      { address: siteB, count: 34, whole: true, plugin: false, problem: null },
+    ]);
+    await tick();
+
+    const suggestedAfter = [...suggestedBox.querySelectorAll('button[data-suggested-site]')].find(
+      (b) => b.dataset.suggestedSite === suggestedAddr,
+    );
+    assert.ok(suggestedAfter && suggestedAfter !== suggestedBefore, 'suggested plugin button should be rebuilt');
+    assertSameEl(app2.doc.activeElement, suggestedAfter, 'focus must stay on rebuilt suggested plugin button');
+
+    // 2. Async read_sites completion while focused on a site Remove button restores focus to rebuilt Remove button
+    manage.click(); // close
+    manage.click(); // reopen -> triggers read_sites
+    assert.equal(reads.length, 1);
+    const removeBefore = [...mineList.querySelectorAll('button[data-remove-site]')].find(
+      (b) => b.dataset.removeSite === siteB,
+    );
+    assert.ok(removeBefore, 'expected Remove button for siteB');
+    removeBefore.focus();
+    assertSameEl(app2.doc.activeElement, removeBefore, 'siteB Remove button should be focused');
+
+    reads.shift().resolve([
+      { address: siteA, count: 15, whole: true, plugin: false, problem: null },
+      { address: siteB, count: 40, whole: true, plugin: false, problem: null },
+    ]);
+    await tick();
+
+    const removeAfter = [...mineList.querySelectorAll('button[data-remove-site]')].find(
+      (b) => b.dataset.removeSite === siteB,
+    );
+    assert.ok(removeAfter && removeAfter !== removeBefore, 'siteB Remove button should be rebuilt');
+    assertSameEl(app2.doc.activeElement, removeAfter, 'focus must stay on rebuilt siteB Remove button');
+
+    // 3. Async read_sites completion while focused on mineField must NOT steal focus
+    manage.click(); // close
+    manage.click(); // reopen -> focuses mineField and triggers read_sites
+    assert.equal(reads.length, 1);
+    assertSameEl(app2.doc.activeElement, mineField, 'mineField should be focused');
+    reads.shift().resolve([]);
+    await tick();
+    assertSameEl(app2.doc.activeElement, mineField, 'drawSites() must not steal focus from mineField');
+
+    // 4. Async read_sites completion while focused outside #files-sites must NOT steal focus
+    manage.click(); // close
+    manage.click(); // reopen -> triggers read_sites
+    assert.equal(reads.length, 1);
+    closeBtn.focus();
+    assertSameEl(app2.doc.activeElement, closeBtn, '.files__close should be focused');
+    reads.shift().resolve([]);
+    await tick();
+    assertSameEl(app2.doc.activeElement, closeBtn, 'drawSites() must not steal focus from outside #files-sites');
+  } finally {
+    app2.restore();
+  }
+});
+
+test('suggested plugin shows warning, moves focus to Add, confirms via Add or re-activation, and clears pending state on edit', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: ({ sites }) => sites.map((address) => ({ address, count: 0, whole: true, plugin: true, problem: null })),
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const offer = app.doc.getElementById('find-files');
+    const filesBox = app.doc.getElementById('files');
+    const manage = filesBox.querySelector('.files__manage');
+    const sitesPanel = app.doc.getElementById('files-sites');
+    const mineField = sitesPanel.querySelector('input');
+    const mineAdd = sitesPanel.querySelector('button[type="submit"]');
+    const mineWrong = sitesPanel.querySelector('.files__site-wrong');
+    const suggestedBox = sitesPanel.querySelector('.files__suggested');
+    const mineList = sitesPanel.querySelector('ul');
+
+    address.value = 'ubuntu';
+    address.dispatchEvent(app.makeEvent('input'));
+    offer.click();
+    manage.click();
+    await tick();
+
+    // 1. Confirm via Add button (keyboard two-step flow)
+    const suggestedBtn = suggestedBox.querySelector('button[data-suggested-site]');
+    assert.ok(suggestedBtn, 'expected suggested plugin button');
+    const pluginUrl = suggestedBtn.dataset.suggestedSite;
+
+    suggestedBtn.focus();
+    suggestedBtn.click();
+    assert.match(mineWrong.textContent, /search plugin/i, 'first activation must show PLUGIN_WARNING');
+    assert.equal(mineList.children.length, 0, 'plugin must not be added before confirmation');
+    assertSameEl(app.doc.activeElement, mineAdd, 'PLUGIN_WARNING must move focus to the Add button');
+
+    mineAdd.click();
+    await tick();
+    assert.equal(mineWrong.textContent, '', 'warning should clear after confirmation');
+    assert.equal(mineList.querySelectorAll('button[data-remove-site]').length, 1, 'plugin should be added on second submit via Add');
+    assert.equal(suggestedBox.children.length, 0, 'added suggested plugin should leave .files__suggested');
+
+    // 2. Confirm via re-activating the same suggested plugin button (no reset loop)
+    mineList.querySelector('button[data-remove-site]').click();
+    await tick();
+    assert.equal(mineList.children.length, 0);
+
+    const suggestedBtn2 = suggestedBox.querySelector('button[data-suggested-site]');
+    assert.ok(suggestedBtn2, 'suggested plugin should reappear after removal');
+    suggestedBtn2.focus();
+    suggestedBtn2.click();
+    assert.match(mineWrong.textContent, /search plugin/i, 'warning must show on first activation');
+    assert.equal(mineList.children.length, 0, 'plugin must not be added on first activation');
+    assertSameEl(app.doc.activeElement, mineAdd, 'focus should move to Add');
+
+    // Re-activating the same suggested plugin button directly confirms instead of resetting into a loop
+    suggestedBtn2.focus();
+    suggestedBtn2.click();
+    await tick();
+    assert.equal(mineList.querySelectorAll('button[data-remove-site]').length, 1, 're-activating same suggested plugin must confirm and add');
+    assert.notEqual(app.doc.activeElement, app.doc.body, 'focus must not drop to document.body when suggested button disappears');
+
+    // 3. Editing mineField clears pending confirmation so warning must be shown again before adding
+    mineList.querySelector('button[data-remove-site]').click();
+    await tick();
+    suggestedBox.querySelector('button[data-suggested-site]').click();
+    assert.match(mineWrong.textContent, /search plugin/i);
+    assert.equal(mineList.children.length, 0);
+
+    // Edit mineField -> clears warning & pending state
+    mineField.value = `${pluginUrl} `;
+    mineField.dispatchEvent(app.makeEvent('input'));
+    assert.equal(mineWrong.textContent, '', 'editing mineField must clear warning');
+
+    // Submitting again must show warning again rather than silently adding
+    mineField.value = pluginUrl;
+    mineAdd.click();
+    assert.match(mineWrong.textContent, /search plugin/i, 'warning must be shown again after mineField was edited');
+    assert.equal(mineList.children.length, 0, 'plugin must not be added without fresh confirmation after edit');
+    assertSameEl(app.doc.activeElement, mineAdd, 'focus should move to Add on re-warn');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('a double-click or a held Enter on a suggested plugin only shows the warning', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: ({ sites }) => sites.map((address) => ({ address, count: 0, whole: true, plugin: true, problem: null })),
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const sitesPanel = app.doc.getElementById('files-sites');
+    const suggestedBox = sitesPanel.querySelector('.files__suggested');
+    const mineAdd = sitesPanel.querySelector('button[type="submit"]');
+    const mineList = sitesPanel.querySelector('ul');
+
+    address.value = 'ubuntu';
+    address.dispatchEvent(app.makeEvent('input'));
+    app.doc.getElementById('find-files').click();
+    app.doc.getElementById('files').querySelector('.files__manage').click();
+    await tick();
+
+    const suggested = suggestedBox.querySelector('button[data-suggested-site]');
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 1 }));
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 2 }));
+    await tick();
+    assert.match(sitesPanel.querySelector('.files__site-wrong').textContent, /search plugin/i, 'the warning stays');
+    assert.equal(mineList.children.length, 0, 'a double-click must not add the plugin');
+
+    // The browser presses the focused button on each Enter it is not told to leave alone
+    assertSameEl(app.doc.activeElement, mineAdd, 'the warning moves focus to Add');
+    const held = app.makeEvent('keydown', { key: 'Enter', repeat: true });
+    mineAdd.dispatchEvent(held);
+    assert.ok(held.defaultPrevented, 'a held Enter must not press Add');
+    const fresh = app.makeEvent('keydown', { key: 'Enter', repeat: false });
+    mineAdd.dispatchEvent(fresh);
+    assert.ok(!fresh.defaultPrevented, 'a fresh Enter still presses Add');
+
+    // A separate click afterwards is an answer
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 1 }));
+    await tick();
+    assert.equal(mineList.children.length, 1, 'a second, separate press adds the plugin');
+  } finally {
+    app.restore();
+  }
+});
+
+test('Escape follows inner-to-outer order: Library, #files-sites, #files, then #address reset hiding #find-files', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: () => [],
+      recognise_link: ({ text }) => ({ kind: 'search', query: text }),
+      open_page: ({ text }) => `https://${text}`,
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const offer = app.doc.getElementById('find-files');
+    const filesBox = app.doc.getElementById('files');
+    const manage = filesBox.querySelector('.files__manage');
+    const sitesPanel = app.doc.getElementById('files-sites');
+    const mineField = sitesPanel.querySelector('input');
+
+    // Open Find files and Your sites on Home
+    address.value = 'moon landing';
+    address.dispatchEvent(app.makeEvent('input'));
+    offer.click();
+    manage.click();
+    await tick();
+    assert.equal(filesBox.hidden, false);
+    assert.equal(sitesPanel.hidden, false);
+    assert.equal(manage.getAttribute('aria-expanded'), 'true');
+    assertSameEl(app.doc.activeElement, mineField);
+
+    // 0. If Library is open over Find files, Escape closes Library first
+    app.doc.getElementById('place-library').click();
+    assert.equal(app.doc.body.classList.contains('showing-downloads'), true);
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    assert.equal(app.doc.body.classList.contains('showing-downloads'), false, 'Escape should close Library first');
+    assert.equal(sitesPanel.hidden, false, '#files-sites should remain open after closing Library');
+    assert.equal(filesBox.hidden, false, '#files should remain open after closing Library');
+
+    // 1. Next Escape closes #files-sites and returns focus to .files__manage
+    mineField.focus();
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    assert.equal(sitesPanel.hidden, true, 'Escape should close #files-sites before #files');
+    assert.equal(manage.getAttribute('aria-expanded'), 'false', 'closing #files-sites should set aria-expanded="false"');
+    assert.equal(filesBox.hidden, false, '#files should stay open when #files-sites closes');
+    assertSameEl(app.doc.activeElement, manage, 'closing #files-sites must return focus to .files__manage');
+
+    // 2. Next Escape closes #files and returns focus to #address
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    assert.equal(filesBox.hidden, true, 'second Escape should close #files');
+    assertSameEl(app.doc.activeElement, address, 'closing #files must return focus to #address');
+    assert.ok(app.invokeCalls.some((c) => c.cmd === 'stop_finding_files'), 'closing #files should invoke stop_finding_files');
+
+    // 3. Escape in #address on Home clears value and hides #find-files
+    address.focus();
+    address.value = 'stale words';
+    address.dispatchEvent(app.makeEvent('input'));
+    assert.equal(offer.hidden, false, '#find-files should show for typed words');
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    assert.equal(address.value, '', 'Escape in #address on Home should clear value');
+    assert.equal(offer.hidden, true, 'Escape in #address on Home must hide #find-files');
+
+    // 4. Escape in #address while browsing restores pageUrl, hides #find-files, and blurs #address
+    address.value = 'example.com/article';
+    app.doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+    await until(() => app.doc.body.classList.contains('browsing'), 'browsing mode active');
+
+    address.focus();
+    address.value = 'browsing words';
+    address.dispatchEvent(app.makeEvent('input'));
+    assert.equal(offer.hidden, false, '#find-files should show while editing address in browsing mode');
+    app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+    assert.equal(address.value, 'https://example.com/article', 'Escape while browsing should restore pageUrl');
+    assert.equal(offer.hidden, true, 'Escape while browsing must hide #find-files');
+    assert.notEqual(app.doc.activeElement, address, 'Escape while browsing should blur #address');
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
+
+test('Escape in #address over a page opened from Find files restores its address and keeps the hidden search', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: () => [],
+      recognise_link: ({ text }) => ({ kind: 'search', query: text }),
+      open_page: ({ text }) => `https://${text}`,
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const filesBox = app.doc.getElementById('files');
+    const sitesPanel = app.doc.getElementById('files-sites');
+
+    for (const sitesOpen of [false, true]) {
+      address.value = 'moon landing';
+      address.dispatchEvent(app.makeEvent('input'));
+      app.doc.getElementById('find-files').click();
+      if (sitesOpen) filesBox.querySelector('.files__manage').click();
+      await tick();
+
+      address.value = 'example.com/article';
+      app.doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+      await until(() => app.doc.body.classList.contains('browsing'), 'browsing mode active');
+      const stops = app.invokeCalls.filter((c) => c.cmd === 'stop_finding_files').length;
+
+      address.focus();
+      address.value = 'other words';
+      address.dispatchEvent(app.makeEvent('input'));
+      app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+
+      assert.equal(address.value, 'https://example.com/article', "Escape should put the page's address back");
+      assert.notEqual(app.doc.activeElement, address, 'Escape should leave #address');
+      assert.equal(filesBox.hidden, false, 'the search waiting on Home should be kept');
+      assert.equal(sitesPanel.hidden, !sitesOpen, 'Your sites should be left as it was');
+      assert.equal(app.invokeCalls.filter((c) => c.cmd === 'stop_finding_files').length, stops, 'the search should not be stopped');
+    }
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
