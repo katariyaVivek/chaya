@@ -1496,6 +1496,53 @@ test('suggested plugin shows warning, moves focus to Add, confirms via Add or re
   }
 });
 
+test('a double-click or a held Enter on a suggested plugin only shows the warning', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: ({ sites }) => sites.map((address) => ({ address, count: 0, whole: true, plugin: true, problem: null })),
+      stop_finding_files: () => null,
+    },
+  });
+
+  try {
+    const address = app.doc.getElementById('address');
+    const sitesPanel = app.doc.getElementById('files-sites');
+    const suggestedBox = sitesPanel.querySelector('.files__suggested');
+    const mineAdd = sitesPanel.querySelector('button[type="submit"]');
+    const mineList = sitesPanel.querySelector('ul');
+
+    address.value = 'ubuntu';
+    address.dispatchEvent(app.makeEvent('input'));
+    app.doc.getElementById('find-files').click();
+    app.doc.getElementById('files').querySelector('.files__manage').click();
+    await tick();
+
+    const suggested = suggestedBox.querySelector('button[data-suggested-site]');
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 1 }));
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 2 }));
+    await tick();
+    assert.match(sitesPanel.querySelector('.files__site-wrong').textContent, /search plugin/i, 'the warning stays');
+    assert.equal(mineList.children.length, 0, 'a double-click must not add the plugin');
+
+    // The browser presses the focused button on each Enter it is not told to leave alone
+    assertSameEl(app.doc.activeElement, mineAdd, 'the warning moves focus to Add');
+    const held = app.makeEvent('keydown', { key: 'Enter', repeat: true });
+    mineAdd.dispatchEvent(held);
+    assert.ok(held.defaultPrevented, 'a held Enter must not press Add');
+    const fresh = app.makeEvent('keydown', { key: 'Enter', repeat: false });
+    mineAdd.dispatchEvent(fresh);
+    assert.ok(!fresh.defaultPrevented, 'a fresh Enter still presses Add');
+
+    // A separate click afterwards is an answer
+    suggested.dispatchEvent(app.makeEvent('click', { detail: 1 }));
+    await tick();
+    assert.equal(mineList.children.length, 1, 'a second, separate press adds the plugin');
+  } finally {
+    app.restore();
+  }
+});
+
 test('Escape follows inner-to-outer order: Library, #files-sites, #files, then #address reset hiding #find-files', async () => {
   const app = await bootApp({
     invokeOverrides: {

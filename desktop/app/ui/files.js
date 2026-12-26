@@ -429,7 +429,9 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
       ...Object.entries(SUGGESTED)
         .filter(([, address]) => !sites.includes(address))
         .map(([name, address]) => {
-          const btn = pill(`Suggested plugin: ${name}`, () => {
+          const btn = pill(`Suggested plugin: ${name}`, (event) => {
+            // The second half of a double-click is not an answer to a warning nobody has read yet
+            if (event.detail > 1) return;
             if (pendingPlugin !== address) pendingPlugin = null;
             mineField.value = address;
             adding.requestSubmit();
@@ -521,6 +523,10 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     manage.setAttribute('aria-expanded', 'true');
     lookAtSites();
     mineField.focus();
+  });
+  // Enter held down shows the warning, which moves to Add; its repeats must not press Add
+  mine.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
   });
   mineField.addEventListener('input', () => {
     mineWrong.textContent = '';
