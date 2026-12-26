@@ -96,11 +96,12 @@ const SETTLE_AFTER = 900; // ms the check stays before the button settles back t
 export class DownloadButton {
   /**
    * @param {HTMLButtonElement} el a `.dl` button (see components.css for its markup)
-   * @param {{label?: string, savedLabel?: string, onEvent?: (event: string, state: DownloadButtonState) => void}} [options]
+   * @param {{label?: string, savedLabel?: string, accessibleSubject?: string, onEvent?: (event: string, state: DownloadButtonState) => void}} [options]
    */
-  constructor(el, { label = 'Download', savedLabel = 'Saved', onEvent } = {}) {
+  constructor(el, { label = 'Download', savedLabel = 'Saved', accessibleSubject = '', onEvent } = {}) {
     this.el = el;
     this.labels = { idle: label, saved: savedLabel };
+    this.accessibleSubject = typeof accessibleSubject === 'string' ? accessibleSubject.trim() : '';
     this.onEvent = onEvent;
     this.state = /** @type {DownloadButtonState} */ (el.dataset.state || 'idle');
     this.fraction = 0;
@@ -158,15 +159,24 @@ export class DownloadButton {
     const pct = state === 'done' || state === 'saved' ? 100 : ringPercent(this.fraction);
     el.style.setProperty('--p', String(pct));
     if (this.pctEl) this.pctEl.textContent = `${pct}%`;
+    const subject = this.accessibleSubject;
     el.setAttribute(
       'aria-label',
-      {
-        idle: this.labels.idle,
-        progress: `Downloading, ${pct}%. Press to pause.`,
-        paused: `Paused at ${pct}%. Press to resume.`,
-        done: 'Downloaded',
-        saved: this.labels.saved,
-      }[state],
+      subject
+        ? {
+            idle: `${this.labels.idle} ${subject}`,
+            progress: `Downloading ${subject}, ${pct}%. Press to pause.`,
+            paused: `Paused ${subject} at ${pct}%. Press to resume.`,
+            done: `Downloaded ${subject}`,
+            saved: `${this.labels.saved} ${subject}`,
+          }[state]
+        : {
+            idle: this.labels.idle,
+            progress: `Downloading, ${pct}%. Press to pause.`,
+            paused: `Paused at ${pct}%. Press to resume.`,
+            done: 'Downloaded',
+            saved: this.labels.saved,
+          }[state],
     );
   }
 
