@@ -12,7 +12,8 @@
   the Android Gradle plugin fetches what is missing), and `git`: the build fetches whisper.cpp at the commit
   `app/src/main/cpp/CMakeLists.txt` pins, for *Make subtitles*. The first build compiles it (a few minutes).
 - Access to huggingface.co at build time: `fetchSherpaOnnx` fetches sherpa-onnx's prebuilt Android libraries (36 MB,
-  pinned by SHA-256) once into Gradle's home, for Parakeet.
+  pinned by SHA-256) once into Gradle's home, for Parakeet. And to registry.npmjs.org: `fetchPyodide` fetches the Python
+  that search plugins run in the same way.
 
 Library versions are in `gradle/libs.versions.toml`.
 

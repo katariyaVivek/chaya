@@ -49,12 +49,12 @@ _SOUNDS = re.compile(r'(?:^|\.)(?:soundcloud|bandcamp|mixcloud|audiomack|audius|
 _INFOHASH = re.compile(r'magnet:\?(?:.*&)?xt=urn:btih:(\w+)', re.I)
 
 
-def find(query, kind, cache_dir, newest, sites):
+def find(query, kind, cache_dir, newest, sites, box=None):
     sites = addresses(sites)
     if not sites:
         return []
     with ThreadPoolExecutor(MOST_SITES) as pool:  # all at once: Windows waits a minute for the lot
-        answers = list(pool.map(lambda site: _find_in(site, query, kind, cache_dir, newest), sites))
+        answers = list(pool.map(lambda site: _find_in(site, query, kind, cache_dir, newest, box), sites))
     listed = {}
     for results, _ in answers:
         for result in results:
@@ -134,11 +134,11 @@ def addresses(sites):
 # --- Answering a search ----------------------------------------------------------------------------------------------
 
 
-def _find_in(site, query, kind, cache_dir, newest):
+def _find_in(site, query, kind, cache_dir, newest, box):
     """What one site has named like [query], and its problem when nothing of it is known."""
     if plugins.is_plugin(site):
         try:
-            found = plugins.find(site, query, kind, cache_dir)
+            found = plugins.find(site, query, kind, cache_dir, box)
         except (requests.RequestException, s._Refused, ValueError) as error:
             return [], _problem_of(error)
         return sorted(found, key=lambda result: s.order(result['score'], result['date'], newest))[:s.MOST_RESULTS], None

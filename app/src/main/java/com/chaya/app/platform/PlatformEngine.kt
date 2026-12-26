@@ -3,6 +3,7 @@ package com.chaya.app.platform
 import android.content.Context
 import com.chaquo.python.Kwarg
 import com.chaquo.python.PyException
+import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.chaya.app.filesearch.FileFinder
@@ -11,8 +12,10 @@ import com.chaya.app.filesearch.FileSearchException
 import com.chaya.app.filesearch.FileSource
 import com.chaya.app.filesearch.FoundFile
 import com.chaya.app.filesearch.SearchProblem
+import com.chaya.app.filesearch.SiteProblem
 import com.chaya.app.filesearch.SiteReader
 import com.chaya.app.filesearch.SiteState
+import com.chaya.app.plugins.PluginBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -72,6 +75,8 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
             }
         }
 
+    private val box = BoxForEngine(PluginBox(appContext))
+
     // A search left for another cannot be stopped in Python; its threads are bounded so a few of them do not pile up.
     private val searches = Dispatchers.IO.limitedParallelism(2 * FileSource.entries.size)
 
@@ -82,7 +87,7 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
                 python().getModule("chaya_engine.search")
                     .callAttr(
                         "search", source.id, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
-                        query.sites.joinToString("\n"),
+                        query.sites.joinToString("\n"), box,
                     )
                     .toString()
             } catch (e: PyException) {
@@ -98,7 +103,12 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
         try {
             val answer = python().getModule("chaya_engine.own_sites")
                 .callAttr("status", addresses.joinToString("\n"), cacheDir().absolutePath)
-            SiteState.parse(answer.toString())
+            val states = SiteState.parse(answer.toString())
+            if (SiteState.Plugin !in states.values || box.isPossible()) {
+                states
+            } else {
+                states.mapValues { (_, state) -> if (state == SiteState.Plugin) SiteState.Unread(SiteProblem.NO_BOX) else state }
+            }
         } catch (_: PyException) {
             emptyMap()
         } catch (_: LinkageError) {
@@ -170,4 +180,12 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
         var engineChosen = false
         const val ENGINE_FAILED = """{"error": {"kind": "unknown"}}"""
     }
+}
+
+/** [PluginBox] as `chaya_engine.plugins` calls it, by name: `pages` is a `plugins.Pages`. */
+class BoxForEngine(private val box: PluginBox) {
+    fun isPossible(): Boolean = box.isPossible()
+
+    fun run(name: String, source: String, query: String, pages: PyObject): String =
+        box.run(name, source, query) { asked -> pages.callAttr("answer", asked).toJava(ByteArray::class.java) }
 }
