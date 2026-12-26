@@ -29,7 +29,8 @@ class LinkRelookup(
     private suspend fun lookUp(source: LookupSource): PlatformMedia? {
         val cookies = if (source.usedSignIn) matcher(source.url)?.let { signIn.cookieFile(it.platform) } else null
         return try {
-            finder.find(source.url, cookies)
+            // Found in the page itself, it is there again
+            finder.findOnPage(source.url, cookies)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

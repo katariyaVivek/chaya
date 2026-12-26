@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -62,9 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,11 +74,16 @@ import coil3.compose.AsyncImage
 import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.IconEdge
+import com.chaya.app.ui.components.LinkSheet
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.ScreenHeader
+import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.LocalChayaColors
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.tabular
 import kotlinx.coroutines.launch
 
@@ -89,8 +94,7 @@ fun FileSearchScreen(
     onNavigateBack: () -> Unit,
     /** Opens a file's folder in the browser. */
     onOpenPage: (String) -> Unit,
-    /** Opens a video's sheet in the browser, as a shared link does. */
-    onOpenLink: (String) -> Unit,
+    onOpenAiModel: () -> Unit,
     viewModel: FileSearchViewModel = viewModel(),
     sites: MySitesViewModel = viewModel(),
 ) {
@@ -108,16 +112,27 @@ fun FileSearchScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    fun start(file: FoundFile) {
-        viewModel.save(file)
-        scope.launch { snackbarHostState.showSnackbar("Saving ${file.name}") }
+    fun say(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
-    // The file waiting for Android's question about notifications; saved whatever the answer is
-    var waiting by remember { mutableStateOf<FoundFile?>(null) }
+    // What waits for Android's question about notifications; started whatever the answer is
+    var waiting by remember { mutableStateOf<(() -> Unit)?>(null) }
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        waiting?.let(::start)
+        waiting?.invoke()
         waiting = null
+    }
+
+    fun askThen(start: () -> Unit) {
+        val notificationsOn = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+            context, Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (notificationsOn) {
+            start()
+        } else {
+            waiting = start
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     val startTorrent = rememberTorrentStarter(snackbarHostState, viewModel::startTorrent)
@@ -136,22 +151,37 @@ fun FileSearchScreen(
         onSearch = viewModel::search,
         onTryAgain = viewModel::tryAgain,
         onSave = { file ->
-            val notificationsOn = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (notificationsOn) {
-                start(file)
-            } else {
-                waiting = file
-                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            askThen {
+                viewModel.save(file)
+                say("Saving ${file.name}")
             }
         },
         onOpenPage = onOpenPage,
-        onOpenLink = onOpenLink,
+        onLookUp = { url -> if (!viewModel.lookUp(url)) onOpenPage(url) },
         onTorrent = { startTorrent(it.url, it.name) },
         onManageSites = { managing = true },
         onNavigateBack = onNavigateBack,
         snackbarHostState = snackbarHostState,
+    )
+
+    val link by viewModel.linkState.collectAsState()
+    LinkSheet(
+        state = link,
+        onDismiss = viewModel::closeLink,
+        onChoose = { choice, pipeline -> askThen { if (viewModel.saveLink(choice, pipeline)) say("Saving ${choice.label}") } },
+        onSavePost = { indices ->
+            askThen { if (viewModel.savePost(indices)) say(if (indices.size == 1) "Saving 1 item" else "Saving ${indices.size} items") }
+        },
+        onRetry = { viewModel.retryLink() },
+        onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
+        onOpenWebpage = { url ->
+            viewModel.closeLink()
+            onOpenPage(url)
+        },
+        onOpenAiModel = {
+            viewModel.closeLink()
+            onOpenAiModel()
+        },
     )
 }
 
@@ -165,7 +195,7 @@ internal fun FileSearchContent(
     onTryAgain: () -> Unit,
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
-    onOpenLink: (String) -> Unit,
+    onLookUp: (String) -> Unit,
     onTorrent: (FoundFile) -> Unit,
     onManageSites: () -> Unit,
     onNavigateBack: () -> Unit,
@@ -226,14 +256,24 @@ internal fun FileSearchContent(
                 }
             }
             if (run == null) {
-                Said(
-                    "Type a file's name, spelled roughly. Chaya looks in open folders on the web (ODCrawler, Eyedex), the " +
-                        "Internet Archive, YouTube, Dailymotion, PeerTube, Audius, NASA, F-Droid, arXiv and torrents. " +
-                        "They receive the words you search for, and Chaya asks the servers of the files found whether " +
-                        "each is still there. Add sites of your own to search them too."
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                        ),
+                ) {
+                    Said(
+                        "Type a file's name, spelled roughly. Chaya looks in open folders on the web (ODCrawler, Eyedex), the " +
+                            "Internet Archive, YouTube, Dailymotion, PeerTube, Audius, NASA, F-Droid, arXiv and torrents. " +
+                            "They receive the words you search for, and Chaya asks the servers of the files found whether " +
+                            "each is still there. Add sites of your own to search them too."
+                    )
+                }
             } else {
-                Results(run, saved, onTryAgain, onSave, onOpenPage, onOpenLink, onTorrent)
+                Results(run, saved, onTryAgain, onSave, onOpenPage, onLookUp, onTorrent)
             }
         }
     }
@@ -291,11 +331,12 @@ private fun Results(
     onTryAgain: () -> Unit,
     onSave: (FoundFile) -> Unit,
     onOpenPage: (String) -> Unit,
-    onOpenLink: (String) -> Unit,
+    onLookUp: (String) -> Unit,
     onTorrent: (FoundFile) -> Unit,
 ) {
     val looking = run.lookingWords
     val failed = run.failedWords
+    val reducedMotion = LocalReducedMotion.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -304,11 +345,12 @@ private fun Results(
     ) {
         if (looking != null) {
             item(key = "looking") {
-                Column(Modifier.padding(horizontal = PageMargin, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                Column(Modifier.padding(horizontal = PageMargin, vertical = 12.dp)) {
                     Text(
                         text = looking,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.politeLiveRegion(),
                     )
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -323,21 +365,30 @@ private fun Results(
             FileRow(
                 file = file,
                 saved = inLibrary,
-                onSave = { onSave(file) },
+                onSave = {
+                    when (file.foundAs) {
+                        FoundAs.FILE -> onSave(file)
+                        FoundAs.VIDEO_PAGE, FoundAs.PAGE -> onLookUp(file.url)
+                        FoundAs.TORRENT -> onTorrent(file)
+                    }
+                },
                 onOpen = {
                     when (file.foundAs) {
                         FoundAs.FILE -> onOpenPage(file.folder ?: file.url)
-                        FoundAs.VIDEO_PAGE -> onOpenLink(file.url)
+                        FoundAs.VIDEO_PAGE -> onLookUp(file.url)
                         FoundAs.PAGE -> onOpenPage(file.url)
                         FoundAs.TORRENT -> if (!inLibrary) onTorrent(file)
                     }
                 },
-                modifier = Modifier.animateItem(),
+                modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
             )
         }
         if (looking == null && run.files.isEmpty() && run.failed.size < run.answers.size) {
             item(key = "none") {
-                Said("No file named like “${run.query.words}” was found. Try fewer words" + if (run.query.kind != null) ", or every kind of file." else ".")
+                Said(
+                    text = "No file named like “${run.query.words}” was found. Try fewer words" + if (run.query.kind != null) ", or every kind of file." else ".",
+                    modifier = Modifier.politeLiveRegion(),
+                )
             }
         }
         if (failed.isNotEmpty()) {
@@ -348,6 +399,7 @@ private fun Results(
                             text = it,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.assertiveLiveRegion(),
                         )
                     }
                     TextButton(onClick = onTryAgain, contentPadding = PaddingValues(0.dp)) { Text("Try again") }
@@ -359,48 +411,62 @@ private fun Results(
 
 @Composable
 private fun FileRow(file: FoundFile, saved: Boolean, onSave: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
+    val detailBelow = isLargeText()
+    val actionable = !(file.foundAs == FoundAs.TORRENT && saved)
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = MinTouchTarget)
-            .clickable(onClickLabel = opensAs(file.foundAs), onClick = onOpen)
+            .then(
+                if (actionable) Modifier.clickable(role = Role.Button, onClickLabel = opensAs(file.foundAs), onClick = onOpen)
+                else Modifier,
+            )
             .padding(start = PageMargin, end = IconEdge, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Picture(file)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = file.name,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = file.detail,
-                style = MaterialTheme.typography.bodyMedium.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        when (file.foundAs) {
-            FoundAs.FILE, FoundAs.TORRENT -> IconButton(onClick = if (file.foundAs == FoundAs.FILE) onSave else onOpen, enabled = !saved) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Picture(file)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (detailBelow) 4 else 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!detailBelow) {
+                    FileDetail(file.detail, maxLines = 2)
+                }
+            }
+            IconButton(onClick = onSave, enabled = !saved) {
                 Icon(
                     imageVector = if (saved) ChayaIcons.Done else ChayaIcons.Download,
                     contentDescription = if (saved) "${file.name} is in the Library" else "Save ${file.name}",
                     tint = if (saved) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 )
             }
-            FoundAs.VIDEO_PAGE -> IconButton(onClick = onOpen) {
-                Icon(ChayaIcons.Download, contentDescription = "Save ${file.name}", tint = MaterialTheme.colorScheme.onSurface)
-            }
-            FoundAs.PAGE -> IconButton(onClick = onOpen) {
-                Icon(ChayaIcons.OpenInNew, contentDescription = "Open ${file.name}", tint = MaterialTheme.colorScheme.onSurface)
-            }
+        }
+        if (detailBelow) {
+            Spacer(Modifier.height(8.dp))
+            FileDetail(
+                text = file.detail,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().padding(end = PageMargin - IconEdge),
+            )
         }
     }
+}
+
+@Composable
+private fun FileDetail(text: String, maxLines: Int, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.tabular,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
 }
 
 private fun opensAs(foundAs: FoundAs): String = when (foundAs) {
@@ -447,11 +513,11 @@ private fun iconOf(kind: SearchKind?): ImageVector = when (kind) {
 
 /** A paragraph in the place of results. */
 @Composable
-private fun Said(text: String) {
+private fun Said(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp).then(modifier),
     )
 }

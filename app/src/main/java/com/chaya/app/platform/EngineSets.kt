@@ -80,6 +80,11 @@ class EngineSets(
         val note: String?,
     )
 
+    private data class CheckFailure(
+        val reason: String,
+        val failingUnits: Set<String>,
+    )
+
     private data class Baseline(
         val appVersionCode: Int,
         val bundled: Map<String, String>,
@@ -160,7 +165,12 @@ class EngineSets(
                 val failure = runCatching {
                     runtime.use(ordered(set))
                     whyNot(set, JSONObject(runtime.status()))
-                }.getOrElse { "it did not load (${it.message?.lineSequence()?.firstOrNull { l -> l.isNotBlank() } ?: it.javaClass.simpleName})" }
+                }.getOrElse {
+                    CheckFailure(
+                        reason = "it did not load (${it.message?.lineSequence()?.firstOrNull { l -> l.isNotBlank() } ?: it.javaClass.simpleName})",
+                        failingUnits = emptySet(),
+                    )
+                }
                 if (failure == null) {
                     val trusted = set.copy(status = Status.TRUSTED, pythonVersion = pythonVersion)
                     active = trusted
@@ -168,7 +178,7 @@ class EngineSets(
                     break
                 }
                 runCatching { runtime.drop() }
-                update { markBad(it, set.id).copy(checking = null, note = "${describe(set)} failed its check: $failure; not used") }
+                update { markBad(it, set.id, failure.failingUnits).copy(checking = null, note = "${describe(set)} failed its check: ${failure.reason}; not used") }
             }
         }
         started = true
@@ -292,22 +302,102 @@ class EngineSets(
     private fun ordered(set: EngineSet): List<File> =
         ENGINE_PACKAGES.mapNotNull { pkg -> set.files[pkg.name]?.let { File(dir, it) } }
 
-    /** Why a set's self-test answer does not show it working, or null when it does. */
-    private fun whyNot(set: EngineSet, status: JSONObject): String? {
-        for (pkg in ENGINE_PACKAGES) {
-            val wanted = set.versions[pkg.name] ?: continue
-            val got = status.optString(pkg.module)
-            if (!PyVersion.same(got, wanted)) return "${pkg.name} reported $got instead of $wanted"
+    private fun JSONObject.nonBlankString(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
+    /** Why a set's self-test answer does not show it working, with per-unit attribution, or null when it does. */
+    private fun whyNot(set: EngineSet, status: JSONObject): CheckFailure? {
+        val reasons = mutableListOf<String>()
+        val failingUnits = LinkedHashSet<String>()
+
+        val ytDlpError = status.nonBlankString("yt_dlp_error")
+        if (ytDlpError != null) {
+            reasons += "yt-dlp did not load ($ytDlpError)"
+            failingUnits += "yt-dlp"
+        } else {
+            for (pkg in YT_DLP_PACKAGES) {
+                val wanted = set.versions[pkg.name] ?: continue
+                val got = status.nonBlankString(pkg.module).orEmpty()
+                if (!PyVersion.same(got, wanted)) {
+                    reasons += "${pkg.name} reported $got instead of $wanted"
+                    failingUnits += "yt-dlp"
+                }
+            }
+            if (!status.optBoolean("provider_registered")) {
+                reasons += "the YouTube solver did not register"
+                failingUnits += "yt-dlp"
+            }
         }
-        if (!status.optBoolean("provider_registered")) return "the YouTube solver did not register"
-        if (!status.optBoolean("post_links_known")) return "gallery-dl did not know post links"
-        return null
+
+        val galleryDlError = status.nonBlankString("gallery_dl_error")
+        if (galleryDlError != null) {
+            reasons += "gallery-dl did not load ($galleryDlError)"
+            failingUnits += "gallery-dl"
+        } else {
+            val wanted = set.versions["gallery-dl"]
+            if (wanted != null) {
+                val got = status.nonBlankString("gallery_dl").orEmpty()
+                if (!PyVersion.same(got, wanted)) {
+                    reasons += "gallery-dl reported $got instead of $wanted"
+                    failingUnits += "gallery-dl"
+                }
+            }
+            if (!status.optBoolean("post_links_known")) {
+                reasons += "gallery-dl did not know post links"
+                failingUnits += "gallery-dl"
+            }
+        }
+
+        return if (reasons.isEmpty()) null else CheckFailure(reasons.joinToString("; "), failingUnits)
     }
 
-    private fun markBad(state: State, id: String): State = state.copy(
-        sets = state.sets.map { if (it.id == id) it.copy(status = Status.BAD) else it },
-        skipped = (state.skipped - id + id).takeLast(MAX_SKIPPED),
-    )
+    private fun changedUnits(set: EngineSet, baseline: Map<String, String>): Set<String> {
+        val changed = LinkedHashSet<String>()
+        if (YT_DLP_PACKAGES.any { pkg ->
+                val setVer = set.versions[pkg.name]
+                val baseVer = baseline[pkg.name]
+                setVer != null && baseVer != null && !PyVersion.same(setVer, baseVer)
+            }
+        ) {
+            changed += "yt-dlp"
+        }
+        val setGdl = set.versions["gallery-dl"]
+        val baseGdl = baseline["gallery-dl"]
+        if (setGdl != null && baseGdl != null && !PyVersion.same(setGdl, baseGdl)) {
+            changed += "gallery-dl"
+        }
+        return changed
+    }
+
+    private fun markBad(state: State, id: String, failingUnits: Set<String> = emptySet()): State {
+        val set = state.sets.firstOrNull { it.id == id }
+        val attributedUnits = when {
+            failingUnits.isNotEmpty() -> failingUnits
+            set != null -> {
+                val fallbackBaseline = state.sets
+                    .filter { it.id != id && it.status == Status.TRUSTED && isCompatible(it) }
+                    .maxByOrNull { it.addedAt }
+                    ?.versions
+                    ?: bundled
+                changedUnits(set, fallbackBaseline).takeIf { it.size == 1 }.orEmpty()
+            }
+            else -> emptySet()
+        }
+        var nextSkipped = state.skipped - id + id
+        if (set != null) {
+            for (unit in attributedUnits) {
+                val version = set.versions[unit] ?: continue
+                val bundledVersion = bundled[unit]
+                if (bundledVersion != null && PyVersion.same(version, bundledVersion)) continue
+                val key = unitSkipKey(unit, version)
+                nextSkipped = nextSkipped - key + key
+            }
+        }
+        return state.copy(
+            sets = state.sets.map { if (it.id == id) it.copy(status = Status.BAD) else it },
+            skipped = nextSkipped.takeLast(MAX_SKIPPED),
+        )
+    }
 
     /**
      * Whether [set] can safely overlay the current APK's [bundled] packages and [pythonVersion].
@@ -517,6 +607,7 @@ class EngineSets(
         const val KEPT_TRUSTED = 2
         const val MAX_SKIPPED = 20
         private val UNIT_KEYS = listOf("yt-dlp", "gallery-dl")
+        private val YT_DLP_PACKAGES = ENGINE_PACKAGES.filter { it.name == "yt-dlp" || it.name == "yt-dlp-ejs" }
 
         fun idOf(versions: Map<String, String>) = ENGINE_PACKAGES.joinToString(", ") { "${it.name} ${versions[it.name]}" }
 

@@ -10,6 +10,18 @@ import pytest
 import prepare
 
 
+@pytest.fixture(autouse=True)
+def box_zip(tmp_path_factory, monkeypatch):
+    """Stands in for the plugins' Python, which is fetched otherwise."""
+    archive = tmp_path_factory.mktemp('box') / 'python-wasi.zip'
+    with zipfile.ZipFile(archive, 'w') as zipped:
+        for name in ('python.wasm', 'lib/json/__init__.py', 'lib/pydoc_data/topics.py', 'elsewhere.txt'):
+            zipped.writestr(name, name)
+    monkeypatch.setitem(prepare.BOX, 'sha256', prepare.hashlib.sha256(archive.read_bytes()).hexdigest())
+    fetch = prepare.download
+    monkeypatch.setattr(prepare, 'download', lambda item: archive if item is prepare.BOX else fetch(item))
+
+
 def test_the_engine_uses_the_versions_the_phone_pins():
     pins = prepare.pins()
 
@@ -29,6 +41,9 @@ def test_a_download_that_does_not_match_its_checksum_is_refused(tmp_path):
 
     with pytest.raises(SystemExit, match='Not using it'):
         prepare.place_quickjs(file, tmp_path / 'qjs.exe')
+    with pytest.raises(SystemExit, match='Not using it'):
+        prepare.place_box(file, tmp_path / 'box')
+    assert not (tmp_path / 'box').exists()
     assert not (tmp_path / 'qjs.exe').exists()
 
 
@@ -56,12 +71,15 @@ def test_the_engine_folder_holds_the_launcher_the_engine_and_what_is_in_it(tmp_p
 
     assert (out / 'run.py').is_file()
     assert (out / 'licenses' / 'quickjs-ng.txt').is_file()
+    box = out / 'box'
+    assert sorted(file.relative_to(box).as_posix() for file in box.rglob('*') if file.is_file()) == \
+        ['lib/json/__init__.py', 'python.wasm', 'runner.py']
     engine = out / 'packages' / 'chaya_engine'
     assert (engine / 'cli.py').is_file() and (engine / 'extract.py').is_file()
     assert not list(engine.rglob('__pycache__'))
     assert json.loads((out / 'engine.json').read_text()) == {
         'packages': {'yt-dlp': '2026.8.19'}, 'python': None, 'quickjs': None, 'ffmpeg': None, 'whisper': None,
-        'whisper_vulkan': None}
+        'whisper_vulkan': None, 'box': '3.14.2'}
 
 
 def test_an_engine_prepared_again_starts_from_an_empty_folder(tmp_path, monkeypatch):

@@ -114,7 +114,9 @@ Chaya talks only to the sites involved in what you do:
   list them, which see your IP address. To leave out files that are gone, Chaya then asks the server of each file found in ODCrawler's and Eyedex's lists for
   the file's first byte, so those servers see your IP address, as they would if you opened the link. Chaya never asks
   an address on your own network this way. Chaya keeps no list of what you searched for; what a
-  search found is held in memory for five minutes, so the same search does not ask again;
+  search found is held in memory for five minutes, so the same search does not ask again. When you press *Save* on a
+  result that is a web page, Chaya reads that page from your device, and the players and files it names, without cookies
+  and never on your own network;
 - for a torrent, only when you download one: the people who share it, and the servers that bring them together (the
   trackers its link names, and the public directory of torrents called DHT, reached first through dht.libtorrent.org and
   the like). All of them can see your IP address and which torrent it is, and while it downloads Chaya gives the people
@@ -265,7 +267,7 @@ Chaya for Windows keeps the same promises, with these differences:
 - **Finding files by name** works as on the phone, only when you press *Find files*: the words go to the same places,
   the sites and search plugins you list under *Your sites* are read and asked in the same way, from your PC, and the
   servers of the files found are asked for each file's first byte. The list of your sites is kept in Chaya's own window
-  storage, and what is remembered of them in Chaya's own folder. A search plugin runs as a program of yours on the PC. A file saved this way is fetched without the
+  storage, and what is remembered of them in Chaya's own folder. A search plugin runs sealed off, as on the phone: Chaya fetches the pages it asks for, and it reaches nothing else of yours. A file saved this way is fetched without the
   browser's cookies.
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never

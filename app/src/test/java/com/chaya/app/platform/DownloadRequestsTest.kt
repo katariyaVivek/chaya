@@ -253,7 +253,7 @@ class DownloadRequestsTest {
 
     @Test
     fun `an item of a post is named by its place in the post and keeps its own type`() {
-        val picture = PostItem("https://cdn.example/two.webp", isVideo = false, ext = "webp", width = 1080, height = 1080,
+        val picture = PostItem("https://cdn.example/two.webp", kind = ItemKind.PICTURE, ext = "webp", width = 1080, height = 1080,
             headers = mapOf("Referer" to "https://www.instagram.com/"))
 
         val request = picture.toDownloadRequest(media(title = "Sunset at the lake"), number = 2, count = 5)
@@ -268,9 +268,20 @@ class DownloadRequestsTest {
     }
 
     @Test
+    fun `a page's song is saved as the sound it is, under the page's picture`() {
+        val song = PostItem("https://cdn.example/3.mp3", kind = ItemKind.SOUND, ext = "mp3", width = null, height = null)
+        val album = media(title = "An album")
+        val request = song.toDownloadRequest(album, number = 3, count = 3)
+        assertEquals(
+            listOf("An album (3 of 3).mp3", "audio/mpeg", album.thumbnailUrl),
+            listOf(request.fileName, request.mimeType, request.thumbnailUrl),
+        )
+    }
+
+    @Test
     fun `the items of one post share a group key, so the library shows them as one tile`() {
-        val one = PostItem("https://cdn.example/1.jpg", isVideo = false, ext = "jpg", width = null, height = null)
-        val two = PostItem("https://cdn.example/2.jpg", isVideo = false, ext = "jpg", width = null, height = null)
+        val one = PostItem("https://cdn.example/1.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = null, height = null)
+        val two = PostItem("https://cdn.example/2.jpg", kind = ItemKind.PICTURE, ext = "jpg", width = null, height = null)
         val post = media(title = "Sunset", pageUrl = "https://www.instagram.com/p/abc/")
 
         val first = one.toDownloadRequest(post, number = 1, count = 2)
@@ -285,7 +296,7 @@ class DownloadRequestsTest {
 
     @Test
     fun `a post of one item is saved under the post's name alone`() {
-        val video = PostItem("https://cdn.example/clip.mp4", isVideo = true, ext = "mp4", width = null, height = null)
+        val video = PostItem("https://cdn.example/clip.mp4", kind = ItemKind.VIDEO, ext = "mp4", width = null, height = null)
 
         val request = video.toDownloadRequest(media(title = "Clip"), number = 1, count = 1)
 

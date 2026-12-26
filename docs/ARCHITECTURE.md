@@ -180,11 +180,21 @@ and video ads emptied on every site.
   names and addresses), `archive` (the Internet Archive's search with `~`, then the files inside each item), `eyedex`
   (its results page; it forgives no typo, so words it does not know are asked again as ODCrawler's names spell them) or
   `sites` (yt-dlp's `ytsearch` and `scsearch`), one of `catalogs.py` (Dailymotion, PeerTube, Audius, NASA, F-Droid,
-  arXiv), `torrents` (`torrents.py`) or `mine`, the person's own. It answers JSON: results, or why there are none.
+  arXiv), `torrents` (`torrents.py`), `mine`, the person's own, or `known`, what is remembered of those. It answers JSON: results, or why there are none.
 - `own_sites.py` reads the sites the person lists: front page, feeds, sitemap, then the pages these lead to, a few
   seconds at every search, remembered as one JSON file a site in the cache folder. `status` reads them when the list
-  changes, and forgets any site no longer in it: the app's list is the only list.
+  changes, and forgets any site no longer in it: the app's list is the only list. Pages come over six connections a
+  site, each used again for the next page, and are taken in in the order they were met.
+  Both apps ask `known` beside `mine`: it asks nobody, so its files show at once (`SourceAnswer.Known`, `knownAlready`)
+  until the full answer takes their place. `names.py` keeps the words of a site's names by length and picks the few worth
+  scoring; it may pick too many, never too few (`test_names.py` compares it with scoring every name).
   It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
+- `page_media.py` reads an ordinary page for what it plays (yt-dlp's generic reader) or links to (`own_sites`' parser),
+  when `extract` is asked with `page` (`--page`): only for a result the person saves from the list, and when such a
+  download's address is looked up again. A pasted address without it is still `unsupported` at once and opens as a page.
+  Every connection yt-dlp makes for a page goes through `_PublicRH`, to the public internet alone and without cookies.
+  The phone shows the answer in `LinkSheet` over the results, with a `PlatformLinks` of the search's own; Windows in the
+  row (`lookUpResult`). `LinkSaving.kt` starts the download for both the browser and the search.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
   before it is kept, and never run in the engine on the phone but in `PluginBox` (`plugins/PluginBox.kt`,
   `assets/plugins/`): Python compiled to WebAssembly (Pyodide, fetched by `fetchPyodide`, pinned by SHA-256), in a worker
@@ -194,9 +204,11 @@ and video ads emptied on every site.
   plugin gets a page: a synchronous request, which `Pages` in `plugins.py` fetches from the public internet alone, without
   cookies, 60 pages of 8 MB at most. What it tells is a stranger's words: rows are capped, and one that leads to a private
   address is dropped. After 20 seconds its worker is ended. `runner.py` makes the `helpers` and `novaprinter` modules a
-  plugin expects, and `urllib`, ask that way. Windows has no box yet: `cli.py` passes `UNBOXED`, and the plugin runs in the
-  engine, as its warning says. The apps' `isPlugin` must cover every address `is_plugin` takes.
-  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView.
+  plugin expects, and `urllib`, ask that way.
+  On Windows the same runner is held by `box.py`: a process of the engine's own that runs CPython compiled to WASI in
+  Wasmtime, given its library to read and two pipes to ask and tell through, and nothing else; no window is needed. The first plugin takes some seconds,
+  while that Python is made ready for the processor, and it is kept in the cache folder. The apps' `isPlugin` must cover every address `is_plugin` takes.
+  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView, `desktop/engine/test_box.py` at Windows' own.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
@@ -366,6 +378,9 @@ faster than APKs ship, so the app fetches newer releases itself.
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
   for the videos the kind and site chips leave in view; `SaidRow` says how often the words are said and `SaidSheet`
   lists the lines, a tap playing from that time (`Screen.playerRoute(id, atMs)`).
+- **Files that are programs** (`library/FileRisk.kt`): `rememberCarefulOpener` stands before every place that opens a saved
+  file in another app, and asks first when the file's name or first bytes say it is an app. A new such place goes through it.
+  On Windows `open_download` does it with `core/src/risk.rs`, and opens the file when it is asked for again (`Warned`).
 - **The person's own videos** (`download/OwnVideo.kt`): The Library header's *Import from this phone* opens the picker
   (`OpenDocument`); `DownloadsViewModel.addOwnVideo` keeps the read permission and `DownloadManager.addOwnVideo` lists
   the file as a finished download whose address is `chaya-own:` plus the document's (`isOwn`, `ownUri`), playing

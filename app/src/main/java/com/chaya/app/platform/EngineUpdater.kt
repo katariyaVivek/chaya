@@ -66,6 +66,17 @@ class EngineUpdater(
 
     private data class ValidatedWheel(val url: HttpUrl, val sha256: String)
 
+    private data class PlannedUnit(
+        val unitName: String,
+        val desired: String,
+        val versions: Map<String, String>,
+        val existingFiles: Map<String, String>,
+        val toFetch: Map<Pair<String, String>, ValidatedWheel>,
+        val fallback: Map<String, String>,
+        val refused: Boolean,
+        val refusalReason: String? = null,
+    )
+
     private data class UnitResolution(
         val versions: Map<String, String>,
         val files: Map<String, String>,
@@ -98,17 +109,12 @@ class EngineUpdater(
             val previous = sets.newest()
             val ytDlpFallback = fallbackUnit(previous, YT_DLP_UNIT)
             val galleryDlFallback = fallbackUnit(previous, GALLERY_DL_UNIT)
-            // What gallery-dl comes to if nothing about it is refused below.
-            val galleryDlPlanned = newerOrBundled("gallery-dl", latest.getValue("gallery-dl")).let { desired ->
-                if (sets.isUnitSkipped("gallery-dl", desired)) galleryDlFallback else mapOf("gallery-dl" to desired)
-            }
 
-            val ytDlpResult = resolveUnit(
+            val ytDlpPlan = planUnit(
                 unitName = "yt-dlp",
                 latestVersion = latest.getValue("yt-dlp"),
                 fallback = ytDlpFallback,
                 otherFallback = galleryDlFallback,
-                otherPlanned = galleryDlPlanned,
                 previous = previous,
                 resolveVersions = { desiredYtDlp ->
                     // yt-dlp checks its solver scripts against the ejs release it was built with.
@@ -117,28 +123,59 @@ class EngineUpdater(
                 },
                 release = ::release,
             )
-            allStaged.putAll(ytDlpResult.staged)
 
-            val galleryDlResult = resolveUnit(
+            val galleryDlPlan = planUnit(
                 unitName = "gallery-dl",
                 latestVersion = latest.getValue("gallery-dl"),
                 fallback = galleryDlFallback,
-                otherFallback = ytDlpResult.versions,
-                otherPlanned = ytDlpResult.versions,
+                otherFallback = ytDlpFallback,
                 previous = previous,
                 resolveVersions = { desiredGalleryDl ->
                     linkedMapOf("gallery-dl" to desiredGalleryDl)
                 },
                 release = ::release,
             )
+
+            val plannedCombined = orderedVersions(ytDlpPlan.versions + galleryDlPlan.versions)
+            val plannedAnyRefused = ytDlpPlan.refused || galleryDlPlan.refused
+            val plannedRefusalNote = listOfNotNull(ytDlpPlan.refusalReason, galleryDlPlan.refusalReason)
+                .takeIf { it.isNotEmpty() }
+                ?.let { "Not updated: ${it.joinToString("; ")}" }
+
+            val (chosenYtDlpPlan, chosenGalleryDlPlan) = if (sets.isSkipped(plannedCombined)) {
+                val ytDlpOnly = ytDlpPlan to fallbackPlan("gallery-dl", galleryDlFallback, galleryDlPlan.refused, galleryDlPlan.refusalReason)
+                val galleryDlOnly = fallbackPlan("yt-dlp", ytDlpFallback, ytDlpPlan.refused, ytDlpPlan.refusalReason) to galleryDlPlan
+                val candidate = listOf(ytDlpOnly, galleryDlOnly).firstOrNull { (yt, gdl) ->
+                    val candidateVersions = orderedVersions(yt.versions + gdl.versions)
+                    hasNonBundled(candidateVersions) && !sets.isKept(candidateVersions) && !sets.isSkipped(candidateVersions)
+                }
+                if (candidate == null) {
+                    sets.recordCheck(clock(), seen, plannedRefusalNote)
+                    return@withContext Outcome.REFUSED
+                }
+                candidate
+            } else {
+                if (!hasNonBundled(plannedCombined)) {
+                    sets.pruneSuperseded()
+                    sets.recordCheck(clock(), seen, plannedRefusalNote)
+                    return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                }
+                if (sets.isKept(plannedCombined)) {
+                    sets.recordCheck(clock(), seen, plannedRefusalNote)
+                    return@withContext if (plannedAnyRefused) Outcome.REFUSED else Outcome.UP_TO_DATE
+                }
+                ytDlpPlan to galleryDlPlan
+            }
+
+            val ytDlpResult = stageUnit(chosenYtDlpPlan)
+            allStaged.putAll(ytDlpResult.staged)
+            val galleryDlResult = stageUnit(chosenGalleryDlPlan)
             allStaged.putAll(galleryDlResult.staged)
 
-            val versions = LinkedHashMap<String, String>()
+            val versions = orderedVersions(ytDlpResult.versions + galleryDlResult.versions)
             val files = LinkedHashMap<String, String>()
-            val combinedVersions = ytDlpResult.versions + galleryDlResult.versions
             val combinedFiles = ytDlpResult.files + galleryDlResult.files
             for (pkg in ENGINE_PACKAGES) {
-                versions[pkg.name] = combinedVersions.getValue(pkg.name)
                 combinedFiles[pkg.name]?.let { files[pkg.name] = it }
             }
 
@@ -184,6 +221,33 @@ class EngineUpdater(
         }
     }
 
+    private fun orderedVersions(combined: Map<String, String>): LinkedHashMap<String, String> {
+        val ordered = LinkedHashMap<String, String>()
+        for (pkg in ENGINE_PACKAGES) {
+            ordered[pkg.name] = combined.getValue(pkg.name)
+        }
+        return ordered
+    }
+
+    private fun hasNonBundled(versions: Map<String, String>): Boolean =
+        ENGINE_PACKAGES.any { !PyVersion.same(versions.getValue(it.name), bundled(it.name)) }
+
+    private fun fallbackPlan(
+        unitName: String,
+        fallback: Map<String, String>,
+        refused: Boolean,
+        refusalReason: String?,
+    ) = PlannedUnit(
+        unitName = unitName,
+        desired = fallback.getValue(unitName),
+        versions = fallback,
+        existingFiles = filesForExisting(fallback),
+        toFetch = emptyMap(),
+        fallback = fallback,
+        refused = refused,
+        refusalReason = refusalReason,
+    )
+
     private fun fallbackUnit(previous: EngineSets.EngineSet?, unitPackages: List<String>): Map<String, String> {
         if (previous != null) {
             val prevVersions = unitPackages.associateWith { previous.versions.getValue(it) }
@@ -206,23 +270,22 @@ class EngineUpdater(
         return files
     }
 
-    private fun resolveUnit(
+    private fun planUnit(
         unitName: String,
         latestVersion: String,
         fallback: Map<String, String>,
         otherFallback: Map<String, String>,
-        otherPlanned: Map<String, String>,
         previous: EngineSets.EngineSet?,
         resolveVersions: (desired: String) -> Map<String, String>,
         release: (name: String, version: String) -> JSONObject,
-    ): UnitResolution {
+    ): PlannedUnit {
         val desired = newerOrBundled(unitName, latestVersion)
         if (PyVersion.same(desired, bundled(unitName))) {
             val bundledUnit = fallback.keys.associateWith { bundled(it) }
-            return UnitResolution(bundledUnit, emptyMap(), emptyMap(), refused = false)
+            return PlannedUnit(unitName, desired, bundledUnit, emptyMap(), emptyMap(), fallback, refused = false)
         }
         if (sets.isUnitSkipped(unitName, desired)) {
-            return UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true)
+            return fallbackPlan(unitName, fallback, refused = true, refusalReason = null)
         }
         if (previous != null && PyVersion.same(previous.versions.getValue(unitName), desired)) {
             val prevUnit = fallback.keys.associateWith { previous.versions.getValue(it) }
@@ -230,25 +293,20 @@ class EngineUpdater(
                 PyVersion.same(version, bundled(name)) || sets.fileFor(name, version) != null
             }
             if (allReusable) {
-                return UnitResolution(prevUnit, filesForExisting(prevUnit), emptyMap(), refused = false)
+                return PlannedUnit(unitName, desired, prevUnit, filesForExisting(prevUnit), emptyMap(), fallback, refused = false)
             }
         }
 
-        val unitStaged = LinkedHashMap<String, File>()
         return try {
             val unitVersions = resolveVersions(desired)
-            // A set of these versions already failed on this phone: don't fetch its wheels again every day.
-            if (sets.isSkipped(otherPlanned + unitVersions)) {
-                return UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true)
-            }
             val validationVersions = otherFallback + unitVersions
-            val unitFiles = LinkedHashMap<String, String>()
+            val existingFiles = LinkedHashMap<String, String>()
             val toFetch = ArrayList<Pair<String, String>>()
             for ((name, version) in unitVersions) {
                 if (PyVersion.same(version, bundled(name))) continue
                 val existing = sets.fileFor(name, version)
                 if (existing != null) {
-                    unitFiles[name] = existing
+                    existingFiles[name] = existing
                 } else {
                     toFetch += name to version
                 }
@@ -258,16 +316,30 @@ class EngineUpdater(
                 val (name, version) = pkg
                 validated[pkg] = validate(name, version, release(name, version), validationVersions)
             }
-            for ((pkg, wheel) in validated) {
+            PlannedUnit(unitName, desired, unitVersions, existingFiles, validated, fallback, refused = false)
+        } catch (e: Refused) {
+            sets.skipUnit(unitName, desired)
+            fallbackPlan(unitName, fallback, refused = true, refusalReason = e.message)
+        }
+    }
+
+    private fun stageUnit(plan: PlannedUnit): UnitResolution {
+        if (plan.toFetch.isEmpty()) {
+            return UnitResolution(plan.versions, plan.existingFiles, emptyMap(), plan.refused, plan.refusalReason)
+        }
+        val unitStaged = LinkedHashMap<String, File>()
+        val unitFiles = LinkedHashMap(plan.existingFiles)
+        return try {
+            for ((pkg, wheel) in plan.toFetch) {
                 val (name, version) = pkg
                 unitStaged[name] = stageWheel(name, version, wheel)
                 unitFiles[name] = "$name-$version.zip"
             }
-            UnitResolution(unitVersions, unitFiles, unitStaged, refused = false)
+            UnitResolution(plan.versions, unitFiles, unitStaged, refused = false)
         } catch (e: Refused) {
             unitStaged.values.forEach { it.delete() }
-            sets.skipUnit(unitName, desired)
-            UnitResolution(fallback, filesForExisting(fallback), emptyMap(), refused = true, refusalReason = e.message)
+            sets.skipUnit(plan.unitName, plan.desired)
+            UnitResolution(plan.fallback, filesForExisting(plan.fallback), emptyMap(), refused = true, refusalReason = e.message)
         } catch (e: Exception) {
             unitStaged.values.forEach { it.delete() }
             throw e

@@ -3,8 +3,8 @@
 A site is an address as it is typed: a whole site, a folder of files, or an account or playlist yt-dlp knows (a YouTube
 channel, a Vimeo user). The address of a Python file on GitHub is a search plugin instead, which `plugins` asks.
 
-`find` answers a search from what is remembered of each site, reading more of it first for a few seconds, and from the
-site's own search box when it has one. `status` reads the sites when they are listed, and says how much of each is known.
+`known` answers a search at once from what is remembered of each site, asking nobody. `find` answers it beside that,
+reading more of each site first for a few seconds, and from the site's own search box when it has one. `status` reads the sites when they are listed, and says how much of each is known.
 What is remembered is one JSON file a site, in the engine's cache folder; without it a site is simply read again.
 
 Reading a site: its front page (or folder), its feeds and its sitemap, then the pages these lead to, nearest first,
@@ -18,8 +18,10 @@ import hashlib
 import json
 import re
 import tempfile
+import threading
 import time
 import zlib
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
@@ -30,15 +32,19 @@ import requests
 
 from . import plugins
 from . import search as s
+from .names import Names
 
 MOST_SITES = 20
 # A search waits this long for more of each site; listing one, a little longer
-SEARCH_SECONDS = 8
+SEARCH_SECONDS = 4
 LISTING_SECONDS = 25
-PAGES_AT_ONCE = 4
+# As many connections as a browser keeps to one site, each used again for the next page
+PAGES_AT_ONCE = 6
 MOST_PAGES = 2000
 MOST_ENTRIES = 20_000
 MOST_SITEMAPS = 12
+# Kept in memory between searches, over all sites
+MOST_AT_HAND = 30_000
 # What is new is on the front page and in the feeds, which cost little to read again; the rest changes less
 FRONT_AGAIN = 15 * 60
 ALL_AGAIN = 3 * 24 * 3600
@@ -55,15 +61,7 @@ def find(query, kind, cache_dir, newest, sites, box=None):
         return []
     with ThreadPoolExecutor(MOST_SITES) as pool:  # all at once: Windows waits a minute for the lot
         answers = list(pool.map(lambda site: _find_in(site, query, kind, cache_dir, newest, box), sites))
-    listed = {}
-    for results, _ in answers:
-        for result in results:
-            # Of two listings of one torrent, the one more people share
-            torrent = _INFOHASH.match(result['url'])
-            same = torrent[1].lower() if torrent else result['url']
-            if same not in listed or (result.get('seeds') or 0) > (listed[same].get('seeds') or 0):
-                listed[same] = result
-    found = list(listed.values())
+    found = _each_once(results for results, _ in answers)
     problems = [problem for _, problem in answers if problem]
     if not found and len(problems) == len(sites):
         # None could be read, now or before
@@ -74,6 +72,29 @@ def find(query, kind, cache_dir, newest, sites, box=None):
     # A plugin's site listed its files this moment, all under one name: one slow answer would lose every one of them
     listed_now = [result for result in found if result['link'] or 'seeds' in result]
     return listed_now + s._still_there([result for result in found if not result['link'] and 'seeds' not in result])
+
+
+def known(query, kind, cache_dir, newest, sites):
+    """What is remembered of [sites] that is named like [query], without asking them: not whether a file is still there,
+    and nothing of a search plugin, which remembers nothing."""
+    words, found = s.words_of(query), []
+    for site in addresses(sites):
+        if not plugins.is_plugin(site):
+            index, names = _at_hand(site, cache_dir)
+            found.append(_named_like(words, kind, newest, index['entries'], names))
+    return _each_once(found)
+
+
+def _each_once(answers):
+    listed = {}
+    for results in answers:
+        for result in results:
+            # Of two listings of one torrent, the one more people share
+            torrent = _INFOHASH.match(result['url'])
+            same = torrent[1].lower() if torrent else result['url']
+            if same not in listed or (result.get('seeds') or 0) > (listed[same].get('seeds') or 0):
+                listed[same] = result
+    return list(listed.values())
 
 
 def status(sites, cache_dir):
@@ -149,15 +170,11 @@ def _find_in(site, query, kind, cache_dir, newest, box):
         index, asked = reading.result(), asking.result()
     if not before['round'] and (index['account'] or index['form']):
         asked = _ask(index, query, cache_dir)  # the first look at it only now told how it is asked
-    words = s.words_of(query)
-    found = []
     asked = {url: _known_too(index['entries'].get(url), entry) for url, entry in asked.items()}
-    for url, entry in {**index['entries'], **asked}.items():
-        result = _matching(words, kind, url, entry)
-        if result:
-            found.append(result)
-    found.sort(key=lambda result: s.order(result['score'], result['date'], newest))
-    return found[:s.MOST_CHECKED], None if index['entries'] or asked or index['account'] else index['problem']
+    # Read just now, so at hand for the next search too
+    names = _hold(site, cache_dir, index)
+    found = _named_like(s.words_of(query), kind, newest, {**index['entries'], **asked}, names, asked)
+    return found, None if index['entries'] or asked or index['account'] else index['problem']
 
 
 def _known_too(known, entry):
@@ -166,15 +183,41 @@ def _known_too(known, entry):
     return {**entry, **before, 'points': entry.get('points')}
 
 
+def _named_like(words, kind, newest, entries, names, asked=()):
+    """The best of [entries] for [words]. [names] has the words of the first of them, all but those [asked] for now."""
+    listed, found = list(entries.items()), []
+    places = names.like(words, s.LOWEST_SCORE)
+    if asked:
+        places.update(place for place, (url, _) in enumerate(listed) if url in asked)
+    for place in places:
+        result = _matching(words, kind, *listed[place])
+        if result:
+            found.append((place, result))
+    # Of two as good, the one met first, as the site has them
+    found.sort(key=lambda one: (s.order(one[1]['score'], one[1]['date'], newest), one[0]))
+    return [result for _, result in found[:s.MOST_CHECKED]]
+
+
+def _names_of(entries):
+    return Names([text for _, text in _texts(url, entry)] for url, entry in entries.items())
+
+
+def _texts(url, entry):
+    """What may answer a search for [entry], each with how much it counts."""
+    is_file = entry['what'] == 'file'
+    named = s._without_extension(entry['name']) if is_file else entry['name']
+    # A file is as often named for where it is; a page's own words are its title and what its address says
+    texts = [(1, named), (0.85, unquote(urlsplit(url).path)) if is_file else (0.95, _slug(url))]
+    if entry.get('on'):
+        texts.append((0.9, f"{entry['on']} {named}"))
+    return texts
+
+
 def _matching(words, kind, url, entry):
     is_file = entry['what'] == 'file'
     if kind and entry['kind'] != kind:
         return None
-    named = s._without_extension(entry['name']) if is_file else entry['name']
-    path = unquote(urlsplit(url).path)
-    # A file is as often named for where it is; a page's own words are its title and what its address says
-    points = max(s.score(words, named), round((0.85 if is_file else 0.95) * s.score(words, path if is_file else _slug(url))),
-                 round(0.9 * s.score(words, f"{entry['on']} {named}")) if entry.get('on') else 0, entry.get('points') or 0)
+    points = max(entry.get('points') or 0, *(round(part * s.score(words, text)) for part, text in _texts(url, entry)))
     if points < s.LOWEST_SCORE:
         return None
     return s._result(entry['name'], url, 'mine', points, kind=entry['kind'], link=not is_file, page=entry['what'] == 'page',
@@ -257,59 +300,126 @@ def _is_account(site):
 
 
 def _read_pages(index, until):
+    """Reads on in the pages queued, several at once, and takes them in as they were queued: which page is met first says
+    how a file is called."""
     robots, seen = _robots(index), set(index['seen'])
-    with ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
-        # A few pages at least, however short the time, so every search comes further
-        going = True
-        while index['queue'] and going:
-            batch = index['queue'][:PAGES_AT_ONCE]
-            index['queue'] = index['queue'][PAGES_AT_ONCE:]
-            pages_read, lost = pool.map(lambda url: _attempt(url, index['site'], robots), batch), 0
-            for place, (url, page) in enumerate(zip(batch, pages_read)):
-                first = url == index['site']
-                if isinstance(page, str):
-                    if first or page == 'rate_limited':
-                        index['problem'] = page
-                    if page == 'rate_limited' or (first and page == 'network'):
-                        # Asked to wait, or not there now: go on from here the next time, keeping what is known
-                        index['queue'] = list(dict.fromkeys(batch[place:] + index['queue']))
-                        index.update(front=0, seen=sorted(seen))
+    line = _Line(index['site'])
+    # Pages that were not there, to be asked for once more after all the others; and how many in a row were not
+    again, lost, any_there, tried = [], 0, False, 0
+    try:
+        while True:
+            in_time = time.monotonic() < until
+            # A few pages at least, however short the time, so every search comes further; no more, were none of them there
+            few = PAGES_AT_ONCE if in_time else PAGES_AT_ONCE - tried
+            if in_time or (few > 0 and not any_there):
+                # None are added after one that is lost, until it shows whether the connection is
+                while index['queue'] and len(line) < (2 * PAGES_AT_ONCE if in_time and not lost else few):
+                    line.ask(index['queue'].pop(0), robots)
+            else:
+                index['queue'][:0] = line.leave_unasked()
+            if not line:
+                if not (in_time and any_there and again):
+                    return
+                index['queue'], again, any_there = again, [], False
+                continue
+            url, page = line.next()
+            tried += 1
+            first = url == index['site']
+            if isinstance(page, str):
+                if first or page == 'rate_limited':
+                    index['problem'] = page
+                if page == 'rate_limited' or (first and page == 'network'):
+                    # Asked to wait, or not there now: go on from here the next time, keeping what is known
+                    index['queue'][:0] = [url, *line.leave()]
+                    index['front'] = 0
+                    return
+                if page == 'network':
+                    lost += 1
+                    if url not in index['missed']:
+                        index['missed'].append(url)
+                        again.append(url)
+                    if lost >= PAGES_AT_ONCE:
+                        index['queue'][:0] = line.leave()  # none of them there: the connection may be lost
                         return
-                    if page == 'network':
-                        lost += 1
-                        if url not in index['missed']:
-                            # Once more, after all the others
-                            index['missed'].append(url)
-                            index['queue'].append(url)
-                    continue
-                index['problem'] = None
-                if url in index['missed']:
-                    index['missed'].remove(url)
-                if page is None:
-                    continue
-                if first:
-                    # One that has moved, to another folder or another site, is read where it is now
-                    within = _same_site(page.url, url) and urlsplit(page.url).path.startswith(_folder(url))
-                    at, index['at'] = index['at'], url if within else page.url
-                    if urljoin(at, '/') != urljoin(index['at'], '/'):
-                        index['robots'] = _robots_txt(index)
-                        robots = _robots(index)
-                entries, pages = _entries_of(page, index, first)
-                for address, entry in entries.items():
-                    known = index['entries'].get(address)
-                    if known or len(index['entries']) < MOST_ENTRIES:
-                        index['entries'][address] = _merged(known, entry, index['round'])
-                for address in pages:
-                    key = _key(address)
-                    if key not in seen and len(seen) < MOST_PAGES:
-                        seen.add(key)
-                        index['queue'].append(address)
-            going = time.monotonic() < until and lost < len(batch)  # none of them there: the connection may be lost
-    index['seen'] = sorted(seen)
-    if not index['queue']:
-        # What only a page that could not be read may lead to is kept, for as long as one reading more
-        oldest = index['round'] - (1 if index['missed'] else 0)
-        index['entries'] = {url: entry for url, entry in index['entries'].items() if entry['round'] >= oldest}
+                continue
+            index['problem'], lost, any_there = None, 0, True
+            if url in index['missed']:
+                index['missed'].remove(url)
+            if page is None:
+                continue
+            if first:
+                # One that has moved, to another folder or another site, is read where it is now
+                within = _same_site(page.url, url) and urlsplit(page.url).path.startswith(_folder(url))
+                at, index['at'] = index['at'], url if within else page.url
+                if urljoin(at, '/') != urljoin(index['at'], '/'):
+                    index['robots'] = _robots_txt(index)
+                    robots = _robots(index)
+            entries, pages = _entries_of(page, index, first)
+            for address, entry in entries.items():
+                known = index['entries'].get(address)
+                if known or len(index['entries']) < MOST_ENTRIES:
+                    index['entries'][address] = _merged(known, entry, index['round'])
+            for address in pages:
+                key = _key(address)
+                if key not in seen and len(seen) < MOST_PAGES:
+                    seen.add(key)
+                    index['queue'].append(address)
+    finally:
+        line.close()
+        index['queue'] = list(dict.fromkeys(index['queue'] + again))
+        index['seen'] = sorted(seen)
+        if not index['queue']:
+            # What only a page that could not be read may lead to is kept, for as long as one reading more
+            oldest = index['round'] - (1 if index['missed'] else 0)
+            index['entries'] = {url: entry for url, entry in index['entries'].items() if entry['round'] >= oldest}
+
+
+class _Line:
+    """The pages of [site] being fetched, `PAGES_AT_ONCE` at a time, handed out in the order they were asked for."""
+
+    def __init__(self, site):
+        self._site = site
+        self._pool = ThreadPoolExecutor(PAGES_AT_ONCE)
+        self._waiting = deque()
+        self._own = threading.local()
+        self._sessions = []
+
+    def __len__(self):
+        return len(self._waiting)
+
+    def ask(self, url, robots):
+        self._waiting.append((url, self._pool.submit(self._fetched, url, robots)))
+
+    def _fetched(self, url, robots):
+        if not hasattr(self._own, 'session'):
+            # Each thread's own: its connection is used again, and no page is asked for with another's cookies
+            self._own.session = s._public_session()
+            self._sessions.append(self._own.session)
+        return _attempt(url, self._site, robots, self._own.session)
+
+    def next(self):
+        url, page = self._waiting.popleft()
+        return url, page.result()
+
+    def leave_unasked(self):
+        """The addresses no thread has come to yet, which are not asked for any more."""
+        left = [(url, page.cancel()) for url, page in reversed(self._waiting)]
+        unasked = [url for url, is_left in reversed(left) if is_left]
+        self._waiting = deque(one for one in self._waiting if not one[1].cancelled())
+        return unasked
+
+    def leave(self):
+        """Every address not handed out yet."""
+        left = [url for url, page in self._waiting]
+        for _, page in self._waiting:
+            page.cancel()
+        self._waiting.clear()
+        return left
+
+    def close(self):
+        self._pool.shutdown()
+        for session in self._sessions:
+            session.close()
 
 
 def _merged(known, entry, now):
@@ -326,12 +436,12 @@ def _merged(known, entry, now):
     return merged
 
 
-def _attempt(url, site, robots):
+def _attempt(url, site, robots, session):
     """The page at [url]; None when it is not to be read or is none; or why it could not be: a problem's name."""
     if url != site and not robots.can_fetch('*', url):
         return None
     try:
-        return _fetch(url)
+        return _fetch(url, session)
     except (requests.ConnectionError, requests.Timeout):
         return 'network'
     except s._Refused as refusal:
@@ -358,25 +468,34 @@ class _Page:
 _TO_READ = ('html', 'xml', 'rss', 'atom', 'text/plain', 'gzip')
 
 
-def _fetch(url):
-    """The page at [url], None when it is something else than a page, or leads off the internet."""
-    with s._public_session() as session:
+def _fetch(url, session=None):
+    """The page at [url], None when it is something else than a page, or leads off the internet; over the connection
+    [session] has to its server, when it has one."""
+    if session is None:
+        with s._public_session() as session:
+            return _fetch(url, session)
+    session.cookies.clear()
+    try:
         answer = s._get_public(session, url, {}, _PAGE_TIMEOUT)
-        if answer is None:
+    except requests.ConnectionError as error:
+        if isinstance(error, requests.Timeout):
+            raise
+        answer = s._get_public(session, url, {}, _PAGE_TIMEOUT)  # a server may close a connection just as it is used again
+    if answer is None:
+        return None
+    with answer:
+        if answer.status_code != 200:
+            raise s._Refused(answer.status_code)
+        mime = answer.headers.get('Content-Type', 'text/html').split(';')[0].strip().lower()
+        if not any(kind in mime for kind in _TO_READ):
             return None
-        with answer:
-            if answer.status_code != 200:
-                raise s._Refused(answer.status_code)
-            mime = answer.headers.get('Content-Type', 'text/html').split(';')[0].strip().lower()
-            if not any(kind in mime for kind in _TO_READ):
-                return None
-            data = s._body(answer)
-            if data[:2] == b'\x1f\x8b':
-                try:
-                    data = zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(data, s._MOST_BYTES)
-                except zlib.error as error:
-                    raise ValueError('Not a gzip file') from error
-            return _Page(answer.url, mime, data)
+        data = s._body(answer)
+        if data[:2] == b'\x1f\x8b':
+            try:
+                data = zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(data, s._MOST_BYTES)
+            except zlib.error as error:
+                raise ValueError('Not a gzip file') from error
+        return _Page(answer.url, mime, data)
 
 
 def _robots(index):
@@ -772,6 +891,46 @@ def _load(site, cache_dir):
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return _new(site)
+
+
+# Each site's index as it was last read from its file, with its words: which file that was, the index, the words
+_hand, _hand_lock = OrderedDict(), threading.Lock()
+
+
+def _at_hand(site, cache_dir):
+    """What is remembered of [site], only to be looked at, and the words of its entries (`Names`)."""
+    file = _which_file(site, cache_dir)
+    with _hand_lock:
+        held = _hand.get(_place(site, cache_dir))
+    if file and held and held[0] == file:
+        return held[1:]
+    index = _load(site, cache_dir)
+    return index, _hold(site, cache_dir, index, file)
+
+
+def _hold(site, cache_dir, index, file=None):
+    """The words of [index]'s entries, which it keeps at hand with them; [index] is not to be changed any more."""
+    place, file, entries = _place(site, cache_dir), file or _which_file(site, cache_dir), index['entries']
+    with _hand_lock:
+        held = _hand.get(place)
+    # Another search may have read on in the site meanwhile; the words are by their entry's place, so all must be the same
+    same = held and list(held[1]['entries']) == list(entries) and held[1]['entries'] == entries
+    names = held[2] if same else _names_of(entries)
+    if file:
+        with _hand_lock:
+            _hand[place] = (file, index, names)
+            _hand.move_to_end(place)
+            while len(_hand) > 1 and sum(len(index['entries']) for _, index, _ in _hand.values()) > MOST_AT_HAND:
+                _hand.popitem(last=False)
+    return names
+
+
+def _which_file(site, cache_dir):
+    try:
+        about = _place(site, cache_dir).stat()
+        return about.st_ino, about.st_mtime_ns, about.st_size
+    except OSError:
+        return None
 
 
 def _save(index, cache_dir):

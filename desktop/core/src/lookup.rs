@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::formats::{self, Choice};
 use crate::links::Platform;
-use crate::media::{Failure, FailureKind, Media};
+use crate::media::{Failure, FailureKind, ItemKind, Media};
 use crate::session::signs_in;
 
 /// A lookup's result as the window receives it.
@@ -72,6 +72,7 @@ pub struct ChoiceView {
 pub struct PostView {
     pub pictures: usize,
     pub videos: usize,
+    pub sounds: usize,
 }
 
 impl Lookup {
@@ -94,9 +95,11 @@ impl Lookup {
         if media.is_live {
             return Lookup::failed(FailureKind::Live);
         }
+        let count = |kind| media.items.iter().filter(|i| i.kind == kind).count();
         let post = (!media.items.is_empty()).then(|| PostView {
-            pictures: media.items.iter().filter(|i| !i.is_video).count(),
-            videos: media.items.iter().filter(|i| i.is_video).count(),
+            pictures: count(ItemKind::Picture),
+            videos: count(ItemKind::Video),
+            sounds: count(ItemKind::Sound),
         });
         let (choices, more_later) = if post.is_some() {
             (Vec::new(), false)
@@ -204,19 +207,19 @@ mod tests {
     }
 
     #[test]
-    fn a_post_counts_its_pictures_and_videos() {
-        let item = |is_video| PostItem {
+    fn a_post_counts_its_pictures_videos_and_sounds() {
+        let item = |kind| PostItem {
             url: "https://cdn.example/x".into(),
-            is_video,
+            kind,
             ext: "jpg".into(),
             width: None,
             height: None,
             headers: Default::default(),
         };
-        let post =
-            Media { title: "A post".into(), items: vec![item(false), item(false), item(true)], ..Media::default() };
+        let kinds = [ItemKind::Picture, ItemKind::Picture, ItemKind::Video, ItemKind::Sound];
+        let post = Media { title: "A post".into(), items: kinds.map(item).to_vec(), ..Media::default() };
         let Lookup::Found(found) = Lookup::from_media(&post, is_h264, true) else { panic!("not found") };
-        assert_eq!(found.post, Some(PostView { pictures: 2, videos: 1 }));
+        assert_eq!(found.post, Some(PostView { pictures: 2, videos: 1, sounds: 1 }));
         assert!(found.choices.is_empty());
     }
 

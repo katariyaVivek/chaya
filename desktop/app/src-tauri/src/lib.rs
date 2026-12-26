@@ -35,6 +35,7 @@ use chaya_core::library;
 use chaya_core::links::{self, Link};
 use chaya_core::lookup::{Lookup, SignIn};
 use chaya_core::media::{Failure, FailureKind, Format, LookupFrom, Media};
+use chaya_core::risk::{self, Risk};
 use chaya_core::session::{self, CookieFile, SessionCookie};
 use chaya_core::subtitles::{self, Track};
 use chaya_core::video::Videos;
@@ -72,6 +73,14 @@ impl Lookups {
     async fn media(&self, url: String, fresh: bool) -> Result<Media, Failure> {
         let answer = if fresh { Answer::Replace } else { Answer::Reuse };
         self.answer(url.clone(), answer, move |engine, cancel| engine.look_up_with_cancel(&url, cancel)).await
+    }
+
+    /// What the engine found at a result's `link`, an ordinary page being read for what it has. Such an answer is kept
+    /// apart: the same address typed in the address bar still opens as a page.
+    async fn result_media(&self, link: &links::MediaLink) -> Result<Media, Failure> {
+        let url = link.url.clone();
+        let key = if link.platform == links::Platform::Other { format!("page {url}") } else { url.clone() };
+        self.answer(key, Answer::Reuse, move |engine, cancel| engine.look_up_page_with_cancel(&url, cancel)).await
     }
 
     /// What the engine found at `url` with the person's sign-in for its site, which they chose; the cookie file is
@@ -152,7 +161,8 @@ impl Lookups {
 
 /// Looks up a link to a video or post on YouTube, Instagram, TikTok or X, or a Pinterest pin, with the bundled
 /// engine. Only such links are looked up here; a stream found on a page is looked up by `browser::look_up_found`.
-/// Nothing else reaches yt-dlp.
+///
+/// `page`: the person asked to save a result of *Find files* without opening it, so an ordinary page is read too.
 ///
 /// `use_sign_in`: the person tapped *Use my sign-in*, so the engine gets the browser's sign-in for the site, in a
 /// file deleted when the lookup ends. Never without that tap: sites can limit accounts used to download. When a
@@ -161,6 +171,7 @@ impl Lookups {
 async fn look_up(
     url: String,
     use_sign_in: Option<bool>,
+    page: Option<bool>,
     app: AppHandle,
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
@@ -174,6 +185,8 @@ async fn look_up(
             Some(file) => lookups.signed_in_media(link.url, file).await,
             None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
         }
+    } else if page.unwrap_or(false) {
+        lookups.result_media(&link).await
     } else {
         lookups.media(link.url, false).await
     };
@@ -216,18 +229,24 @@ impl Downloads {
 }
 
 /// Saves `choice` ("720p", "Audio only", or "post" for every picture and video in a post) from the link at
-/// `url`, which the window looked up a moment ago.
+/// `url`, which the window looked up a moment ago (with the same `page`).
 #[tauri::command]
 async fn download(
     url: String,
     choice: String,
     subtitle_plan: Option<pipeline::SubtitlePlanInput>,
+    page: Option<bool>,
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<TaskView>, String> {
     let link = links::match_any_media(&url).ok_or_else(|| FailureKind::Unsupported.message().to_string())?;
-    let media = lookups.media(link.url.clone(), false).await.map_err(|f| f.kind.message().to_string())?;
+    let media = if page.unwrap_or(false) {
+        lookups.result_media(&link).await
+    } else {
+        lookups.media(link.url.clone(), false).await
+    };
+    let media = media.map_err(|f| f.kind.message().to_string())?;
     save_media_with_pipeline(&media, &choice, &link.url, subtitle_plan, &downloads, &videos)
         .ok_or_else(|| "This choice can't be saved any more. Look the link up again.".to_string())
 }
@@ -556,7 +575,8 @@ async fn refresh_download(app: AppHandle, task: Task, joins: bool) -> Option<Fre
                 // The new answer belongs to this download. The card still has the answer it showed.
                 lookups
                     .answer(link.url.clone(), Answer::Refresh, move |engine, cancel| {
-                        engine.look_up_with_cancel(&link.url, cancel)
+                        // Found in the page itself, it is there again
+                        engine.look_up_page_with_cancel(&link.url, cancel)
                     })
                     .await
             }
@@ -599,10 +619,44 @@ async fn sign_in_for_stream(app: &AppHandle, url: &str) -> Option<CookieFile> {
     .flatten()
 }
 
-/// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere).
+/// The download the person was last told is a program, and when: opening it again after that opens it.
+#[derive(Default)]
+struct Warned(Mutex<Option<(u64, Instant)>>);
+
+impl Warned {
+    /// What to say before download `id`, which is a `risk`, is opened at `now`; `None` when it was said long enough ago to
+    /// have been read (the second click of a double click is no answer).
+    fn before_opening(&self, id: u64, risk: Risk, now: Instant) -> Option<&'static str> {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|(warned, at)| warned == id && now.duration_since(at) >= Duration::from_secs(1)) {
+            *last = None;
+            return None;
+        }
+        *last = Some((id, now));
+        Some(match risk {
+            Risk::Program => {
+                "This is a program, not a video, a picture or a document. Chaya can't tell whether it is safe. Open it again if you trust where it came from."
+            }
+            Risk::Disguised => {
+                "This file is not what it says: it is a program under the name of something else, which is how harmful files are passed on. It is best deleted. Open it again only if you are sure."
+            }
+        })
+    }
+}
+
+/// Opens a finished file in the app Windows uses for it (a video Chaya can't play, or one the person wants elsewhere). A
+/// program is opened the second time it is asked for.
 #[tauri::command]
-fn open_download(id: u64, app: AppHandle, downloads: State<'_, Downloads>) -> Result<(), String> {
+fn open_download(
+    id: u64,
+    app: AppHandle,
+    downloads: State<'_, Downloads>,
+    warned: State<'_, Warned>,
+) -> Result<(), String> {
     let task = downloads.manager.get(id).ok_or("This download is gone.")?;
+    if let Some(warning) = risk::of(&task.path).and_then(|risk| warned.before_opening(id, risk, Instant::now())) {
+        return Err(warning.into());
+    }
     app.opener()
         .open_path(task.path.to_string_lossy(), None::<&str>)
         .map_err(|_| "Windows couldn't open the file.".into())
@@ -686,6 +740,7 @@ pub fn run() {
             tauri::async_runtime::spawn(translate::Translating::work(app.handle().clone()));
             app.manage(search::Searching::default());
             app.manage(files::FileSearch::default());
+            app.manage(Warned::default());
             app.manage(export::Exporting::default());
             app.manage(fix::Fixes::default());
             tauri::async_runtime::spawn(export::Exporting::work(app.handle().clone()));
@@ -843,6 +898,21 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_program_is_opened_when_asked_for_again_once_its_warning_could_be_read() {
+        let (warned, start) = (Warned::default(), Instant::now());
+        let at = |millis| start + Duration::from_millis(millis);
+        assert!(warned.before_opening(1, Risk::Program, at(0)).unwrap().starts_with("This is a program"));
+        assert!(warned.before_opening(1, Risk::Program, at(300)).is_some(), "a double click is no answer");
+        assert_eq!(warned.before_opening(1, Risk::Program, at(2000)), None);
+        assert!(warned.before_opening(1, Risk::Program, at(4000)).is_some(), "said each time");
+        assert!(warned.before_opening(2, Risk::Disguised, at(6000)).unwrap().contains("not what it says"));
+        assert!(
+            warned.before_opening(1, Risk::Program, at(8000)).is_some(),
+            "another file's warning is not this one's"
+        );
+    }
 
     struct TestDir(PathBuf);
 
@@ -1032,6 +1102,32 @@ print(json.dumps({"media": {"title": "OK", "formats": []}}))
 
             assert!(!marker.exists(), "cancelled queued lookup must exit without spawning Python");
             assert!(!cookie_path.exists(), "cancelled queued lookup must drop CookieFile");
+        });
+    }
+
+    #[test]
+    fn a_results_page_is_read_and_kept_apart_from_the_same_address_pasted() {
+        let Some((lookups, _dir)) = fake_lookups(
+            r#"
+import json, sys
+if "--page" in sys.argv:
+    print(json.dumps({"media": {"title": "read", "formats": []}}))
+else:
+    print(json.dumps({"error": {"kind": "unsupported", "detail": ""}}))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+        tauri::async_runtime::block_on(async {
+            let link = links::match_any_media("https://a.example/story").unwrap();
+            assert_eq!(lookups.result_media(&link).await.unwrap().title, "read");
+            assert_eq!(lookups.media(link.url.clone(), false).await.unwrap_err().kind, FailureKind::Unsupported);
+            // The sign-in's answer for a known site is what its download then finds
+            let known = links::match_any_media("https://youtu.be/dQw4w9WgXcQ").unwrap();
+            let signed_in = Media { title: "signed in".into(), ..Media::default() };
+            lock(&lookups.answers).put(&known.url, signed_in, Instant::now());
+            assert_eq!(lookups.result_media(&known).await.unwrap().title, "signed in");
         });
     }
 }

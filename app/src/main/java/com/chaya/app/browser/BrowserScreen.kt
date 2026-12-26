@@ -96,7 +96,6 @@ import com.chaya.app.adblock.NavigationGuard
 import com.chaya.app.adblock.PublicSuffixSites
 import com.chaya.app.adblock.ScriptletBridge
 import com.chaya.app.adblock.engine.FilterEngine
-import com.chaya.app.ai.AiResult
 import com.chaya.app.detection.MediaBridge
 import com.chaya.app.detection.MediaInterceptor
 import com.chaya.app.detection.MediaNamer
@@ -123,7 +122,7 @@ import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.AdBlockSheet
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.NotificationRationaleSheet
-import com.chaya.app.ui.components.PlatformSheet
+import com.chaya.app.ui.components.LinkSheet
 import com.chaya.app.ui.components.ProfileSheet
 import com.chaya.app.ui.components.QualitySelectorSheet
 import com.chaya.app.ui.components.ScrollBars
@@ -1269,28 +1268,14 @@ fun BrowserScreen(
 
                 // The video behind a link on a supported site: found, with the qualities it can be saved at.
                 if (uiState.showLinkSheet && linkState !is LinkState.Idle) {
-                    val subtitlePrefs = app.subtitlePipelinePreferences
-                    val aiConfigured = remember(linkState) {
-                        val settings = app.aiKeys.settings
-                        settings.service() != null &&
-                            !settings.model.isNullOrBlank() &&
-                            app.aiKeys.endpoint(settings) is AiResult.Done
-                    }
-                    PlatformSheet(
+                    LinkSheet(
                         state = linkState,
                         onDismiss = { viewModel.dismissLinkSheet() },
-                        onChooseWithSubtitles = { choice, pipeline ->
-                            if (!choice.isAudioOnly) {
-                                subtitlePrefs.recordTargetLanguage(pipeline?.targetLanguage)
+                        onChoose = ::requestPermissionAndDownloadLink,
+                        onSavePost = { indices ->
+                            viewModel.downloadPost(indices) { count ->
+                                showMessage(if (count == 1) "Saving 1 item" else "Saving $count items")
                             }
-                            requestPermissionAndDownloadLink(choice, pipeline)
-                        },
-                        initialTargetLanguage = subtitlePrefs.lastTargetLanguage,
-                        quickLanguages = subtitlePrefs.quickLanguages(),
-                        aiConfigured = aiConfigured,
-                        onOpenAiModel = {
-                            viewModel.dismissLinkSheet()
-                            onOpenAiModel()
                         },
                         onRetry = { viewModel.retryLink() },
                         onRetryWithSignIn = { viewModel.retryLink(useSignIn = true) },
@@ -1298,10 +1283,9 @@ fun BrowserScreen(
                             viewModel.dismissLinkSheet()
                             navigateToUrl(url)
                         },
-                        onSavePost = { indices ->
-                            viewModel.downloadPost(indices) { count ->
-                                showMessage(if (count == 1) "Saving 1 item" else "Saving $count items")
-                            }
+                        onOpenAiModel = {
+                            viewModel.dismissLinkSheet()
+                            onOpenAiModel()
                         },
                     )
                 }

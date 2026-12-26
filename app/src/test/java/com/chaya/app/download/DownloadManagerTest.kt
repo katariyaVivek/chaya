@@ -151,6 +151,8 @@ class DownloadManagerTest {
 
             manager.pauseDownload(1)
 
+            assertEquals(DownloadState.PAUSED, awaitTaskState(1, DownloadState.PAUSED).state)
+            manager.drainBackgroundWork()
             val paused = awaitTaskState(1, DownloadState.PAUSED)
             assertEquals(13L, paused.downloadedBytes)
             assertEquals(listOf(1L), downloader.cancelled)

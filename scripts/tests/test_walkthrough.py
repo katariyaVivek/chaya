@@ -105,7 +105,16 @@ def test_save_logcat_ignores_crashes_from_other_processes(monkeypatch):
 
 
 def _stub_main_env(monkeypatch, *, hls_fn, logcat_text=""):
-    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: logcat_text if args[:1] == ("logcat",) else "")
+    logcat_pending = [logcat_text]
+
+    def fake_adb(*args, **kw):
+        if args[:2] == ("logcat", "-d"):
+            text = logcat_pending[0]
+            logcat_pending[0] = ""
+            return text
+        return ""
+
+    monkeypatch.setattr(walkthrough, "adb", fake_adb)
     monkeypatch.setattr(walkthrough, "sh", lambda cmd, **kw: "Physical size: 1080x2400\n" if cmd == "wm size" else "")
     monkeypatch.setattr(
         walkthrough,
@@ -117,11 +126,8 @@ def _stub_main_env(monkeypatch, *, hls_fn, logcat_text=""):
     monkeypatch.setattr(walkthrough, "stop_fixture_server", lambda _proc: None)
     monkeypatch.setattr(walkthrough, "emulator_answers", lambda: True)
 
-    monkeypatch.setattr(walkthrough, "scenario_hls", hls_fn)
-    monkeypatch.setattr(walkthrough, "scenario_engine", lambda: None)
-    monkeypatch.setattr(walkthrough, "scenario_local", lambda: None)
-    monkeypatch.setattr(walkthrough, "scenario_tabs", lambda: None)
-    monkeypatch.setattr(walkthrough, "scenario_history", lambda: None)
+    for name, fn_name in walkthrough.SCENARIOS:
+        monkeypatch.setattr(walkthrough, fn_name, hls_fn if name == "hls" else (lambda: None))
 
 
 def test_main_preserves_crash_failures_and_exits_1_on_app_died(monkeypatch):
@@ -146,6 +152,8 @@ def test_main_preserves_crash_failures_and_exits_1_on_app_died(monkeypatch):
     assert exc.value.code == 1
     assert calls == 1, "AppDied must not silently retry the scenario"
     failed_steps = [step for step, ok, _ in walkthrough.results if not ok]
+    assert all(step.startswith("hls:") for step in failed_steps), f"Unexpected non-hls failures: {failed_steps}"
+    assert len(failed_steps) == 3, f"Expected only the 3 hls failures, got: {failed_steps}"
     assert any("pre-crash failure" in step for step in failed_steps)
     assert any("crashed" in step for step in failed_steps)
     assert any("hls" in step and ("died" in step or "killed" in step) for step in failed_steps)
@@ -626,6 +634,7 @@ def _stub_scenario_history_until_address_bar(monkeypatch, *, focus_dumps, keyboa
     kb_iter = iter(keyboard_states)
 
     monkeypatch.setattr(walkthrough, "wait_for", fake_wait_for)
+    monkeypatch.setattr(walkthrough, "press_back", lambda label, timeout=20, **criteria: fake_wait_for(label, timeout, **criteria)[1])
     monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps_iter))
     monkeypatch.setattr(walkthrough, "keyboard_shown", lambda: next(kb_iter))
     monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n))
@@ -703,3 +712,481 @@ def test_launch_fresh_waits_out_androids_kill_of_the_cleared_task(monkeypatch):
     walkthrough.launch_fresh()
 
     assert clock.started - clock.cleared > 2
+
+
+# --------------------------------------------------------------------------- #
+# monitor_download(): multi-download saved count & required titles
+# --------------------------------------------------------------------------- #
+
+
+def test_monitor_download_counts_duplicate_saved_nodes_and_required_titles(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+
+    # Both files have identical size text ("10.0.2.2 · 14 KB" / "Saved · 10.0.2.2 · 14 KB"),
+    # which visible_texts() would deduplicate to a single entry.
+    dumps = iter([
+        (
+            [
+                _node(text="Site talk"),
+                _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+                _node(text="Made here"),
+                _node(text="Waiting to start"),
+            ],
+            b"",
+        ),
+        (
+            [
+                _node(text="Site talk"),
+                _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+                _node(text="Made here"),
+                _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+            ],
+            b"",
+        ),
+    ])
+    calls = 0
+
+    def fake_dump():
+        nonlocal calls
+        calls += 1
+        return next(dumps)
+
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    done = walkthrough.monitor_download(
+        "site downloads",
+        90,
+        expected_saved=2,
+        required_titles=("Site talk", "Made here"),
+        poll=5,
+    )
+
+    assert done is True
+    assert calls == 2
+    assert any(step == "site downloads: download finishes" and ok for step, ok, _ in walkthrough.results)
+
+
+def test_monitor_download_fails_fast_when_second_download_fails_while_first_saved(monkeypatch):
+    now = [0.0]
+    sleeps = []
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(
+        walkthrough,
+        "ui_dump",
+        lambda: (
+            [
+                _node(text="Site talk"),
+                _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+                _node(text="Made here"),
+                _node(text="Failed · Network error"),
+            ],
+            b"",
+        ),
+    )
+
+    done = walkthrough.monitor_download(
+        "site downloads",
+        90,
+        expected_saved=2,
+        required_titles=("Site talk", "Made here"),
+        poll=5,
+    )
+
+    assert done is False
+    assert sleeps == []
+    assert any(
+        step == "site downloads: download finishes" and not ok and "failed" in detail.lower()
+        for step, ok, detail in walkthrough.results
+    )
+
+
+def test_monitor_download_fails_on_timeout_when_only_one_of_two_saves(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(
+        walkthrough,
+        "ui_dump",
+        lambda: (
+            [
+                _node(text="Site talk"),
+                _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+                _node(text="Made here"),
+                _node(text="Waiting to start"),
+            ],
+            b"",
+        ),
+    )
+
+    done = walkthrough.monitor_download(
+        "site downloads",
+        10,
+        expected_saved=2,
+        required_titles=("Site talk", "Made here"),
+        poll=5,
+    )
+
+    assert done is False
+    assert any(step == "site downloads: download finishes" and not ok for step, ok, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# scenario_site_downloads(): completion states, disk check, no blind sleeps
+# --------------------------------------------------------------------------- #
+
+
+def _run_scenario_site_downloads(monkeypatch, *, library_nodes, reads_files=False, ls_output="", saved_size=28):
+    now = [0.0]
+    sleeps = []
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + max(s, 1.0))))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "launch_fresh", lambda: True)
+    monkeypatch.setattr(walkthrough, "open_url", lambda _url: True)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(walkthrough, "cache_kb", lambda: 0)
+    monkeypatch.setattr(walkthrough, "READS_FILES", reads_files)
+    monkeypatch.setattr(walkthrough, "saved_kb", lambda: saved_size)
+    monkeypatch.setattr(walkthrough, "sh", lambda cmd, **kw: ls_output if "ls -la" in cmd else "")
+    monkeypatch.setattr(walkthrough, "tap_when", lambda *args, **kw: True)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: (library_nodes, b""))
+
+    walkthrough.scenario_site_downloads()
+    return sleeps
+
+
+def test_scenario_site_downloads_fails_when_item_shows_failed_even_if_both_titles_visible(monkeypatch):
+    library_nodes = [
+        _node(text="Site talk"),
+        _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+        _node(text="Made here"),
+        _node(text="Failed · Couldn't save file"),
+    ]
+    _run_scenario_site_downloads(monkeypatch, library_nodes=library_nodes, reads_files=False)
+
+    assert any(
+        step == "site downloads: download finishes" and not ok and "failed" in detail.lower()
+        for step, ok, detail in walkthrough.results
+    )
+
+
+def test_scenario_site_downloads_fails_when_items_stall_without_saved(monkeypatch):
+    library_nodes = [
+        _node(text="Site talk"),
+        _node(text="Waiting to start"),
+        _node(text="Made here"),
+        _node(text="Waiting to start"),
+    ]
+    _run_scenario_site_downloads(monkeypatch, library_nodes=library_nodes, reads_files=False)
+
+    assert any(
+        step == "site downloads: download finishes" and not ok
+        for step, ok, _ in walkthrough.results
+    )
+
+
+def test_scenario_site_downloads_passes_without_blind_sleeps_and_verifies_disk_files(monkeypatch):
+    library_nodes = [
+        _node(text="Site talk"),
+        _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+        _node(text="Made here"),
+        _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+    ]
+    ls_output = "-rw------- 1 u0_a1 u0_a1 14336 Site talk.mp4\n-rw------- 1 u0_a1 u0_a1 14336 Made here.mp4\n"
+    sleeps = _run_scenario_site_downloads(
+        monkeypatch,
+        library_nodes=library_nodes,
+        reads_files=True,
+        ls_output=ls_output,
+        saved_size=28,
+    )
+
+    assert sleeps == [], f"scenario_site_downloads() must not use blind sleeps, saw: {sleeps}"
+    assert walkthrough.results
+    assert all(ok for _, ok, _ in walkthrough.results), f"Unexpected failures: {walkthrough.results}"
+    assert any(step == "site downloads: saved files are on disk" and ok for step, ok, _ in walkthrough.results)
+
+
+def test_scenario_site_downloads_fails_when_disk_files_missing(monkeypatch):
+    library_nodes = [
+        _node(text="Site talk"),
+        _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+        _node(text="Made here"),
+        _node(text="10.0.2.2 · 14 KB", desc="Saved · 10.0.2.2 · 14 KB"),
+    ]
+    _run_scenario_site_downloads(
+        monkeypatch,
+        library_nodes=library_nodes,
+        reads_files=True,
+        ls_output="-rw------- 1 u0_a1 u0_a1 14336 Site talk.mp4\n",
+        saved_size=14,
+    )
+
+    assert any(step == "site downloads: saved files are on disk" and not ok for step, ok, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# tap_when() / retap_until(): unmet expect and expect_gone record failures
+# --------------------------------------------------------------------------- #
+
+
+def test_tap_when_records_failure_when_expect_never_appears(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(text="Download the talk")], b""))
+
+    ok = walkthrough.tap_when(
+        "site downloads: the site's Download button",
+        timeout=5,
+        expect={"text_contains": "Downloading Site talk"},
+        text_contains="Download the talk",
+    )
+
+    assert ok is False
+    assert any(not passed and "Download button" in step for step, passed, _ in walkthrough.results)
+
+
+def test_tap_when_records_failure_when_expect_gone_never_disappears(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+    monkeypatch.setattr(
+        walkthrough,
+        "ui_dump",
+        lambda: ([_node(text="Choose quality"), _node(text="Save 184p")], b""),
+    )
+
+    ok = walkthrough.tap_when(
+        "hls: start the download",
+        timeout=5,
+        expect_gone={"text": "Choose quality"},
+        text_prefix="Save 184p",
+    )
+
+    assert ok is False
+    assert any(not passed and "start the download" in step for step, passed, _ in walkthrough.results)
+
+
+def test_tap_when_records_failure_when_source_node_vanishes_without_expect(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "tap_node", lambda _n: None)
+
+    tapped = [False]
+
+    def fake_tap(_node):
+        tapped[0] = True
+
+    def fake_dump():
+        if not tapped[0]:
+            return ([_node(text="Make my copy")], b"")
+        return ([_node(text="Something else")], b"")
+
+    monkeypatch.setattr(walkthrough, "tap_node", fake_tap)
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    ok = walkthrough.tap_when(
+        "site downloads: a file the page makes",
+        timeout=5,
+        expect={"text_contains": "Made here.mp4"},
+        text_contains="Make my copy",
+    )
+
+    assert ok is False
+    assert any(not passed and "a file the page makes" in step for step, passed, _ in walkthrough.results)
+
+
+def test_tap_when_succeeds_when_expect_appears_on_retry(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    tap_count = [0]
+
+    def fake_tap(_node):
+        tap_count[0] += 1
+
+    def fake_dump():
+        if tap_count[0] >= 2:
+            return ([_node(text="Downloading Site talk.mp4")], b"")
+        return ([_node(text="Download the talk")], b"")
+
+    monkeypatch.setattr(walkthrough, "tap_node", fake_tap)
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    ok = walkthrough.tap_when(
+        "site downloads: the site's Download button",
+        timeout=5,
+        expect={"text_contains": "Downloading Site talk"},
+        text_contains="Download the talk",
+    )
+
+    assert ok is True
+    assert tap_count[0] == 2
+    assert all(passed for _, passed, _ in walkthrough.results)
+
+
+# --------------------------------------------------------------------------- #
+# press_back(): state-based retries, no retry on wrong screen, ANR & AppDied
+# --------------------------------------------------------------------------- #
+
+
+def test_press_back_retries_dropped_key_when_screen_unchanged_and_succeeds(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    back_presses = [0]
+
+    def fake_adb(*args, **kw):
+        if args == ("shell", "input", "keyevent", "4"):
+            back_presses[0] += 1
+        return ""
+
+    def fake_dump():
+        if back_presses[0] >= 2:
+            return ([_node(text="The second page")], b"")
+        return ([_node(text="The third page")], b"")
+
+    monkeypatch.setattr(walkthrough, "adb", fake_adb)
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    node = walkthrough.press_back("back: third to second", timeout=30, text_contains="The second page")
+
+    assert node is not None
+    assert back_presses[0] == 2, "press_back() must resend keyevent 4 once when screen stays unchanged"
+    assert ("back: third to second", True, "") in walkthrough.results
+
+
+def test_press_back_does_not_retry_when_screen_changes_to_wrong_destination(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    back_presses = [0]
+
+    def fake_adb(*args, **kw):
+        if args == ("shell", "input", "keyevent", "4"):
+            back_presses[0] += 1
+        return ""
+
+    def fake_dump():
+        if back_presses[0] == 0:
+            return ([_node(text="The third page")], b"")
+        # Back was received, but navigated to the wrong screen (Home) instead of the second page.
+        return ([_node(text="Browse"), _node(text="Library")], b"")
+
+    monkeypatch.setattr(walkthrough, "adb", fake_adb)
+    monkeypatch.setattr(walkthrough, "ui_dump", fake_dump)
+
+    node = walkthrough.press_back("back: third to second", timeout=20, text_contains="The second page")
+
+    assert node is None
+    assert back_presses[0] == 1, "press_back() must not resend Back when the screen already changed"
+    assert any(step == "back: third to second" and not ok for step, ok, _ in walkthrough.results)
+
+
+def test_press_back_records_failure_when_timeout_expires_with_screen_unchanged(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    back_presses = [0]
+
+    def fake_adb(*args, **kw):
+        if args == ("shell", "input", "keyevent", "4"):
+            back_presses[0] += 1
+        return ""
+
+    monkeypatch.setattr(walkthrough, "adb", fake_adb)
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: ([_node(text="The third page")], b""))
+
+    node = walkthrough.press_back("back: third to second", timeout=20, text_contains="The second page")
+
+    assert node is None
+    assert back_presses[0] == 3, "press_back() should send initial Back plus tries=2 retries before timing out"
+    assert any(step == "back: third to second" and not ok for step, ok, _ in walkthrough.results)
+
+
+def test_press_back_dismisses_anr_and_propagates_app_died(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(walkthrough.time, "time", lambda: now[0])
+    monkeypatch.setattr(walkthrough.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(walkthrough, "adb", lambda *args, **kw: "")
+
+    tapped = []
+    monkeypatch.setattr(walkthrough, "tap_node", lambda n: tapped.append(n.get("text")))
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+
+    dumps = iter([
+        ([_node(text="History")], b""),
+        ([_node(text="Chaya isn't responding"), _node(text="Wait")], b""),
+        ([_node(cls="android.widget.EditText")], b""),
+    ])
+    monkeypatch.setattr(walkthrough, "ui_dump", lambda: next(dumps))
+
+    node = walkthrough.press_back("history: back on the start screen", timeout=20, cls="android.widget.EditText")
+
+    assert node is not None
+    assert "Wait" in tapped
+    assert any("isn't responding" in step and ok for step, ok, _ in walkthrough.results)
+
+    # Also verify AppDied propagates immediately.
+    monkeypatch.setattr(
+        walkthrough,
+        "require_app",
+        lambda: (_ for _ in ()).throw(walkthrough.AppDied("com.chaya.app is not running")),
+    )
+    with pytest.raises(walkthrough.AppDied):
+        walkthrough.press_back("history: back on the start screen", timeout=20, cls="android.widget.EditText")
+
+
+def test_scenario_history_uses_press_back_to_return_to_start_screen(monkeypatch):
+    press_back_calls = []
+
+    monkeypatch.setattr(walkthrough, "require_app", lambda: None)
+    monkeypatch.setattr(walkthrough, "launch_fresh", lambda: True)
+    monkeypatch.setattr(walkthrough, "open_url", lambda _url: True)
+    monkeypatch.setattr(walkthrough, "snapshot", lambda _name: [])
+    monkeypatch.setattr(walkthrough, "tap_when", lambda *args, **kw: True)
+    monkeypatch.setattr(walkthrough, "wait_for", lambda label, timeout=40, **kw: ([_node(text="ok")], _node(text="ok")))
+    monkeypatch.setattr(walkthrough, "focus_address_bar", lambda *args, **kw: False)
+    monkeypatch.setattr(
+        walkthrough,
+        "adb",
+        lambda *args, **kw: (_ for _ in ()).throw(AssertionError(f"unexpected raw adb call: {args}")),
+    )
+
+    def fake_press_back(label, timeout=20, **criteria):
+        press_back_calls.append((label, criteria))
+        return _node(cls="android.widget.EditText")
+
+    monkeypatch.setattr(walkthrough, "press_back", fake_press_back)
+
+    walkthrough.scenario_history()
+
+    assert press_back_calls == [("history: back on the start screen", {"cls": "android.widget.EditText"})]
+

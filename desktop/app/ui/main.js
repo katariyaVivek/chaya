@@ -276,6 +276,19 @@ function hostOf(url) {
   }
 }
 
+/** A web page as a link to look up. */
+function pageLink(url) {
+  return { kind: 'media', platform: 'other', id: url, url, site: hostOf(url), lookingFor: 'video' };
+}
+
+/** What a file search found at `url`, looked up inside `place`, its row: an ordinary page is read for what it has. */
+async function lookUpResult(url, place) {
+  const link = await tauri.core.invoke('recognise_link', { text: url }).catch(() => null);
+  if (link?.kind === 'media' || link?.kind === 'web') {
+    lookUp(link.kind === 'media' ? link : { ...pageLink(link.url), lookingFor: 'files' }, false, { place });
+  } else openPage(url, true);
+}
+
 /** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
 function show(link, text, { fallbackToPage = true } = {}) {
   if (link.kind === 'media' || link.kind === 'account') {
@@ -284,15 +297,7 @@ function show(link, text, { fallbackToPage = true } = {}) {
     // While a page is open the card is in the panel beside it, opened since the person asked for it.
     if (browsing) openMedia(true);
   } else if (link.kind === 'web') {
-    const generic = {
-      kind: 'media',
-      platform: 'other',
-      id: link.url,
-      url: link.url,
-      site: hostOf(link.url),
-      lookingFor: 'video',
-    };
-    lookUp(generic, false, { fallbackToPage });
+    lookUp(pageLink(link.url), false, { fallbackToPage });
     // When triggered explicitly without fallback (e.g. Ctrl+Alt+D Show), open the panel right away;
     // otherwise wait until media is found so pasting a normal webpage while browsing doesn't flash the panel.
     if (browsing && !fallbackToPage) openMedia(true);
@@ -355,31 +360,42 @@ function showProblem(text, note) {
 
 /** Bumped whenever the link on show changes, so a late answer for a link already left is dropped. */
 let looking = 0;
+/** The row of a found file whose lookup has not answered; another lookup takes its card away. */
+let waitingRow = null;
+
+function leaveRow(next = null) {
+  if (waitingRow !== next) waitingRow?.replaceChildren();
+  waitingRow = next;
+}
 
 function forget() {
   looking++;
+  leaveRow();
   result.replaceChildren();
 }
 
 /** Failures worth another try as they are; the others need something about the link to change. */
 const RETRYABLE = new Set(['network', 'rate_limited', 'engine', 'unknown', 'bot_check']);
 
-/** Looks a link to a video or post up, and shows what it can be saved as. */
-function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {
+/** Looks a link to a video or post up, and shows what it can be saved as: under the address bar, or in a result's row, `place`. */
+function lookUp(link, useSignIn = false, { fallbackToPage = false, place = null } = {}) {
+  const page = place ? { page: true } : {};
   return showLookup({
+    place,
     title: `${link.site} ${link.lookingFor}`,
     meta: link.url,
     url: link.url,
     finding: useSignIn ? `Finding the ${link.lookingFor} with your sign-in…` : `Finding the ${link.lookingFor}…`,
     noun: link.lookingFor,
-    ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn }),
-    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan }),
-    again: () => lookUp(link),
+    ask: () => tauri.core.invoke('look_up', { url: link.url, useSignIn, ...page }),
+    save: (choice, subtitlePlan = null) => tauri.core.invoke('download', { url: link.url, choice, subtitlePlan, ...page }),
+    again: () => lookUp(link, false, { place }),
     site: link.site,
     fallbackToPage,
-    openWebpage: () => openPage(link.url, true),
+    // A result's row has Open page beside it
+    openWebpage: place ? null : () => openPage(link.url, true),
     // Only when the person taps it: some sites limit accounts that download a lot.
-    withSignIn: () => lookUp(link, true),
+    withSignIn: () => lookUp(link, true, { place }),
     // The site asks for its sign-in on its own page; once signed in there, that page is looked up again.
     signInFirst: () => openPage(link.url, true),
   });
@@ -391,12 +407,13 @@ function lookUp(link, useSignIn = false, { fallbackToPage = false } = {}) {
  */
 async function showLookup(lookup) {
   const ask = ++looking;
-  resultNoun = lookup.noun ?? '';
+  leaveRow(lookup.place);
+  if (!lookup.place) resultNoun = lookup.noun ?? '';
   const card = lookupTemplate.content.firstElementChild.cloneNode(true);
   card.querySelector('.card__title').textContent = lookup.title;
   card.querySelector('.card__meta').textContent = lookup.meta;
   card.querySelector('.card__state').replaceChildren(finding(lookup.finding));
-  result.replaceChildren(card);
+  (lookup.place ?? result).replaceChildren(card);
 
   let answer;
   try {
@@ -406,6 +423,7 @@ async function showLookup(lookup) {
     answer = { kind: 'failed', reason: 'engine', message: "The video finder couldn't start. Try again in a moment." };
   }
   if (ask !== looking) return;
+  waitingRow = null;
   if (answer.kind === 'found') {
     showFound(card, lookup, answer);
     if (browsing && lookup.fallbackToPage) openMedia(true);
@@ -433,8 +451,9 @@ function showFound(card, lookup, found) {
   const state = card.querySelector('.card__state');
   const parts = [];
   if (found.post) {
-    const { pictures, videos } = found.post;
-    const counted = [count(pictures, 'picture'), count(videos, 'video')].filter(Boolean).join(' and ');
+    const { pictures, videos, sounds = 0 } = found.post;
+    const counts = [count(pictures, 'picture'), count(videos, 'video'), count(sounds, 'sound')].filter(Boolean);
+    const counted = counts.length > 2 ? `${counts[0]}, ${counts[1]} and ${counts[2]}` : counts.join(' and ');
     const row = document.createElement('div');
     row.className = 'choice';
     row.append(span('choice__label', counted), span('choice__detail', 'each saved as it is'));
@@ -4243,11 +4262,7 @@ const foundFiles = fileSearch({
   pill,
   finding,
   openFolder: (url) => openPage(url, true),
-  lookUp: (url) => {
-    address.value = url;
-    recognise();
-    document.querySelector('.main').scrollTo({ top: 0, behavior: scrollBehavior() });
-  },
+  lookUp: lookUpResult,
   // Over a page the search goes to Home, where its tabs stay open behind it
   home: () => (browsing ? goHome() : forget()),
   size: fileSize,

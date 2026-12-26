@@ -278,7 +278,7 @@ class ScreenPicturesTest {
                         FileSource.NASA to SourceAnswer.Looking,
                     ),
                 ),
-                hasSites = true, saved = setOf(found[0].url), onSearch = {}, onTryAgain = {}, onSave = {}, onOpenPage = {}, onOpenLink = {},
+                hasSites = true, saved = setOf(found[0].url), onSearch = {}, onTryAgain = {}, onSave = {}, onOpenPage = {}, onLookUp = {},
                 onTorrent = {}, onManageSites = {}, onNavigateBack = {},
             )
         },

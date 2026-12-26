@@ -175,12 +175,12 @@ def failing(web, monkeypatch, paths, times=10**6):
     """The connection to [paths] is lost the next [times] they are asked for; what was asked is in the list returned."""
     fetch, lost = web.own._fetch, []
 
-    def fetched(url):
+    def fetched(url, *session):
         path = url.removeprefix(web.address)
         if (paths is None or path in paths) and len(lost) < times:
             lost.append(path)
             raise web.own.requests.ConnectionError()
-        return fetch(url)
+        return fetch(url, *session)
 
     monkeypatch.setattr(web.own, '_fetch', fetched)
     return lost
@@ -220,7 +220,7 @@ def test_a_lost_connection_does_not_use_up_the_pages_still_to_read(web, monkeypa
     with monkeypatch.context() as offline:
         lost = failing(web, offline, None)
         status(web)
-    assert 0 < len(lost) <= web.own.PAGES_AT_ONCE
+    assert 0 < len(lost) <= 2 * web.own.PAGES_AT_ONCE, 'those already asked for, and no more'
     assert status(web)[0]['whole']
     assert all(len(web.asked_for(f'/p{n}')) == 1 for n in range(20))
 
@@ -479,3 +479,138 @@ def test_the_program_reads_the_sites_it_is_given(web, capsys):
     page(web, '/', '<a href="/a-story">A story</a>')
     assert cli.main(['sites', '--cache', web.cache, '--site', web.address]) == 0
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])['sites'][0]['count'] == 1
+
+
+# --- What is known, at once ---
+
+
+def known(web, words, kind=None, newest=False, site=None):
+    answer = json.loads(web.search.search('known', words, kind, web.cache, newest, [site or web.address]))
+    assert 'error' not in answer, answer
+    return answer['results']
+
+
+def test_what_is_remembered_is_told_without_asking_the_site(web):
+    page(web, '/', '<a href="/files/moon.mp4">Get it</a> <a href="/moon-garden">Moon garden</a>')
+    page(web, '/moon-garden', '', 'Moon garden')
+    web.file('/files/moon.mp4')
+    assert known(web, 'moon') == [], 'nothing is known yet'
+    assert not web.asked
+    status(web)
+    web.asked.clear()
+    assert sorted(names(known(web, 'moon'))) == ['Moon garden', 'moon.mp4']
+    assert names(known(web, 'moon', kind='video')) == ['moon.mp4']
+    assert names(known(web, 'mon gardn')) == ['Moon garden']
+    assert not web.asked, 'nobody is asked'
+
+
+def test_what_a_search_reads_is_known_to_the_next_and_what_is_removed_is_not(web, monkeypatch):
+    page(web, '/', '<a href="/old-story">The old story</a>')
+    status(web)
+    assert names(known(web, 'story')) == ['The old story']
+    page(web, '/', '<a href="/new-story">The new story</a>')
+    later(web, monkeypatch, 20 * 60)
+    found(web, 'story')
+    assert sorted(names(known(web, 'story'))) == ['The new story', 'The old story']
+    web.own.status([], web.cache)
+    assert known(web, 'story') == []
+
+
+def test_what_another_program_remembered_since_is_known_too(web):
+    page(web, '/', '<a href="/old-story">The old story</a>')
+    status(web)
+    assert names(known(web, 'story')) == ['The old story']
+    index = web.own._load(web.address + '/', web.cache)
+    index['entries'] = {web.address + '/other-story': {**next(iter(index['entries'].values())), 'name': 'Another story'}}
+    web.own._save(index, web.cache)  # Windows asks a new program each time
+    assert names(known(web, 'story')) == ['Another story']
+
+
+def test_only_so_much_is_kept_at_hand(web, monkeypatch):
+    monkeypatch.setattr(web.own, 'MOST_AT_HAND', 2)
+    for site in ('/a/', '/b/', '/c/'):
+        page(web, site, f'<a href="{site}story">The story</a>')
+    status(web, *[web.address + site for site in ('/a/', '/b/', '/c/')])
+    web.own._hand.clear()
+    for site in ('/a/', '/b/', '/c/', '/a/'):
+        assert names(known(web, 'story', site=web.address + site)) == ['The story']
+        assert sum(len(index['entries']) for _, index, _ in web.own._hand.values()) <= 2
+
+
+def test_a_picture_whose_server_is_slow_to_be_found_does_not_hold_up_what_is_known(web, monkeypatch):
+    page(web, '/', '<a href="/moon">The moon</a>')
+    page(web, '/moon', '', 'The moon', '<meta property="og:image" content="https://i.example/moon.jpg">')
+    status(web)
+    assert known(web, 'moon')[0]['thumbnail'] == 'https://i.example/moon.jpg'
+    told = threading.Event()
+    is_public = web.search._is_public
+    monkeypatch.setattr(web.search, '_is_public', lambda url: told.wait(20) if 'i.example' in url else is_public(url))
+    try:
+        assert known(web, 'moon')[0]['thumbnail'] is None
+    finally:
+        told.set()
+
+
+# --- Reading fast ---
+
+
+def test_pages_that_are_gone_do_not_keep_a_search_beyond_its_time(web, monkeypatch):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(60)))
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 0)
+    status(web)  # the front page and little more; none of the others is there
+    web.asked.clear()
+    status(web)
+    asked = [request for request in web.asked if request['path'].startswith('/p')]
+    assert 0 < len(asked) <= web.own.PAGES_AT_ONCE
+    monkeypatch.setattr(web.own, 'LISTING_SECONDS', 25)
+    assert status(web)[0]['whole']
+
+
+def test_a_sites_pages_come_over_a_few_connections_used_again(web, monkeypatch):
+    web.server.RequestHandlerClass.protocol_version = 'HTTP/1.1'
+    connections, connected = [], web.server.process_request
+    monkeypatch.setattr(web.server, 'process_request', lambda *request: (connections.append(1), connected(*request)))
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(40)))
+    for n in range(40):
+        page(web, f'/p{n}', '', f'Whole title {n}')
+        web.pages[f'/p{n}'][1]['Set-Cookie'] = 'who=me'
+    assert status(web)[0]['whole']
+    assert all(len(web.asked_for(f'/p{n}')) == 1 for n in range(40))
+    assert len(connections) <= web.own.PAGES_AT_ONCE + 3, 'one a page would be 40'
+    assert not [request for request in web.asked if 'Cookie' in request['headers']], 'no page is told of another'
+
+
+def test_a_connection_closed_as_it_is_used_again_loses_no_page(web):
+    # The server says that it keeps the connection, and closes it: what one that waited too long meets
+    handler = web.server.RequestHandlerClass
+    handler.protocol_version = 'HTTP/1.1'
+    sends = handler.end_headers
+
+    def closing(self):
+        sends(self)
+        self.close_connection = True
+
+    handler.end_headers = closing
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(30)))
+    for n in range(30):
+        page(web, f'/p{n}', '', f'Whole title {n}')
+    assert status(web)[0]['whole']
+    assert web.own._load(web.address + '/', web.cache)['missed'] == []
+    assert len(found(web, 'whole title')) == 30
+
+
+def test_a_slow_page_does_not_hold_up_the_others(web, monkeypatch):
+    page(web, '/', ''.join(f'<a href="/p{n}">Page number {n}</a>' for n in range(8)))
+    for n in range(8):
+        page(web, f'/p{n}', '', f'Whole title {n}')
+    others, slow = threading.Event(), web.pages['/p0']
+
+    def answer(request):
+        others.wait(20)  # longer than a page is waited for
+        return slow
+    last = web.pages['/p7']
+    web.pages['/p0'] = answer
+    web.pages['/p7'] = lambda request: (others.set(), last)[1]
+    assert status(web)[0]['whole']
+    assert len(web.asked_for('/p0')) == 1, 'it was not given up'
+    assert len(found(web, 'whole title')) == 8

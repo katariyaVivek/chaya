@@ -455,6 +455,6 @@ def test_the_program_searches_one_source_and_takes_words_that_look_like_options(
                         lambda *asked: seen.append(asked) or '{"results": []}')
     assert cli.main(['search', 'archive', '--cache', '/c', '--kind', 'video', '--', '--big buck']) == 0
     assert cli.main(['search', 'mine', '--cache', '/c', '--newest', '--site', 'a.example', '--site', 'b.example', '--', 'x']) == 0
-    assert seen == [('archive', '--big buck', 'video', '/c', False, [], 'unboxed'),
-                    ('mine', 'x', None, '/c', True, ['a.example', 'b.example'], 'unboxed')]
+    assert seen == [('archive', '--big buck', 'video', '/c', False, [], None),
+                    ('mine', 'x', None, '/c', True, ['a.example', 'b.example'], None)]
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {'results': []}

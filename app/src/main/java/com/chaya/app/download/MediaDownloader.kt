@@ -31,10 +31,16 @@ interface MediaDownloader {
     )
 
     /**
-     * Stop the transfer for [taskId] silently: no onComplete afterwards,
+     * Stop the transfer for [taskId] silently without blocking the caller: no onComplete afterwards,
      * and the partial file is kept for a later resume.
      */
     fun cancel(taskId: Long)
+
+    /**
+     * Cancels any active transfer for [taskId] and waits until all of its I/O workers have closed their
+     * file handles and exited, or until a bounded wait expires. Must be called off the main thread.
+     */
+    fun awaitIdle(taskId: Long) {}
 
     /**
      * Whether the bytes already in [saveFile] are the same as the ones [url] serves at the same place: asks for
