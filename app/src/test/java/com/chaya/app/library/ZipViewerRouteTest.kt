@@ -68,7 +68,7 @@ class ZipViewerRouteTest {
                 files = files(load),
                 onClose = { events += "close" },
                 onOpenPicture = { id, index -> events += "picture $id $index" },
-                onOpenFile = { _, _, _ -> events += "open file" },
+                onOpenFile = { _, _, _, _ -> events += "open file" },
                 onShareFile = { _, _, _ -> events += "share file" },
                 onSaveFile = { _, _, _, _ -> events += "save file" },
             )

@@ -61,10 +61,12 @@ import com.chaya.app.downloads.DownloadActions
 import com.chaya.app.downloads.DownloadsViewModel
 import com.chaya.app.downloads.rememberDeleteWithUndo
 import com.chaya.app.history.PagesToOpen
+import com.chaya.app.library.FileToOpen
 import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.SavedOpenTarget
 import com.chaya.app.library.libraryItems
 import com.chaya.app.library.openTargetOf
+import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.ui.components.ChayaMark
 import com.chaya.app.ui.components.HeaderButton
 import com.chaya.app.ui.components.headingSemantics
@@ -105,6 +107,7 @@ fun HomeScreen(
         scope.launch { snackbarHostState.showSnackbar(text) }
     }
 
+    val openCarefully = rememberCarefulOpener()
     HomeContent(
         tasks = remember(tasks, hidden) { tasks.filter { it.id !in hidden } },
         watched = watched,
@@ -116,7 +119,7 @@ fun HomeScreen(
             resume = viewModel::resume,
             cancel = viewModel::cancel,
             delete = rememberDeleteWithUndo(viewModel, snackbarHostState),
-            open = { task -> viewModel.open(task, ::message) },
+            open = { task -> openCarefully(FileToOpen(task)) { viewModel.open(task, ::message) } },
             play = onPlay,
             viewPictures = onViewPictures,
             openZip = onOpenZip,
