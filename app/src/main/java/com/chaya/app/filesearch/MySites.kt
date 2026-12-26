@@ -112,7 +112,8 @@ enum class SiteProblem(val words: String) {
     RATE_LIMITED("Is busy, Chaya tries again at the next search"),
     UNAVAILABLE("Does not let Chaya read it"),
     EMPTY("Nothing to read without signing in or running its scripts"),
-    NOT_A_PLUGIN("Is not a search plugin Chaya can run");
+    NOT_A_PLUGIN("Is not a search plugin Chaya can run"),
+    NO_BOX("Chaya can't seal it off on this phone, so it is not run. Update Android System WebView in the Play Store");
 
     companion object {
         fun of(kind: String): SiteProblem = when (kind) {

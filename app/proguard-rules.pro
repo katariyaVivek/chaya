@@ -8,6 +8,8 @@
 
 # Called from Python (Chaquopy looks it up by name): yt-dlp's YouTube challenge solver runs through it.
 -keep class com.chaya.app.platform.JsSolver { *; }
+# Likewise: the engine hands search plugins to it (chaya_engine/plugins.py).
+-keep class com.chaya.app.platform.BoxForEngine { *; }
 
 # whisper.cpp's bridge (src/main/cpp/chaya_whisper.c) calls back into Kotlin by name: R8 renaming
 # Whisper.Listener.heard made "Make subtitles" close the app in release builds (NoSuchMethodError).
@@ -22,3 +24,6 @@
 # sherpa-onnx's JNI library finds its Kotlin classes and reads their fields by name (src/main/java/com/k2fsa/sherpa/onnx):
 # kept whole, so R8 renames nothing it looks up.
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+
+# libtorrent's library calls back into this class by name, and into the swig classes that extend its own.
+-keep class org.libtorrent4j.swig.** { *; }

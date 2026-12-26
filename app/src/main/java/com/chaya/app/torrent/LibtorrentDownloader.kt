@@ -1,0 +1,248 @@
+package com.chaya.app.torrent
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.AlertListener
+import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
+import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.TorrentFlags
+import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentStatus
+import org.libtorrent4j.Vectors
+import org.libtorrent4j.alerts.Alert
+import org.libtorrent4j.alerts.AlertType
+import org.libtorrent4j.alerts.SaveResumeDataAlert
+import org.libtorrent4j.alerts.TorrentAlert
+import org.libtorrent4j.swig.error_code
+import org.libtorrent4j.swig.libtorrent
+import org.libtorrent4j.swig.settings_pack
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * [TorrentDownloader] with libtorrent. Its session, the part that others on the internet can reach, is there only while
+ * a torrent downloads: it starts with the first and ends with the last, so Chaya shares nothing and answers nobody
+ * between downloads. Nor is the library itself loaded before then: nothing of it may be touched as this is made, which
+ * is as the app starts. All calls to the session are made from one thread at a time ([scope]).
+ *
+ * [openInternet] is false in tests: the session then stays on the phone itself (127.0.0.1).
+ */
+class LibtorrentDownloader(
+    private val openInternet: Boolean = true,
+    private val lookEveryMillis: Long = 500,
+) : TorrentDownloader {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val jobs = HashMap<Long, Job>()
+
+    /** One for each torrent: the session has it once, so one removed and added again waits for the first to be gone. */
+    private val turns = ConcurrentHashMap<String, Mutex>()
+
+    private var session: SessionManager? = null
+    private var using = 0
+
+    /** Waits for a torrent's resume data, by its infohash; null when the library could not give it. */
+    private val awaited = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+
+    /** Whether anyone can reach Chaya as a sharer now. */
+    internal val isOnline: Boolean get() = session != null
+
+    override fun start(id: Long, magnet: String, folder: File, listener: TorrentDownloader.Listener) {
+        synchronized(jobs) {
+            val before = jobs[id]
+            jobs[id] = scope.launch {
+                before?.cancelAndJoin()
+                fetch(magnet, folder, listener)
+            }
+        }
+    }
+
+    override fun stop(id: Long): Job = synchronized(jobs) {
+        jobs.remove(id)?.also { it.cancel() } ?: Job().apply { complete() }
+    }
+
+    private suspend fun fetch(magnet: String, folder: File, listener: TorrentDownloader.Listener) {
+        try {
+            val session = open()
+            try {
+                turns.getOrPut(TorrentLink.idOf(magnet).orEmpty(), ::Mutex).withLock { download(session, magnet, folder, listener) }
+            } finally {
+                close()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: LinkageError) {
+            // A phone the library was not made for
+            return listener.failed(TorrentException("Torrents can't be downloaded on this phone", e))
+        } catch (e: Exception) {
+            return listener.failed(e)
+        }
+        // Told only now that nobody is served any more
+        listener.finished()
+    }
+
+    private suspend fun download(session: SessionManager, magnet: String, folder: File, listener: TorrentDownloader.Listener) {
+        val handle = add(session, magnet, folder)
+        try {
+            var known = false
+            var keptAt = System.nanoTime()
+            while (true) {
+                val status = handle.status(true)
+                if (status.errorCode().isError) throw failureOf(status)
+                // Not before the files here are checked: until then it has counted only some of what is here
+                if (status.hasMetadata() && !known && !isChecking(status)) {
+                    listener.found(status.name(), status.totalWanted(), status.totalWantedDone())
+                    keep(handle, folder)
+                    known = true
+                }
+                if (known && status.isFinished) break
+                // While what is here is being checked, it counts up again from nothing
+                if (!isChecking(status)) {
+                    listener.progress(status.totalWantedDone(), status.totalWanted().takeIf { known }, status.numPeers())
+                }
+                if (known && System.nanoTime() - keptAt > KEEP_EVERY_NANOS) {
+                    keep(handle, folder)
+                    keptAt = System.nanoTime()
+                }
+                delay(lookEveryMillis)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                handle.unsetFlags(TorrentFlags.AUTO_MANAGED)
+                handle.pause()
+                try {
+                    // Also has what is still in memory written to the files
+                    keep(handle, folder)
+                } finally {
+                    session.remove(handle)
+                }
+            }
+        }
+    }
+
+    private fun add(session: SessionManager, magnet: String, folder: File): TorrentHandle {
+        val files = TorrentDownloader.filesIn(folder).apply { mkdirs() }
+        val linked = try {
+            AddTorrentParams.parseMagnetUri(magnet)
+        } catch (e: IllegalArgumentException) {
+            throw TorrentException("This torrent link can't be read", e)
+        }
+        // Those the link names are asked again: what was kept leaves out who was not connected at that moment
+        val params = resumed(TorrentDownloader.resumeFileIn(folder))?.also { it.peers(it.peers() + linked.peers()) } ?: linked
+        params.savePath = files.absolutePath
+        // Not queued behind others, and going
+        params.flags = params.flags.and_(TorrentFlags.PAUSED.inv()).and_(TorrentFlags.AUTO_MANAGED.inv())
+            .or_(TorrentFlags.DUPLICATE_IS_ERROR)
+        val error = error_code()
+        val handle = TorrentHandle(session.swig().add_torrent(params.swig(), error))
+        if (error.value() != 0) throw TorrentException("The torrent couldn't be started: ${error.message()}")
+        return handle
+    }
+
+    /** What an earlier run kept; null to start from the link, which finds and checks the files that are here. */
+    private fun resumed(kept: File): AddTorrentParams? {
+        if (!kept.isFile) return null
+        val error = error_code()
+        val params = libtorrent.read_resume_data_ex(Vectors.bytes2byte_vector(kept.readBytes()), error)
+        return if (error.value() == 0) AddTorrentParams(params) else null
+    }
+
+    /** Writes down which parts are here, with the torrent's own description, so going on needs neither again. */
+    private suspend fun keep(handle: TorrentHandle, folder: File) {
+        if (!handle.isValid) return
+        val key = handle.infoHash().toHex()
+        val answer = CompletableDeferred<ByteArray?>()
+        awaited[key] = answer
+        handle.saveResumeData(TorrentHandle.SAVE_INFO_DICT.or_(TorrentHandle.FLUSH_DISK_CACHE))
+        val bytes = withTimeoutOrNull(ANSWER_WAIT_MILLIS) { answer.await() } ?: return
+        val file = TorrentDownloader.resumeFileIn(folder)
+        val writing = File(folder, "resume.new")
+        writing.writeBytes(bytes)
+        if (!writing.renameTo(file)) throw IOException("The torrent's progress couldn't be kept")
+    }
+
+    private val answers = object : AlertListener {
+        override fun types(): IntArray = intArrayOf(AlertType.SAVE_RESUME_DATA.swig(), AlertType.SAVE_RESUME_DATA_FAILED.swig())
+
+        override fun alert(alert: Alert<*>) {
+            val key = (alert as? TorrentAlert<*>)?.handle()?.infoHash()?.toHex() ?: return
+            // Read here: the library frees what an alert holds once this returns
+            awaited.remove(key)?.complete((alert as? SaveResumeDataAlert)?.let { AddTorrentParams.writeResumeDataBuf(it.params()) })
+        }
+    }
+
+    private fun open(): SessionManager {
+        using++
+        session?.let { return it }
+        return try {
+            SessionManager().also {
+                it.addListener(answers)
+                it.start(SessionParams(settings()))
+                session = it
+            }
+        } catch (e: Throwable) {
+            using--
+            throw e
+        }
+    }
+
+    private fun close() {
+        if (--using > 0) return
+        session?.stop()
+        session = null
+    }
+
+    private fun settings() = SettingsPack().apply {
+        fun set(name: settings_pack.bool_types, on: Boolean) = setBoolean(name.swigValue(), on)
+        fun set(name: settings_pack.int_types, value: Int) = setInteger(name.swigValue(), value)
+        // Any free port; the router is not asked to open one, and the home network is not told
+        listenInterfaces(if (openInternet) "0.0.0.0:0,[::]:0" else "127.0.0.1:0")
+        set(settings_pack.bool_types.enable_upnp, false)
+        set(settings_pack.bool_types.enable_natpmp, false)
+        set(settings_pack.bool_types.enable_lsd, false)
+        set(settings_pack.bool_types.enable_dht, openInternet)
+        // Neither the app nor its version is told to anyone
+        anonymousMode(true)
+        // A Google server otherwise asked for the phone's address, for sharing with web pages
+        webtorrentStunServer = ""
+        // Enough to be given pieces in return, not enough to use up a data plan
+        set(settings_pack.int_types.upload_rate_limit, UPLOAD_BYTES_A_SECOND)
+        set(settings_pack.int_types.connections_limit, MOST_CONNECTIONS)
+        stopTrackerTimeout(1)
+    }
+
+    private fun isChecking(status: TorrentStatus) =
+        status.state() == TorrentStatus.State.CHECKING_FILES || status.state() == TorrentStatus.State.CHECKING_RESUME_DATA
+
+    private fun failureOf(status: TorrentStatus): IOException {
+        val error = status.errorCode()
+        // Said as the rest of the app says it, so a full phone is told as one
+        return if (error.value == NO_SPACE) IOException("No space left on device") else TorrentException(error.message)
+    }
+
+    private companion object {
+        const val KEEP_EVERY_NANOS = 30_000_000_000L
+        const val ANSWER_WAIT_MILLIS = 10_000L
+        const val UPLOAD_BYTES_A_SECOND = 100 * 1024
+        const val MOST_CONNECTIONS = 100
+
+        /** `ENOSPC`. */
+        const val NO_SPACE = 28
+    }
+}

@@ -23,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -87,9 +88,9 @@ class HttpDownloaderIntegrationTest {
         )
     }
 
-    private fun awaitCompletion(latch: CountDownLatch): Result<File> {
+    private fun awaitCompletion(latch: CountDownLatch, fromBytes: Long = 0): Result<File> {
         val holder = arrayOfNulls<Result<File>>(1)
-        startDownload(saveFile("out.bin"), onComplete = {
+        startDownload(saveFile("out.bin"), fromBytes = fromBytes, onComplete = {
             holder[0] = it
             latch.countDown()
         })
@@ -106,6 +107,49 @@ class HttpDownloaderIntegrationTest {
 
         assertTrue("expected success, got $result", result.isSuccess)
         assertEquals(payload.toList(), result.getOrThrow().readBytes().toList())
+    }
+
+    @Test
+    fun `a web page sent where the file should be is not saved as the file`() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html; charset=utf-8")
+            .setBody("\n<!DOCTYPE html><html><body>This link was already used</body></html>"))
+        val result = awaitCompletion(CountDownLatch(1))
+        assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
+        assertEquals(DownloadError.WebPageInstead, DownloadError.from(result.exceptionOrNull()!!))
+        assertFalse(saveFile("out.bin").exists())
+    }
+
+    @Test
+    fun `a web page sent when a download is resumed leaves what was saved as it is`() {
+        val file = saveFile("out.bin")
+        val saved = fixtureBytes(3000)
+        file.writeBytes(saved)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html")
+            .setBody("<!DOCTYPE html><html><body>Sign in to go on</body></html>"))
+        val result = awaitCompletion(CountDownLatch(1), fromBytes = 3000)
+        assertTrue("got $result", result.exceptionOrNull() is WebPageInsteadException)
+        assertEquals("bytes=3000-", server.takeRequest().getHeader("Range"))
+        assertEquals(saved.toList(), file.readBytes().toList())
+    }
+
+    @Test
+    fun `a connection lost while the start of the answer is looked at is told, not waited on for ever`() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("x".repeat(400))
+            .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        val result = awaitCompletion(CountDownLatch(1))
+        assertTrue("got $result", result.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun `a file its server calls a web page is still saved, and so is a web page asked for`() {
+        val payload = fixtureBytes(2048)
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody(Buffer().write(payload)))
+        assertEquals(payload.toList(), awaitCompletion(CountDownLatch(1)).getOrThrow().readBytes().toList())
+
+        val page = "<!doctype html><title>Kept</title>"
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/html")
+            .setHeader("Content-Disposition", "attachment; filename=\"receipt.html\"").setBody(page))
+        assertEquals(page, awaitCompletion(CountDownLatch(1)).getOrThrow().readText())
     }
 
     @Test

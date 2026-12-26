@@ -10,6 +10,11 @@ These are deliberate scope decisions, not open bugs.
   when the MP4 container can take it, which covers nearly every stream; otherwise it is
   re-encoded and the download says so. A stream that cannot be saved, or there is no room to
   save, stays in Chaya's cache, where it still plays, with *Save as MP4* to try again.
+- **A site's own Download button** (the phone): what the browser itself would save, Chaya saves, of any kind, a file the
+  page makes included, and lists it with the other downloads. A file a page saves without a tap is offered first. Chaya
+  asks for the file again by its address, as Android's browsers do, so a button that works only once, or that sends a
+  form to get the file, can answer with a web page: the download then says so and nothing is saved. A file the page
+  made is listed when it is whole, cannot be paused, and needs its page open until then.
 - **Extensionless endpoints** whose server reports a media `Content-Type`, after you tap *Scan more
   thoroughly* (same-origin only, at most ten checks, no redirects followed).
 - **Links to a single video on YouTube, Instagram, TikTok, X and Pinterest**, looked up by yt-dlp running on
@@ -43,8 +48,14 @@ These are deliberate scope decisions, not open bugs.
   million files), the Internet Archive, Eyedex (another index of open directories, 3 million files), YouTube (SoundCloud
   too, for *Audio*), Dailymotion, PeerTube, Audius (music), NASA, F-Droid (apps), arXiv (papers) and two indexes of
   torrents (Torrents.csv and Academic Torrents). All are free and need no key. *Newest first* puts the latest on top. Any
-  kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc images and apps. A torrent opens
-  in the torrent app you have.
+  kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc images and apps. A torrent
+  is downloaded by Chaya itself on Android 9 and newer; on Android 8 and on Windows it opens in the torrent app you have.
+- **Torrents** (Android 9 and newer): found by *Find files*, or a `magnet:` link tapped on a page, pasted or shared.
+  Pause, resume and a lost connection work as for any download. How fast one comes, and whether it comes at all, depends
+  on who is sharing it at that moment. Each file is saved in the Library by itself, an album of pictures together, and
+  one with more than 100 files as a ZIP. All of its files are fetched; choosing some is not possible yet, and neither is
+  opening a `.torrent` file. The finished files are in the app's storage and copied to the phone's folders, so a large one
+  needs its size twice.
 - **Your own sites, searched too** (*Your sites* in *Find files*): up to 20 addresses, each a whole site, an album or
   folder, a channel or account, or a qBittorrent search plugin's `.py` file on GitHub. Chaya reads a site from your
   device, a little more at every search (up to 2,000 pages), and remembers its titles, addresses, dates and pictures'
@@ -90,12 +101,18 @@ These are deliberate scope decisions, not open bugs.
 ## What Chaya does not do
 
 - **Vouching for the files it finds.** *Find files* lists what strangers' servers offer under a name. Chaya checks that
-  a file is still there, not what is in it: it can be mislabelled, broken or harmful, and an app from an unknown
-  server is best left alone. On Windows such a file is marked as coming from the internet, so Windows checks an app
+  a file is still there, not what is in it: it can be mislabelled, broken or harmful. Before it opens a saved file in
+  another app, Chaya says when that file is a program, above all one under the name of something else ("Film.mp4.exe", or
+  a "Film.mp4" that is a program inside). It is no virus scanner: it does not know a harmful program from a good one, or a
+  document or video made to attack the app that opens it, and it says nothing when you open the file outside Chaya. On Windows such a file is marked as coming from the internet, so Windows checks an app
   before it runs. Whether you may save and use a file is for you to judge, as with any link.
-- **Downloading torrents.** Chaya finds them and hands their links to your torrent app.
-- **Vouching for a search plugin.** A plugin is a program somebody else wrote. It runs inside Chaya and can reach what
-  Chaya can (on Windows, what you can); Chaya says so before one is added and checks only that it is one. Chaya comes
+- **Downloading torrents on Windows and Android 8.** There Chaya finds them and hands their links to your torrent app.
+- **Going on sharing a torrent.** Chaya gives others the parts it has only while the torrent downloads, at most 100 KB a
+  second, and stops when it is done. It does not hide your IP address from them, which no torrent app can by itself.
+- **Vouching for a search plugin.** A plugin is a program somebody else wrote. It runs
+  sealed off, as a web page does: it cannot reach your files, sign-ins or network, and is stopped after 20 seconds. It can
+  still list results that are not what they say, and send your words to any site. On the phone it needs Android System
+  WebView 112 or newer; with an older one no plugin is run. Chaya comes
   with none, and suggests one (*Internet Archive torrents*), at the fixed version whose code was read. It keeps the copy it fetched when you added it; remove it and add it again for a newer one. Android may
   clear an app's cache when the phone is short of space, and then Chaya fetches the plugin again.
 - **Following links to other sites.** Of what a listed site links to elsewhere, only files are listed (many sites keep

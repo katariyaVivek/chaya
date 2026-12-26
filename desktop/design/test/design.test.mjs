@@ -214,29 +214,176 @@ test('muted player overlay text reads at 4.5:1 over --screen-shade on a pure whi
   assert.ok(ratio >= 4.5, `--screen-text-muted over --screen-shade on white: ${ratio.toFixed(2)}`);
 });
 
-test('paused download dims only the SVG ring so the percentage keeps 4.5:1 contrast in Day and Night', () => {
+test('windowed and fullscreen seek track tokens meet 3:1+ non-text and 4.5:1+ text contrast across all four theme entry paths', () => {
+  const resolve = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const compositeColor = (raw, ground) => {
+    const base = raw.startsWith('#') ? { rgb: hex(raw), alpha: 1 } : rgbAlpha(raw);
+    return over(base, ground);
+  };
+
+  // Shared fullscreen tokens stay defined once in :root
+  for (const shared of ['--screen-shade', '--screen-track', '--screen-loaded', '--screen-text-muted']) {
+    assert.ok(day.has(shared), `${shared} must be defined in :root`);
+    assert.ok(!nightPicked.has(shared), `${shared} is shared across themes`);
+    assert.ok(!nightSystem.has(shared), `${shared} is shared across themes`);
+  }
+
+  // Dedicated windowed track tokens exist in Day and both Night blocks without altering --wash-strong
+  assert.equal(day.get('--wash-strong'), 'rgb(26 25 23 / 0.07)');
+  assert.equal(nightPicked.get('--wash-strong'), 'rgb(255 255 255 / 0.09)');
+  assert.equal(nightSystem.get('--wash-strong'), 'rgb(255 255 255 / 0.09)');
+  for (const token of ['--track', '--track-loaded']) {
+    assert.ok(day.has(token), `Day must define ${token}`);
+    assert.ok(nightPicked.has(token), `Night picked must define ${token}`);
+    assert.ok(nightSystem.has(token), `Night system must define ${token}`);
+  }
+
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const bg = hex(resolve(theme, '--bg'));
+    const surface = over(rgbAlpha(resolve(theme, '--surface')), bg);
+    const text = hex(resolve(theme, '--text'));
+
+    for (const [surfaceName, ground] of [['--surface', surface], ['--bg', bg]]) {
+      const track = compositeColor(resolve(theme, '--track'), ground);
+      const loaded = compositeColor(resolve(theme, '--track-loaded'), ground);
+      assert.ok(contrast(track, ground) >= 3, `${name}: --track on ${surfaceName} is ${contrast(track, ground).toFixed(2)}:1`);
+      assert.ok(contrast(loaded, ground) >= 3, `${name}: --track-loaded on ${surfaceName} is ${contrast(loaded, ground).toFixed(2)}:1`);
+      assert.ok(contrast(text, ground) >= 3, `${name}: --text on ${surfaceName} is ${contrast(text, ground).toFixed(2)}:1`);
+      assert.ok(contrast(text, track) >= 3, `${name}: --text vs --track on ${surfaceName} is ${contrast(text, track).toFixed(2)}:1`);
+      assert.ok(contrast(text, loaded) >= 3, `${name}: --text vs --track-loaded on ${surfaceName} is ${contrast(text, loaded).toFixed(2)}:1`);
+    }
+
+    const screenShade = rgbAlpha(resolve(theme, '--screen-shade'));
+    for (const [frameName, frameRgb] of [['#000000', [0, 0, 0]], ['#FFFFFF', [255, 255, 255]]]) {
+      const scrimBg = over(screenShade, frameRgb);
+      for (const token of ['--screen-track', '--screen-loaded', '--accent', '--focus-on-dark']) {
+        const fg = compositeColor(resolve(theme, token), scrimBg);
+        const ratio = contrast(fg, scrimBg);
+        assert.ok(ratio >= 3, `${name}: ${token} over --screen-shade on ${frameName} is ${ratio.toFixed(2)}:1`);
+      }
+      for (const token of ['--scrim-text', '--screen-text-muted']) {
+        const fg = compositeColor(resolve(theme, token), scrimBg);
+        const ratio = contrast(fg, scrimBg);
+        assert.ok(ratio >= 4.5, `${name}: ${token} over --screen-shade on ${frameName} is ${ratio.toFixed(2)}:1`);
+      }
+    }
+  }
+});
+
+test('paused download indicators use opaque --muted and keep 3:1+ contrast (and 4.5:1+ for .dl__pct) in every theme entry path', () => {
   const cleanComponents = componentsCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cssRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = cleanComponents.match(new RegExp(`(?:^|[}\\s])${escaped}\\s*\\{([^}]*)\\}`));
+    return m ? m[1] : null;
+  };
+  const resolve = (theme, token) => {
+    let value = theme.get(token);
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${token}`);
+    return value;
+  };
+  const compositeColor = (raw, ground, opacity = 1) => {
+    const base = raw.startsWith('#') ? { rgb: hex(raw), alpha: 1 } : rgbAlpha(raw);
+    return over({ rgb: base.rgb, alpha: base.alpha * opacity }, ground);
+  };
+
   assert.doesNotMatch(
     cleanComponents,
     /\.dl\[data-state="paused"\]\s+\.dl__ring\s*\{[^}]*opacity\s*:/,
     'paused state must not dim .dl__ring (which dims .dl__pct too)',
   );
-  assert.match(
+  assert.doesNotMatch(
     cleanComponents,
-    /\.dl\[data-state="paused"\]\s+\.dl__svg\s*\{[^}]*opacity:\s*0\.5\b/,
-    'paused state dims .dl__svg to 0.5',
+    /\.dl\[data-state="paused"\]\s+\.dl__svg\s*\{[^}]*opacity\s*:/,
+    'paused state must not dim .dl__svg with opacity',
   );
+  assert.doesNotMatch(
+    cleanComponents,
+    /\.dl\[data-state="paused"\]\s+\.dl__arc\s*\{[^}]*opacity\s*:/,
+    'paused state must not dim .dl__arc with opacity',
+  );
+  assert.doesNotMatch(
+    cleanComponents,
+    /\.row\[data-state="paused"\]\s+\.row__bar\s*>\s*span\s*\{[^}]*opacity\s*:/,
+    'paused state must not dim .row__bar > span with opacity',
+  );
+
+  const pausedArcRule = cssRule('.dl[data-state="paused"] .dl__arc');
+  assert.ok(pausedArcRule, 'expected .dl[data-state="paused"] .dl__arc rule in components.css');
+  assert.match(pausedArcRule, /stroke:\s*var\(--muted\)/, 'paused .dl__arc uses opaque var(--muted)');
+  assert.match(pausedArcRule, /animation:\s*[^;]*\bpaused\b/, 'paused .dl__arc keeps glow animation paused');
+
   assert.match(
     cleanComponents,
     /\.dl\[data-state="paused"\]\s+\.dl__pct\s*\{[^}]*color:\s*var\(--muted\)/,
     'paused percentage uses var(--muted)',
   );
-  for (const [name, theme] of [['Day', day], ['Night', nightPicked]]) {
-    const bg = hex(theme.get('--bg'));
-    const glass = over(rgbAlpha(theme.get('--surface')), bg);
-    const pct = hex(theme.get('--muted'));
-    const ratio = contrast(pct, glass);
-    assert.ok(ratio >= 4.5, `${name}: paused .dl__pct on glass is ${ratio.toFixed(2)}:1`);
+
+  const pausedBarRule = cssRule('.row[data-state="paused"] .row__bar > span');
+  assert.ok(pausedBarRule, 'expected .row[data-state="paused"] .row__bar > span rule in components.css');
+  assert.match(pausedBarRule, /background:\s*var\(--muted\)/, 'paused .row__bar > span uses opaque var(--muted)');
+  assert.match(pausedBarRule, /box-shadow:\s*none/, 'paused .row__bar > span disables active glow');
+
+  const pausedSvgOpacity = Number(cssRule('.dl[data-state="paused"] .dl__svg')?.match(/opacity\s*:\s*([\d.]+)/)?.[1] ?? 1);
+  const pausedArcToken = pausedArcRule.match(/stroke\s*:\s*var\((--[\w-]+)\)/)?.[1] ?? '--signal';
+  const pausedBarOpacity = Number(pausedBarRule.match(/opacity\s*:\s*([\d.]+)/)?.[1] ?? 1);
+  const pausedBarToken = pausedBarRule.match(/background\s*:\s*var\((--[\w-]+)\)/)?.[1] ?? '--signal';
+
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+
+  for (const [name, theme] of themes) {
+    const bg = hex(resolve(theme, '--bg'));
+    const glass = over(rgbAlpha(resolve(theme, '--surface')), bg);
+    const washStrong = rgbAlpha(resolve(theme, '--wash-strong'));
+    const surfaces = [
+      ['--bg', bg],
+      ['--surface', glass],
+      ['--wash-strong over --bg', over(washStrong, bg)],
+      ['--wash-strong over --surface', over(washStrong, glass)],
+    ];
+
+    const arcRaw = resolve(theme, pausedArcToken);
+    const barRaw = resolve(theme, pausedBarToken);
+    for (const [surfaceName, rgb] of surfaces) {
+      const arcRatio = contrast(compositeColor(arcRaw, rgb, pausedSvgOpacity), rgb);
+      assert.ok(
+        arcRatio >= 3,
+        `${name}: paused .dl__arc (${pausedArcToken}, opacity ${pausedSvgOpacity}) on ${surfaceName} is ${arcRatio.toFixed(2)}:1`,
+      );
+      const barRatio = contrast(compositeColor(barRaw, rgb, pausedBarOpacity), rgb);
+      assert.ok(
+        barRatio >= 3,
+        `${name}: paused .row__bar > span (${pausedBarToken}, opacity ${pausedBarOpacity}) on ${surfaceName} is ${barRatio.toFixed(2)}:1`,
+      );
+    }
+
+    const pct = hex(resolve(theme, '--muted'));
+    const pctRatio = contrast(pct, glass);
+    assert.ok(pctRatio >= 4.5, `${name}: paused .dl__pct on glass is ${pctRatio.toFixed(2)}:1`);
   }
 });
 

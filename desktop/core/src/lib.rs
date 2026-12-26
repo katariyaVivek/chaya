@@ -25,12 +25,15 @@ pub mod own;
 pub mod pipeline;
 pub mod placement;
 pub mod program;
+pub mod risk;
 pub mod search;
 pub mod serve;
 pub mod session;
 pub mod sound;
 pub mod speech;
 pub mod subtitles;
+#[doc(hidden)]
+pub mod test_tools;
 pub mod translate;
 pub mod video;
 pub mod xmeml;

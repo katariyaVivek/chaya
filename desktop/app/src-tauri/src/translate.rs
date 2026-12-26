@@ -54,6 +54,54 @@ pub struct TranslateView {
     pub message: Option<String>,
 }
 
+/// Event and pipeline-callback seam decoupling `Translating` queue transitions from `tauri::AppHandle`.
+trait TranslateSink: Sync {
+    fn emit_translate(&self, view: TranslateView);
+    fn on_translate_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>);
+}
+
+impl TranslateSink for AppHandle {
+    fn emit_translate(&self, view: TranslateView) {
+        let _ = self.emit("translate", view);
+    }
+
+    fn on_translate_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>) {
+        self.state::<crate::pipeline::Pipeline>().on_translate_finished(self, id, token, state, message);
+    }
+}
+
+/// Async batch translator seam so partial-batch resume and cancellation tests run without network I/O.
+trait BatchTranslator {
+    async fn run(
+        &self,
+        job: &Job<'_>,
+        lines: &mut Vec<Option<String>>,
+        stop: &watch::Receiver<bool>,
+        on_batch: &mut (impl FnMut(&[Option<String>]) + Send),
+    ) -> Result<(), TranslateError>;
+}
+
+impl BatchTranslator for chaya_core::ai::Endpoint {
+    async fn run(
+        &self,
+        job: &Job<'_>,
+        lines: &mut Vec<Option<String>>,
+        stop: &watch::Receiver<bool>,
+        on_batch: &mut (impl FnMut(&[Option<String>]) + Send),
+    ) -> Result<(), TranslateError> {
+        translate::translate(self, job, lines, stop, on_batch).await
+    }
+}
+
+struct TranslateWork<'a> {
+    videos: &'a Videos,
+    task: &'a chaya_core::download::manager::Task,
+    source: &'a chaya_core::subtitles::Track,
+    service: &'static Service,
+    named: &'static str,
+    model: &'a str,
+}
+
 impl Translating {
     /// Queues a translation for download `id` into `to` ("es", named `into`, "Spanish"). Deduplicates active jobs.
     pub(crate) fn ask(
@@ -71,6 +119,18 @@ impl Translating {
     pub(crate) fn ask_for_pipeline(
         &self,
         app: &AppHandle,
+        id: u64,
+        from: Option<String>,
+        to: String,
+        into: String,
+        pipeline_token: Option<RunToken>,
+    ) -> Result<(), String> {
+        self.ask_for_pipeline_with(app, id, from, to, into, pipeline_token)
+    }
+
+    fn ask_for_pipeline_with(
+        &self,
+        sink: &impl TranslateSink,
         id: u64,
         from: Option<String>,
         to: String,
@@ -96,7 +156,7 @@ impl Translating {
             )
         };
         if enqueued {
-            let _ = app.emit("translate", waiting_view);
+            sink.emit_translate(waiting_view);
             self.wake.notify_one();
         }
         Ok(())
@@ -105,28 +165,67 @@ impl Translating {
     /// Stops translating download `id`, or removes it from the queue. Returns the stopped job's pipeline stage token,
     /// if any.
     pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) -> Option<RunToken> {
+        self.stop_for_with(app, id)
+    }
+
+    fn stop_for_with(&self, sink: &impl TranslateSink, id: u64) -> Option<RunToken> {
         let outcome = lock(&self.jobs).stop(id);
         match outcome {
             StopOutcome::StoppedRunning { payload, stop, .. } => {
                 let _ = stop.send(true);
-                let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+                sink.emit_translate(TranslateView { id, state: "stopped", ..TranslateView::default() });
                 payload.pipeline_token
             }
             StopOutcome::RemovedQueued { payload, .. } => {
-                let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+                sink.emit_translate(TranslateView { id, state: "stopped", ..TranslateView::default() });
                 payload.pipeline_token
             }
             StopOutcome::ClearedView => {
-                let _ = app.emit("translate", TranslateView { id, state: "stopped", ..TranslateView::default() });
+                sink.emit_translate(TranslateView { id, state: "stopped", ..TranslateView::default() });
                 None
             }
             StopOutcome::Idle => None,
         }
     }
 
-    fn show_if_current(&self, app: &AppHandle, token: RunToken, view: TranslateView) {
+    fn show_if_current(&self, sink: &impl TranslateSink, token: RunToken, view: TranslateView) {
         if lock(&self.jobs).update_view(view.id, token, view.clone()) {
-            let _ = app.emit("translate", view);
+            sink.emit_translate(view);
+        }
+    }
+
+    fn finish_job_with(
+        &self,
+        sink: &impl TranslateSink,
+        wanted: &Wanted,
+        token: RunToken,
+        result: Result<TranslateView, (TranslateError, String)>,
+    ) {
+        let base = TranslateView { id: wanted.id, language: wanted.to.clone(), ..TranslateView::default() };
+        match result {
+            Ok(view) => {
+                let done_view = TranslateView { state: "done", ..view };
+                let finished = lock(&self.jobs).finish(wanted.id, token, Some(done_view.clone()));
+                if let Some(finished) = finished {
+                    sink.emit_translate(done_view);
+                    sink.on_translate_finished(wanted.id, finished.pipeline_token, "done", None);
+                }
+            }
+            Err((TranslateError::Stopped, _)) => {
+                let finished = lock(&self.jobs).finish(wanted.id, token, None);
+                if let Some(finished) = finished {
+                    sink.emit_translate(TranslateView { state: "stopped", ..base });
+                    sink.on_translate_finished(wanted.id, finished.pipeline_token, "stopped", None);
+                }
+            }
+            Err((_, message)) => {
+                let failed_view = TranslateView { state: "failed", message: Some(message.clone()), ..base };
+                let finished = lock(&self.jobs).finish(wanted.id, token, Some(failed_view.clone()));
+                if let Some(finished) = finished {
+                    sink.emit_translate(failed_view);
+                    sink.on_translate_finished(wanted.id, finished.pipeline_token, "failed", Some(message));
+                }
+            }
         }
     }
 
@@ -141,51 +240,8 @@ impl Translating {
             };
             let wanted = queued.payload;
             let token = queued.token;
-            let base = TranslateView { id: wanted.id, language: wanted.to.clone(), ..TranslateView::default() };
             let result = translating.translate(&app, &wanted, token, &stop).await;
-            match result {
-                Ok(view) => {
-                    let done_view = TranslateView { state: "done", ..view };
-                    let finished = lock(&translating.jobs).finish(wanted.id, token, Some(done_view.clone()));
-                    if let Some(finished) = finished {
-                        let _ = app.emit("translate", done_view);
-                        app.state::<crate::pipeline::Pipeline>().on_translate_finished(
-                            &app,
-                            wanted.id,
-                            finished.pipeline_token,
-                            "done",
-                            None,
-                        );
-                    }
-                }
-                Err((TranslateError::Stopped, _)) => {
-                    let finished = lock(&translating.jobs).finish(wanted.id, token, None);
-                    if let Some(finished) = finished {
-                        let _ = app.emit("translate", TranslateView { state: "stopped", ..base });
-                        app.state::<crate::pipeline::Pipeline>().on_translate_finished(
-                            &app,
-                            wanted.id,
-                            finished.pipeline_token,
-                            "stopped",
-                            None,
-                        );
-                    }
-                }
-                Err((_, message)) => {
-                    let failed_view = TranslateView { state: "failed", message: Some(message.clone()), ..base };
-                    let finished = lock(&translating.jobs).finish(wanted.id, token, Some(failed_view.clone()));
-                    if let Some(finished) = finished {
-                        let _ = app.emit("translate", failed_view);
-                        app.state::<crate::pipeline::Pipeline>().on_translate_finished(
-                            &app,
-                            wanted.id,
-                            finished.pipeline_token,
-                            "failed",
-                            Some(message),
-                        );
-                    }
-                }
-            }
+            translating.finish_job_with(&app, &wanted, token, result);
         }
     }
 
@@ -200,12 +256,33 @@ impl Translating {
         let failed = |message: &str| (TranslateError::Incomplete(0), message.to_string());
         let work =
             person_ai::prepare_subtitles(app, wanted.id, wanted.from.as_deref()).map_err(|message| failed(&message))?;
+        let videos = app.state::<Videos>();
+        let ctx = TranslateWork {
+            videos: videos.inner(),
+            task: &work.task,
+            source: &work.source,
+            service: work.service,
+            named: work.named,
+            model: &work.model,
+        };
+        self.translate_with(app, &ctx, wanted, token, stop, &work.endpoint).await
+    }
+
+    async fn translate_with(
+        &self,
+        sink: &impl TranslateSink,
+        work: &TranslateWork<'_>,
+        wanted: &Wanted,
+        token: RunToken,
+        stop: &watch::Receiver<bool>,
+        translator: &impl BatchTranslator,
+    ) -> Result<TranslateView, (TranslateError, String)> {
+        let failed = |message: &str| (TranslateError::Incomplete(0), message.to_string());
         let texts: Vec<String> = work.source.lines.iter().map(|l| l.text.clone()).collect();
 
-        let label = label(work.service, &work.model);
-        let videos = app.state::<Videos>();
+        let label = label(work.service, work.model);
         let same = |t: &Translation| t.from == wanted.from && t.to == wanted.to && t.model == label;
-        let kept = videos.load_translations(wanted.id).into_iter().find(same);
+        let kept = work.videos.load_translations(wanted.id).into_iter().find(same);
         let made = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let mut translation = kept.filter(|t| t.lines.len() == texts.len()).unwrap_or(Translation {
             from: wanted.from.clone(),
@@ -227,17 +304,19 @@ impl Translating {
         if !lock(&self.jobs).is_current(wanted.id, token) {
             return Err((TranslateError::Stopped, String::new()));
         }
-        self.show_if_current(app, token, view(&translation.lines));
+        self.show_if_current(sink, token, view(&translation.lines));
 
         let job = Job { title: &work.task.title, lines: &texts, into: &wanted.into, model: work.model.trim() };
         let mut lines = std::mem::take(&mut translation.lines);
-        let result = translate::translate(&work.endpoint, &job, &mut lines, stop, &mut |done| {
-            if lock(&self.jobs).is_current(wanted.id, token) {
-                let _ = videos.translated(wanted.id, &Translation { lines: done.to_vec(), ..translation.clone() });
-                self.show_if_current(app, token, view(done));
-            }
-        })
-        .await;
+        let result = translator
+            .run(&job, &mut lines, stop, &mut |done| {
+                if lock(&self.jobs).is_current(wanted.id, token) {
+                    let _ =
+                        work.videos.translated(wanted.id, &Translation { lines: done.to_vec(), ..translation.clone() });
+                    self.show_if_current(sink, token, view(done));
+                }
+            })
+            .await;
         translation.lines = lines;
         let (is_current, can_persist_on_cancel) = {
             let jobs = lock(&self.jobs);
@@ -246,7 +325,7 @@ impl Translating {
         let should_persist =
             if matches!(result, Err(TranslateError::Stopped)) { can_persist_on_cancel } else { is_current };
         if should_persist {
-            let _ = videos.translated(wanted.id, &translation);
+            let _ = work.videos.translated(wanted.id, &translation);
         }
         result.map_err(|error| {
             let message = error.message(work.named);
@@ -256,7 +335,7 @@ impl Translating {
             return Err((TranslateError::Stopped, String::new()));
         }
 
-        save(&videos, wanted.id, &work.task.path, work.task.is_own(), &work.source.lines, &translation)
+        save(work.videos, wanted.id, &work.task.path, work.task.is_own(), &work.source.lines, &translation)
             .map_err(|message| failed(&message))?;
         Ok(view(&translation.lines))
     }
@@ -382,4 +461,366 @@ pub fn translator(place: State<'_, AiPlace>) -> Option<String> {
 /// A model as a translation is labelled: "Gemini · gemini-3.5-flash-lite".
 pub(crate) fn label(service: &Service, model: &str) -> String {
     format!("{} · {}", if service.id == "custom" { "Your service" } else { service.name }, model.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use chaya_core::ai;
+    use chaya_core::download::http::Source;
+    use chaya_core::download::manager::{Kind, Task};
+    use chaya_core::jobs::{PipelineRuns, PipelineStageKind, PipelineStart};
+    use chaya_core::subtitles::Track;
+
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("chaya-translate-test-{label}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct FinishedTranslate {
+        id: u64,
+        token: Option<RunToken>,
+        state: String,
+        message: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct FakeSink {
+        events: Mutex<Vec<TranslateView>>,
+        finished: Mutex<Vec<FinishedTranslate>>,
+    }
+
+    impl TranslateSink for FakeSink {
+        fn emit_translate(&self, view: TranslateView) {
+            lock(&self.events).push(view);
+        }
+
+        fn on_translate_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>) {
+            lock(&self.finished).push(FinishedTranslate { id, token, state: state.to_string(), message });
+        }
+    }
+
+    fn sample_pipeline_token(id: u64) -> RunToken {
+        let mut runs = PipelineRuns::default();
+        match runs.begin(id, PipelineStageKind::Translating) {
+            PipelineStart::Started(token) => token,
+            PipelineStart::AlreadyActive(_) => unreachable!("fresh PipelineRuns must issue a token"),
+        }
+    }
+
+    fn make_task(id: u64, path: PathBuf, own: bool) -> Task {
+        let url = if own { format!("file:///{}", path.display()) } else { "https://example.com/v.mp4".into() };
+        Task {
+            id,
+            title: format!("Video {id}"),
+            page_url: String::new(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind: Kind::Video,
+            path,
+            source: Source { url, ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state: TaskState::Completed,
+            done: 0,
+            total: None,
+            added: 0,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        }
+    }
+
+    fn sample_lines() -> Vec<Line> {
+        vec![Line { start: 0, end: 1500, text: "Hello".into() }, Line { start: 1500, end: 3000, text: "World".into() }]
+    }
+
+    #[test]
+    fn ask_validates_language_rejects_same_language_and_deduplicates_active_video() {
+        let translating = Translating::default();
+        let sink = FakeSink::default();
+
+        assert_eq!(
+            translating.ask_for_pipeline_with(&sink, 1, Some("en".into()), "???".into(), "Bad".into(), None),
+            Err("Chaya doesn't know that language.".into())
+        );
+        assert_eq!(
+            translating.ask_for_pipeline_with(&sink, 1, Some("en".into()), "en".into(), "English".into(), None),
+            Err("These subtitles are already in that language.".into())
+        );
+        assert!(lock(&sink.events).is_empty());
+
+        let token = sample_pipeline_token(1);
+        translating.ask_for_pipeline_with(&sink, 1, Some("en".into()), "es".into(), "Spanish".into(), None).unwrap();
+        // Second request for the same video is deduplicated and attaches the pipeline token.
+        translating
+            .ask_for_pipeline_with(&sink, 1, Some("en".into()), "es".into(), "Spanish".into(), Some(token))
+            .unwrap();
+
+        let events = lock(&sink.events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, 1);
+        assert_eq!(events[0].state, "waiting");
+        assert_eq!(events[0].language, "es");
+        drop(events);
+
+        assert_eq!(translating.stop_for_with(&sink, 1), Some(token));
+    }
+
+    #[test]
+    fn stop_for_cancels_queued_and_running_jobs_and_suppresses_stale_completion() {
+        tauri::async_runtime::block_on(async {
+            let translating = Translating::default();
+            let sink = FakeSink::default();
+            let t1 = sample_pipeline_token(1);
+            let t2 = sample_pipeline_token(2);
+
+            translating
+                .ask_for_pipeline_with(&sink, 1, Some("en".into()), "es".into(), "Spanish".into(), Some(t1))
+                .unwrap();
+            translating
+                .ask_for_pipeline_with(&sink, 2, Some("en".into()), "fr".into(), "French".into(), Some(t2))
+                .unwrap();
+
+            let (queued, mut stop_rx) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+            assert_eq!(queued.id, 1);
+
+            // Cancel queued job 2 before it ever starts.
+            assert_eq!(translating.stop_for_with(&sink, 2), Some(t2));
+
+            let started = Notify::new();
+            let worker = async {
+                started.notify_one();
+                stop_rx.changed().await.unwrap();
+                assert!(*stop_rx.borrow(), "stop_for must signal running translation to stop");
+                translating.finish_job_with(
+                    &sink,
+                    &queued.payload,
+                    queued.token,
+                    Err((TranslateError::Stopped, String::new())),
+                );
+            };
+            let controller = async {
+                started.notified().await;
+                assert_eq!(translating.stop_for_with(&sink, 1), Some(t1));
+            };
+            tokio::join!(worker, controller);
+
+            // Neither job remains queued and unwinding job 1 did not emit a duplicate event or notify pipeline.
+            assert!(lock(&translating.jobs).start_next(|| watch::channel(false)).is_none());
+            assert!(lock(&sink.finished).is_empty());
+            let stopped_ids: Vec<u64> =
+                lock(&sink.events).iter().filter(|e| e.state == "stopped").map(|e| e.id).collect();
+            assert_eq!(stopped_ids, vec![2, 1]);
+        });
+    }
+
+    #[test]
+    fn worker_dispatches_done_and_failed_to_sink_and_pipeline() {
+        let translating = Translating::default();
+        let sink = FakeSink::default();
+        let t1 = sample_pipeline_token(1);
+        let t2 = sample_pipeline_token(2);
+
+        translating
+            .ask_for_pipeline_with(&sink, 1, Some("en".into()), "es".into(), "Spanish".into(), Some(t1))
+            .unwrap();
+        translating.ask_for_pipeline_with(&sink, 2, Some("en".into()), "fr".into(), "French".into(), Some(t2)).unwrap();
+
+        let (q1, _s1) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+        translating.finish_job_with(
+            &sink,
+            &q1.payload,
+            q1.token,
+            Ok(TranslateView { id: 1, done: 2, total: 2, language: "es".into(), ..TranslateView::default() }),
+        );
+
+        let (q2, _s2) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+        translating.finish_job_with(
+            &sink,
+            &q2.payload,
+            q2.token,
+            Err((TranslateError::Incomplete(1), "model stopped early".into())),
+        );
+
+        let finished = lock(&sink.finished);
+        assert_eq!(finished.len(), 2);
+        assert_eq!(finished[0], FinishedTranslate { id: 1, token: Some(t1), state: "done".into(), message: None });
+        assert_eq!(
+            finished[1],
+            FinishedTranslate {
+                id: 2,
+                token: Some(t2),
+                state: "failed".into(),
+                message: Some("model stopped early".into()),
+            }
+        );
+    }
+
+    struct PartialThenStop<'a> {
+        started: &'a Notify,
+    }
+
+    impl BatchTranslator for PartialThenStop<'_> {
+        async fn run(
+            &self,
+            job: &Job<'_>,
+            lines: &mut Vec<Option<String>>,
+            stop: &watch::Receiver<bool>,
+            on_batch: &mut (impl FnMut(&[Option<String>]) + Send),
+        ) -> Result<(), TranslateError> {
+            if lines.is_empty() {
+                lines.resize(job.lines.len(), None);
+            }
+            lines[0] = Some("Hola".into());
+            on_batch(lines);
+            let mut stop = stop.clone();
+            self.started.notify_one();
+            stop.changed().await.unwrap();
+            Err(TranslateError::Stopped)
+        }
+    }
+
+    struct ResumeRemaining;
+
+    impl BatchTranslator for ResumeRemaining {
+        async fn run(
+            &self,
+            _job: &Job<'_>,
+            lines: &mut Vec<Option<String>>,
+            _stop: &watch::Receiver<bool>,
+            on_batch: &mut (impl FnMut(&[Option<String>]) + Send),
+        ) -> Result<(), TranslateError> {
+            assert_eq!(lines.as_slice(), &[Some("Hola".to_string()), None], "must resume from kept partial lines");
+            lines[1] = Some("Mundo".into());
+            on_batch(lines);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn partial_batch_is_persisted_on_cancel_and_resumed_on_next_run() {
+        tauri::async_runtime::block_on(async {
+            let dir = TestDir::new("partial-resume");
+            let videos = Videos::in_folder(dir.0.join("videos"));
+            let video_path = dir.0.join("clip.mp4");
+            let task = make_task(7, video_path.clone(), false);
+            let source = Track { language: Some("en".into()), lines: sample_lines(), spans: Vec::new() };
+            let service = ai::find("ollama").unwrap();
+            let ctx = TranslateWork {
+                videos: &videos,
+                task: &task,
+                source: &source,
+                service,
+                named: "Ollama",
+                model: "llama3",
+            };
+
+            let translating = Translating::default();
+            let sink = FakeSink::default();
+
+            // Run 1: translates line 0, persists partial batch, then is stopped.
+            translating
+                .ask_for_pipeline_with(&sink, 7, Some("en".into()), "es".into(), "Spanish".into(), None)
+                .unwrap();
+            let (q1, stop1) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+            let started = Notify::new();
+            let run1 = async {
+                let res = translating
+                    .translate_with(&sink, &ctx, &q1.payload, q1.token, &stop1, &PartialThenStop { started: &started })
+                    .await;
+                assert!(matches!(res, Err((TranslateError::Stopped, _))));
+                translating.finish_job_with(&sink, &q1.payload, q1.token, res);
+            };
+            let cancel1 = async {
+                started.notified().await;
+                translating.stop_for_with(&sink, 7);
+            };
+            tokio::join!(run1, cancel1);
+
+            let saved_partial = videos.load_translations(7);
+            assert_eq!(saved_partial.len(), 1);
+            assert_eq!(saved_partial[0].lines, vec![Some("Hola".into()), None]);
+            assert!(!saved_partial[0].in_file);
+
+            // Run 2: resumes from kept partial translation, completes line 1, and writes clip.es.srt.
+            translating
+                .ask_for_pipeline_with(&sink, 7, Some("en".into()), "es".into(), "Spanish".into(), None)
+                .unwrap();
+            let (q2, stop2) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+            let res2 = translating.translate_with(&sink, &ctx, &q2.payload, q2.token, &stop2, &ResumeRemaining).await;
+            let done_view = res2.as_ref().unwrap().clone();
+            assert_eq!(done_view.done, 2);
+            assert_eq!(done_view.total, 2);
+            translating.finish_job_with(&sink, &q2.payload, q2.token, res2);
+
+            let srt_path = subtitles::file_for(&video_path, "es");
+            let srt = std::fs::read_to_string(&srt_path).unwrap();
+            assert!(srt.contains("Hola"));
+            assert!(srt.contains("Mundo"));
+            assert!(videos.load_translations(7)[0].in_file);
+        });
+    }
+
+    #[test]
+    fn save_writes_srt_protects_own_video_subtitles_and_rejects_incomplete() {
+        let dir = TestDir::new("save");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let video_path = dir.0.join("own.mp4");
+        let lines = sample_lines();
+
+        let partial = Translation {
+            from: Some("en".into()),
+            to: "es".into(),
+            model: "Ollama · llama3".into(),
+            made: 1,
+            lines: vec![Some("Hola".into()), None],
+            in_file: false,
+        };
+        assert!(save(&videos, 9, &video_path, true, &lines, &partial).is_err());
+
+        let whole = Translation { lines: vec![Some("Hola".into()), Some("Mundo".into())], ..partial };
+        videos.translated(9, &whole).unwrap();
+
+        // Pre-existing user subtitle file next to own video must not be overwritten.
+        let srt_path = subtitles::file_for(&video_path, "es");
+        std::fs::write(&srt_path, "user subtitles").unwrap();
+        let err = save(&videos, 9, &video_path, true, &lines, &whole).unwrap_err();
+        assert!(err.contains("Chaya didn't make"), "unexpected error: {err}");
+        assert_eq!(std::fs::read_to_string(&srt_path).unwrap(), "user subtitles");
+
+        // Once removed, Chaya writes the SRT and records ownership so subsequent saves succeed.
+        std::fs::remove_file(&srt_path).unwrap();
+        save(&videos, 9, &video_path, true, &lines, &whole).unwrap();
+        let written = std::fs::read_to_string(&srt_path).unwrap();
+        assert!(written.contains("00:00:00,000 --> 00:00:01,500"));
+        assert!(written.contains("Hola"));
+        assert!(written.contains("Mundo"));
+        assert!(videos.load_translations(9)[0].in_file);
+
+        // Chaya can overwrite the subtitle file it previously wrote itself.
+        save(&videos, 9, &video_path, true, &lines, &whole).unwrap();
+    }
 }

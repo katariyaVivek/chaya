@@ -278,6 +278,9 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
     /** A finger touched the browser view, so the guard script's report of a tapped link may be the person's. */
     fun fingerOnPage() = guard.fingerOnPage()
 
+    /** Whether the person touched the page or opened an address in the last [millis]: what comes now may be theirs. */
+    fun personActedWithin(millis: Long): Boolean = guard.personActedWithin(millis)
+
     /**
      * The scriptlets for a document at [frameUrl] (the page, or a frame in it) as JSON, `[[name, arg...], ...]`; `[]`
      * when ads are not blocked on the page shown.

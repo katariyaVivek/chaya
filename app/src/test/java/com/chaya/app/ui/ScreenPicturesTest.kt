@@ -279,7 +279,7 @@ class ScreenPicturesTest {
                     ),
                 ),
                 hasSites = true, saved = setOf(found[0].url), onSearch = {}, onTryAgain = {}, onSave = {}, onOpenPage = {}, onOpenLink = {},
-                onOpenTorrent = {}, onManageSites = {}, onNavigateBack = {},
+                onTorrent = {}, onManageSites = {}, onNavigateBack = {},
             )
         },
         "find-files-sites" to { _ ->

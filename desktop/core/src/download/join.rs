@@ -129,21 +129,9 @@ mod tests {
         saved.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) && has(b"webm") && has(b"V_VP9") && has(b"A_OPUS")
     }
 
-    /// The ffmpeg to test with: `CHAYA_FFMPEG`, or one on the PATH. CI installs one; without it the joining
-    /// tests say they were skipped.
-    fn joiner() -> Option<Joiner> {
-        let ffmpeg = std::env::var_os("CHAYA_FFMPEG").map(PathBuf::from).unwrap_or_else(|| "ffmpeg".into());
-        let works =
-            crate::program::program_blocking(&ffmpeg).arg("-version").output().is_ok_and(|o| o.status.success());
-        if !works {
-            eprintln!("No ffmpeg here; skipping the joining test.");
-        }
-        works.then_some(Joiner { ffmpeg })
-    }
-
     #[tokio::test]
     async fn a_picture_and_its_sound_become_one_mp4() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_picture_and_its_sound_become_one_mp4") else { return };
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("Clip (720p).mp4.part");
         let (_tx, stop) = watch::channel(false);
@@ -162,7 +150,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_vp9_picture_and_its_opus_sound_become_one_webm() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_vp9_picture_and_its_opus_sound_become_one_webm") else {
+            return;
+        };
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("Clip (2160p).webm.part");
         let (_tx, stop) = watch::channel(false);
@@ -175,7 +165,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_saved_webm_stream_becomes_a_webm_with_its_picture_and_sound() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_saved_webm_stream_becomes_a_webm_with_its_picture_and_sound")
+        else {
+            return;
+        };
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("Clip (1080p).webm.part");
         let (_tx, stop) = watch::channel(false);
@@ -188,7 +181,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_file_that_is_not_media_cannot_be_joined_and_leaves_nothing() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_file_that_is_not_media_cannot_be_joined_and_leaves_nothing")
+        else {
+            return;
+        };
         let folder = tempfile::tempdir().unwrap();
         let broken = folder.path().join("picture");
         std::fs::write(&broken, b"<html>an error page, not a video</html>").unwrap();
@@ -203,7 +199,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_saved_stream_becomes_an_mp4_with_its_picture_and_sound() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_saved_stream_becomes_an_mp4_with_its_picture_and_sound") else {
+            return;
+        };
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("Clip (720p).mp4.part");
         let (_tx, stop) = watch::channel(false);
@@ -221,7 +219,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_that_is_not_media_cannot_be_saved_and_leaves_nothing() {
-        let Some(joiner) = joiner() else { return };
+        let Some(joiner) = crate::test_tools::joiner("a_stream_that_is_not_media_cannot_be_saved_and_leaves_nothing")
+        else {
+            return;
+        };
         let folder = tempfile::tempdir().unwrap();
         let broken = folder.path().join("Clip.mp4.stream");
         std::fs::write(&broken, b"<html>an error page where a piece should be</html>").unwrap();

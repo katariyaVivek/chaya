@@ -115,8 +115,9 @@ object FormatSelector {
         // Saving a live broadcast needs a different approach than saving a finished video.
         if (media.isLive) return emptyList()
 
+        val hasAnyAudio = media.formats.any { it.hasAudio }
         val audioOnly = media.formats.filter { it.isAudioOnly && it.isDirectFile }
-        val audioStreams = media.formats.filter { it.isAudioOnly && !it.isDirectFile }
+        val audioStreams = media.formats.filter { it.isAudioOnly && it.isSavableStream }
         val bestAudio = audioOnly.sortedWith(byAudioPreference).firstOrNull()
             ?: audioStreams.sortedWith(byAudioPreference).firstOrNull()
         val mergeAudio = audioOnly.filter { soundFitsMp4(it) }
@@ -129,21 +130,25 @@ object FormatSelector {
             .mapNotNull { format -> format.quality?.let { quality -> quality to format } }
             .groupBy({ (quality, _) -> quality }, { (_, format) -> format })
             .toSortedMap(reverseOrder())
-            .mapNotNull { (quality, candidates) -> choiceFor(quality, candidates, mergeAudio, webmSound, canJoin) }
+            .mapNotNull { (quality, candidates) -> choiceFor(quality, candidates, mergeAudio, webmSound, hasAnyAudio, canJoin) }
             .toMutableList()
 
         if (choices.isEmpty()) {
             // A bare link to a video file or unsized stream has no picture size to name a quality by.
-            // Offer the best complete direct file first, falling back to an unsized stream with sound.
+            // Prefer a complete direct file (or a silent direct video when the lookup has no sound at all),
+            // then a savable stream with sound, keeping an unsavable stream with sound as a last resort.
             val unsizedFile = media.formats
-                .filter { it.isCompleteFile && it.quality == null && !it.isAudioOnly }
+                .filter {
+                    val directVideo = it.isCompleteFile || (!hasAnyAudio && it.isDirectFile && it.hasVideo)
+                    directVideo && it.quality == null && !it.isAudioOnly
+                }
                 .sortedWith(byPreference)
                 .firstOrNull()
             val unsizedStream = if (unsizedFile == null) {
-                media.formats
+                val unsizedStreams = media.formats
                     .filter { !it.isDirectFile && it.hasAudio && it.quality == null && !it.isAudioOnly }
-                    .sortedWith(byPreference)
-                    .firstOrNull()
+                unsizedStreams.filter { it.isSavableStream }.sortedWith(byPreference).firstOrNull()
+                    ?: unsizedStreams.filter { !it.isSavableStream }.sortedWith(byPreference).firstOrNull()
             } else {
                 null
             }
@@ -155,18 +160,25 @@ object FormatSelector {
     }
 
     /**
-     * One choice per quality. A ready-made file wins; then, when joining is possible, a joinable MP4 picture
-     * paired with M4A/MP4 sound; then a savable MP4-compatible stream with sound; then a joinable WebM picture
-     * (VP8/VP9) paired with Opus or Vorbis WebM sound; an unsavable DASH stream is the last resort.
+     * One choice per quality. A ready-made file wins (or a silent direct video when no format has sound); then,
+     * when joining is possible, a joinable MP4 picture paired with M4A/MP4 sound; then a savable MP4-compatible
+     * stream with sound; then a joinable WebM picture (VP8/VP9) paired with Opus or Vorbis WebM sound; an
+     * unsavable DASH stream is the last resort.
      */
     private fun choiceFor(
         quality: Int,
         candidates: List<PlatformFormat>,
         mergeAudio: PlatformFormat?,
         webmSound: PlatformFormat?,
+        hasAnyAudio: Boolean,
         canJoin: (PlatformFormat) -> Boolean,
     ): PlatformChoice? {
         val completeFile = candidates.filter { it.isCompleteFile }.sortedWith(byPreference).firstOrNull()
+        val silentFile = if (!hasAnyAudio) {
+            candidates.filter { it.isDirectFile && it.hasVideo && !it.isAudioOnly }.sortedWith(byPreference).firstOrNull()
+        } else {
+            null
+        }
         val mp4Picture = candidates
             .filter {
                 it.isDirectFile && it.audioCodec == "none" && it.ext.equals("mp4", ignoreCase = true) &&
@@ -182,6 +194,7 @@ object FormatSelector {
 
         return when {
             completeFile != null -> videoChoice(quality, completeFile, null)
+            silentFile != null -> videoChoice(quality, silentFile, null)
             mp4Picture != null && mergeAudio != null -> videoChoice(quality, mp4Picture, mergeAudio)
             completeStream != null -> videoChoice(quality, completeStream, null)
             webmPicture != null && webmSound != null -> videoChoice(quality, webmPicture, webmSound)

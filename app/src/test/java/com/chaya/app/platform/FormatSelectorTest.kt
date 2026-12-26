@@ -1,6 +1,9 @@
 package com.chaya.app.platform
 
 import com.chaya.app.SharedFixtures
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -716,6 +719,66 @@ class FormatSelectorTest {
     }
 
     @Test
+    fun `unsized stream fallback prefers savable HLS or listed-fragment DASH over higher-bitrate unsavable DASH`() {
+        val unsavableDash = PlatformFormatFixtures.format(
+            id = "dash-unsavable", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/manifest.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 3000.0,
+        )
+        val savableHls = PlatformFormatFixtures.format(
+            id = "hls-savable", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 1200.0,
+        )
+        val savableDash = PlatformFormatFixtures.format(
+            id = "dash-listed", ext = "mp4", protocol = "http_dash_segments",
+            url = "https://cdn.example/listed.mpd", vcodec = "avc1.640028", acodec = "mp4a.40.2", tbr = 1500.0,
+            fragments = listOf("https://cdn.example/init.mp4", "https://cdn.example/1.m4s"),
+        )
+
+        val hlsVsDash = FormatSelector.choices(media(unsavableDash, savableHls), canMerge = false)
+        assertEquals(listOf("Video"), hlsVsDash.map { it.label })
+        assertEquals("hls-savable", hlsVsDash.single().file.id)
+
+        val listedVsUnsavable = FormatSelector.choices(media(unsavableDash, savableDash), canMerge = false)
+        assertEquals(listOf("Video"), listedVsUnsavable.map { it.label })
+        assertEquals("dash-listed", listedVsUnsavable.single().file.id)
+
+        // Unsavable unsized DASH alone still falls back as a last-resort Video choice.
+        val unsavableAlone = FormatSelector.choices(media(unsavableDash), canMerge = false)
+        assertEquals(listOf("Video"), unsavableAlone.map { it.label })
+        assertEquals("dash-unsavable", unsavableAlone.single().file.id)
+    }
+
+    @Test
+    fun `audio-only streams offer only savable streams and exclude unsavable DASH audio`() {
+        val unsavableDashAudio = PlatformFormatFixtures.format(
+            id = "dash-audio-unsavable", ext = "m4a", protocol = "http_dash_segments",
+            url = "https://cdn.example/audio.mpd", vcodec = "none", acodec = "mp4a.40.2", abr = 256.0,
+        )
+        val savableHlsAudio = PlatformFormatFixtures.format(
+            id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+            url = "https://cdn.example/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2", abr = 96.0,
+        )
+        val savableDashAudio = PlatformFormatFixtures.format(
+            id = "dash-audio-listed", ext = "m4a", protocol = "http_dash_segments",
+            url = "https://cdn.example/listed-audio.mpd", vcodec = "none", acodec = "mp4a.40.2", abr = 128.0,
+            fragments = listOf("https://cdn.example/a-init.mp4", "https://cdn.example/a-1.m4s"),
+        )
+
+        // Savable HLS audio beats higher-bitrate unsavable DASH audio.
+        val hlsWins = FormatSelector.choices(media(unsavableDashAudio, savableHlsAudio), canMerge = false)
+        assertEquals(listOf("Audio only"), hlsWins.map { it.label })
+        assertEquals("hls-audio", hlsWins.single().file.id)
+
+        // Savable listed-fragment DASH audio beats higher-bitrate unsavable DASH audio.
+        val listedWins = FormatSelector.choices(media(unsavableDashAudio, savableDashAudio), canMerge = false)
+        assertEquals(listOf("Audio only"), listedWins.map { it.label })
+        assertEquals("dash-audio-listed", listedWins.single().file.id)
+
+        // Unsavable DASH audio alone offers no choice.
+        assertTrue(FormatSelector.choices(media(unsavableDashAudio), canMerge = false).isEmpty())
+    }
+
+    @Test
     fun `parsed parity fixture aligns choices and savedAs`() {
         val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
 
@@ -742,6 +805,136 @@ class FormatSelectorTest {
         val dynamicRange = PlatformMedia.parse(cases.obj("non_string_dynamic_range").toJsonString())
         val drChoice = FormatSelector.choices(dynamicRange, canMerge = false).single()
         assertEquals("high", drChoice.file.id)
+    }
+
+    @Test
+    fun `silent direct videos from shared fixtures are offered regardless of canMerge and resolve as Found`() =
+        runBlocking {
+            val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
+
+            // Instagram reel: 1080p MP4 SDR beats WebM and HDR, 720p follows, no Audio only, no merge.
+            val ig = PlatformMedia.parse(cases.obj("silent_instagram_reel").toJsonString())
+            for (canMerge in listOf(false, true)) {
+                val picked = FormatSelector.choices(ig, canMerge = canMerge)
+                assertEquals(listOf("1080p", "720p"), picked.map { it.label })
+                assertEquals(listOf("ig-1080", "ig-720"), picked.map { it.file.id })
+                assertTrue(picked.all { !it.needsMerge && !it.isAudioOnly })
+                assertEquals("mp4", picked[0].savedAs)
+                assertEquals("MP4 · ≈ 6.0 MB", picked[0].detail)
+                assertEquals("MP4 · ≈ 3.0 MB", picked[1].detail)
+            }
+            val igLinks = PlatformLinks(scope = this, finder = LinkFinder { _, _ -> ig }, canJoin = { false })
+            igLinks.look(ig.pageUrl!!, allowOther = true)
+            val igState = withTimeout(5_000) {
+                igLinks.state.first { it is LinkState.Found || it is LinkState.Failed }
+            }
+            assertTrue("expected Found for silent Instagram reel, got $igState", igState is LinkState.Found)
+            assertEquals(listOf("1080p", "720p"), (igState as LinkState.Found).choices.map { it.label })
+
+            // Imgur GIFV: single 720p direct MP4.
+            val imgur = PlatformMedia.parse(cases.obj("silent_imgur_gifv").toJsonString())
+            for (canMerge in listOf(false, true)) {
+                val picked = FormatSelector.choices(imgur, canMerge = canMerge)
+                assertEquals(listOf("720p"), picked.map { it.label })
+                assertEquals(listOf("mp4"), picked.map { it.file.id })
+                assertFalse(picked.single().needsMerge)
+                assertEquals("mp4", picked.single().savedAs)
+                assertEquals("MP4 · ≈ 2.0 MB", picked.single().detail)
+            }
+            val imgurLinks = PlatformLinks(scope = this, finder = LinkFinder { _, _ -> imgur }, canJoin = { false })
+            imgurLinks.look(imgur.pageUrl!!, allowOther = true)
+            val imgurState = withTimeout(5_000) {
+                imgurLinks.state.first { it is LinkState.Found || it is LinkState.Failed }
+            }
+            assertTrue("expected Found for silent Imgur clip, got $imgurState", imgurState is LinkState.Found)
+
+            // Reddit clip: offers direct 720p MP4 fallback while rejecting silent HLS/DASH manifests and storyboard.
+            val reddit = PlatformMedia.parse(cases.obj("silent_reddit_clip").toJsonString())
+            for (canMerge in listOf(false, true)) {
+                val picked = FormatSelector.choices(reddit, canMerge = canMerge)
+                assertEquals(listOf("720p"), picked.map { it.label })
+                assertEquals(listOf("fallback-720"), picked.map { it.file.id })
+                assertFalse(picked.single().needsMerge)
+                assertEquals("mp4", picked.single().savedAs)
+                assertEquals("MP4 · ≈ 4.0 MB", picked.single().detail)
+            }
+            val redditLinks = PlatformLinks(scope = this, finder = LinkFinder { _, _ -> reddit }, canJoin = { false })
+            redditLinks.look(reddit.pageUrl!!, allowOther = true)
+            val redditState = withTimeout(5_000) {
+                redditLinks.state.first { it is LinkState.Found || it is LinkState.Failed }
+            }
+            assertTrue("expected Found for silent Reddit clip, got $redditState", redditState is LinkState.Found)
+            assertEquals(listOf("720p"), (redditState as LinkState.Found).choices.map { it.label })
+
+            // Unsized silent direct video: single "Video" choice ranked by byPreference (MP4 high bitrate wins).
+            val unsized = PlatformMedia.parse(cases.obj("silent_unsized_direct_video").toJsonString())
+            for (canMerge in listOf(false, true)) {
+                val picked = FormatSelector.choices(unsized, canMerge = canMerge)
+                assertEquals(listOf("Video"), picked.map { it.label })
+                assertEquals(listOf("mp4-high"), picked.map { it.file.id })
+                assertNull(picked.single().quality)
+                assertFalse(picked.single().needsMerge)
+                assertFalse(picked.single().isAudioOnly)
+                assertEquals("mp4", picked.single().savedAs)
+                assertEquals("MP4 · ≈ 1.0 MB", picked.single().detail)
+            }
+            val unsizedLinks = PlatformLinks(scope = this, finder = LinkFinder { _, _ -> unsized }, canJoin = { false })
+            unsizedLinks.look(unsized.pageUrl!!, allowOther = true)
+            val unsizedState = withTimeout(5_000) {
+                unsizedLinks.state.first { it is LinkState.Found || it is LinkState.Failed }
+            }
+            assertTrue("expected Found for unsized silent video, got $unsizedState", unsizedState is LinkState.Found)
+            assertEquals(listOf("Video"), (unsizedState as LinkState.Found).choices.map { it.label })
+        }
+
+    @Test
+    fun `silent direct WebM keeps container and guards reject audio-present videos or silent streams`() {
+        // Silent direct WebM keeps its WebM container and detail formatting.
+        val silentWebm = media(
+            pictureOnly("vp9-720", 1280, 720, ext = "webm", vcodec = "vp9", size = 2_097_152),
+        )
+        val webmChoices = FormatSelector.choices(silentWebm, canMerge = false)
+        assertEquals(listOf("720p"), webmChoices.map { it.label })
+        assertEquals("webm", webmChoices.single().savedAs)
+        assertEquals("WebM · ≈ 2.0 MB", webmChoices.single().detail)
+        assertFalse(webmChoices.single().needsMerge)
+
+        // When any format has audio (muxed 360p, audio-only track, or audio-only stream), never offer silent video.
+        val muxedPlusSilent = media(
+            complete("18", 640, 360),
+            pictureOnly("137", 1920, 1080, vcodec = "avc1.640028"),
+        )
+        assertEquals(listOf("360p"), FormatSelector.choices(muxedPlusSilent, canMerge = false).map { it.label })
+
+        val unsizedSilentPlusAudio = media(
+            PlatformFormatFixtures.format(id = "silent-unsized", vcodec = "avc1.640028", acodec = "none"),
+            audio("140", ext = "m4a"),
+        )
+        assertEquals(listOf("Audio only"), FormatSelector.choices(unsizedSilentPlusAudio, canMerge = false).map { it.label })
+
+        val silentPlusAudioStream = media(
+            pictureOnly("137", 1920, 1080, vcodec = "avc1.640028"),
+            PlatformFormatFixtures.format(
+                id = "hls-audio", ext = "ts", protocol = "m3u8_native",
+                url = "https://cdn.example/audio.m3u8", vcodec = "none", acodec = "mp4a.40.2",
+            ),
+        )
+        assertEquals(listOf("Audio only"), FormatSelector.choices(silentPlusAudioStream, canMerge = false).map { it.label })
+
+        // Silent HLS and DASH manifests (sized or unsized) are never offered even when no audio exists.
+        val silentManifests = media(
+            stream("hls-720", 1280, 720, acodec = "none"),
+            PlatformFormatFixtures.format(
+                id = "dash-720", ext = "mp4", protocol = "http_dash_segments", width = 1280, height = 720,
+                url = "https://cdn.example/manifest.mpd", vcodec = "avc1.4d401f", acodec = "none",
+                fragments = listOf("https://cdn.example/init.mp4"),
+            ),
+            PlatformFormatFixtures.format(
+                id = "hls-unsized", ext = "ts", protocol = "m3u8_native",
+                url = "https://cdn.example/master.m3u8", vcodec = "avc1.640028", acodec = "none",
+            ),
+        )
+        assertTrue(FormatSelector.choices(silentManifests, canMerge = true).isEmpty())
     }
 
     // region fixtures

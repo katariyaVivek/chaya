@@ -244,7 +244,7 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
   gap: var(--space-half);
   min-height: var(--control-height);
   padding: var(--space-half) var(--space-2);
-  border: 1px solid var(--screen-track);
+  border: 1px solid var(--hero-track);
   border-radius: var(--radius-pill);
   background: var(--subtitle);
   color: var(--subtitle-text);
@@ -256,7 +256,7 @@ body.browsing .shelf, body.showing-downloads .shelf { display: none; }
 .hero__btn--play:hover { background: var(--subtitle-text); opacity: 0.9; }
 .hero__btn svg { width: 16px; height: 16px; }
 .hero__btn:focus-visible { outline: 2px solid var(--subtitle-text); outline-offset: 2px; }
-.hero__watched { position: relative; height: 3px; background: var(--screen-track); }
+.hero__watched { position: relative; height: 3px; background: var(--hero-track); }
 .hero__watched span { display: block; height: 3px; background: var(--subtitle-text); }
 
 /* Home's shelf: the newest saved, as the Library's cards, in one row */
@@ -899,7 +899,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   display: grid;
   gap: var(--space-half);
   padding: var(--space-6) var(--space-2) var(--space-1);
-  background: linear-gradient(to top, var(--screen-shade), transparent);
+  background: linear-gradient(to top, var(--screen-shade) 0%, var(--screen-shade) calc(100% - var(--space-6) + var(--space-half)), transparent 100%);
   color: var(--scrim-text);
   transition: opacity var(--dur-enter) var(--ease-out);
 }
@@ -1250,8 +1250,8 @@ body:has(#player:not([hidden])) .side, body:has(#viewer:not([hidden])) .side { v
   .player:not(.player--full) :is(.player__speed) { margin-left: auto; }
 }
 /* The track in the window's own colours: played in ink, highlights in Stage's amber, chapters cut through */
-.player:not(.player--full) .controls__seek::before { background: var(--wash-strong); }
-.player:not(.player--full) .controls__buffered { background: var(--wash-strong); }
+.player:not(.player--full) .controls__seek::before { background: var(--track); }
+.player:not(.player--full) .controls__buffered { background: var(--track-loaded); }
 .player:not(.player--full) .controls__played { background: var(--text); }
 .player:not(.player--full) .controls__mark { background: var(--signal); box-shadow: none; }
 .player:not(.player--full) .controls__divider { background: var(--bg); }
@@ -1915,7 +1915,8 @@ body.finding-files :is(.hero, .shelf) { display: none; }
   padding: 0 4px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: var(--accent-edge);
+  background: var(--editor-block);
+  box-shadow: inset 0 0 0 1px var(--editor-muted);
   color: var(--editor-text);
   font: 500 0.625rem / 1.5 var(--font-ui);
   text-align: left;
@@ -1923,6 +1924,7 @@ body.finding-files :is(.hero, .shelf) { display: none; }
   text-overflow: ellipsis;
   cursor: pointer;
 }
+.cut__other:hover { background: var(--editor-block-hover); }
 .cut__other:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; z-index: 1; }
 .cut__other[aria-pressed="true"] { background: var(--editor-block-hover); box-shadow: inset 0 0 0 1px var(--accent); color: var(--scrim-text); }
 

@@ -166,7 +166,7 @@ internal fun ZipViewerRoute(
     files: LibraryFiles?,
     onClose: () -> Unit,
     onOpenPicture: (Long, Int) -> Unit,
-    onOpenFile: (File, String, (String) -> Unit) -> Unit,
+    onOpenFile: (String, File, String, (String) -> Unit) -> Unit,
     onShareFile: (File, String, (String) -> Unit) -> Unit,
     onSaveFile: (File, String, String, (String) -> Unit) -> Unit,
 ) {
@@ -213,7 +213,7 @@ internal fun ZipViewerRoute(
                     val index = pictures.indexOf(item).coerceAtLeast(0)
                     onOpenPicture(zipTask.id, index)
                 } else {
-                    withFile(item) { onOpenFile(it, LibraryIntents.mimeOf(item.name), ::message) }
+                    withFile(item) { onOpenFile(item.name, it, LibraryIntents.mimeOf(item.name), ::message) }
                 }
             },
             onShare = { item -> withFile(item) { onShareFile(it, LibraryIntents.mimeOf(item.name), ::message) } },

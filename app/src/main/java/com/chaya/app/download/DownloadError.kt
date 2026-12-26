@@ -47,6 +47,12 @@ sealed class DownloadError(
         override val isDenied: Boolean get() = true
     }
 
+    /** The server sent a page to read, not the file: the address worked once, or needs a sign-in. */
+    object WebPageInstead : DownloadError(
+        "The site sent a web page instead of the file. Try the button on its page again",
+        retryable = false,
+    )
+
     /** Disk filled mid-download. */
     object StorageFull : DownloadError(
         "Not enough storage space. Free up space and try again.",
@@ -87,6 +93,7 @@ sealed class DownloadError(
             // Before the join check: a join that ran out of room says so deep in its cause chain.
             if (isStorageFull(throwable)) return StorageFull
             if (throwable is RefusedAgainException) return RefusedAgain
+            if (throwable is WebPageInsteadException) return WebPageInstead
             if (throwable is CombineException) return CouldNotCombine(throwable)
             if (throwable is ArchiveListingException) {
                 return Listing(throwable.message ?: "Couldn't list what to save", throwable.retryable)
@@ -152,3 +159,6 @@ sealed class DownloadError(
 
 /** A looked-up download was denied again with the fresh address it was just given. */
 class RefusedAgainException : java.io.IOException("The site refused it again")
+
+/** The server answered with a page to read where the file was asked for. */
+class WebPageInsteadException : java.io.IOException("A web page came instead of the file")

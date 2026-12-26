@@ -30,6 +30,10 @@ import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.subtitles.SubtitleSource
 import com.chaya.app.subtitles.SubtitleStore
+import com.chaya.app.torrent.TorrentDownloader
+import com.chaya.app.torrent.TorrentException
+import com.chaya.app.torrent.TorrentFiles
+import com.chaya.app.torrent.TorrentLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,7 +42,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +55,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.OutputStream
 import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
@@ -103,14 +107,18 @@ class DownloadManager(
     private val relookup: Relookup? = null,
     /** Process-scoped connectivity monitor for auto-resume; null in tests that do not exercise network recovery. */
     private val networkMonitor: NetworkMonitor? = null,
+    /** Fetches torrents; null where Chaya can't. */
+    private val torrents: TorrentDownloader? = null,
     /** Monotonic clock in milliseconds for transfer speed sampling; replaced in tests. */
     private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
     /** Copies finished files to public storage (MediaStore); replaced in tests. */
     private val galleryExporter: GalleryExporter = MediaStoreGalleryExporter(context),
 ) {
-    /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] joins it. */
-    private val backgroundJob = SupervisorJob()
-    private val scope = CoroutineScope(backgroundJob + Dispatchers.IO)
+    /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] cancels and joins it. */
+    @Volatile
+    private var backgroundJob = SupervisorJob()
+    @Volatile
+    private var scope = CoroutineScope(backgroundJob + Dispatchers.IO)
     private val saveDir = File(context.filesDir, "downloads").also { it.mkdirs() }
 
     /** Completed once [restore] has seeded state — startDownload waits on it. */
@@ -126,15 +134,22 @@ class DownloadManager(
      */
     @VisibleForTesting
     internal suspend fun drainBackgroundWork(settleMillis: Long = 500) {
+        val job = backgroundJob
         withTimeoutOrNull(settleMillis) {
             while (true) {
-                val active = backgroundJob.children.filter { it.isActive && it != networkJob && it != stallWatch }.toList()
+                val active = job.children.filter { it.isActive && it != networkJob && it != stallWatch }.toList()
                 if (active.isEmpty()) break
                 active.joinAll()
             }
         }
-        backgroundJob.cancelChildren()
-        backgroundJob.children.toList().joinAll()
+        job.cancel()
+        job.join()
+        networkJob = null
+        // Replace with a fresh SupervisorJob only after every child of the drained job has finished, so nothing
+        // in flight during drain can spawn a surviving child while mid-test callers can still reuse the manager.
+        val next = SupervisorJob()
+        backgroundJob = next
+        scope = CoroutineScope(next + Dispatchers.IO)
         releaseStreamDownloaders()
     }
 
@@ -259,7 +274,7 @@ class DownloadManager(
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
         if (waiting.isNotEmpty() && networkMonitor != null) {
             if (networkMonitor.isCurrentlyOnline()) {
-                waiting.forEach { resumeDownload(it.id) }
+                waiting.forEach { resumeDownloadInternal(it.id, onlyIfWaiting = true, expectedRun = null) }
             } else {
                 ensureServiceRunning()
             }
@@ -278,14 +293,13 @@ class DownloadManager(
         val monitor = networkMonitor ?: return
         if (networkJob?.isActive == true) return
         networkJob = scope.launch {
-            var wasOnline = monitor.isOnline.value
             monitor.isOnline.collect { online ->
                 if (!online) {
                     pauseOfflineArchiveRetries()
-                } else if (!wasOnline) {
+                    stopOfflineTorrents()
+                } else {
                     resumeWaitingTasks()
                 }
-                wasOnline = online
             }
         }
     }
@@ -331,7 +345,7 @@ class DownloadManager(
         for (task in _downloads.value) {
             if (task.id !in alreadyFinished || task.state != DownloadState.COMPLETED || task.isOwn) continue
             val path = task.filePath ?: continue
-            cleanWorkFiles(path, isArchive = task.isArchive)
+            if (task.isTorrent) tidyTorrent(task) else cleanWorkFiles(path, isArchive = task.isArchive)
             if (task.exportedUri == null && File(path).isFile) {
                 launchGalleryExport(task.id)
             }
@@ -533,51 +547,93 @@ class DownloadManager(
         }
     }
 
+    /**
+     * Fetches the torrent of the link [magnet] from the people who share it; it is called [name] until its files say what
+     * they are called. One that is here already and unfinished goes on instead: two of it would share one set of people.
+     */
+    fun startTorrent(magnet: String, name: String? = null) {
+        val which = TorrentLink.idOf(magnet) ?: return
+        scope.launch {
+            torrentStarts.withLock {
+                ready.await()
+                val same = _downloads.value.firstOrNull {
+                    it.isTorrent && it.state != DownloadState.COMPLETED && TorrentLink.idOf(it.url) == which
+                }
+                if (same != null) {
+                    resumeDownload(same.id)
+                    return@launch
+                }
+                val id = nextId()
+                val title = name ?: TorrentLink.nameIn(magnet)
+                // Its files go in a folder beside this name; nothing is ever written to the name itself
+                val place = reserveFileName(sanitize(title ?: "Torrent"))
+                try {
+                    val task = DownloadTask(
+                        id = id,
+                        url = magnet,
+                        pageUrl = null,
+                        fileName = place.name,
+                        mimeType = null,
+                        filePath = place.absolutePath,
+                        state = DownloadState.DOWNLOADING,
+                        title = title,
+                        step = DownloadStep.FindingPeople,
+                    )
+                    if (freeBytes(saveDir) < MIN_FREE_BYTES_TO_START) {
+                        val failed = task.copy(state = DownloadState.FAILED, step = null, error = DownloadError.StorageFull)
+                        dao.insert(DownloadEntity.fromTask(failed))
+                        synchronized(lockOf(id)) { append(failed) }
+                        return@launch
+                    }
+                    storeThenStart(task) { runTorrent(id, runOf(id)) }
+                } finally {
+                    releaseReservedPath(place)
+                }
+            }
+        }
+    }
+
     fun pauseDownload(id: Long) {
         val before = find(id) ?: return
         if (before.state != DownloadState.DOWNLOADING && before.state != DownloadState.WAITING_FOR_NETWORK) return
         if (stopSavingAsFile(id)) return
-        // The task is read again once the run has ended: a refresh that was giving it fresh addresses finishes first,
-        // and the pause keeps what that refresh gave it instead of putting the expired address back.
-        val t = synchronized(lockOf(id)) {
+        // Commit PAUSED and bump the run atomically inside lockOf(id) before releasing the lock and stopping transfers,
+        // so concurrent resumes cannot race against WAITING_FOR_NETWORK or DOWNLOADING and an earlier pause cannot
+        // overwrite a newer run.
+        val (t, stopRun) = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized null
             if (current.state != DownloadState.DOWNLOADING && current.state != DownloadState.WAITING_FOR_NETWORK) {
                 return@synchronized null
             }
-            newRun(id)
-            if (isStream(current.url, current.mimeType)) {
-                val paused = current.copy(
-                    state = DownloadState.PAUSED,
-                    bytesPerSecond = 0L,
-                    updatedAt = System.currentTimeMillis(),
-                )
-                apply(paused)
-                paused
-            } else {
-                current
-            }
+            val stopRun = newRun(id)
+            val paused = current.copy(
+                state = DownloadState.PAUSED,
+                downloadedBytes = if (current.isStream || current.isTorrent) current.downloadedBytes else partialBytes(current),
+                bytesPerSecond = 0L,
+                updatedAt = System.currentTimeMillis(),
+            )
+            apply(paused)
+            paused to stopRun
         } ?: return
 
-        if (t.isArchive) {
-            // Paused before the listing is told to stop: a listing that ends sees the pause and does not restart.
-            changeNow(id) {
-                if (it.state != DownloadState.DOWNLOADING && it.state != DownloadState.WAITING_FOR_NETWORK) it
-                else it.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(it))
-            }
+        if (t.isTorrent) {
+            torrents?.stop(id)
+        } else if (t.isArchive) {
             stopArchive(t)
-            scope.launch { persist(id) }
-        } else if (isStream(t.url, t.mimeType)) {
+        } else if (t.isStream) {
             obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).pauseStream(id)
-            scope.launch { persist(id) }
         } else {
             downloader.cancel(id)
-            // The task as it is once the transfer is stopped: a success that came meanwhile may have renamed its file.
-            changeNow(id) {
-                if (it.state != DownloadState.DOWNLOADING && it.state != DownloadState.WAITING_FOR_NETWORK) it
-                else it.copy(state = DownloadState.PAUSED, downloadedBytes = partialBytes(it))
+            // Refresh downloadedBytes once the transfer has stopped, only if this pause still owns the download.
+            synchronized(lockOf(id)) {
+                if (runOf(id) == stopRun) {
+                    find(id)?.takeIf { it.state == DownloadState.PAUSED }?.let { current ->
+                        apply(current.copy(downloadedBytes = partialBytes(current)))
+                    }
+                }
             }
-            scope.launch { persist(id) }
         }
+        scope.launch { persist(id) }
     }
 
     /** Moves all tasks waiting for connectivity to PAUSED (used when the offline grace window expires). */
@@ -588,23 +644,46 @@ class DownloadManager(
     }
 
     /** Resume a paused download, or retry a failed/cancelled one (keeps partial data). */
-    fun resumeDownload(id: Long) {
+    fun resumeDownload(id: Long) = resumeDownloadInternal(id, onlyIfWaiting = false, expectedRun = null)
+
+    private fun resumeDownloadInternal(id: Long, onlyIfWaiting: Boolean, expectedRun: Long?) {
+        val canTake: (DownloadTask) -> Boolean = { current ->
+            if (onlyIfWaiting) current.state == DownloadState.WAITING_FOR_NETWORK else current.state.canResume
+        }
         val (t0, startRun) = synchronized(lockOf(id)) {
             val current = find(id) ?: return
-            if (!current.state.canResume) return
+            if (expectedRun != null && runOf(id) != expectedRun) return
+            if (!canTake(current)) return
             current to runOf(id)
         }
         ensureServiceRunning()
 
         scope.launch {
-            val t = find(id) ?: return@launch
-            if (!checkStorageForResume(t)) return@launch
+            val t = if (onlyIfWaiting) {
+                synchronized(lockOf(id)) {
+                    if (runOf(id) != startRun) return@launch
+                    find(id)?.takeIf(canTake) ?: return@launch
+                }
+            } else {
+                find(id) ?: return@launch
+            }
+            if (!checkStorageForResume(t, startRun, onlyIfWaiting = onlyIfWaiting)) return@launch
 
-            if (t.isArchive) {
+            if (t.isTorrent) {
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
+                    apply(current.copy(state = DownloadState.DOWNLOADING, error = null, step = DownloadStep.FindingPeople))
+                    runTorrent(id, newRun(id))
+                    true
+                }
+                if (resumed) scope.launch { persist(id) }
+            } else if (t.isArchive) {
+                beforeResumeTakes(id)
+                val resumed = synchronized(lockOf(id)) {
+                    if (runOf(id) != startRun) return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
                     val run = newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
@@ -612,18 +691,18 @@ class DownloadManager(
                     true
                 }
                 if (resumed) scope.launch { persist(id) }
-            } else if (isStream(t.url, t.mimeType) && t0.state == DownloadState.FAILED && t.lookup != null &&
+            } else if (t.isStream && t0.state == DownloadState.FAILED && t.lookup != null &&
                 t.error?.isDenied == true
             ) {
                 // Tried again after the site refused a looked-up stream: its address has expired, so look it up first.
-                retryDeniedStream(t)
-            } else if (isStream(t.url, t.mimeType)) {
+                retryDeniedStream(t, startRun)
+            } else if (t.isStream) {
                 val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
                 val fallbackUa = userAgent()
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
                     val headers = streamHeadersFor(current, fallbackUserAgent = fallbackUa)
@@ -633,14 +712,14 @@ class DownloadManager(
                     true
                 }
                 if (resumed) scope.launch { persist(id) }
-            } else if (t.hasOwnRequest) {
-                resumeEngineTask(t)
+            } else if (t.hasOwnRequest || t.audioUrl != null) {
+                resumeEngineTask(t, startRun = startRun, onlyIfWaiting = onlyIfWaiting)
             } else {
                 val (ua, ck) = sessionHeaders(t.url)
                 beforeResumeTakes(id)
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
-                    val current = find(id)?.takeIf { it.state.canResume } ?: return@synchronized false
+                    val current = find(id)?.takeIf(canTake) ?: return@synchronized false
                     val hadFilePath = current.filePath != null
                     val f = ensureFileFor(current)
                     try {
@@ -690,30 +769,27 @@ class DownloadManager(
         val before = find(id) ?: return
         if (!before.state.isUnderway) return
         if (stopSavingAsFile(id)) return
-        // Read again once the run has ended, as a pause does, so a refresh that finished in between keeps its addresses.
+        // Commit CANCELLED and bump the run atomically inside lockOf(id) before releasing the lock and stopping
+        // transfers, so an earlier cancel never clobbers a newer run.
         val t = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized null
             if (!current.state.isUnderway) return@synchronized null
             newRun(id)
-            current
+            val cancelled = current.copy(
+                state = DownloadState.CANCELLED,
+                bytesPerSecond = 0L,
+                updatedAt = System.currentTimeMillis(),
+            )
+            apply(cancelled)
+            cancelled
         } ?: return
         if (t.isArchive) {
-            // As with a pause: the state first, so a listing that ends sees the cancel and does not restart.
-            changeNow(id) {
-                if (!it.state.isUnderway) it
-                else it.copy(state = DownloadState.CANCELLED, updatedAt = System.currentTimeMillis())
-            }
             stopArchive(t)
-            scope.launch { persist(id) }
-            return
-        }
-        downloader.cancel(id)
-        if (isStream(t.url, t.mimeType)) obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).stopStream(id)
-
-        // As with a pause, the task as it is once the transfer is stopped.
-        changeNow(id) {
-            if (!it.state.isUnderway) it
-            else it.copy(state = DownloadState.CANCELLED, updatedAt = System.currentTimeMillis())
+        } else if (t.isTorrent) {
+            torrents?.stop(id)
+        } else {
+            downloader.cancel(id)
+            if (t.isStream) obtainStreamDownloader(t.usesCookieFreeStreamDownloader()).stopStream(id)
         }
         scope.launch { persist(id) }
     }
@@ -737,6 +813,58 @@ class DownloadManager(
             append(task)
         }
         return task.id
+    }
+
+    /** How saving a file that arrived some other way than a transfer ended ([saveReceived]). */
+    enum class Received { SAVED, NO_ROOM, FAILED }
+
+    /**
+     * Saves a file a page made itself, which no server has: [write] writes its [sizeBytes], and then it is in the
+     * Library as any finished download is. It is listed only once it is whole: it cannot be paused or asked for again.
+     */
+    suspend fun saveReceived(
+        fileName: String,
+        mimeType: String?,
+        pageUrl: String?,
+        sizeBytes: Long,
+        write: suspend (OutputStream) -> Unit,
+    ): Received = withContext(Dispatchers.IO) {
+        ready.await()
+        if (freeBytes(saveDir) < sizeBytes + MIN_FREE_BYTES_TO_START) return@withContext Received.NO_ROOM
+        val file = reserveFileName(sanitizeKeepingExtension(fileName))
+        val arriving = File("${file.path}$SAVING_SUFFIX")
+        try {
+            arriving.outputStream().buffered().use { write(it) }
+            if (arriving.length() != sizeBytes || !arriving.renameTo(file)) return@withContext Received.FAILED
+            val now = System.currentTimeMillis()
+            val task = DownloadTask(
+                id = nextId(),
+                // Not an address to fetch: the file was in the page
+                url = "blob:${pageUrl.orEmpty()}",
+                pageUrl = pageUrl,
+                fileName = file.name,
+                mimeType = mimeType,
+                filePath = file.absolutePath,
+                downloadedBytes = sizeBytes,
+                totalBytes = sizeBytes,
+                state = DownloadState.COMPLETED,
+                createdAt = now,
+                updatedAt = now,
+            )
+            dao.insert(DownloadEntity.fromTask(task))
+            synchronized(lockOf(task.id)) { append(task) }
+            launchGalleryExport(task.id)
+            Received.SAVED
+        } catch (e: CancellationException) {
+            // A page that stopped answering ends its own wait this way too
+            if (!coroutineContext.isActive) throw e
+            Received.FAILED
+        } catch (_: IOException) {
+            Received.FAILED
+        } finally {
+            arriving.delete()
+            releaseReservedPath(file)
+        }
     }
 
     /**
@@ -774,8 +902,12 @@ class DownloadManager(
             _downloads.update { list -> list.filterNot { it.id == id } }
             latest
         }
+        if (current != null && current.isTorrent) {
+            deleteTorrent(current)
+            return
+        }
         downloader.cancel(id)
-        if (current != null && isStream(current.url, current.mimeType)) {
+        if (current != null && current.isStream) {
             obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
         } else if (current != null) {
             existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
@@ -797,6 +929,25 @@ class DownloadManager(
             }
         }
         scope.launch { dao.delete(id) }
+    }
+
+    /**
+     * Stops torrent [t] and deletes its files; one file of a torrent that is whole is deleted alone, and the folder with
+     * the last of them.
+     */
+    private fun deleteTorrent(t: DownloadTask) {
+        val folder = torrentFolder(t)
+        val stopped = torrents?.stop(t.id)
+        t.exportedUri?.let(galleryExporter::delete)
+        scope.launch {
+            // After a storing of the finished torrent that is under way, which would put the row back
+            rowWrites.withLock { dao.delete(t.id) }
+            // What it still has in memory is written as it stops
+            stopped?.join()
+            if (t.state == DownloadState.COMPLETED) t.filePath?.let { File(it).delete() }
+            val others = _downloads.value.any { it.filePath?.startsWith("${folder.path}/") == true }
+            if (!others) folder.deleteRecursively()
+        }
     }
 
     /** Removes any `*.saving` partial files associated with [t] (whether or not `filePath` was assigned yet). */
@@ -853,7 +1004,7 @@ class DownloadManager(
     /** Returns cache-aware playback for a stream task, or null for plain files. */
     fun streamPlaybackFor(taskId: Long): StreamPlayback? {
         val t = find(taskId) ?: return null
-        if (!isStream(t.url, t.mimeType)) return null
+        if (!t.isStream) return null
         val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
         val headers = streamHeadersFor(t)
         return StreamPlayback(
@@ -971,6 +1122,104 @@ class DownloadManager(
     }
 
     // ------------------------------------------------------------------ //
+    // Torrents
+    // ------------------------------------------------------------------ //
+
+    /** Held while a torrent is looked for among the downloads and added, so two taps of one link add it once. */
+    private val torrentStarts = Mutex()
+
+    /** Where torrent [t] keeps its files, which stay there once it is whole. */
+    private fun torrentFolder(t: DownloadTask): File {
+        val path = File(t.filePath ?: File(saveDir, t.fileName).path)
+        return if (t.state != DownloadState.COMPLETED) File("${path.path}$ITEMS_SUFFIX")
+        else generateSequence(path) { it.parentFile }.firstOrNull { it.parentFile == saveDir } ?: path
+    }
+
+    /** Begins torrent [id], or goes on with it, for [run]. Called under its lock, once it is DOWNLOADING. */
+    private fun runTorrent(id: Long, run: Long) {
+        val t = find(id) ?: return
+        val torrents = torrents ?: return failRun(id, run, TorrentException("Torrents can't be downloaded here"))
+        // It would only look for people it cannot reach
+        if (networkMonitor?.isCurrentlyOnline() == false) return waitForNetwork(id, run)
+        torrents.start(id, t.url, torrentFolder(t), object : TorrentDownloader.Listener {
+            override fun found(name: String, totalBytes: Long, hereBytes: Long) {
+                val here = find(id) ?: return
+                if (freeBytes(saveDir) < totalBytes - hereBytes + MIN_FREE_BYTES_TO_START) {
+                    throw IOException("No space left on device")
+                }
+                if (here.title == null) {
+                    withRun(id, run) { find(id)?.let { apply(it.copy(title = name.ifBlank { null })) } }
+                }
+            }
+
+            override fun progress(downloadedBytes: Long, totalBytes: Long?, people: Int) {
+                withRun(id, run) {
+                    setStep(id, if (people == 0) DownloadStep.FindingPeople else DownloadStep.FromPeople(people))
+                    this@DownloadManager.progress(id, downloadedBytes, totalBytes ?: find(id)?.totalBytes)
+                }
+            }
+
+            override fun finished() = torrentFinished(id, run)
+
+            override fun failed(error: Throwable) = failRun(id, run, error)
+        })
+    }
+
+    /** Torrent [id] is whole: its files are finished downloads from here on, all of them at once. */
+    private fun torrentFinished(id: Long, run: Long) {
+        val folder = torrentFolder(find(id) ?: return)
+        val inside = TorrentDownloader.filesIn(folder)
+        val files = TorrentFiles.wholeIn(inside)
+        if (files.isEmpty()) return failRun(id, run, TorrentException("There was nothing to save"))
+        if (TorrentFiles.needZip(files)) {
+            withRun(id, run) {
+                setStep(id, DownloadStep.FetchingFiles(saved = files.size, found = files.size))
+                val name = find(id)?.fileName ?: return@withRun
+                packArchive(id, run, inside, files.map { it.relativeTo(inside).path }, File(folder, "$name.zip"))
+            }
+            return
+        }
+        val ids = files.indices.map { if (it == 0) id else idCounter.incrementAndGet() }
+        val committed = withRun(id, run) {
+            val task = find(id) ?: return@withRun
+            val tasks = TorrentFiles.asTasks(task, files, ids, ::mimeTypeOf, System.currentTimeMillis())
+            commitCompletedLocked(id) { tasks.first() }
+            tasks.drop(1).forEach(::append)
+        }
+        if (!committed) return
+        scope.launch {
+            // As they are now: one removed meanwhile is not stored
+            rowWrites.withLock { dao.insertAll(ids.mapNotNull(::find).map(DownloadEntity::fromTask)) }
+            find(id)?.let(::tidyTorrent)
+            ids.forEach(::launchGalleryExport)
+        }
+    }
+
+    /** Deletes what only an unfinished torrent needs, beside the files of [t]. */
+    private fun tidyTorrent(t: DownloadTask) {
+        val folder = torrentFolder(t)
+        TorrentDownloader.resumeFileIn(folder).delete()
+        // The files are in the ZIP
+        if (t.filePath?.let { File(it).parentFile } == folder) TorrentDownloader.filesIn(folder).deleteRecursively()
+    }
+
+    private fun mimeTypeOf(name: String): String? =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+
+    /** Torrents wait for the connection when the phone has lost it, and go on with the rest when it is back. */
+    private fun stopOfflineTorrents() {
+        for (t in _downloads.value) {
+            if (!t.isTorrent || t.state != DownloadState.DOWNLOADING) continue
+            synchronized(lockOf(t.id)) {
+                // Not one whose files are all here and only being packed
+                if (find(t.id)?.step is DownloadStep.FetchingFiles) return@synchronized
+                waitForNetwork(t.id)
+                torrents?.stop(t.id)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ //
     // Engine downloads: one file, or a picture and a sound joined at the end
     // ------------------------------------------------------------------ //
 
@@ -1010,8 +1259,12 @@ class DownloadManager(
     }
 
     /** Picks an interrupted engine task up where it stopped. */
-    private suspend fun resumeEngineTask(asked: DownloadTask) {
-        val (t, resumed, run) = takeForResume(asked.id) ?: return
+    private suspend fun resumeEngineTask(
+        asked: DownloadTask,
+        startRun: Long,
+        onlyIfWaiting: Boolean = false,
+    ) {
+        val (t, resumed, run) = takeForResume(asked.id, startRun = startRun, onlyIfWaiting = onlyIfWaiting) ?: return
         // Eagerly look the link up only after a denial (401/403/RefusedAgain) when at least one track still needs to
         // be fetched: non-expiry failures and join-only retries keep their saved bytes and tracks on disk.
         val lookUpFirst = t.state == DownloadState.FAILED &&
@@ -1049,12 +1302,19 @@ class DownloadManager(
      * cancel that came later; fresh addresses handed over between the wait and the lock (by a run since paused) send it
      * back to wait for them.
      */
-    private suspend fun takeForResume(id: Long): Triple<DownloadTask, DownloadTask, Long>? {
+    private suspend fun takeForResume(
+        id: Long,
+        startRun: Long,
+        onlyIfWaiting: Boolean = false,
+    ): Triple<DownloadTask, DownloadTask, Long>? {
         while (true) {
             handovers[id]?.await()
             beforeResumeTakes(id)
             val taken = synchronized(lockOf(id)) {
-                val t = find(id)?.takeIf { it.state.canResume } ?: return null
+                if (runOf(id) != startRun) return null
+                val t = find(id)?.takeIf {
+                    if (onlyIfWaiting) it.state == DownloadState.WAITING_FOR_NETWORK else it.state.canResume
+                } ?: return null
                 if (handovers.containsKey(id)) return@synchronized null // handed over since the wait: wait for it too
                 val hadFilePath = t.filePath != null
                 val file = ensureFileFor(t)
@@ -1167,9 +1427,11 @@ class DownloadManager(
      * carries on with the old address, as [resumeEngineTask] does. A pause, cancel or delete while the link is looked
      * up wins: nothing is started.
      */
-    private suspend fun retryDeniedStream(t: DownloadTask) {
+    private suspend fun retryDeniedStream(t: DownloadTask, startRun: Long) {
         val source = t.lookup ?: return
+        beforeResumeTakes(t.id)
         val run = synchronized(lockOf(t.id)) {
+            if (runOf(t.id) != startRun) return
             val now = find(t.id)?.takeIf { it.state.canResume } ?: return
             apply(now.copy(state = DownloadState.DOWNLOADING, error = null))
             newRun(t.id)
@@ -1196,14 +1458,7 @@ class DownloadManager(
                 ).also { apply(it) }
             }
         }
-        if (updated == null) {
-            // Paused while the link was looked up: a stream with nothing in Media3 has no pause of its own to report.
-            changeNow(t.id) {
-                if (it.state == DownloadState.DOWNLOADING) it.copy(state = DownloadState.PAUSED) else it
-            }
-            persist(t.id)
-            return
-        }
+        if (updated == null) return
         // A fresh address is stored before the stream asks it for anything, so a restart never goes back to the old one.
         if (fresh != null) persist(t.id)
         val sd = obtainStreamDownloader(updated.usesCookieFreeStreamDownloader())
@@ -1446,7 +1701,7 @@ class DownloadManager(
                         // it, the server has nothing left to send (416), and that run renames it.
                         withRun(t.id, run) {
                             if (part.renameTo(whole)) runTracks(t.id)
-                            else failTask(t.id, IOException("Couldn't keep the downloaded file"))
+                            else failRun(t.id, run, IOException("Couldn't keep the downloaded file"))
                         }
                     },
                     onFailure = { transferFailed(t.id, run, it) },
@@ -1592,7 +1847,7 @@ class DownloadManager(
             val done = entries.count { File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() }
             val next = entries.firstOrNull { !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() }
             setStep(id, DownloadStep.FetchingFiles(saved = done, found = entries.size))
-            if (next == null) packArchive(id, run, folder, entries) else fetchArchiveEntry(t, run, folder, next)
+            if (next == null) packArchive(id, run, folder, entries.map { it.name }) else fetchArchiveEntry(t, run, folder, next)
         }
     }
 
@@ -1622,7 +1877,7 @@ class DownloadManager(
             } catch (e: Exception) {
                 val activeRun = synchronized(lockOf(t.id)) {
                     val askedBy = listing.remove(t.id) ?: return@synchronized null
-                    if (stillRunning(t.id, askedBy)) askedBy else null
+                    if (coroutineContext.isActive && stillRunning(t.id, askedBy)) askedBy else null
                 }
                 if (activeRun != null) {
                     if (networkMonitor != null && DownloadError.from(e) is DownloadError.Network) {
@@ -1636,7 +1891,7 @@ class DownloadManager(
             // No list means a pause or cancel stopped the listing. If it was resumed in the meantime, list again.
             synchronized(lockOf(t.id)) {
                 val askedBy = listing.remove(t.id) ?: return@synchronized
-                if (stillRunning(t.id, askedBy)) {
+                if (coroutineContext.isActive && stillRunning(t.id, askedBy)) {
                     runArchive(t.id, askedBy)
                 }
             }
@@ -1707,10 +1962,16 @@ class DownloadManager(
                     archiveFailures[id] = entry.name to failures
                     val retryJob = scope.launch(start = CoroutineStart.LAZY) {
                         delay(wait)
+                        onArchiveRetryWaking(id)
                         val myJob = coroutineContext[Job]
                         withRun(id, run) {
+                            if (!isActive || archiveRetries[id] !== myJob) return@withRun
                             archiveRetries.remove(id, myJob)
-                            runArchive(id, run)
+                            if (networkMonitor?.isCurrentlyOnline() == false) {
+                                waitForNetwork(id, run)
+                            } else {
+                                runArchive(id, run)
+                            }
                         }
                     }
                     archiveRetries.put(id, retryJob)?.cancel()
@@ -1749,9 +2010,10 @@ class DownloadManager(
      * Packs every fetched file into the ZIP, names the ones that could not be fetched, tidies up, and completes.
      * Like [joinTracks], only one packer writes `<output>.zipping` at a time: a pause and resume while packing
      * adopts the active [Pack] instead of launching a second writer, and a pause, cancel, or delete takes effect
-     * when the packer finishes by discarding `<output>.zipping` while keeping `.items/` intact.
+     * when the packer finishes by discarding `<output>.zipping` while keeping `.items/` intact. The ZIP is [into], or else
+     * the download's own file.
      */
-    private fun packArchive(id: Long, run: Long, folder: File, entries: List<ArchiveEntry>) {
+    private fun packArchive(id: Long, run: Long, folder: File, names: List<String>, into: File? = null) {
         synchronized(lockOf(id)) {
             if (!stillRunning(id, run)) return
             packs[id]?.let {
@@ -1760,13 +2022,13 @@ class DownloadManager(
             }
             val pack = Pack(askedBy = run)
             packs[id] = pack
-            scope.launch { packNow(id, pack, folder, entries) }
+            scope.launch { packNow(id, pack, folder, names, into) }
         }
     }
 
-    private suspend fun packNow(id: Long, pack: Pack, folder: File, entries: List<ArchiveEntry>) {
+    private suspend fun packNow(id: Long, pack: Pack, folder: File, names: List<String>, into: File?) {
         val output = synchronized(lockOf(id)) {
-            val file = if (stillRunning(id, pack.askedBy)) find(id)?.filePath?.let(::File) else null
+            val file = if (stillRunning(id, pack.askedBy)) into ?: find(id)?.filePath?.let(::File) else null
             if (file == null) packs.remove(id, pack)
             file
         } ?: return
@@ -1777,13 +2039,13 @@ class DownloadManager(
                 // Pictures and videos are compressed already; storing them as they are is faster and no bigger.
                 zip.setLevel(Deflater.NO_COMPRESSION)
                 val missing = mutableListOf<String>()
-                for (entry in entries) {
-                    val file = File(folder, entry.name)
+                for (name in names) {
+                    val file = File(folder, name)
                     if (!file.exists()) {
-                        missing += entry.name
+                        missing += name
                         continue
                     }
-                    zip.putNextEntry(ZipEntry(entry.name).apply { time = file.lastModified() })
+                    zip.putNextEntry(ZipEntry(name).apply { time = file.lastModified() })
                     file.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
@@ -1821,7 +2083,15 @@ class DownloadManager(
                     output.delete()
                     if (packing.renameTo(output)) {
                         val length = output.length()
-                        commitCompletedLocked(id) { it.copy(downloadedBytes = length, totalBytes = length) }
+                        commitCompletedLocked(id) {
+                            it.copy(
+                                fileName = output.name,
+                                filePath = output.absolutePath,
+                                mimeType = ARCHIVE_MIME,
+                                downloadedBytes = length,
+                                totalBytes = length,
+                            )
+                        }
                     } else {
                         packing.delete()
                         failRun(id, pack.askedBy, IOException("Couldn't keep the archive"))
@@ -1833,6 +2103,7 @@ class DownloadManager(
         if (committed) {
             persist(id)
             folder.deleteRecursively()
+            find(id)?.takeIf { it.isTorrent }?.let(::tidyTorrent)
             launchGalleryExport(id)
         }
     }
@@ -2189,12 +2460,23 @@ class DownloadManager(
         }
     }
 
+    /** Called right after an archive retry wait elapses and before it acquires [lockOf]; tests inject races here. */
+    @VisibleForTesting
+    internal var onArchiveRetryWaking: (Long) -> Unit = {}
+
+    /** Called right before [waitForNetwork] acquires [lockOf]; tests inject reconnect or pause/cancel races here. */
+    @VisibleForTesting
+    internal var onBeforeWaitForNetwork: (Long) -> Unit = {}
+
     /**
      * Moves an active download to [DownloadState.WAITING_FOR_NETWORK], preserving partial files and
      * [PieceLog] records so it can resume automatically when validated connectivity returns.
      */
     @VisibleForTesting
-    internal fun waitForNetwork(id: Long, run: Long? = null) {
+    internal fun waitForNetwork(id: Long, run: Long? = null, autoResumeIfOnline: Boolean = true) {
+        onBeforeWaitForNetwork(id)
+        var shouldResume = false
+        var waitRun = 0L
         val transitioned = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized false
             if (current.state != DownloadState.DOWNLOADING) return@synchronized false
@@ -2212,10 +2494,17 @@ class DownloadManager(
                     updatedAt = System.currentTimeMillis(),
                 )
             )
+            waitRun = runOf(id)
+            shouldResume = autoResumeIfOnline && networkMonitor?.isCurrentlyOnline() == true
             true
         }
         if (transitioned) {
-            scope.launch { persist(id) }
+            scope.launch {
+                persist(id)
+                if (shouldResume) {
+                    resumeDownloadInternal(id, onlyIfWaiting = true, expectedRun = waitRun)
+                }
+            }
         }
     }
 
@@ -2223,24 +2512,34 @@ class DownloadManager(
     private fun pauseOfflineArchiveRetries() {
         val ids = archiveRetries.keys.toList()
         for (id in ids) {
-            archiveRetries.remove(id)?.cancel()
-            waitForNetwork(id)
+            synchronized(lockOf(id)) {
+                archiveRetries.remove(id)?.cancel()
+                val current = find(id)
+                if (current != null && current.isArchive && current.state == DownloadState.DOWNLOADING) {
+                    downloader.cancel(id)
+                    waitForNetwork(id)
+                }
+            }
         }
     }
 
-    /** Resumes all tasks waiting for connectivity once validated internet returns. */
+    /**
+     * Resumes all tasks waiting for connectivity once validated internet returns. Told late, the connection may be
+     * gone again: they go on waiting, and the next one tells ([AndroidNetworkMonitor] leaves its debounce between).
+     */
     private suspend fun resumeWaitingTasks() {
         ready.await()
+        if (networkMonitor?.isCurrentlyOnline() != true) return
         val waiting = _downloads.value.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
         for (task in waiting) {
-            resumeDownload(task.id)
+            resumeDownloadInternal(task.id, onlyIfWaiting = true, expectedRun = null)
         }
     }
 
     /** Marks a stream task active again when Media3 resumes it natively after connectivity returns. */
     @VisibleForTesting
     internal fun onStreamWaitingForNetwork(taskId: Long) {
-        waitForNetwork(taskId)
+        waitForNetwork(taskId, autoResumeIfOnline = false)
     }
 
     @VisibleForTesting
@@ -2296,16 +2595,24 @@ class DownloadManager(
      * Same guard on resume/retry: a paused task from better days must not
      * restart into a full disk either.
      */
-    private suspend fun checkStorageForResume(t: DownloadTask): Boolean {
+    private suspend fun checkStorageForResume(
+        t: DownloadTask,
+        startRun: Long,
+        onlyIfWaiting: Boolean = false,
+    ): Boolean {
         if (freeBytes(saveDir) >= MIN_FREE_BYTES_TO_START) return true
-        // Failed as it is now, and only while it still waits to be resumed: another tap may have resumed it meanwhile,
-        // with fresh addresses, and the copy this tap read before then must not put the old ones back.
-        synchronized(lockOf(t.id)) {
-            val now = find(t.id)?.takeIf { it.state.canResume } ?: return false
+        // Failed as it is now, and only while it still waits to be resumed in the same run: a pause, cancel,
+        // or another tap that ran meanwhile owns the download and must not be overwritten with StorageFull.
+        val failed = synchronized(lockOf(t.id)) {
+            if (runOf(t.id) != startRun) return@synchronized false
+            val now = find(t.id)?.takeIf {
+                if (onlyIfWaiting) it.state == DownloadState.WAITING_FOR_NETWORK else it.state.canResume
+            } ?: return@synchronized false
             val failed = now.copy(state = DownloadState.FAILED, error = DownloadError.StorageFull)
             apply(failed.copy(updatedAt = System.currentTimeMillis()))
+            true
         }
-        persist(t.id)
+        if (failed) persist(t.id)
         return false
     }
 
@@ -2404,7 +2711,9 @@ class DownloadManager(
         DownloadStep.FetchingPicture,
         DownloadStep.FetchingSound -> true
         is DownloadStep.FetchingFiles -> !step.packing
+        is DownloadStep.FromPeople -> true
         is DownloadStep.FindingPosts,
+        DownloadStep.FindingPeople,
         DownloadStep.Joining,
         is DownloadStep.SavingAsMp4 -> false
     }
@@ -2495,6 +2804,7 @@ class DownloadManager(
     /** Bytes already on disk for a partial HTTP download; for a picture-plus-sound task, across both files. */
     private fun partialBytes(t: DownloadTask): Long {
         val path = t.filePath ?: return 0L
+        if (t.isTorrent) return t.downloadedBytes // Its pieces arrive in any order: only the downloader knows
         if (t.isArchive) return File("$path$ITEMS_SUFFIX").takeIf { it.isDirectory }?.let(::folderBytes) ?: 0L
         // A file fetched several pieces at a time has gaps until it is whole: count what its piece record says.
         return if (t.audioUrl != null) trackFiles(path).sumOf(PieceLog::bytesOnDisk) else PieceLog.bytesOnDisk(File(path))
@@ -2682,7 +2992,8 @@ class DownloadManager(
         override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
             // The cause, when there is one, lets a refused or dropped connection be explained as such.
             if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                dropped(taskId, runOf(taskId)) { failTask(taskId, cause) }
+                val run = runOf(taskId)
+                dropped(taskId, run) { failRun(taskId, run, cause) }
             } else {
                 failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
             }
@@ -2787,6 +3098,8 @@ class DownloadManager(
             val path = url.substringBefore("?").substringBefore("#")
             val segments = path.split("/")
             val last = segments.lastOrNull { it.isNotBlank() }
+
+            media.fileName?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
 
             // A title chosen in the media sheet beats any URL-derived name.
             media.suggestedName?.trim()?.takeIf { it.isNotEmpty() }?.let { base ->

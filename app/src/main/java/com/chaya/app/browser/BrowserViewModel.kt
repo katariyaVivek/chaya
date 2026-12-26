@@ -36,6 +36,7 @@ import com.chaya.app.streaming.ManifestHelper
 import com.chaya.app.streaming.StreamTrack
 import com.chaya.app.ui.components.QualityPickerState
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -46,6 +47,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.Locale
@@ -659,6 +661,52 @@ class BrowserViewModel @JvmOverloads constructor(
         downloadManager.startDownload(media)
     }
 
+    private val pageFileNames = PageFileNames()
+
+    /** The file on a server that a page's [download] saves, under the name the server or the page gave it. */
+    internal suspend fun fileOf(download: PageDownload): DetectedMedia {
+        // The page's name for it comes beside WebView's report, a moment earlier or later
+        val offered = if (download.serverName == null) download.files.offeredAt(download.url, OFFER_NEAR_MILLIS) else null
+        val name = pageFileNames.nameOf(download, offered?.name)
+        return DetectedMedia(
+            url = download.url,
+            pageUrl = download.pageUrl,
+            mimeType = pageFileNames.mimeTypeOf(download, name),
+            contentLength = download.sizeBytes,
+            source = DetectionSource.NETWORK,
+            fileName = name,
+        )
+    }
+
+    internal fun startTorrent(magnet: String, name: String?) = downloadManager.startTorrent(magnet, name)
+
+    /** Saves a file the page made itself, out of the page, and [say]s how that goes. */
+    internal fun savePageFile(download: PageDownload, say: (String) -> Unit) {
+        viewModelScope.launch {
+            val inAddress = if (download.url.startsWith("data:")) PageFiles.bytesIn(download.url) else null
+            val offer = download.files.offeredAt(download.url, if (inAddress == null) OFFER_WAIT_MILLIS else OFFER_NEAR_MILLIS)
+            val size = inAddress?.size?.toLong() ?: offer?.size
+            if (size == null) {
+                say("This page's file can't be saved from here")
+                return@launch
+            }
+            val name = pageFileNames.nameOf(download, offer?.name)
+            say("Saving $name")
+            val ended = downloadManager.saveReceived(name, pageFileNames.mimeTypeOf(download, name), download.pageUrl, size) { out ->
+                if (inAddress != null) out.write(inAddress)
+                // The page is spoken to on the main thread
+                else withContext(Dispatchers.Main) { download.files.copy(checkNotNull(offer), out) }
+            }
+            say(
+                when (ended) {
+                    DownloadManager.Received.SAVED -> "$name is in the Library"
+                    DownloadManager.Received.NO_ROOM -> "Not enough space on the phone for $name"
+                    DownloadManager.Received.FAILED -> "$name was not saved. Keep its page open, and try the page's button again"
+                },
+            )
+        }
+    }
+
     fun cancelDownload(taskId: Long) {
         downloadManager.cancelDownload(taskId)
     }
@@ -852,6 +900,11 @@ class BrowserViewModel @JvmOverloads constructor(
     }
 
     private companion object {
+        /** How long a file's page may take to name it, once WebView said it is being saved. */
+        const val OFFER_NEAR_MILLIS = 400L
+        /** How long to wait for a page to say that it holds a file it made; a busy page says it late. */
+        const val OFFER_WAIT_MILLIS = 5_000L
+
         /** The first address in a piece of text, such as the sentence a share button produces. */
         val LINK_IN_TEXT = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
     }

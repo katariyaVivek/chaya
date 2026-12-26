@@ -66,7 +66,7 @@ It is a Tauri 2 app: the window is web content drawn with its own design system
 
 | | |
 |---|---|
-| **Browse** | A full browser: tabs, address bar, back/forward, fullscreen video, a session that survives leaving the page |
+| **Browse** | A full browser: tabs, address bar, back/forward, fullscreen video, a session that survives leaving the page; a site's own Download button saves into the Library |
 | **Find** | Network sniffing and an injected page scanner (Shadow DOM, iframes, fetch/XHR) run together; extensionless media is checked only when you ask |
 | **Make sense of it** | The page's main video comes first with its title; likely ads are folded away; stream pieces are hidden; one entry per quality |
 | **Video sites** | Paste, share or browse a YouTube, Instagram, TikTok, X or Pinterest link: yt-dlp, running on the phone, finds the qualities; picture and sound are joined into one MP4. Instagram and X posts with pictures and Pinterest pins (gallery-dl) save every photo, GIF and video |
@@ -168,7 +168,11 @@ What Chaya carries from others keeps its own licence, and its licence travels wi
 - On Windows, [FFmpeg](https://ffmpeg.org/) (LGPL-2.1) with FreeType, FriBidi, HarfBuzz and libass,
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and [QuickJS-ng](https://github.com/quickjs-ng/quickjs)
   (MIT), each built from its pinned release by the scripts in `desktop/engine/`, with its licence and the way to its
-  source in the installer's `engine/licenses/`.
+  source in the installer's `engine/licenses/`; and [Python](https://www.python.org/) (PSF) as WebAssembly with
+  [Wasmtime](https://wasmtime.dev/) (Apache 2.0), which search plugins run in.
+- On Android, [libtorrent](https://libtorrent.org/) (BSD) through
+  [libtorrent4j](https://github.com/aldenml/libtorrent4j) (MIT), which downloads torrents, and
+  [Pyodide](https://github.com/pyodide/pyodide) (MPL-2.0), shipped unmodified, which search plugins run in.
 - The ad lists in `app/src/main/assets/adblock/` are [EasyList and EasyPrivacy](https://easylist.to/), by The
   EasyList authors, used under the
   [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) licence.

@@ -107,6 +107,30 @@ LINK_PAGE = """<!doctype html>
 """
 
 
+# A site with Download buttons of its own: a file on the server, and one the page makes
+SAVE_PAGE = """<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get the talk | Example Site</title>
+<style>body{font-family:sans-serif;margin:12px}a,button{display:block;padding:24px 0;font-size:20px;width:100%}</style>
+</head><body>
+<h1>Get the talk</h1>
+<a href="/media/hero-loop.mp4" download="Site talk.mp4">Download the talk</a>
+<button id="make">Make my copy</button>
+<script>
+document.getElementById('make').onclick = async function () {
+  var file = await (await fetch('/media/hero-loop.mp4')).blob();
+  var address = URL.createObjectURL(file);
+  var link = document.createElement('a');
+  link.href = address; link.download = 'Made here.mp4'; link.click();
+  URL.revokeObjectURL(address);
+};
+</script>
+</body></html>
+"""
+
+
 class AppDied(Exception):
     """The app's process disappeared mid-scenario (e.g. the emulator's system apps restarted)."""
 
@@ -657,6 +681,7 @@ def make_fixture():
         (FIXTURE / f"{name}.html").write_text(LINK_PAGE.replace("{HERE}", name).replace("{LINK}", link), encoding="utf-8")
     make_stream(media / "hls")
     (FIXTURE / "stream.html").write_text(STREAM_PAGE, encoding="utf-8")
+    (FIXTURE / "save.html").write_text(SAVE_PAGE, encoding="utf-8")
 
 
 def make_stream(out):
@@ -859,6 +884,27 @@ def scenario_back():
     press_back("back: from the start page, Home", 20, text="Browse")
 
 
+def scenario_site_downloads():
+    """A site's own Download buttons: the file is saved under the site's name for it, and is in the Library."""
+    if fixture_error:
+        record("site downloads: test page", False, fixture_error)
+        return
+    if not launch_fresh():
+        return
+    open_url(f"{HOST_URL}/save.html")
+    tap_when("site downloads: the site's Download button", 60, expect={"text_contains": "Downloading Site talk"},
+             text_contains="Download the talk")
+    time.sleep(5)
+    tap_when("site downloads: a file the page makes", 30, expect={"text_contains": "Made here.mp4"}, text_contains="Make my copy")
+    time.sleep(3)
+    snapshot("site-downloads-page")
+    tap_when("site downloads: open the Library", 20, FALLBACK["downloads_button"],
+             expect={"desc_contains": "Search downloads"}, desc_contains="Library")
+    wait_for("site downloads: the site's file is in the Library", 30, text_contains="Site talk")
+    wait_for("site downloads: the page's file is in the Library", 30, text_contains="Made here")
+    snapshot("site-downloads-library")
+
+
 def scenario_history():
     """A page opened is in History, the star makes it a bookmark on the start screen, and typing suggests it."""
     if fixture_error:
@@ -916,7 +962,8 @@ def main():
     # The engine runs early: on the release build it is the check that matters most.
     gone = None
     for name, scenario in (("hls", scenario_hls), ("engine", scenario_engine), ("local", scenario_local),
-                           ("tabs", scenario_tabs), ("back", scenario_back), ("history", scenario_history)):
+                           ("tabs", scenario_tabs), ("back", scenario_back),
+                           ("site-downloads", scenario_site_downloads), ("history", scenario_history)):
         try:
             scenario()
         except EmulatorGone as vanished:

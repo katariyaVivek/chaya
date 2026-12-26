@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -104,6 +105,9 @@ private val PageControlsWidth = 48.dp * 3
 /** How much of its slot a name may take: the lit place's ends are round, and a wider name would run into the curve. */
 private const val NAME_SHARE = 0.72f
 
+/** Room for digits inside the tab count badge within [IconBox] (28dp minus border and padding on each side). */
+private val TabBadgeMaxInterior = 22.dp
+
 /**
  * How wide Home and the Library are in a pill of [pillWidth]: as wide as leaves the page's three controls their room,
  * whatever the middle holds now, so neither place moves when the person starts browsing.
@@ -125,6 +129,32 @@ private fun placeNameStyle(edgeSlot: Dp): TextStyle {
         with(density) {
             val fit = (edgeSlot.toPx() * NAME_SHARE / widest).coerceAtMost(1f)
             // Through pixels: from Android 14 large text is not scaled in proportion, so a share of the sp is not one of the width
+            fun TextUnit.fitted(): TextUnit = (toPx() * fit).toSp()
+            style.copy(
+                fontSize = style.fontSize.fitted(),
+                lineHeight = style.lineHeight.fitted(),
+                letterSpacing = style.letterSpacing.fitted(),
+            )
+        }
+    }
+}
+
+/**
+ * The tab count's style: labelSmall Bold, following the phone's text size until [text] fills [TabBadgeMaxInterior],
+ * so one-digit and two-digit counts up to 50 stay unclipped inside the 28dp [IconBox] budget.
+ */
+@Composable
+private fun tabCountStyle(text: String): TextStyle {
+    val style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(style, measurer, density, text) {
+        val measured = measurer.measure(text, style, maxLines = 1).size
+        with(density) {
+            val maxInterior = TabBadgeMaxInterior.toPx()
+            val fitW = if (measured.width > 0) maxInterior / measured.width else 1f
+            val fitH = if (measured.height > 0) maxInterior / measured.height else 1f
+            val fit = minOf(fitW, fitH, 1f)
             fun TextUnit.fitted(): TextUnit = (toPx() * fit).toSp()
             style.copy(
                 fontSize = style.fontSize.fitted(),
@@ -299,8 +329,7 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             .weight(1f)
             .fillMaxHeight()
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer)
-            .semantics { selected = true },
+            .background(MaterialTheme.colorScheme.primaryContainer),
     ) {
         PageButton(ChayaIcons.ArrowBack, "Back", enabled = page.canGoBack && !page.tabsShown, onClick = onBack)
         PageButton(ChayaIcons.ArrowForward, "Forward", enabled = page.canGoForward && !page.tabsShown, onClick = onForward)
@@ -313,19 +342,23 @@ private fun RowScope.PageControls(page: BarMiddle.Page, onBack: () -> Unit, onFo
             description = if (page.tabsShown) "Back to the page" else "Tabs (${page.tabCount})",
         ) { tint ->
             // The tab count in a rounded square, as browsers show it; filled while the tabs are shown.
+            val countText = "${page.tabCount}"
             Box(
                 modifier = Modifier
-                    .size(22.dp)
+                    .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
                     .then(
                         if (page.tabsShown) Modifier.background(tint, RoundedCornerShape(6.dp))
                         else Modifier.border(1.75.dp, tint, RoundedCornerShape(6.dp)),
-                    ),
+                    )
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "${page.tabCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    text = countText,
+                    style = tabCountStyle(countText),
                     color = if (page.tabsShown) MaterialTheme.colorScheme.primaryContainer else tint,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

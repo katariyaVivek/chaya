@@ -23,6 +23,10 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(task: DownloadEntity)
 
+    /** All of them or, if the app ends meanwhile, none. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(tasks: List<DownloadEntity>)
+
     @Update
     suspend fun update(task: DownloadEntity)
 

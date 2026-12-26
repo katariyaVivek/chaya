@@ -66,6 +66,22 @@ pub struct JobView {
     pub seconds: Option<u64>,
 }
 
+/// Event and pipeline-callback seam decoupling `Speaking` queue transitions from `tauri::AppHandle`.
+trait SpeechSink {
+    fn emit_speech(&self, view: JobView);
+    fn on_speech_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>);
+}
+
+impl SpeechSink for AppHandle {
+    fn emit_speech(&self, view: JobView) {
+        let _ = self.emit("speech", view);
+    }
+
+    fn on_speech_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>) {
+        self.state::<crate::pipeline::Pipeline>().on_speech_finished(self, id, token, state, message);
+    }
+}
+
 impl Speaking {
     /// Chaya's speech folder, with the ffmpeg and whisper.cpp of `engine_dir`.
     pub fn new(folder: std::path::PathBuf, engine_dir: &Path, client: Client) -> Speaking {
@@ -84,6 +100,10 @@ impl Speaking {
     /// Asks for download `id`'s subtitles to be made, after any already asked for, optionally associated with a
     /// `Pipeline` stage token.
     pub(crate) fn ask_for(&self, app: &AppHandle, id: u64, pipeline_token: Option<RunToken>) {
+        self.ask_for_with(app, id, pipeline_token);
+    }
+
+    fn ask_for_with(&self, sink: &impl SpeechSink, id: u64, pipeline_token: Option<RunToken>) {
         if self.tools.is_none() {
             return;
         }
@@ -101,7 +121,7 @@ impl Speaking {
             )
         };
         if enqueued {
-            let _ = app.emit("speech", waiting_view);
+            sink.emit_speech(waiting_view);
             self.wake.notify_one();
         }
     }
@@ -109,19 +129,23 @@ impl Speaking {
     /// Stops making download `id`'s subtitles, or takes it out of the queue. Returns the stopped job's pipeline
     /// stage token, if any.
     pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) -> Option<RunToken> {
+        self.stop_for_with(app, id)
+    }
+
+    fn stop_for_with(&self, sink: &impl SpeechSink, id: u64) -> Option<RunToken> {
         let outcome = lock(&self.jobs).stop(id);
         match outcome {
             StopOutcome::StoppedRunning { payload, stop, .. } => {
                 let _ = stop.send(true);
-                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                sink.emit_speech(JobView { id, state: "stopped", ..JobView::default() });
                 payload.pipeline_token
             }
             StopOutcome::RemovedQueued { payload, .. } => {
-                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                sink.emit_speech(JobView { id, state: "stopped", ..JobView::default() });
                 payload.pipeline_token
             }
             StopOutcome::ClearedView => {
-                let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
+                sink.emit_speech(JobView { id, state: "stopped", ..JobView::default() });
                 None
             }
             StopOutcome::Idle => None,
@@ -137,19 +161,52 @@ impl Speaking {
     /// download's, and it came without any. A video of the person's own is not a download: its subtitles are made when
     /// they ask, so a folder of videos dropped on the window does not keep the PC busy for hours.
     pub fn downloaded(&self, app: &AppHandle, task: &Task) {
+        self.downloaded_with(app, task);
+    }
+
+    fn downloaded_with(&self, sink: &impl SpeechSink, task: &Task) {
         let wanted = task.kind == Kind::Video
             && !task.is_own()
             && task.state == TaskState::Completed
             && self.speech.settings().every_download
             && subtitles::files_for(&task.path).is_empty();
         if wanted {
-            self.ask(app, task.id);
+            self.ask_for_with(sink, task.id, None);
         }
     }
 
-    fn show_if_current(&self, app: &AppHandle, token: RunToken, view: JobView) {
+    fn show_if_current(&self, sink: &impl SpeechSink, token: RunToken, view: JobView) {
         if lock(&self.jobs).update_view(view.id, token, view.clone()) {
-            let _ = app.emit("speech", view);
+            sink.emit_speech(view);
+        }
+    }
+
+    fn finish_job_with(&self, sink: &impl SpeechSink, id: u64, token: RunToken, result: Result<JobView, SpeechError>) {
+        match result {
+            Ok(done) => {
+                let done_view = JobView { id, state: "done", ..done };
+                let finished = lock(&self.jobs).finish(id, token, Some(done_view.clone()));
+                if let Some(finished) = finished {
+                    sink.emit_speech(done_view);
+                    sink.on_speech_finished(id, finished.pipeline_token, "done", None);
+                }
+            }
+            Err(SpeechError::Stopped) => {
+                let finished = lock(&self.jobs).finish(id, token, None);
+                if let Some(finished) = finished {
+                    sink.emit_speech(JobView { id, state: "stopped", ..JobView::default() });
+                    sink.on_speech_finished(id, finished.pipeline_token, "stopped", None);
+                }
+            }
+            Err(error) => {
+                let message = error.message();
+                let failed_view = JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() };
+                let finished = lock(&self.jobs).finish(id, token, Some(failed_view.clone()));
+                if let Some(finished) = finished {
+                    sink.emit_speech(failed_view);
+                    sink.on_speech_finished(id, finished.pipeline_token, "failed", Some(message));
+                }
+            }
         }
     }
 
@@ -165,51 +222,7 @@ impl Speaking {
             let id = queued.id;
             let token = queued.token;
             let result = speaking.make(&app, id, token, &stop).await;
-            match result {
-                Ok(done) => {
-                    let done_view = JobView { id, state: "done", ..done };
-                    let finished = lock(&speaking.jobs).finish(id, token, Some(done_view.clone()));
-                    if let Some(finished) = finished {
-                        let _ = app.emit("speech", done_view);
-                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
-                            &app,
-                            id,
-                            finished.pipeline_token,
-                            "done",
-                            None,
-                        );
-                    }
-                }
-                Err(SpeechError::Stopped) => {
-                    let finished = lock(&speaking.jobs).finish(id, token, None);
-                    if let Some(finished) = finished {
-                        let _ = app.emit("speech", JobView { id, state: "stopped", ..JobView::default() });
-                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
-                            &app,
-                            id,
-                            finished.pipeline_token,
-                            "stopped",
-                            None,
-                        );
-                    }
-                }
-                Err(error) => {
-                    let message = error.message();
-                    let failed_view =
-                        JobView { id, state: "failed", message: Some(message.clone()), ..JobView::default() };
-                    let finished = lock(&speaking.jobs).finish(id, token, Some(failed_view.clone()));
-                    if let Some(finished) = finished {
-                        let _ = app.emit("speech", failed_view);
-                        app.state::<crate::pipeline::Pipeline>().on_speech_finished(
-                            &app,
-                            id,
-                            finished.pipeline_token,
-                            "failed",
-                            Some(message),
-                        );
-                    }
-                }
-            }
+            speaking.finish_job_with(&app, id, token, result);
         }
     }
 
@@ -471,4 +484,300 @@ pub fn make_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
 pub fn stop_subtitles(id: u64, app: AppHandle, speaking: State<'_, Speaking>) {
     let pipeline_token = speaking.stop_for(&app, id);
     app.state::<crate::pipeline::Pipeline>().on_speech_finished(&app, id, pipeline_token, "stopped", None);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use chaya_core::download::http::Source;
+    use chaya_core::jobs::{PipelineRuns, PipelineStageKind, PipelineStart};
+
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("chaya-speech-test-{label}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct FinishedSpeech {
+        id: u64,
+        token: Option<RunToken>,
+        state: String,
+        message: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct FakeSink {
+        events: Mutex<Vec<JobView>>,
+        finished: Mutex<Vec<FinishedSpeech>>,
+    }
+
+    impl SpeechSink for FakeSink {
+        fn emit_speech(&self, view: JobView) {
+            lock(&self.events).push(view);
+        }
+
+        fn on_speech_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>) {
+            lock(&self.finished).push(FinishedSpeech { id, token, state: state.to_string(), message });
+        }
+    }
+
+    fn speaking_for_test(dir: &Path, has_tools: bool) -> Speaking {
+        let tools = has_tools.then(|| Tools {
+            ffmpeg: PathBuf::from("ffmpeg"),
+            whisper: Whisper { program: PathBuf::from("whisper-cli"), vulkan: None },
+        });
+        Speaking {
+            speech: Speech::in_folder(dir.join("speech")),
+            tools,
+            client: Client::new(),
+            jobs: Mutex::default(),
+            wake: Notify::new(),
+        }
+    }
+
+    fn sample_pipeline_token(id: u64) -> RunToken {
+        let mut runs = PipelineRuns::default();
+        match runs.begin(id, PipelineStageKind::Transcribing) {
+            PipelineStart::Started(token) => token,
+            PipelineStart::AlreadyActive(_) => unreachable!("fresh PipelineRuns must issue a token"),
+        }
+    }
+
+    fn make_task(id: u64, path: PathBuf, kind: Kind, state: TaskState, own: bool) -> Task {
+        let url = if own { format!("file:///{}", path.display()) } else { "https://example.com/v.mp4".into() };
+        Task {
+            id,
+            title: format!("Video {id}"),
+            page_url: String::new(),
+            lookup_from: None,
+            choice: "720p".into(),
+            kind,
+            path,
+            source: Source { url, ..Source::default() },
+            thumbnail: None,
+            group: None,
+            state,
+            done: 0,
+            total: None,
+            added: 0,
+            ended: None,
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        }
+    }
+
+    #[test]
+    fn ask_for_deduplicates_active_video_attaches_pipeline_token_and_respects_missing_tools() {
+        let dir = TestDir::new("dedup");
+        let no_tools = speaking_for_test(&dir.0, false);
+        let sink = FakeSink::default();
+
+        no_tools.ask_for_with(&sink, 1, None);
+        assert!(lock(&sink.events).is_empty(), "must not enqueue without tools");
+        assert!(lock(&no_tools.jobs).views().is_empty());
+
+        let speaking = speaking_for_test(&dir.0, true);
+        let token = sample_pipeline_token(1);
+
+        // First enqueue emits "waiting"; second enqueue for same ID is deduplicated and attaches pipeline_token.
+        speaking.ask_for_with(&sink, 1, None);
+        speaking.ask_for_with(&sink, 1, Some(token));
+
+        let events = lock(&sink.events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, 1);
+        assert_eq!(events[0].state, "waiting");
+        drop(events);
+
+        // Stopping returns the attached pipeline token.
+        assert_eq!(speaking.stop_for_with(&sink, 1), Some(token));
+    }
+
+    #[test]
+    fn stop_for_cancels_queued_job_and_returns_pipeline_token() {
+        let dir = TestDir::new("stop-queued");
+        let speaking = speaking_for_test(&dir.0, true);
+        let sink = FakeSink::default();
+        let token2 = sample_pipeline_token(2);
+
+        speaking.ask_for_with(&sink, 1, None);
+        speaking.ask_for_with(&sink, 2, Some(token2));
+
+        // Start video 1 so video 2 remains waiting in the queue.
+        let (running, _stop_rx) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        assert_eq!(running.id, 1);
+
+        let stopped_token = speaking.stop_for_with(&sink, 2);
+        assert_eq!(stopped_token, Some(token2));
+
+        // Finish video 1; queue must now be empty because video 2 was removed.
+        speaking.finish_job_with(&sink, running.id, running.token, Ok(JobView::default()));
+        assert!(lock(&speaking.jobs).start_next(|| watch::channel(false)).is_none());
+
+        let stopped_events: Vec<u64> =
+            lock(&sink.events).iter().filter(|e| e.state == "stopped").map(|e| e.id).collect();
+        assert_eq!(stopped_events, vec![2]);
+    }
+
+    #[test]
+    fn stop_for_cancels_running_job_signals_watch_suppresses_stale_completion_and_allows_reenqueue() {
+        tauri::async_runtime::block_on(async {
+            let dir = TestDir::new("stop-running");
+            let speaking = speaking_for_test(&dir.0, true);
+            let sink = FakeSink::default();
+            let token1 = sample_pipeline_token(1);
+
+            speaking.ask_for_with(&sink, 1, Some(token1));
+            let (queued, mut stop_rx) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+            let started = Notify::new();
+
+            let worker = async {
+                started.notify_one();
+                stop_rx.changed().await.unwrap();
+                assert!(*stop_rx.borrow(), "stop_for must signal watch sender with true");
+                // Stale unwinding completion must not emit duplicate events or notify pipeline again.
+                speaking.finish_job_with(&sink, queued.id, queued.token, Err(SpeechError::Stopped));
+            };
+
+            let controller = async {
+                started.notified().await;
+                let returned = speaking.stop_for_with(&sink, 1);
+                assert_eq!(returned, Some(token1));
+                // While previous run is Stopping, immediate re-enqueue is accepted with a new waiting view.
+                speaking.ask_for_with(&sink, 1, None);
+            };
+
+            tokio::join!(worker, controller);
+
+            // Only the synchronous stop_for emitted "stopped"; the unwinding run did not emit or notify pipeline.
+            let states: Vec<&'static str> = lock(&sink.events).iter().map(|e| e.state).collect();
+            assert_eq!(states, vec!["waiting", "stopped", "waiting"]);
+            assert!(lock(&sink.finished).is_empty());
+
+            // The re-enqueued job is now ready to start on the worker with a fresh token.
+            let (next, _stop2) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+            assert_eq!(next.id, 1);
+            assert_ne!(next.token, queued.token);
+        });
+    }
+
+    #[test]
+    fn worker_dispatches_done_and_failed_to_sink_and_pipeline() {
+        let dir = TestDir::new("worker-dispatch");
+        let speaking = speaking_for_test(&dir.0, true);
+        let sink = FakeSink::default();
+        let t1 = sample_pipeline_token(1);
+        let t2 = sample_pipeline_token(2);
+
+        speaking.ask_for_with(&sink, 1, Some(t1));
+        speaking.ask_for_with(&sink, 2, Some(t2));
+
+        let (q1, _s1) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        speaking.show_if_current(
+            &sink,
+            q1.token,
+            JobView { id: 1, state: "listening", percent: 50, ..JobView::default() },
+        );
+        speaking.finish_job_with(
+            &sink,
+            q1.id,
+            q1.token,
+            Ok(JobView { id: 1, language: Some("en".into()), model: Some("Tiny".into()), ..JobView::default() }),
+        );
+
+        let (q2, _s2) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        speaking.finish_job_with(&sink, q2.id, q2.token, Err(SpeechError::NoSound));
+
+        let finished = lock(&sink.finished);
+        assert_eq!(finished.len(), 2);
+        assert_eq!(finished[0], FinishedSpeech { id: 1, token: Some(t1), state: "done".into(), message: None });
+        assert_eq!(
+            finished[1],
+            FinishedSpeech {
+                id: 2,
+                token: Some(t2),
+                state: "failed".into(),
+                message: Some(SpeechError::NoSound.message())
+            }
+        );
+        drop(finished);
+
+        // Clearing a terminal view emits "stopped", and stopping again while idle is a no-op.
+        let before = lock(&sink.events).len();
+        assert_eq!(speaking.stop_for_with(&sink, 1), None);
+        assert_eq!(lock(&sink.events).len(), before + 1);
+        assert_eq!(lock(&sink.events).last().unwrap().state, "stopped");
+        assert_eq!(speaking.stop_for_with(&sink, 1), None);
+        assert_eq!(lock(&sink.events).len(), before + 1);
+    }
+
+    #[test]
+    fn downloaded_gates_on_every_download_existing_subtitles_and_task_kind() {
+        let dir = TestDir::new("every-download");
+        let speaking = speaking_for_test(&dir.0, true);
+        let sink = FakeSink::default();
+
+        let v1 = dir.0.join("v1.mp4");
+        let task1 = make_task(1, v1.clone(), Kind::Video, TaskState::Completed, false);
+
+        // every_download defaults to false -> does not enqueue.
+        speaking.downloaded_with(&sink, &task1);
+        assert!(lock(&sink.events).is_empty());
+
+        // Turn every_download on.
+        speaking.speech.save_settings(&Settings { every_download: true, ..Settings::default() }).unwrap();
+
+        // Video with existing subtitles -> skipped.
+        let v_with_sub = dir.0.join("has_sub.mp4");
+        std::fs::write(subtitles::file_for(&v_with_sub, "en"), "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        speaking.downloaded_with(&sink, &make_task(2, v_with_sub, Kind::Video, TaskState::Completed, false));
+
+        // Own video, audio, and incomplete download -> skipped.
+        speaking.downloaded_with(&sink, &make_task(3, dir.0.join("own.mp4"), Kind::Video, TaskState::Completed, true));
+        speaking.downloaded_with(&sink, &make_task(4, dir.0.join("a.mp3"), Kind::Audio, TaskState::Completed, false));
+        speaking
+            .downloaded_with(&sink, &make_task(5, dir.0.join("dl.mp4"), Kind::Video, TaskState::Downloading, false));
+        assert!(lock(&sink.events).is_empty());
+
+        // Completed non-own video with no subtitles -> enqueued.
+        speaking.downloaded_with(&sink, &task1);
+        let events = lock(&sink.events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, 1);
+        assert_eq!(events[0].state, "waiting");
+    }
+
+    #[test]
+    fn forget_removes_saved_work_folder() {
+        let dir = TestDir::new("forget");
+        let speaking = speaking_for_test(&dir.0, true);
+        let work_dir = dir.0.join("speech").join("work").join("42");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("sound.wav"), b"wav").unwrap();
+        assert!(work_dir.exists());
+
+        speaking.forget(42);
+        assert!(!work_dir.exists());
+    }
 }

@@ -232,7 +232,7 @@ fun cardDetails(item: LibraryItem): String {
 
 /** Where [task] came from by name: "YouTube", or the site's own address where Chaya has no name for it. */
 fun sourceName(task: DownloadTask): String? =
-    siteOf(task).let { site -> if (site == SourceSite.OTHER) sourceHost(task) else site.label }
+    if (task.isTorrent) "Torrent" else siteOf(task).let { site -> if (site == SourceSite.OTHER) sourceHost(task) else site.label }
 
 /** The kinds and sites worth offering to narrow the Library by, in their own order. */
 data class NarrowChoices(val kinds: List<FileKind>, val sites: List<SourceSite>) {

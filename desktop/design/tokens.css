@@ -19,6 +19,9 @@
   --muted: #615E58;
   --wash: rgb(26 25 23 / 0.04); /* hover tint on a control */
   --wash-strong: rgb(26 25 23 / 0.07); /* pressed, or a selected item */
+  /* A seek bar's track and how much has loaded on themed surfaces (3:1+ on ground and glass) */
+  --track: rgb(26 25 23 / 0.48);
+  --track-loaded: rgb(26 25 23 / 0.62);
   /* A scrollbar's thumb, and under the pointer */
   --scroll-thumb: rgb(26 25 23 / 0.2);
   --scroll-thumb-hover: rgb(26 25 23 / 0.36);
@@ -64,8 +67,10 @@
   --screen-shade: rgb(0 0 0 / 0.72);
   /* On the video's screen, whatever the theme: a control under the pointer, the seek bar's track, and how much has loaded */
   --screen-hover: rgb(255 255 255 / 0.16);
-  --screen-track: rgb(255 255 255 / 0.25);
-  --screen-loaded: rgb(255 255 255 / 0.4);
+  --screen-track: rgb(255 255 255 / 0.48);
+  --screen-loaded: rgb(255 255 255 / 0.68);
+  /* Home's hero: its second button's edge, and the track of how far it was watched */
+  --hero-track: rgb(255 255 255 / 0.25);
   /* A highlight marked on the seek bar */
   --screen-highlight: rgb(255 228 92 / 0.85);
   /* Words beside the time under the video, quieter than it: the chapter playing */
@@ -147,6 +152,8 @@
     --muted: #9A9893;
     --wash: rgb(255 255 255 / 0.05);
     --wash-strong: rgb(255 255 255 / 0.09);
+    --track: rgb(255 255 255 / 0.36);
+    --track-loaded: rgb(255 255 255 / 0.48);
     --scroll-thumb: rgb(255 255 255 / 0.18);
     --scroll-thumb-hover: rgb(255 255 255 / 0.32);
     --shadow: 0 8px 32px rgb(0 0 0 / 0.5);
@@ -168,6 +175,8 @@
   --muted: #9A9893;
   --wash: rgb(255 255 255 / 0.05);
   --wash-strong: rgb(255 255 255 / 0.09);
+  --track: rgb(255 255 255 / 0.36);
+  --track-loaded: rgb(255 255 255 / 0.48);
   --scroll-thumb: rgb(255 255 255 / 0.18);
   --scroll-thumb-hover: rgb(255 255 255 / 0.32);
   --shadow: 0 8px 32px rgb(0 0 0 / 0.5);

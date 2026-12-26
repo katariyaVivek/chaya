@@ -1694,7 +1694,7 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::download::testserver::{Behaviour, TestServer};
+    use crate::download::testserver::{Behaviour, Gate, TestServer};
     use std::sync::Arc;
 
     struct Setup {
@@ -4264,6 +4264,18 @@ mod tests {
         panic!("fake ffmpeg never wrote pid file {}", path.display());
     }
 
+    /// Waits until `server` has been asked for each of `paths`.
+    async fn wait_for_requests(server: &TestServer, paths: &[&str]) {
+        for _ in 0..1000 {
+            let requests = server.requests();
+            if paths.iter().all(|path| requests.iter().any(|r| r.contains(path))) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never asked for all of {paths:?}: {:?}", server.requests());
+    }
+
     async fn wait_until_not_running(manager: &Manager, id: u64) {
         for _ in 0..400 {
             if !lock(&manager.inner.running).contains_key(&id) {
@@ -5038,9 +5050,10 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             vec![("/first.mp4".into(), body(20_000)), ("/second.mp4".into(), body(20_000))],
             Behaviour::default(),
         );
+        let gate = Gate::default();
         let sub_server = TestServer::with_files(
             vec![("/subs.vtt".into(), vtt)],
-            Behaviour { response_delay: Duration::from_millis(900), ..Behaviour::default() },
+            Behaviour { on_path: HashMap::from([("/subs.vtt".into(), gate.hook())]), ..Behaviour::default() },
         );
         let s = setup(1);
 
@@ -5061,28 +5074,18 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             ..new_download(&s, &video_server, "Second.mp4")
         });
 
-        let started = Instant::now();
-        let second_done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
-        let elapsed = started.elapsed();
-        assert_eq!(second_done.state, State::Completed);
-        assert!(
-            elapsed < Duration::from_millis(600),
-            "second queued download waited {elapsed:?} for first download's slow subtitle fetch"
-        );
+        // The first download's subtitles are held back until the gate opens: the second can only end if its slot is free.
+        wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
 
-        // Wait until the slow subtitle request is in flight, then cancel/remove the first download and delete its file.
-        for _ in 0..200 {
-            if sub_server.requests().iter().any(|r| r.contains("/subs.vtt")) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // Once the slow subtitle request is in flight, cancel/remove the first download and delete its file.
+        wait_for_requests(&sub_server, &["/subs.vtt"]).await;
         s.manager.cancel(first.id);
         let _ = std::fs::remove_file(&first.path);
         assert!(!first.path.exists());
 
-        // Wait past the slow subtitle response delay and ensure no orphan .srt is written.
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // Now the subtitles arrive; give a late .srt time to be written.
+        gate.open();
+        tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(
             !first.path.with_file_name("First.en.srt").exists(),
             "must not write a late .srt beside a missing video file"
@@ -7208,9 +7211,10 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             vec![("/first.mp4".into(), body(20_000)), ("/second.mp4".into(), body(20_000))],
             Behaviour::default(),
         );
+        let gate = Gate::default();
         let sub_server = TestServer::with_files(
             vec![("/subs.vtt".into(), vtt)],
-            Behaviour { response_delay: Duration::from_millis(500), ..Behaviour::default() },
+            Behaviour { on_path: HashMap::from([("/subs.vtt".into(), gate.hook())]), ..Behaviour::default() },
         );
 
         let folder = tempfile::tempdir().unwrap();
@@ -7286,21 +7290,15 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             subtitles: None,
         });
 
-        // Slot must be released immediately so the second download completes before the 500ms subtitle delay.
-        let started = Instant::now();
-        let second_done = wait_for(&manager, second.id, |st| *st == State::Completed).await;
-        assert_eq!(second_done.state, State::Completed);
-        assert!(
-            started.elapsed() < Duration::from_millis(350),
-            "second download waited {:?} for first download's slow subtitle fetch",
-            started.elapsed()
-        );
+        // The first download's subtitles are held back until the gate opens: the second can only end if its slot is free.
+        wait_for(&manager, second.id, |st| *st == State::Completed).await;
 
         // Second download has no site subtitles, so SubtitlesSettled fires immediately.
         let second_settled = wait_for_settled(&events, second.id).await;
         assert_eq!(second_settled.state, State::Completed);
 
         // First download's SubtitlesSettled fires once after the delayed site subtitle file lands.
+        gate.open();
         let first_settled = wait_for_settled(&events, first.id).await;
         assert_eq!(first_settled.state, State::Completed);
         assert!(first_settled.path.with_file_name("First.es.srt").exists());
@@ -7595,9 +7593,13 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             vec![("/cancel_sub.mp4".into(), body(15_000)), ("/remove_sub.mp4".into(), body(15_000))],
             Behaviour::default(),
         );
+        let gate = Gate::default();
         let sub_server = TestServer::with_files(
             vec![("/cancel.vtt".into(), vtt.clone()), ("/remove.vtt".into(), vtt)],
-            Behaviour { response_delay: Duration::from_millis(450), ..Behaviour::default() },
+            Behaviour {
+                on_path: HashMap::from([("/cancel.vtt".into(), gate.hook()), ("/remove.vtt".into(), gate.hook())]),
+                ..Behaviour::default()
+            },
         );
         let s = setup(AT_ONCE);
 
@@ -7631,20 +7633,15 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             ..new_download(&s, &fast_video, "RemoveDuringSub.mp4")
         });
 
-        // Wait until both slow subtitle requests have reached the server.
-        for _ in 0..200 {
-            let reqs = sub_server.requests();
-            if reqs.iter().any(|r| r.contains("/cancel.vtt")) && reqs.iter().any(|r| r.contains("/remove.vtt")) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // Both are cancelled while the server holds their subtitles back.
+        wait_for_requests(&sub_server, &["/cancel.vtt", "/remove.vtt"]).await;
         s.manager.cancel(cancel_during_sub.id);
         let _ = std::fs::remove_file(&cancel_during_sub.path);
         s.manager.remove(remove_during_sub.id);
 
-        // Wait past the slow subtitle response delay.
-        tokio::time::sleep(Duration::from_millis(650)).await;
+        // Now the subtitles arrive; give a late event time to come.
+        gate.open();
+        tokio::time::sleep(Duration::from_millis(500)).await;
 
         let settled_ids: Vec<u64> = s
             .events

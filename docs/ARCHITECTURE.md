@@ -34,6 +34,15 @@ Two layers run in parallel and merge by normalized URL:
   capability issued per navigation and given only to the top-level document, so cross-origin
   iframes cannot call native code. Detection state is scoped to a navigation generation, so a
   late callback from an old page cannot touch the new one.
+- **Files a page saves** (its own Download button): WebView's `DownloadListener`, set in `createChayaWebView` and on the
+  throwaway popup, reports a `PageDownload` (`browser/PageFiles.kt`). `BrowserScreen` queues them, offers rather than
+  saves one that came without a recent touch or typed address (`AdBlockSession.personActedWithin`), and closes a tab
+  that was opened only for the file. A file on a server becomes a `DetectedMedia` with a `fileName` and goes through
+  `DownloadManager` like any other. WebView does not say a link's `download` name, and a `blob:` file is only in the
+  page, so `assets/detection/chaya_page_files.js` runs at every document's start: it offers the name of a clicked link
+  and holds the file behind it (the page may revoke its address at once), over a `WebMessageListener`. `PageFiles`
+  takes such a file 1 MB at a time, only for an address WebView reported, and `DownloadManager.saveReceived` lists it
+  once whole. `HttpDownloader` refuses a web page that comes in place of a file (`DownloadError.WebPageInstead`).
 - **Frames from other servers:** `assets/detection/chaya_frame_agent.js` runs at the start of every
   embedded frame's document (`WebViewCompat.addDocumentStartJavaScript`, origin rule `*`), never in
   the page itself. It reports video/audio elements and its player's fetch/XHR answers that are media
@@ -111,6 +120,8 @@ and video ads emptied on every site.
   counts as a redirect page (t.co's) only within a second of its document starting (`documentStarted`, from
   `onPageStarted`); an ad's timer, or a meta refresh, that fires later is stopped. A sign-in page is let through
   while the page is still on its way from what the person asked for.
+  A video or sound file on another site (by its extension) may be gone to on any tap, unless the lists name its host:
+  a Download button's script does that, and it is no ad's page.
 - `CosmeticRules` turns element-hiding rules into CSS. Rules for the site, and the few rules for
   every site that have no class or id to look up, go in the page script. The rest (about 13,000
   `.ad-banner`-style rules) are handed out by the classes and ids the page actually has: the script
@@ -175,9 +186,19 @@ and video ads emptied on every site.
   changes, and forgets any site no longer in it: the app's list is the only list.
   It stays in the listed site or folder but for one step, to the pages an album shows by their pictures.
 - `plugins.py` runs qBittorrent's search plugins, listed among the sites by their address on GitHub. The file is parsed
-  before it is kept, and run on its own thread with the `helpers` and `novaprinter` modules it expects made for that one
-  search. It cannot be stopped, so after 20 seconds its rows are taken and it is left to end at its next request. It is
-  not sandboxed: the apps' warning is the safeguard, and their `isPlugin` must cover every address `is_plugin` takes.
+  before it is kept, and never run in the engine on the phone but in `PluginBox` (`plugins/PluginBox.kt`,
+  `assets/plugins/`): Python compiled to WebAssembly (Pyodide, fetched by `fetchPyodide`, pinned by SHA-256), in a worker
+  of a hidden WebView, so in the process without permissions that Android gives web pages. Three walls, each enough by
+  itself: WebAssembly has no way out but what `worker.js` gives it, the page's Content-Security-Policy refuses scripts and
+  connections that are not its own, and `answerTo` answers nothing but the box's own files and `ask/<run>`. That is how a
+  plugin gets a page: a synchronous request, which `Pages` in `plugins.py` fetches from the public internet alone, without
+  cookies, 60 pages of 8 MB at most. What it tells is a stranger's words: rows are capped, and one that leads to a private
+  address is dropped. After 20 seconds its worker is ended. `runner.py` makes the `helpers` and `novaprinter` modules a
+  plugin expects, and `urllib`, ask that way.
+  On Windows the same runner is held by `box.py`: a process of the engine's own that runs CPython compiled to WASI in
+  Wasmtime, given its library to read and two pipes to ask and tell through, and nothing else; no window is needed. The first plugin takes some seconds,
+  while that Python is made ready for the processor, and it is kept in the cache folder. The apps' `isPlugin` must cover every address `is_plugin` takes.
+  `PluginBoxOnDeviceTest` sends plugins at the walls in a real WebView, `desktop/engine/test_box.py` at Windows' own.
 - Every name is scored by the engine itself (`score`, 0 to 100: each word's edit distance, longer words weighing more,
   a number as a longer word), so results of different places sort together.
 - `_still_there` asks each file's server for one byte before it is listed, each server once first, so a dead one is
@@ -273,6 +294,16 @@ faster than APKs ship, so the app fetches newer releases itself.
   connection or server still failing after that fails the archive for a later retry, and any other
   file still failing is skipped like a gone one, so one bad file never holds up the rest. The card
   counts files ("40 of 120 files"); those counts are not stored.
+- **Torrents** (`startTorrent`, `torrent/`) are the fifth kind, on Android 9 and newer. `LibtorrentDownloader` runs
+  libtorrent through libtorrent4j. Its session, which others can reach, exists only while a torrent downloads, and the
+  native library is first loaded then, never as the app starts. Files arrive in `<name>.items/files/`, with what is needed
+  to go on in `<name>.items/resume`; they stay there when whole, since moving them could be cut short: the task becomes
+  the first file and the others are inserted as finished tasks, in one transaction. More than 100 files are packed by
+  the archives' packer. The one session has each torrent once, so a second tap goes on with the one that is there. Alerts of
+  the library are freed when their handler returns: read them inside it. The library also replaces the handler of
+  SIGSEGV; Android's runtime keeps its own first, and the unit tests load Java's `libjsig` for the same. Tests:
+  `LibtorrentDownloaderTest` (a real torrent from a second session on the same computer, `Sharer`),
+  `DownloadManagerTorrentTest`, `BrowserPageDownloadTest`, and `TorrentOnDeviceTest` on a device.
 - `DownloadService` is the foreground service with progress and Pause/Cancel actions.
 - Finished files are copied to public storage (Movies/Music/Pictures/Downloads) through MediaStore.
 
@@ -337,6 +368,9 @@ faster than APKs ship, so the app fetches newer releases itself.
   when its size or time changed. The Library's search box asks it as the typing pauses (`DownloadsViewModel.searchLines`)
   for the videos the kind and site chips leave in view; `SaidRow` says how often the words are said and `SaidSheet`
   lists the lines, a tap playing from that time (`Screen.playerRoute(id, atMs)`).
+- **Files that are programs** (`library/FileRisk.kt`): `rememberCarefulOpener` stands before every place that opens a saved
+  file in another app, and asks first when the file's name or first bytes say it is an app. A new such place goes through it.
+  On Windows `open_download` does it with `core/src/risk.rs`, and opens the file when it is asked for again (`Warned`).
 - **The person's own videos** (`download/OwnVideo.kt`): The Library header's *Import from this phone* opens the picker
   (`OpenDocument`); `DownloadsViewModel.addOwnVideo` keeps the read permission and `DownloadManager.addOwnVideo` lists
   the file as a finished download whose address is `chaya-own:` plus the document's (`isOwn`, `ownUri`), playing
@@ -507,7 +541,7 @@ not another flag beside it.
 |---|---|---|---|
 | A download's life | `QUEUED → DOWNLOADING ⇄ PAUSED → COMPLETED \| FAILED \| CANCELLED` | `download/DownloadState` (its diagram and `isActive`, `isUnfinished`, `canResume`) | One enum, stored |
 | What a running download is doing | picture → sound → join; list → files → ZIP; Media3 pieces → *Saving as MP4* | `DownloadManager.runTracks`, `runArchive`, `startSavingAsFile` | Worked out from files on disk, so a killed app resumes |
-| What its card says it is doing | `FetchingPicture`, `FetchingSound`, `Joining`; `FindingPosts`, `FetchingFiles` (then *Making the ZIP*); `SavingAsMp4` | `download/DownloadStep`, `DownloadTask.step`; the card's text from `progressOf` | Sealed type, in memory only; dropped whenever the task stops running |
+| What its card says it is doing | `FetchingPicture`, `FetchingSound`, `Joining`; `FindingPosts`, `FetchingFiles` (then *Making the ZIP*); `FindingPeople`, `FromPeople`; `SavingAsMp4` | `download/DownloadStep`, `DownloadTask.step`; the card's text from `progressOf` | Sealed type, in memory only; dropped whenever the task stops running |
 | The sheet over the page | none, media, link, account, a stream's qualities, the ad blocker, the notification question (with its `AskedDownload`) | `browser/BrowserSheet`, `BrowserUiState.sheet` | One value: one sheet at a time, closed together on home or a tab switch, and on a new page except the ad blocker's (`forNewDocument`) |
 | Android's notification question | asked (the sentence), then waiting for Android's answer | `BrowserSheet.Notifications`, then `BrowserScreen`'s `awaitingPermission` | One value at each step; the answer is taken once (`answerNotifications`) |
 | A page | start screen, loading, loaded | `BrowserUiState.startedPage` / `finishedPage`, keyed by `navigationGeneration` | Pure functions; a late callback from an older document changes nothing |

@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -27,6 +28,8 @@ import androidx.compose.ui.unit.width
 import androidx.media3.common.util.UnstableApi
 import com.chaya.app.browser.NewTabPage
 import com.chaya.app.browser.TabSummary
+import com.chaya.app.detection.MediaSheetModel
+import com.chaya.app.detection.RankedMedia
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
@@ -36,6 +39,9 @@ import com.chaya.app.home.HomeContent
 import com.chaya.app.home.Welcome
 import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
+import com.chaya.app.model.DetectedMedia
+import com.chaya.app.model.DetectionSource
+import com.chaya.app.model.MediaKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
@@ -46,6 +52,16 @@ import com.chaya.app.platform.PlatformMedia
 import com.chaya.app.platform.PostItem
 import com.chaya.app.platform.ProfileMatch
 import com.chaya.app.streaming.StreamTrack
+import com.chaya.app.subtitles.Finding
+import com.chaya.app.subtitles.FoundHighlights
+import com.chaya.app.subtitles.Highlight
+import com.chaya.app.subtitles.SubtitleLine
+import com.chaya.app.ui.player.ChosenBar
+import com.chaya.app.ui.player.FixSheet
+import com.chaya.app.ui.player.HighlightsSheet
+import com.chaya.app.ui.player.NUDGES
+import com.chaya.app.ui.player.clipFacts
+import com.chaya.app.ui.player.nudgeLabel
 import com.chaya.app.ui.theme.ChayaTheme
 import kotlin.math.abs
 import org.junit.After
@@ -491,4 +507,212 @@ class FontScalingLayoutTest {
         }
         assertTrue("History at $history touches Bookmarks at $bookmarks", history.top >= bookmarks.bottom + 7.5.dp)
     }
+
+    private fun verifyDetectedMediaSheetStreamActions(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val stream = RankedMedia(
+            media = DetectedMedia(
+                url = "https://cdn.example/live/master.m3u8",
+                pageUrl = "https://example.com/watch",
+                mimeType = "application/x-mpegURL",
+                source = DetectionSource.MANIFEST,
+            ),
+            kind = MediaKind.STREAM,
+            title = "How the lighthouse keeper lives",
+            subtitle = "HLS stream · 1080p",
+            thumbnailUrl = null,
+            durationSeconds = 320.0,
+            videoHeight = 1080,
+            isLikelyAd = false,
+            score = 100,
+        )
+        setScaledContent {
+            DetectedMediaSheet(
+                model = MediaSheetModel(primary = stream, others = emptyList(), likelyAds = emptyList(), hiddenSegmentCount = 0),
+                onDismiss = {},
+                onDownload = {},
+                onChooseQuality = {},
+            )
+        }
+        assertButtonTextFits("Save", minHeight = 52.dp)
+        assertButtonTextFits("Quality", minHeight = 52.dp)
+        assertTextNotClipped("DetectedMediaSheet Save at ${scale}x", composeRule.onNodeWithText("Save", useUnmergedTree = true))
+        assertTextNotClipped("DetectedMediaSheet Quality at ${scale}x", composeRule.onNodeWithText("Quality", useUnmergedTree = true))
+
+        val save = composeRule.onNode(hasClickAction() and hasText("Save")).getUnclippedBoundsInRoot()
+        val quality = composeRule.onNode(hasClickAction() and hasText("Quality")).getUnclippedBoundsInRoot()
+        assertTrue("Save overflows 360dp at ${scale}x: $save", save.left >= -0.5.dp && save.right <= phoneWidth + 0.5.dp)
+        assertTrue("Quality overflows 360dp at ${scale}x: $quality", quality.left >= -0.5.dp && quality.right <= phoneWidth + 0.5.dp)
+        assertFalse("Save overlaps Quality at ${scale}x: $save vs $quality", overlaps(save, quality))
+        assertTrue("Quality should stack below Save at ${scale}x: save=$save quality=$quality", quality.top >= save.bottom + 7.5.dp)
+    }
+
+    @Test
+    fun `DetectedMediaSheet stacks Save and Quality cleanly at 1_5x font scale`() =
+        verifyDetectedMediaSheetStreamActions(1.5f)
+
+    @Test
+    fun `DetectedMediaSheet stacks Save and Quality cleanly at 2x font scale`() =
+        verifyDetectedMediaSheetStreamActions(2.0f)
+
+    private fun verifyFixSheetNudgeGrid(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        setScaledContent {
+            FixSheet(
+                line = SubtitleLine(start = 12_000L, end = 15_000L, text = "We left at dawn."),
+                atMs = 12_500L,
+                synced = null,
+                onKeep = { _, _ -> },
+                onSaidNow = {},
+                onNudge = {},
+                onDismiss = {},
+            )
+        }
+        val labels = NUDGES.map(::nudgeLabel)
+        val bounds = labels.associateWith { label ->
+            assertButtonTextFits(label, minHeight = 48.dp, scrollFirst = true)
+            assertTextNotClipped("FixSheet nudge $label at ${scale}x", composeRule.onNodeWithText(label, useUnmergedTree = true))
+            val rect = composeRule.onNode(hasClickAction() and hasText(label)).getUnclippedBoundsInRoot()
+            assertTrue("FixSheet $label overflows 360dp at ${scale}x: $rect", rect.left >= -0.5.dp && rect.right <= phoneWidth + 0.5.dp)
+            rect
+        }
+
+        val entries = bounds.entries.toList()
+        for (i in entries.indices) {
+            for (j in i + 1 until entries.size) {
+                assertFalse(
+                    "${entries[i].key} overlaps ${entries[j].key} at ${scale}x: ${entries[i].value} vs ${entries[j].value}",
+                    overlaps(entries[i].value, entries[j].value),
+                )
+            }
+        }
+
+        val r1a = bounds.getValue(labels[0])
+        val r1b = bounds.getValue(labels[1])
+        val r2a = bounds.getValue(labels[2])
+        val r2b = bounds.getValue(labels[3])
+        assertTrue("Second nudge row should wrap below first at ${scale}x: $r2a vs $r1a", r2a.top >= r1a.bottom + 7.5.dp)
+        assertTrue("Row 1 nudge heights should match at ${scale}x: ${r1a.height} vs ${r1b.height}", abs((r1a.height - r1b.height).value) <= 0.5f)
+        assertTrue("Row 2 nudge heights should match at ${scale}x: ${r2a.height} vs ${r2b.height}", abs((r2a.height - r2b.height).value) <= 0.5f)
+    }
+
+    @Test
+    fun `FixSheet nudges reflow into a 2x2 grid without clipping at 1_5x font scale`() =
+        verifyFixSheetNudgeGrid(1.5f)
+
+    @Test
+    fun `FixSheet nudges reflow into a 2x2 grid without clipping at 2x font scale`() =
+        verifyFixSheetNudgeGrid(2.0f)
+
+    private fun verifyChosenBarReflow(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val facts = clipFacts(12_000L, 31_000L)
+        setScaledContent {
+            ChosenBar(
+                count = 1,
+                start = 12_000L,
+                end = 31_000L,
+                onClip = {},
+                onFix = {},
+                onCancel = {},
+            )
+        }
+        val countNode = composeRule.onNodeWithText("1 line", useUnmergedTree = true).assertIsDisplayed()
+        val factsNode = composeRule.onNodeWithText(facts, useUnmergedTree = true).assertIsDisplayed()
+        assertTextNotClipped("ChosenBar count at ${scale}x", countNode)
+        assertTextNotClipped("ChosenBar facts at ${scale}x", factsNode)
+        assertButtonTextFits("Put right", minHeight = 48.dp)
+        assertButtonTextFits("Clip", minHeight = 48.dp)
+        assertTextNotClipped("ChosenBar Put right at ${scale}x", composeRule.onNodeWithText("Put right", useUnmergedTree = true))
+        assertTextNotClipped("ChosenBar Clip at ${scale}x", composeRule.onNodeWithText("Clip", useUnmergedTree = true))
+
+        val closeNode = composeRule.onNode(hasClickAction() and hasContentDescription("Stop choosing"))
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        val countBounds = countNode.getUnclippedBoundsInRoot()
+        val factsBounds = factsNode.getUnclippedBoundsInRoot()
+        val putRightBounds = composeRule.onNode(hasClickAction() and hasText("Put right")).getUnclippedBoundsInRoot()
+        val clipBounds = composeRule.onNode(hasClickAction() and hasText("Clip")).getUnclippedBoundsInRoot()
+        val closeBounds = closeNode.getUnclippedBoundsInRoot()
+
+        val all = listOf(
+            "1 line" to countBounds,
+            "facts" to factsBounds,
+            "Put right" to putRightBounds,
+            "Clip" to clipBounds,
+            "Stop choosing" to closeBounds,
+        )
+        all.forEach { (name, rect) ->
+            assertTrue("ChosenBar $name overflows 360dp at ${scale}x: $rect", rect.left >= -0.5.dp && rect.right <= phoneWidth + 0.5.dp)
+        }
+        for (i in all.indices) {
+            for (j in i + 1 until all.size) {
+                assertFalse(
+                    "ChosenBar ${all[i].first} overlaps ${all[j].first} at ${scale}x: ${all[i].second} vs ${all[j].second}",
+                    overlaps(all[i].second, all[j].second),
+                )
+            }
+        }
+        val summaryBottom = maxOf(countBounds.bottom, factsBounds.bottom)
+        assertTrue("Put right should sit below summary at ${scale}x: $putRightBounds vs $summaryBottom", putRightBounds.top >= summaryBottom - 0.5.dp)
+        assertTrue("Clip should sit below summary at ${scale}x: $clipBounds vs $summaryBottom", clipBounds.top >= summaryBottom - 0.5.dp)
+    }
+
+    @Test
+    fun `ChosenBar places actions below summary without crushing or clipping at 1_5x font scale`() =
+        verifyChosenBarReflow(1.5f)
+
+    @Test
+    fun `ChosenBar places actions below summary without crushing or clipping at 2x font scale`() =
+        verifyChosenBarReflow(2.0f)
+
+    private fun verifyHighlightsSheetHeaderReflow(scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val items = listOf(
+            Highlight("Opening argument", "Sets up the question clearly.", 0, 2, 10_000L, 42_000L),
+            Highlight("Key turning point", "Explains why the approach changed.", 5, 8, 95_000L, 140_000L),
+            Highlight("Final takeaway", "Summarises the result.", 12, 14, 210_000L, 250_000L),
+        )
+        val found = FoundHighlights(from = "en", model = "Groq · Llama 3.3 70B", made = 0L, items = items)
+        setScaledContent {
+            HighlightsSheet(
+                found = found,
+                state = Finding.Idle,
+                onPlay = {},
+                onFind = {},
+                onStop = {},
+                onSetUp = {},
+                onDismiss = {},
+                onClip = {},
+                onClipAll = {},
+                onRemove = {},
+            )
+        }
+        val headingText = "Highlights · ${found.model}"
+        val clipAllText = "Make clips of all ${items.size}"
+        val headingNode = composeRule.onNodeWithText(headingText, useUnmergedTree = true).assertIsDisplayed()
+        assertWhole("HighlightsSheet heading at ${scale}x", headingNode)
+        assertButtonTextFits(clipAllText, minHeight = 48.dp)
+        assertWhole("HighlightsSheet $clipAllText at ${scale}x", composeRule.onNodeWithText(clipAllText, useUnmergedTree = true))
+
+        val headingBounds = headingNode.getUnclippedBoundsInRoot()
+        val clipAllBounds = composeRule.onNode(hasClickAction() and hasText(clipAllText)).getUnclippedBoundsInRoot()
+        assertTrue("HighlightsSheet heading overflows 360dp at ${scale}x: $headingBounds", headingBounds.left >= -0.5.dp && headingBounds.right <= phoneWidth + 0.5.dp)
+        assertTrue("HighlightsSheet $clipAllText overflows 360dp at ${scale}x: $clipAllBounds", clipAllBounds.left >= -0.5.dp && clipAllBounds.right <= phoneWidth + 0.5.dp)
+        assertFalse("HighlightsSheet heading overlaps $clipAllText at ${scale}x: $headingBounds vs $clipAllBounds", overlaps(headingBounds, clipAllBounds))
+        assertTrue(
+            "HighlightsSheet $clipAllText should wrap below heading at ${scale}x: heading=$headingBounds button=$clipAllBounds",
+            clipAllBounds.top >= headingBounds.bottom - 0.5.dp,
+        )
+    }
+
+    @Test
+    fun `HighlightsSheet wraps Make clips of all below heading at 1_5x font scale`() =
+        verifyHighlightsSheetHeaderReflow(1.5f)
+
+    @Test
+    fun `HighlightsSheet wraps Make clips of all below heading at 2x font scale`() =
+        verifyHighlightsSheetHeaderReflow(2.0f)
 }

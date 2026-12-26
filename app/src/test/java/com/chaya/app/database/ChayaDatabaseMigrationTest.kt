@@ -512,6 +512,7 @@ class ChayaDatabaseMigrationTest {
             DownloadError.CouldNotCombine(RuntimeException("x")),
             DownloadError.Cancelled,
             DownloadError.RefusedAgain,
+            DownloadError.WebPageInstead,
             DownloadError.Unknown(RuntimeException("x")),
         )) {
             val (kind, code, message) = DownloadEntity.encodeError(original)

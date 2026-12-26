@@ -5,9 +5,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -24,12 +27,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.TranslationPlace
 import com.chaya.app.subtitles.VideoTranslations
+import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
@@ -75,22 +79,16 @@ fun TranslateSheet(
     var to by rememberSaveable { mutableStateOf(targets.first()) }
     PlayerSheet(onDismiss = onDismiss) {
         Heading("Translate from ${languageName(from)} into")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.selectableGroup().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             targets.forEach { tag ->
                 val chosen = tag == to
-                Surface(
+                RadioChoiceChip(
+                    label = languageName(tag),
+                    selected = chosen,
                     onClick = { to = tag },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (chosen) NightInk else NightContainer,
-                    modifier = Modifier.semantics { selected = chosen },
-                ) {
-                    Text(
-                        languageName(tag),
-                        color = if (chosen) NightGround else NightInk,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
+                    containerColor = if (chosen) NightInk else NightContainer,
+                    contentColor = if (chosen) NightGround else NightInk,
+                )
             }
         }
         when (state) {
@@ -135,22 +133,27 @@ fun TranslateSheet(
 
         if (translations.versions.isNotEmpty()) {
             Heading("Shown with the video")
-            VersionRow("Original only", "", chosen = translations.shown == null, onClick = { onShow(null) })
-            translations.versions.forEachIndexed { index, version ->
-                VersionRow(
-                    title = languageName(version.to),
-                    facts = version.model + if (version.whole) "" else " · ${version.done} of ${version.lines.size} lines",
-                    chosen = translations.shown == index,
-                    onClick = { onShow(index) },
-                    onDelete = { onDelete(index) },
-                )
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VersionRow("Original only", "", chosen = translations.shown == null, onClick = { onShow(null) })
+                translations.versions.forEachIndexed { index, version ->
+                    VersionRow(
+                        title = languageName(version.to),
+                        facts = version.model + if (version.whole) "" else " · ${version.done} of ${version.lines.size} lines",
+                        chosen = translations.shown == index,
+                        onClick = { onShow(index) },
+                        onDelete = { onDelete(index) },
+                    )
+                }
             }
             val shownAt = translations.shown
             val shown = shownAt?.let { translations.versions.getOrNull(it) }
             if (shownAt != null && shown != null) {
                 val original = languageName(from)
                 val translated = languageName(shown.to)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PlaceChip("$original and $translated", translations.place == TranslationPlace.UNDER) { onPlace(TranslationPlace.UNDER) }
                     PlaceChip("$translated only", translations.place == TranslationPlace.INSTEAD) { onPlace(TranslationPlace.INSTEAD) }
                 }
@@ -172,32 +175,32 @@ fun TranslateSheet(
 
 @Composable
 private fun PlaceChip(label: String, chosen: Boolean, onClick: () -> Unit) {
-    Surface(
+    RadioChoiceChip(
+        label = label,
+        selected = chosen,
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (chosen) NightInk else NightContainer,
-        modifier = Modifier.semantics { selected = chosen },
-    ) {
-        Text(
-            label,
-            color = if (chosen) NightGround else NightInk,
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
+        containerColor = if (chosen) NightInk else NightContainer,
+        contentColor = if (chosen) NightGround else NightInk,
+    )
 }
 
 @Composable
 private fun VersionRow(title: String, facts: String, chosen: Boolean, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (chosen) NightContainer else NightGround,
         border = BorderStroke(1.dp, if (chosen) NightInk else NightOutlineVariant),
-        modifier = Modifier.fillMaxWidth().semantics { selected = chosen },
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = MinTouchTarget)
+                    .selectable(selected = chosen, role = Role.RadioButton, onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium)
                 if (facts.isNotEmpty()) Text(facts, color = NightMuted, style = MaterialTheme.typography.bodyMedium)
             }

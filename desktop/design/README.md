@@ -49,7 +49,8 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 | `--border` | ink 6% | white 8% | The hairline edge of glass |
 | `--text` | `#1A1917` | `#F2F1EE` | Titles and body |
 | `--muted` | `#615E58` | `#9A9893` | Secondary lines, placeholders, idle icons |
-| `--wash`, `--wash-strong` | ink 4%, 7% | white 5%, 9% | Hover; pressed, selected, tracks and empty thumbnails |
+| `--wash`, `--wash-strong` | ink 4%, 7% | white 5%, 9% | Hover; pressed, selected, and empty thumbnails |
+| `--track`, `--track-loaded` | ink 48%, 62% | white 36%, 48% | Seek bar track and buffered progress on themed surfaces |
 | `--scroll-thumb`, `--scroll-thumb-hover` | ink 20%, 36% | white 18%, 32% | A scrollbar's thumb, and under the pointer |
 | `--shadow` | `0 1px 2px` 4% + `0 8px 24px` 6% | `0 8px 32px` 50% | Glass elevation |
 | `--focus` | `--text` | `--accent` | Focus rings and a focused field's edge |
@@ -61,7 +62,8 @@ attribute follows Windows (light or dark). `setTheme('day' | 'night' | 'system')
 
 Contrast, checked by the tests: text is 16:1 (Day) and 17:1 (Night). Muted is at least 4.9:1 on
 both the ground and the glass in both themes. `--signal` is at least 3:1 (4.52:1–5.60:1 in Day) on
-the ground, glass, and `--wash-strong` tracks in both themes.
+the ground, glass, and `--wash-strong` tracks in both themes, and `--track` / `--track-loaded` stay
+at least 3:1 on the ground and glass in both themes.
 
 **The accent is light, never paint.** Use `--accent` as a glow, a 1px edge, or a signal on always-dark
 surfaces (`--screen`, `--editor`); use `--signal` for 2px progress lines, ring strokes, highlight
@@ -169,7 +171,7 @@ button.send('complete');    // or 'fail', or 'cancel'
   a cancel goes back to `idle`, the pill ready to start again. `nextDownloadState()` is the whole
   machine.
 - A click starts, pauses and resumes. While the check shows, clicks wait.
-- **Paused:** the ring stops where it is and dims to 50%. Its light stops breathing.
+- **Paused:** the ring stops where it is and switches to opaque `--muted`. Its light stops breathing.
 - The ring shows at most 99% until the download really completes.
 - Width animates between measured values (the pill's label, the 40px ring), so the morph is a real
   change of shape. Height never changes.
@@ -208,7 +210,8 @@ found by name are Home's, in place of the video and the shelf until closed: *New
 kinds as chips, then rows as *Found on this page* has them, with a 104px 16:9 picture in place of the icon (which shows
 without one), each with *Open folder* and *Save*, *Look it up* for a video's page, *Open page*, or *Open in torrent app*.
 *Your sites* beside the title opens a panel above the chips: a field, the suggested plugin until it is added, and each site with what is known of it and *Remove*.
-A search plugin is warned of under the field, and added when Add is pressed again.
+A search plugin is warned of under the field, and added when Add is pressed again. A saved file that is a program is
+warned of the same way, in a notice, and opened when it is opened again.
 The *Looking in …* pill stands under what is already found.
 
 ### d. Download row

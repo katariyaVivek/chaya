@@ -1,14 +1,15 @@
 """Search plugins of qBittorrent's kind, added by their address on GitHub: which are taken, how one is asked, and that
 nothing one does can stop the engine. A local server stands in for GitHub and for the sites they search."""
+import gzip
 import importlib
 import json
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
+from chaya_engine import box
 from test_search import Web, names
 
 FILE = 'https://github.com/someone/plugins/blob/main/engines/moonsite.py'
@@ -38,6 +39,9 @@ class moonsite(object):
 '''
 
 
+RUNNER = Path(__file__).parents[2] / 'main/assets/plugins/runner.py'
+
+
 @pytest.fixture
 def web(monkeypatch, tmp_path):
     web = Web()
@@ -45,6 +49,8 @@ def web(monkeypatch, tmp_path):
     web.own = importlib.import_module('chaya_engine.own_sites')
     web.plugins = importlib.import_module('chaya_engine.plugins')
     web.cache = str(tmp_path)
+    # Windows' box but for its walls, which `desktop/engine/test_box.py` and `PluginBoxOnDeviceTest` test: this Python runs it
+    web.box = box.Box([sys.executable, '-c', box.INSIDE], RUNNER.read_text(encoding='utf-8'))
     monkeypatch.setattr(web.search, '_on_the_internet', lambda address: True)
     monkeypatch.setattr(web.plugins, '_RAW', web.address)
     monkeypatch.setenv('NO_PROXY', '127.0.0.1')
@@ -60,7 +66,7 @@ def publish(web, source=PLUGIN, name='moonsite'):
 
 
 def ask(web, *sites, words='moon', kind=None, newest=False):
-    return json.loads(web.search.search('mine', words, kind, web.cache, newest, list(sites)))
+    return json.loads(web.search.search('mine', words, kind, web.cache, newest, list(sites), web.box))
 
 
 def status(web, *sites):
@@ -167,47 +173,203 @@ class moonsite:
     assert ask(web, publish(web, source))['error']['kind'] == kind
 
 
-def test_a_plugin_that_never_ends_is_left_behind_with_what_it_found(web, monkeypatch):
-    monkeypatch.setattr(web.plugins, 'SECONDS', 0.3)
-    source = '''from novaprinter import prettyPrinter
-import time, threading
-ended = threading.Event()
-class moonsite:
-    def search(self, what):
-        try:
-            n = 0
-            while True:
-                n += 1
-                prettyPrinter({'name': f'Moon {n}', 'link': f'magnet:?xt=urn:btih:{n}', 'size': 1, 'seeds': 1})
-                time.sleep(0.05)
-        finally:
-            open(FILE, 'w').close()
-'''.replace('FILE', repr(str(Path(web.cache, 'ended'))))
+@pytest.mark.parametrize('ending, over', [('sys.exit(3)', 'late'), ('sys.exit(1)', 'Its process ended'), ('print("[]")', 'TypeError'),
+                                          ('print("moon")', 'JSONDecodeError'), ('print("9" * 400_000)', 'ValueError')])
+def test_what_a_plugin_told_is_kept_however_its_process_ends(web, ending, over):
+    program = f'''import json, sys
+sys.stdin.buffer.read(int.from_bytes(sys.stdin.buffer.read(4), 'big'))
+print(json.dumps({{'row': {GOOD!r}}}), flush=True)
+{ending}'''
+    answer = json.loads(box.Box([sys.executable, '-c', program], '').run('moonsite', '', 'moon', None))
+    assert answer['rows'] == [GOOD] and over in answer['over']
+
+
+@pytest.mark.parametrize('said', ['{"row": {"name": ' + '[' * 100_000 + ']' * 100_000 + '}}', '{"row": ' + '[' * 900 + ']' * 900 + '}', '{"row": {"name": {"a": 1}}}',
+                                  '{"over": ' + '[' * 100_000 + ']' * 100_000 + '}', '{"over": [[1]]}', '{"ask": ' + '[' * 900 + ']' * 900 + '}', '{"row": 7}'],
+                         ids=['deep row', 'less deep row', 'nested row', 'deep over', 'nested over', 'nested ask', 'no row'])
+def test_what_no_plugin_says_costs_only_that_plugin(web, said, tmp_path):
+    (tmp_path / 'said').write_text(json.dumps({'row': GOOD}) + '\n' + said + '\n')
+    program = f"print(open({str(tmp_path / 'said')!r}).read(), end='', flush=True)"
+    pages = web.plugins.Pages(20)
+    answer = json.loads(box.Box([sys.executable, '-c', program], '').run('moonsite', '', 'moon', pages))
+    assert answer['rows'] == [GOOD] and 'It said what no plugin says' in answer['over']
+
+
+def test_one_that_floods_is_ended_with_as_many_rows_as_are_taken(web):
+    program = 'while True: print(\'{"row": {}}\', flush=True)'
+    answer = json.loads(box.Box([sys.executable, '-c', program], '').run('moonsite', '', 'moon', None))
+    assert (len(answer['rows']), answer['over']) == (box.MOST_ROWS, None)
+
+
+def test_a_process_that_cannot_end_is_ended(web, monkeypatch):
+    monkeypatch.setattr(box, 'START_SECONDS', 0.5)
+    monkeypatch.setattr(box, 'SECONDS', 0)
     started = time.monotonic()
-    assert 'Moon 1' in names(ask(web, publish(web, source))['results'])
-    assert time.monotonic() - started < 5
-    until = time.monotonic() + 5
-    while not Path(web.cache, 'ended').exists() and time.monotonic() < until:
-        time.sleep(0.02)
-    assert Path(web.cache, 'ended').exists()  # and it stopped when it next told something
+    answer = json.loads(box.Box([sys.executable, '-c', 'import time; time.sleep(60)'], '').run('moonsite', '', 'moon', None))
+    assert answer == {'rows': [], 'over': 'Its process ended'} and time.monotonic() - started < 20
 
 
-def test_the_program_ends_with_its_answer_though_a_plugin_goes_on(web, tmp_path):
-    """The engine as Windows runs it (`desktop/engine/run.py`): a plugin's own threads must not hold it open."""
-    source = '''import time
-from concurrent.futures import ThreadPoolExecutor
+def test_a_plugin_stopped_with_nothing_found_took_too_long(web):
+    address = publish(web)
+    web.box = Says('{"rows": [], "over": "late"}')
+    assert ask(web, address)['error']['kind'] == 'network'
+
+
+def test_an_engine_that_carries_no_box_runs_no_plugin(web):
+    assert box.here(web.cache) is None
+
+
+# --- In the box ------------------------------------------------------------------------------------------------------
+
+
+def test_without_a_box_no_plugin_is_run(web):
+    web.json('/api', [{'name': 'Moon', 'link': f'magnet:?xt=urn:btih:{HASH}', 'size': 1, 'seeds': 1}])
+    address = publish(web)
+    assert ask(web, address)['results']
+    web.box = None
+    assert ask(web, address)['error']['kind'] == 'unavailable'
+
+
+def test_a_plugin_that_asks_for_pages_in_its_own_way_is_answered(web):
+    """As the suggested plugin does, with `urllib` rather than qBittorrent's helper."""
+    web.pages['/form'] = lambda request: (200, {}, json.dumps([request['method'], request['raw'].decode()]).encode())
+    web.pages['/moved'] = (302, {'Location': '/api'}, b'')
+    web.json('/api', ['Moon', 'and stars'])
+    source = '''import json, threading, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from novaprinter import prettyPrinter
 class moonsite:
+    def tell(self, name):
+        prettyPrinter({'name': f'Moon {name}', 'link': 'magnet:?xt=urn:btih:' + str(name), 'size': 1, 'seeds': 1})
     def search(self, what):
-        ThreadPoolExecutor(1).submit(time.sleep, 60)
+        request = urllib.request.Request('WEB/moved', headers={'Accept': 'application/json'})
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            self.tell(json.loads(answer.read().decode('utf-8'))[1])
+        self.tell(json.loads(urllib.request.urlopen('WEB/form', urllib.parse.urlencode({'q': what}).encode()).read()))
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        opener.addheaders = [('User-agent', 'moon')]
+        self.tell(opener.open('WEB/api').status)
+        try:
+            urllib.request.urlopen('WEB/gone')
+        except urllib.error.HTTPError as error:
+            self.tell(error.code)
+        with ThreadPoolExecutor(4) as pool:
+            for done in as_completed([pool.submit(str.upper, word) for word in ('a', 'b')]):
+                self.tell(done.result())
+        thread = threading.Thread(target=self.tell, args=('thread',))
+        thread.start()
+        thread.join()
 '''
-    kept = web.plugins.place(FILE, web.cache)
-    kept.parent.mkdir(parents=True)
-    kept.write_text(source)
-    root = Path(__file__).parents[4]
-    engine = tmp_path / 'engine'
-    engine.mkdir()
-    (engine / 'run.py').write_bytes((root / 'desktop/engine/run.py').read_bytes())
-    code = f'import sys, runpy; sys.path[:0] = {sys.path!r}; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")'
-    ran = subprocess.run([sys.executable, '-c', code, str(engine / 'run.py'), 'search', 'mine', '--cache', web.cache,
-                          '--site', FILE, '--', 'moon'], capture_output=True, text=True, timeout=30)
-    assert (ran.returncode, json.loads(ran.stdout.splitlines()[-1])) == (0, {'results': []}), ran.stderr
+    found = sorted(names(ask(web, publish(web, source))['results']))
+    assert found == sorted(['Moon and stars', "Moon ['POST', 'q=moon']", 'Moon 200', 'Moon 404', 'Moon A', 'Moon B', 'Moon thread'])
+
+
+@pytest.fixture
+def pages(web):
+    def answer(url, method='GET', pages=web.plugins.Pages(20), **more):
+        said = pages.answer(json.dumps({'url': url, 'method': method, **more}))
+        start = 4 + int.from_bytes(said[:4], 'big')
+        return json.loads(said[4:start]), said[start:]
+    return answer
+
+
+def test_a_plugin_is_given_pages_of_the_internet_alone(web, pages, monkeypatch):
+    web.pages['/api'] = (200, {'Content-Type': 'text/plain'}, b'moon')
+    about, page = pages(f'{web.address}/api')
+    assert (about['status'], about['headers']['Content-Type'], page) == (200, 'text/plain', b'moon')
+    # As it is outside this test, where the server is on this computer
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global)
+    seen = len(web.asked_for('/api'))
+    for address in (f'{web.address}/api', 'http://localhost/api', 'http://192.168.1.1/', 'http://169.254.169.254/', 'http://[::1]/',
+                    'http://2130706433/', 'file:///etc/passwd', 'ftp://example.org/', 'data:,moon', 'content://com.chaya.app/', ''):
+        about, page = pages(address)
+        assert ('error' in about, page) == (True, b''), address
+    assert len(web.asked_for('/api')) == seen
+
+
+def test_a_page_that_leads_onto_the_persons_network_is_not_followed(web, pages, monkeypatch):
+    web.pages['/router'] = (200, {}, b'secret')
+    web.pages['/away'] = (302, {'Location': web.address.replace('127.0.0.1', '127.0.0.2') + '/router'}, b'')
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: str(address) == '127.0.0.1')
+    about, page = pages(f'{web.address}/away')
+    assert ('error' in about, page, web.asked_for('/router')) == (True, b'', [])
+
+
+def test_a_plugin_is_not_given_pages_without_end(web, pages, monkeypatch):
+    web.pages['/api'] = (200, {}, b'moon')
+    web.pages['/long'] = (200, {}, b'x' * 3000)
+    web.pages['/round'] = (302, {'Location': '/round'}, b'')
+    monkeypatch.setattr(web.plugins.Pages, 'MOST_BYTES', 2000)
+    monkeypatch.setattr(web.plugins.Pages, 'MOST', 4)
+    one = web.plugins.Pages(20)
+    assert pages(f'{web.address}/long', pages=one) == ({'error': 'Too long a page'}, b'')
+    assert 'error' in pages(f'{web.address}/round', pages=one)[0]
+    assert [pages(f'{web.address}/api', pages=one)[1] for _ in range(3)] == [b'moon', b'moon', b'']
+    late = web.plugins.Pages(-1)
+    assert 'error' in pages(f'{web.address}/api', pages=late)[0]
+
+
+def test_a_page_is_asked_for_with_nothing_the_computer_keeps(web, tmp_path, monkeypatch):
+    kept = tmp_path / 'netrc'
+    kept.write_text('machine 127.0.0.1 login me password secret')
+    monkeypatch.setenv('NETRC', str(kept))
+    web.pages['/api'] = (200, {}, b'moon')
+    web.plugins.Pages(20).answer(json.dumps({'url': f'{web.address}/api', 'method': 'GET'}))
+    assert 'Authorization' not in web.asked_for('/api')[0]['headers']
+
+
+def test_a_page_packed_once_more_than_it_says_is_unpacked_but_not_without_end(web, pages, monkeypatch):
+    web.pages['/api'] = (200, {}, gzip.compress(b'moon' * 1000))
+    assert pages(f'{web.address}/api')[1] == b'moon' * 1000
+    monkeypatch.setattr(web.plugins.Pages, 'MOST_BYTES', 2000)
+    assert pages(f'{web.address}/api')[1] == b'moon' * 500
+
+
+def test_a_plugin_can_only_read(web, pages):
+    web.pages['/api'] = lambda request: (200, {}, json.dumps(request['headers']).encode())
+    assert 'error' in pages(f'{web.address}/api', method='DELETE')[0]
+    assert 'error' in pages(f'{web.address}/api', method='POST', data='A' * 200_000)[0]
+    assert web.asked_for('/api') == []
+    said = {name.lower(): value for name, value in json.loads(pages(f'{web.address}/api', headers={'Host': 'router', 'X-Moon': '1'})[1]).items()}
+    assert (said['host'], said['x-moon']) == (web.address.removeprefix('http://'), '1')
+
+
+@pytest.mark.parametrize('asked', ['', '[]', 'null', '{"url": 1}', '{"url": "http://[", "method": "GET"}', '{"url": {}, "method": []}',
+                                   '{"url": "https://example.org", "method": "GET", "headers": 3}'])
+def test_whatever_is_asked_there_is_an_answer(web, asked):
+    said = web.plugins.Pages(20).answer(asked)
+    assert 'error' in json.loads(said[4:])
+
+
+class Says:
+    """A plugin that has taken its box over: it says what it likes."""
+
+    def __init__(self, said):
+        self.said = said
+
+    def run(self, *_):
+        return self.said
+
+
+GOOD = {'name': 'Moon', 'link': f'magnet:?xt=urn:btih:{HASH}', 'size': 1, 'seeds': 1}
+
+
+@pytest.mark.parametrize('row', [
+    {'name': 'Moon', 'link': {}}, {'name': ['Moon'], 'link': 'magnet:?x', 'seeds': [1], 'pub_date': {}}, 7, None, {},
+    {'name': 'Moon', 'link': 'magnet:?x', 'seeds': float('inf'), 'size': float('nan')}, {'name': 'Moon ' * 300_000, 'link': 1},
+    {'name': 'Moon', 'link': 'http://192.168.1.1/reboot'}, {'name': 'Moon', 'link': 'http://router.local/x.torrent'},
+    {'name': 'Moon', 'link': 'http://localhost/'}, {'name': 'Moon', 'link': 'http://10.0.0.1/'}, {'name': 'Moon', 'link': 'http://['},
+    {'name': 'Moon', 'link': 'file:///etc/passwd'}, {'name': 'Moon', 'link': 'intent://x#Intent;end'}])
+def test_a_row_no_honest_plugin_tells_leads_nowhere_and_costs_only_itself(web, monkeypatch, row):
+    address = publish(web)
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda address: address.is_global)
+    web.box = Says(json.dumps({'rows': [row, GOOD], 'over': None}))
+    links = {result['url'] for result in ask(web, address)['results']}
+    assert GOOD['link'] in links and links <= {GOOD['link'], 'magnet:?x'}
+
+
+@pytest.mark.parametrize('said', ['', 'null', '[]', '{"rows": 3}', '{"rows": {"a": 1}}', '{"over": {"a": 1}}'])
+def test_a_box_that_says_nonsense_is_a_plugin_without_an_answer(web, said):
+    web.box = Says(said)
+    answer = ask(web, publish(web))
+    assert answer.get('results') == [] or answer['error']['kind'] == 'unavailable'

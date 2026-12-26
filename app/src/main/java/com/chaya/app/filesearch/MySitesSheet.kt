@@ -134,9 +134,9 @@ internal fun ColumnScope.MySitesContent(
     }
 }
 
-/** Said before a plugin is added. True to the word: the engine runs inside Chaya. */
-private const val PLUGIN_WARNING = "This is a search plugin: a program that runs inside Chaya and can reach everything Chaya can. " +
-    "Add it only if you trust who wrote it. Press add again to add it."
+/** Said before a plugin is added. True to the word: `plugins/PluginBox.kt`. */
+private const val PLUGIN_WARNING = "This is a search plugin: a program somebody else wrote. Chaya runs it sealed off from your files, downloads and sign-ins. " +
+    "It does see the words you search for, and can send them to any site. Press add again to add it."
 
 /** A site's address as people say it: "example.org/films"; a plugin by its name and who wrote it: "moonsite, by someone". */
 internal fun nameOf(address: String): String {

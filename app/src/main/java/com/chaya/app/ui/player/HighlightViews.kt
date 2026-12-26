@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -29,12 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Finding
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Highlight
+import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.NightContainer
@@ -43,6 +44,7 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
+import com.chaya.app.ui.theme.isLargeText
 
 /** How many highlights can be asked for. */
 val HIGHLIGHT_COUNTS = listOf(5, 10, 20)
@@ -95,11 +97,28 @@ fun HighlightsSheet(
     var count by rememberSaveable { mutableIntStateOf(HIGHLIGHT_COUNTS.first()) }
     PlayerSheet(onDismiss = onDismiss, spacing = 10.dp) {
         if (found != null && found.items.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Heading("Highlights · ${found.model}") }
-                if (onClipAll != null && found.items.size > 1) {
-                    TextButton(onClick = { onClipAll(found.items) }) {
-                        Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+            if (isLargeText()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Heading("Highlights · ${found.model}")
+                    if (onClipAll != null && found.items.size > 1) {
+                        TextButton(
+                            onClick = { onClipAll(found.items) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Heading("Highlights · ${found.model}") }
+                    if (onClipAll != null && found.items.size > 1) {
+                        TextButton(onClick = { onClipAll(found.items) }) {
+                            Text("Make clips of all ${found.items.size}", color = NightInk, style = MaterialTheme.typography.titleSmall)
+                        }
                     }
                 }
             }
@@ -147,22 +166,20 @@ fun HighlightsSheet(
             else -> {
                 if (state is Finding.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
                 Heading(if (found == null) "Find the moments worth watching" else "Find again")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     HIGHLIGHT_COUNTS.forEach { n ->
                         val chosen = n == count
-                        Surface(
+                        RadioChoiceChip(
+                            label = "$n",
+                            selected = chosen,
                             onClick = { count = n },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (chosen) NightInk else NightContainer,
-                            modifier = Modifier.semantics { selected = chosen },
-                        ) {
-                            Text(
-                                "$n",
-                                color = if (chosen) NightGround else NightInk,
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
-                        }
+                            containerColor = if (chosen) NightInk else NightContainer,
+                            contentColor = if (chosen) NightGround else NightInk,
+                        )
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

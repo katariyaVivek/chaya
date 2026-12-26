@@ -4,7 +4,10 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,7 +33,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.NewTabPage
 import com.chaya.app.browser.TabGridOverlay
+import com.chaya.app.browser.TabSummary
 import com.chaya.app.browser.ThoroughScanFabOverlay
+import com.chaya.app.detection.MediaSheetModel
+import com.chaya.app.detection.RankedMedia
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
@@ -40,6 +46,13 @@ import com.chaya.app.library.LibraryFiles
 import com.chaya.app.library.ZipItem
 import com.chaya.app.library.ZipLoadState
 import com.chaya.app.library.ZipView
+import com.chaya.app.model.DetectedMedia
+import com.chaya.app.model.DetectionSource
+import com.chaya.app.model.MediaKind
+import com.chaya.app.ui.components.DetectedMediaSheet
+import com.chaya.app.ui.components.ScrollBars
+import com.chaya.app.ui.components.TabGrid
+import com.chaya.app.ui.components.slidingBar
 import com.chaya.app.ui.navigation.chayaNavEnterTransition
 import com.chaya.app.ui.navigation.chayaNavPopEnterTransition
 import org.junit.After
@@ -620,6 +633,295 @@ class ReducedMotionTest {
             assertTrue(
                 "Expected vertical slide displacement when reduced motion is off ($midTops vs $settledTop)",
                 midTops.any { abs(it - settledTop) > 1f },
+            )
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // 9. Site 6: ScrollBars visibleFraction / slidingBar
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `ScrollBars slidingBar snaps immediately without tween under reduced motion`() {
+        assertScrollBarsSlide(reducedMotion = true)
+    }
+
+    @Test
+    fun `ScrollBars slidingBar animates smoothly when reduced motion is off`() {
+        assertScrollBarsSlide(reducedMotion = false)
+    }
+
+    private fun assertScrollBarsSlide(reducedMotion: Boolean) {
+        composeRule.mainClock.autoAdvance = false
+        val bars = ScrollBars(12f)
+        lateinit var fraction: State<Float>
+        composeRule.setContent {
+            ChayaTheme(reducedMotion = reducedMotion) {
+                fraction = bars.visibleFraction()
+                Box(Modifier.fillMaxWidth().height(80.dp).slidingBar(fraction).testTag("slidingBar"))
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        val fullHeight = composeRule.onNodeWithTag("slidingBar").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected non-zero initial height", fullHeight > 0f)
+
+        composeRule.runOnUiThread {
+            bars.start(100f)
+            bars.drag(20f, canHide = true)
+        }
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(80L)
+        val midHideHeight = composeRule.onNodeWithTag("slidingBar").fetchSemanticsNode().boundsInRoot.height
+
+        if (reducedMotion) {
+            assertEquals("Expected fraction == 0f immediately under reduced motion", 0f, fraction.value, 0.001f)
+            assertEquals("Expected collapsed height immediately under reduced motion", 0f, midHideHeight, 0.5f)
+        } else {
+            assertTrue(
+                "Expected slidingBar mid-hide height between 0 and full ($midHideHeight vs $fullHeight)",
+                midHideHeight in 1f..(fullHeight - 1f),
+            )
+        }
+
+        composeRule.mainClock.advanceTimeBy(500L)
+        assertEquals(0f, fraction.value, 0.001f)
+
+        composeRule.runOnUiThread {
+            bars.drag(40f, canHide = true)
+        }
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(80L)
+        val midShowHeight = composeRule.onNodeWithTag("slidingBar").fetchSemanticsNode().boundsInRoot.height
+
+        if (reducedMotion) {
+            assertEquals("Expected fraction == 1f immediately under reduced motion", 1f, fraction.value, 0.001f)
+            assertEquals("Expected full height immediately under reduced motion", fullHeight, midShowHeight, 0.5f)
+        } else {
+            assertTrue(
+                "Expected slidingBar mid-show height between 0 and full ($midShowHeight vs $fullHeight)",
+                midShowHeight in 1f..(fullHeight - 1f),
+            )
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // 10. Site 7: DetectedMediaSheet AdsToggle chevron rotation
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `DetectedMediaSheet AdsToggle chevron snaps rotation under reduced motion`() {
+        assertAdsChevronRotation(reducedMotion = true)
+    }
+
+    @Test
+    fun `DetectedMediaSheet AdsToggle chevron animates rotation when reduced motion is off`() {
+        assertAdsChevronRotation(reducedMotion = false)
+    }
+
+    private fun assertAdsChevronRotation(reducedMotion: Boolean) {
+        val ad = RankedMedia(
+            media = DetectedMedia(
+                url = "https://s0.2mdn.net/ad.mp4",
+                pageUrl = "https://site.example/watch",
+                mimeType = "video/mp4",
+                source = DetectionSource.NETWORK,
+            ),
+            kind = MediaKind.VIDEO,
+            title = "Ad 1",
+            subtitle = "Ad · 0:15 · MP4",
+            thumbnailUrl = null,
+            durationSeconds = 15.0,
+            videoHeight = null,
+            isLikelyAd = true,
+            score = 0,
+        )
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            ChayaTheme(reducedMotion = reducedMotion) {
+                DetectedMediaSheet(
+                    model = MediaSheetModel(null, emptyList(), listOf(ad), 0),
+                    onDismiss = {},
+                    onDownload = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+
+        fun readChevronRotation(): Float {
+            val iconLayout = composeRule.onNodeWithTag("adsChevron", useUnmergedTree = true)
+                .fetchSemanticsNode().layoutInfo
+            val rotationRegex = Regex("""rotationZ=([-0-9.]+)""")
+            for (mod in iconLayout.getModifierInfo()) {
+                val match = rotationRegex.find(mod.modifier.toString())
+                if (match != null) return match.groupValues[1].toFloat()
+            }
+            return 0f
+        }
+
+        assertEquals(0f, readChevronRotation(), 0.5f)
+
+        composeRule.onNodeWithContentDescription("Show likely ads").performClick()
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(32L)
+        val midExpandRotation = readChevronRotation()
+
+        if (reducedMotion) {
+            assertEquals("Expected chevron to snap to 180f under reduced motion", 180f, midExpandRotation, 0.5f)
+        } else {
+            assertTrue(
+                "Expected chevron mid-rotation between 0 and 180 when reduced motion is off ($midExpandRotation)",
+                midExpandRotation in 1f..179f,
+            )
+            composeRule.mainClock.advanceTimeBy(300L)
+            assertEquals(180f, readChevronRotation(), 0.5f)
+        }
+
+        composeRule.onNodeWithContentDescription("Hide likely ads").performClick()
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(32L)
+        val midCollapseRotation = readChevronRotation()
+
+        if (reducedMotion) {
+            assertEquals("Expected chevron to snap to 0f under reduced motion", 0f, midCollapseRotation, 0.5f)
+        } else {
+            assertTrue(
+                "Expected chevron mid-collapse rotation between 0 and 180 when reduced motion is off ($midCollapseRotation)",
+                midCollapseRotation in 1f..179f,
+            )
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // 11. Site 8: TabGrid lazy item reflow (Modifier.animateItem)
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `TabGrid skips item placement animation under reduced motion`() {
+        assertTabGridItemReflow(reducedMotion = true)
+    }
+
+    @Test
+    fun `TabGrid animates item placement when reduced motion is off`() {
+        assertTabGridItemReflow(reducedMotion = false)
+    }
+
+    private fun assertTabGridItemReflow(reducedMotion: Boolean) {
+        composeRule.mainClock.autoAdvance = false
+        val tabs = listOf(
+            TabSummary(1, "First tab", "https://first.example/"),
+            TabSummary(2, "Second tab", "https://second.example/"),
+        )
+        composeRule.setContent {
+            ChayaTheme(reducedMotion = reducedMotion) {
+                TabGrid(
+                    tabs = tabs,
+                    activeId = 1,
+                    onSelect = {},
+                    onClose = {},
+                    onNewTab = {},
+                    onCloseAll = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+        val initialLeft = composeRule.onNodeWithText("Second tab").fetchSemanticsNode().boundsInRoot.left
+
+        composeRule.onNodeWithContentDescription("Close First tab").performClick()
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(32L)
+        val midLeft = composeRule.onNodeWithText("Second tab").fetchSemanticsNode().boundsInRoot.left
+
+        composeRule.mainClock.advanceTimeBy(600L)
+        val settledLeft = composeRule.onNodeWithText("Second tab").fetchSemanticsNode().boundsInRoot.left
+
+        assertTrue("Expected Second tab to move from column 1 to column 0 ($initialLeft -> $settledLeft)", initialLeft > settledLeft + 20f)
+        if (reducedMotion) {
+            assertEquals("Expected no item placement animation under reduced motion", settledLeft, midLeft, 0.5f)
+        } else {
+            assertTrue(
+                "Expected item placement animation when reduced motion is off (mid=$midLeft, settled=$settledLeft)",
+                midLeft > settledLeft + 5f,
+            )
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // 12. Site 9: DownloadsScreen lazy item reflow (Modifier.animateItem)
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `DownloadsScreen skips item placement animation under reduced motion`() {
+        assertDownloadsItemReflow(reducedMotion = true)
+    }
+
+    @Test
+    fun `DownloadsScreen animates item placement when reduced motion is off`() {
+        assertDownloadsItemReflow(reducedMotion = false)
+    }
+
+    private fun assertDownloadsItemReflow(reducedMotion: Boolean) {
+        val dummyFiles = object : LibraryFiles {
+            override suspend fun frameFor(task: DownloadTask): File? = null
+            override suspend fun zipItems(task: DownloadTask) = Result.success(emptyList<ZipItem>())
+            override suspend fun zipFile(task: DownloadTask, item: ZipItem) = File(item.name)
+            override fun forget(task: DownloadTask) = Unit
+        }
+        val first = DownloadTask(
+            id = 1L,
+            url = "https://example.com/one.mp4",
+            pageUrl = "https://example.com/",
+            fileName = "one.mp4",
+            mimeType = "video/mp4",
+            state = DownloadState.PAUSED,
+            title = "First clip",
+        )
+        val second = DownloadTask(
+            id = 2L,
+            url = "https://example.com/two.mp4",
+            pageUrl = "https://example.com/",
+            fileName = "two.mp4",
+            mimeType = "video/mp4",
+            state = DownloadState.PAUSED,
+            title = "Second clip",
+        )
+        var tasks by mutableStateOf(listOf(first, second))
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            ChayaTheme(reducedMotion = reducedMotion) {
+                DownloadsContent(
+                    tasks = tasks,
+                    grid = false,
+                    onGridChange = {},
+                    files = dummyFiles,
+                    actions = DownloadActions(),
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+        val initialTop = composeRule.onNodeWithText("Second clip").fetchSemanticsNode().boundsInRoot.top
+
+        composeRule.runOnUiThread { tasks = listOf(second) }
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(32L)
+        val midTop = composeRule.onNodeWithText("Second clip").fetchSemanticsNode().boundsInRoot.top
+
+        composeRule.mainClock.advanceTimeBy(600L)
+        val settledTop = composeRule.onNodeWithText("Second clip").fetchSemanticsNode().boundsInRoot.top
+
+        assertTrue("Expected Second clip to move upward ($initialTop -> $settledTop)", initialTop > settledTop + 20f)
+        if (reducedMotion) {
+            assertEquals("Expected no item placement animation under reduced motion", settledTop, midTop, 0.5f)
+        } else {
+            assertTrue(
+                "Expected item placement animation when reduced motion is off (mid=$midTop, settled=$settledTop)",
+                midTop > settledTop + 5f,
             )
         }
     }

@@ -1,9 +1,14 @@
 package com.chaya.app.ui.player
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +34,7 @@ import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.isLargeText
 import kotlin.math.abs
 
 /** What moving the whole track a little does, as Windows offers it: earlier or later by these many milliseconds. */
@@ -129,16 +135,16 @@ fun FixSheet(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            NUDGES.forEach { by ->
-                Surface(
-                    onClick = { onNudge(by) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = NightContainer,
-                    modifier = Modifier.weight(1f).semantics {
-                        contentDescription = "Every line ${"%.1f".format(java.util.Locale.ROOT, abs(by) / 1000.0)} seconds ${if (by < 0) "earlier" else "later"}"
-                    },
-                ) {
+        val nudgeButton: @Composable RowScope.(Long) -> Unit = { by ->
+            Surface(
+                onClick = { onNudge(by) },
+                shape = RoundedCornerShape(12.dp),
+                color = NightContainer,
+                modifier = Modifier.weight(1f).fillMaxHeight().semantics {
+                    contentDescription = "Every line ${"%.1f".format(java.util.Locale.ROOT, abs(by) / 1000.0)} seconds ${if (by < 0) "earlier" else "later"}"
+                },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Text(
                         nudgeLabel(by),
                         color = NightInk,
@@ -147,6 +153,25 @@ fun FixSheet(
                         modifier = Modifier.padding(vertical = 12.dp).fillMaxWidth(),
                     )
                 }
+            }
+        }
+        if (isLargeText()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                NUDGES.chunked(2).forEach { pair ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    ) {
+                        pair.forEach { by -> nudgeButton(by) }
+                    }
+                }
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            ) {
+                NUDGES.forEach { by -> nudgeButton(by) }
             }
         }
     }

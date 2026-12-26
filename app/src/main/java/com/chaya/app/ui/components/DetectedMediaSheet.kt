@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +56,9 @@ import com.chaya.app.detection.RankedMedia
 import com.chaya.app.model.MediaKind
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.ChayaMotion
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.pressScale
 import com.chaya.app.ui.theme.rememberHaptics
 
@@ -230,7 +233,7 @@ private fun PrimaryMediaCard(
                 }
                 Spacer(Modifier.height(16.dp))
                 // Stage: one Save in ink, the strong control; for a stream, Quality beside it to pick another
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val saveButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                     Button(
                         onClick = {
                             haptics.saved()
@@ -241,8 +244,7 @@ private fun PrimaryMediaCard(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
-                        modifier = Modifier
-                            .weight(1f)
+                        modifier = buttonModifier
                             .heightIn(min = 52.dp)
                             .pressScale(0.98f),
                     ) {
@@ -254,16 +256,29 @@ private fun PrimaryMediaCard(
                         Spacer(Modifier.width(8.dp))
                         Text("Save", style = MaterialTheme.typography.titleMedium)
                     }
-                    // A stream's Save starts at the best quality; this is how to pick another.
-                    if (item.kind == MediaKind.STREAM) {
-                        OutlinedButton(
-                            onClick = { onChooseQuality(item) },
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .heightIn(min = 52.dp)
-                                .pressScale(0.98f),
-                        ) {
-                            Text("Quality", style = MaterialTheme.typography.titleMedium)
+                }
+                val qualityButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                    OutlinedButton(
+                        onClick = { onChooseQuality(item) },
+                        shape = CircleShape,
+                        modifier = buttonModifier
+                            .heightIn(min = 52.dp)
+                            .pressScale(0.98f),
+                    ) {
+                        Text("Quality", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                if (isLargeText() && item.kind == MediaKind.STREAM) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        saveButton(Modifier.fillMaxWidth())
+                        qualityButton(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        saveButton(Modifier.weight(1f))
+                        // A stream's Save starts at the best quality; this is how to pick another.
+                        if (item.kind == MediaKind.STREAM) {
+                            qualityButton(Modifier)
                         }
                     }
                 }
@@ -362,11 +377,16 @@ private fun MediaThumbnail(
 
 @Composable
 private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = ChayaMotion.tweenShort(),
-        label = "adsChevron",
-    )
+    val targetRotation = if (expanded) 180f else 0f
+    val rotation = if (LocalReducedMotion.current) {
+        targetRotation
+    } else {
+        animateFloatAsState(
+            targetValue = targetRotation,
+            animationSpec = ChayaMotion.tweenShort(),
+            label = "adsChevron",
+        ).value
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -386,7 +406,7 @@ private fun AdsToggle(count: Int, expanded: Boolean, onToggle: () -> Unit) {
             imageVector = ChayaIcons.ChevronDown,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.rotate(rotation),
+            modifier = Modifier.rotate(rotation).testTag("adsChevron"),
         )
     }
 }

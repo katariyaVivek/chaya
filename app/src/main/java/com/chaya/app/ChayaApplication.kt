@@ -20,6 +20,8 @@ import com.chaya.app.platform.PlatformEngine
 import com.chaya.app.platform.ProfileLister
 import com.chaya.app.platform.LinkRelookup
 import com.chaya.app.platform.WebViewSignIn
+import com.chaya.app.torrent.LibtorrentDownloader
+import com.chaya.app.torrent.TorrentDownloader
 import com.chaya.app.ui.theme.ThemeSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -251,6 +253,7 @@ class ChayaApplication : Application() {
             subtitles = subtitles,
             relookup = LinkRelookup(platformEngine, WebViewSignIn(this)),
             networkMonitor = networkMonitor,
+            torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
         )
         // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
         // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).

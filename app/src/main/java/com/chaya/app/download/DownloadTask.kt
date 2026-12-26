@@ -2,6 +2,7 @@ package com.chaya.app.download
 
 import com.chaya.app.streaming.StreamDownloader
 import com.chaya.app.subtitles.SubtitlePipeline
+import com.chaya.app.torrent.TorrentLink
 
 data class DownloadTask(
     val id: Long,
@@ -49,9 +50,12 @@ data class DownloadTask(
     /** A ZIP archive of many files (everything an account has posted), not one file. */
     val isArchive: Boolean get() = url.startsWith(ARCHIVE_SCHEME)
 
+    /** A torrent, or one file of it once it is whole: fetched from the people who share it, not from a site. */
+    val isTorrent: Boolean get() = TorrentLink.isOne(url)
+
     /** An HLS or DASH stream, downloaded into Media3's cache rather than to a file. */
     val isStream: Boolean
-        get() = StreamDownloader.isStreamingUrl(url) || StreamDownloader.isStreamingMime(mimeType)
+        get() = !isTorrent && (StreamDownloader.isStreamingUrl(url) || StreamDownloader.isStreamingMime(mimeType))
 
     /** A finished stream that still lives only in the cache: it plays in the app and can be saved as an MP4 file. */
     val canSaveAsFile: Boolean

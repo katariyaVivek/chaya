@@ -26,6 +26,9 @@ Store account, no third-party SDKs.
   anywhere and makes no request of its own. It cannot reach the app; the page's detector passes its
   findings on, and Chaya keeps only addresses the browser really loaded. A file from such a player
   is downloaded naming the player's page as the referrer, as the player's own requests do.
+- **Files a page saves.** A small script of Chaya's runs in each page and tells Chaya the name on a Download link that is
+  tapped, and keeps hold of a file the page made itself until it is saved. Chaya takes such a file only when the
+  browser says the page is saving it, and it goes from the page to your phone's storage and nowhere else.
 - **Storage.** Downloads are saved to app-private storage; on Android 10 and newer, each finished
   download is also copied to your phone's public media folders (Movies, Music, Pictures, Downloads), where
   other apps can see it. Download history (addresses, file names, progress) is kept in
@@ -112,14 +115,21 @@ Chaya talks only to the sites involved in what you do:
   the file's first byte, so those servers see your IP address, as they would if you opened the link. Chaya never asks
   an address on your own network this way. Chaya keeps no list of what you searched for; what a
   search found is held in memory for five minutes, so the same search does not ask again;
+- for a torrent, only when you download one: the people who share it, and the servers that bring them together (the
+  trackers its link names, and the public directory of torrents called DHT, reached first through dht.libtorrent.org and
+  the like). All of them can see your IP address and which torrent it is, and while it downloads Chaya gives the people
+  sharing it the parts of its files that you already have. It ends as soon as the download is done, paused or removed.
+  Chaya explains this before your first torrent, does not tell them which app you use, and gives them none of your
+  other files;
 - for the sites you list under *Your sites*, only when you list them, open that list or search: Chaya asks each site for
   its pages from your phone, with no cookies, and for sites with a search box of their own sends it the words you typed. The list, and
   what Chaya remembers of each site (titles, addresses, dates, the addresses of pictures), stay on your phone, and what
   is remembered of a site goes when you remove it;
 - a search plugin you add there is fetched from GitHub (raw.githubusercontent.com) once and kept on your phone. It is
-  somebody else's program: it is given the words you search for and contacts the site it was written for, and Chaya
-  cannot promise what else it does. Chaya comes with none, suggests one, and warns you before
-  any is added;
+  somebody else's program, so Chaya runs it sealed off: it cannot reach your files, your downloads, your sign-ins or the
+  devices on your network. It is given the words you search for, and Chaya fetches the web pages it asks for, without
+  cookies, from any site it names; so it can pass your words, and with them your IP address, to that site. Chaya comes
+  with none, suggests one, and says this before any is added;
 - for the ad blocker, about once a week (and the first time the browser opens, for the lists not
   shipped in the app), easylist.to, to fetch fresh copies of the EasyList and EasyPrivacy lists;
   easylist-downloads.adblockplus.org, for IndianList; ublockorigin.github.io, for uBlock Origin's lists and the
@@ -255,7 +265,7 @@ Chaya for Windows keeps the same promises, with these differences:
 - **Finding files by name** works as on the phone, only when you press *Find files*: the words go to the same places,
   the sites and search plugins you list under *Your sites* are read and asked in the same way, from your PC, and the
   servers of the files found are asked for each file's first byte. The list of your sites is kept in Chaya's own window
-  storage, and what is remembered of them in Chaya's own folder. A search plugin runs as a program of yours on the PC. A file saved this way is fetched without the
+  storage, and what is remembered of them in Chaya's own folder. A search plugin runs sealed off, as on the phone: Chaya fetches the pages it asks for, and it reaches nothing else of yours. A file saved this way is fetched without the
   browser's cookies.
 - **Searching what was said.** The find box over your downloads searches the subtitle files next to your saved
   videos, on your PC. Their lines are held in Chaya's memory while it runs, never written anywhere else and never
