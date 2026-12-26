@@ -901,13 +901,159 @@ class EngineUpdaterTest {
         assertEquals(emptyList<String>(), paths().filter { it.startsWith("/files/") })
         assertEquals(emptyList<String>(), compiled)
 
-        // With yt-dlp's failed release still the latest, a new gallery-dl is fetched on its own.
+        // With yt-dlp's failed release still the latest, a new gallery-dl is fetched on its own immediately.
         publish("gallery-dl", "1.33.0")
-        sets.skip(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0"))
         now += day
         assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
         assertEquals(bundled + ("gallery-dl" to "1.33.0"), sets.newest()!!.versions)
         assertEquals(listOf("gallery-dl-1.33.0.whl.download"), compiled)
+    }
+
+    /** Python runtime that reports healthy status except for units matching [brokenUnits]. */
+    private fun runtimeWithFailures(
+        brokenUnits: (Map<String, String>) -> Set<String>,
+    ): EngineRuntime = object : EngineRuntime {
+        private var inUse: List<File> = emptyList()
+        override fun use(files: List<File>) {
+            inUse = files
+        }
+
+        override fun drop() {
+            inUse = emptyList()
+        }
+
+        override fun status(): String {
+            val versions = bundled.toMutableMap()
+            inUse.forEach { versions[it.name.substringBeforeLast('-')] = it.name.substringAfterLast('-').removeSuffix(".zip") }
+            val failing = brokenUnits(versions)
+            return JSONObject().apply {
+                if ("yt-dlp" in failing) {
+                    put("yt_dlp", JSONObject.NULL)
+                    put("yt_dlp_ejs", JSONObject.NULL)
+                    put("provider_registered", false)
+                    put("yt_dlp_error", "ImportError: yt-dlp broken on purpose")
+                } else {
+                    put("yt_dlp", versions["yt-dlp"])
+                    put("yt_dlp_ejs", versions["yt-dlp-ejs"])
+                    put("provider_registered", true)
+                }
+                if ("gallery-dl" in failing) {
+                    put("gallery_dl", JSONObject.NULL)
+                    put("post_links_known", false)
+                    put("gallery_dl_error", "ImportError: gallery-dl broken on purpose")
+                } else {
+                    put("gallery_dl", versions["gallery-dl"])
+                    put("post_links_known", true)
+                }
+            }.toString()
+        }
+    }
+
+    @Test
+    fun `broken gallery-dl self-test skips only gallery-dl so healthy yt-dlp and newer yt-dlp still update`() = runBlocking {
+        // Day 1: both yt-dlp 2026.9.1 and broken gallery-dl 1.33.0 ship together.
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0")
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+
+        val python = runtimeWithFailures { versions ->
+            if (versions["gallery-dl"] == "1.33.0") setOf("gallery-dl") else emptySet()
+        }
+        assertNull(sets.activate(python))
+        assertTrue(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertEquals(emptyList<String>(), keptFiles())
+
+        // Day 2: healthy yt-dlp + yt-dlp-ejs downloads while broken gallery-dl stays on bundled fallback.
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        val day2Set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.32.16"), day2Set.versions)
+        assertEquals(listOf("yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
+        assertFalse(paths().any { it.contains("gallery_dl-1.33.0") })
+        assertEquals(day2Set.id, sets.activate(python)!!.id)
+
+        // Day 3: a newer yt-dlp 2026.9.2 ships while broken gallery-dl 1.33.0 is still latest on PyPI.
+        publish("yt-dlp", "2026.9.2", requires = listOf("yt-dlp-ejs==0.8.2; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.2")
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        val day3Set = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.2", "yt-dlp-ejs" to "0.8.2", "gallery-dl" to "1.32.16"), day3Set.versions)
+        assertFalse(paths().any { it.contains("gallery_dl-1.33.0") })
+        assertEquals(day3Set.id, sets.activate(python)!!.id)
+        assertFalse(keptFiles().any { it.endsWith(".tmp") })
+    }
+
+    @Test
+    fun `unattributed two-unit crash recovers by splitting units on the next check`() = runBlocking {
+        // Day 1: both units download together, then crash the process during checking (no JSON).
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0")
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertNull(sets.activate(brokenPython))
+        assertTrue(sets.isSkipped(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")))
+        assertFalse(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertEquals(emptyList<String>(), keptFiles())
+
+        // Day 2: combined set is skipped, so updater splits and tries yt-dlp alone first.
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        val splitSet = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.32.16"), splitSet.versions)
+        assertEquals(listOf("yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
+        assertFalse(paths().any { it.contains("gallery_dl-1.33.0") })
+
+        // Suppose yt-dlp 2026.9.1 was the one crashing: solo failure infers yt-dlp unit skip.
+        assertNull(sets.activate(brokenPython))
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertEquals(emptyList<String>(), keptFiles())
+
+        // Day 3: yt-dlp 2026.9.1 is skipped, so healthy gallery-dl 1.33.0 is fetched and activated.
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        val gdlOnly = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.8.19", "yt-dlp-ejs" to "0.8.0", "gallery-dl" to "1.33.0"), gdlOnly.versions)
+        assertEquals(listOf("gallery-dl-1.33.0.zip"), keptFiles())
+        assertFalse(paths().any { it.contains("yt_dlp-2026.9.1") })
+        assertEquals(gdlOnly.id, sets.activate(runtimeWithFailures { emptySet() })!!.id)
+    }
+
+    @Test
+    fun `unattributed two-unit crash where yt-dlp is healthy keeps yt-dlp and does not re-download gallery-dl on day 3`() = runBlocking {
+        publish("yt-dlp", "2026.9.1", requires = listOf("yt-dlp-ejs==0.8.1; extra == \"default\""))
+        publish("yt-dlp-ejs", "0.8.1")
+        publish("gallery-dl", "1.33.0")
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        assertNull(sets.activate(brokenPython))
+
+        // Day 2: splits to yt-dlp alone, which passes self-test.
+        now += day
+        assertEquals(EngineUpdater.Outcome.DOWNLOADED, updater().check())
+        val ytOnly = sets.newest()!!
+        assertEquals(mapOf("yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.32.16"), ytOnly.versions)
+        assertEquals(ytOnly.id, sets.activate(runtimeWithFailures { emptySet() })!!.id)
+
+        // Day 3: combined set is still skipped and yt-dlp is already kept; returns REFUSED without downloading wheels.
+        requests.clear()
+        compiled.clear()
+        now += day
+        assertEquals(EngineUpdater.Outcome.REFUSED, updater().check())
+        assertEquals(emptyList<String>(), paths().filter { it.startsWith("/files/") })
+        assertEquals(emptyList<String>(), compiled)
+        assertEquals(listOf("yt-dlp-2026.9.1.zip", "yt-dlp-ejs-0.8.1.zip"), keptFiles())
     }
 
     private companion object {

@@ -457,4 +457,219 @@ class EngineSetsTest {
         assertTrue(File(dir, "yt-dlp-2026.9.1.zip").exists())
         assertTrue(inFlight.exists())
     }
+
+    @Test
+    fun `gallery-dl import error skips only gallery-dl unit`() {
+        val sets = sets()
+        val set = fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val python = object : EngineRuntime {
+            override fun use(files: List<File>) = Unit
+            override fun drop() = Unit
+            override fun status(): String = JSONObject()
+                .put("yt_dlp", "2026.9.1")
+                .put("yt_dlp_ejs", "0.8.1")
+                .put("provider_registered", true)
+                .put("gallery_dl", JSONObject.NULL)
+                .put("post_links_known", false)
+                .put("gallery_dl_error", "ImportError: gallery-dl broken on purpose")
+                .toString()
+        }
+
+        assertNull(sets.activate(python))
+        assertTrue(sets.isSkipped(set.versions))
+        assertTrue(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isSkipped(bundled + ("yt-dlp" to "2026.9.1") + ("yt-dlp-ejs" to "0.8.1")))
+        assertTrue(sets.status.value.note!!.contains("gallery-dl broken on purpose"))
+    }
+
+    @Test
+    fun `post_links_known false skips only gallery-dl unit`() {
+        val sets = sets()
+        val set = fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val python = object : EngineRuntime {
+            override fun use(files: List<File>) = Unit
+            override fun drop() = Unit
+            override fun status(): String = JSONObject()
+                .put("yt_dlp", "2026.9.1")
+                .put("yt_dlp_ejs", "0.8.1")
+                .put("provider_registered", true)
+                .put("gallery_dl", "1.33.0")
+                .put("post_links_known", false)
+                .toString()
+        }
+
+        assertNull(sets.activate(python))
+        assertTrue(sets.isSkipped(set.versions))
+        assertTrue(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertTrue(sets.status.value.note!!.contains("gallery-dl did not know post links"))
+    }
+
+    @Test
+    fun `yt-dlp import error skips only yt-dlp unit`() {
+        val sets = sets()
+        val set = fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val python = object : EngineRuntime {
+            override fun use(files: List<File>) = Unit
+            override fun drop() = Unit
+            override fun status(): String = JSONObject()
+                .put("yt_dlp", JSONObject.NULL)
+                .put("yt_dlp_ejs", JSONObject.NULL)
+                .put("provider_registered", false)
+                .put("yt_dlp_error", "ImportError: yt-dlp broken on purpose")
+                .put("gallery_dl", "1.33.0")
+                .put("post_links_known", true)
+                .toString()
+        }
+
+        assertNull(sets.activate(python))
+        assertTrue(sets.isSkipped(set.versions))
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(sets.isSkipped(bundled + ("gallery-dl" to "1.33.0")))
+        assertTrue(sets.status.value.note!!.contains("yt-dlp broken on purpose"))
+    }
+
+    @Test
+    fun `provider_registered false skips only yt-dlp unit`() {
+        val sets = sets()
+        val set = fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val python = object : EngineRuntime {
+            override fun use(files: List<File>) = Unit
+            override fun drop() = Unit
+            override fun status(): String = JSONObject()
+                .put("yt_dlp", "2026.9.1")
+                .put("yt_dlp_ejs", "0.8.1")
+                .put("provider_registered", false)
+                .put("gallery_dl", "1.33.0")
+                .put("post_links_known", true)
+                .toString()
+        }
+
+        assertNull(sets.activate(python))
+        assertTrue(sets.isSkipped(set.versions))
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertTrue(sets.status.value.note!!.contains("YouTube solver did not register"))
+    }
+
+    @Test
+    fun `single-unit crash in checking infers and skips only the changed unit`() {
+        // 1. Only yt-dlp changed from bundled baseline.
+        val sets1 = sets()
+        val ytOnly = fetched(sets1, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1")
+        val stateFile = File(dir, "state.json")
+        var snapshot = ""
+        sets1.activate(FakePython(bundled).apply { duringCheck = { snapshot = stateFile.readText() } })
+        stateFile.writeText(snapshot)
+
+        val restarted1 = sets()
+        assertNull(restarted1.activate(FakePython(bundled)))
+        assertTrue(restarted1.isSkipped(ytOnly.versions))
+        assertTrue(restarted1.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(restarted1.isUnitSkipped("gallery-dl", bundled.getValue("gallery-dl")))
+
+        // 2. Trusted yt-dlp baseline, then only gallery-dl changes and crashes in checking.
+        val sets2 = sets()
+        fetched(sets2, 2, "yt-dlp" to "2026.9.2", "yt-dlp-ejs" to "0.8.2")
+        assertEquals("2026.9.2", sets2.activate(FakePython(bundled))!!.versions["yt-dlp"])
+
+        val sets3 = sets()
+        val withBadGdl = fetched(sets3, 3, "yt-dlp" to "2026.9.2", "yt-dlp-ejs" to "0.8.2", "gallery-dl" to "1.33.0")
+        var snapshot2 = ""
+        sets3.activate(FakePython(bundled).apply { duringCheck = { snapshot2 = stateFile.readText() } })
+        stateFile.writeText(snapshot2)
+
+        val restarted2 = sets()
+        val fallback = restarted2.activate(FakePython(bundled))!!
+        assertEquals("2026.9.2", fallback.versions["yt-dlp"])
+        assertEquals(bundled["gallery-dl"], fallback.versions["gallery-dl"])
+        assertTrue(restarted2.isSkipped(withBadGdl.versions))
+        assertTrue(restarted2.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(restarted2.isUnitSkipped("yt-dlp", "2026.9.2"))
+    }
+
+    @Test
+    fun `single-unit runFinished fallback infers and skips only the changed unit`() {
+        fetched(sets(), 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1").also { sets().activate(FakePython(bundled)) }
+        val combined = fetched(sets(), 2, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val sets = sets()
+        assertEquals(combined.id, sets.activate(FakePython(bundled))!!.id)
+
+        sets.runFinished(engineFailed = true)
+        sets.runFinished(engineFailed = true)
+
+        assertTrue(sets.isSkipped(combined.versions))
+        assertTrue(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+    }
+
+    @Test
+    fun `unattributed two-unit crash records combined set skip without skipping either unit`() {
+        val sets = sets()
+        val both = fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val stateFile = File(dir, "state.json")
+        var snapshot = ""
+        sets.activate(FakePython(bundled).apply { duringCheck = { snapshot = stateFile.readText() } })
+        stateFile.writeText(snapshot)
+
+        val restarted = sets()
+        assertNull(restarted.activate(FakePython(bundled)))
+        assertTrue(restarted.isSkipped(both.versions))
+        assertFalse(restarted.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(restarted.isUnitSkipped("gallery-dl", "1.33.0"))
+        assertFalse(restarted.isSkipped(bundled + ("yt-dlp" to "2026.9.1") + ("yt-dlp-ejs" to "0.8.1")))
+        assertFalse(restarted.isSkipped(bundled + ("gallery-dl" to "1.33.0")))
+    }
+
+    @Test
+    fun `APK upgrade clears both set-level and unit-level skip entries`() {
+        val oldSets = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 1)
+        val combined = bundled + ("yt-dlp" to "2026.9.1") + ("yt-dlp-ejs" to "0.8.1") + ("gallery-dl" to "1.33.0")
+        oldSets.skip(combined)
+        oldSets.skipUnit("yt-dlp", "2026.9.1")
+        oldSets.skipUnit("gallery-dl", "1.33.0")
+        assertTrue(oldSets.isSkipped(combined))
+        assertTrue(oldSets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertTrue(oldSets.isUnitSkipped("gallery-dl", "1.33.0"))
+
+        val upgraded = EngineSets(dir, bundled, pythonVersion = "3.13", appVersionCode = 2)
+        assertFalse(upgraded.isSkipped(combined))
+        assertFalse(upgraded.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(upgraded.isUnitSkipped("gallery-dl", "1.33.0"))
+    }
+
+    @Test
+    fun `yt-dlp-ejs version mismatch skips yt-dlp unit and runtime use error infers single changed unit`() {
+        val sets = sets()
+        fetched(sets, 1, "yt-dlp" to "2026.9.1", "yt-dlp-ejs" to "0.8.1", "gallery-dl" to "1.33.0")
+        val mismatchPython = object : EngineRuntime {
+            override fun use(files: List<File>) = Unit
+            override fun drop() = Unit
+            override fun status(): String = JSONObject()
+                .put("yt_dlp", "2026.9.1")
+                .put("yt_dlp_ejs", "0.8.0")
+                .put("provider_registered", true)
+                .put("gallery_dl", "1.33.0")
+                .put("post_links_known", true)
+                .toString()
+        }
+
+        assertNull(sets.activate(mismatchPython))
+        assertTrue(sets.isUnitSkipped("yt-dlp", "2026.9.1"))
+        assertFalse(sets.isUnitSkipped("gallery-dl", "1.33.0"))
+
+        val sets2 = sets()
+        fetched(sets2, 2, "gallery-dl" to "1.33.1")
+        val failingUsePython = object : EngineRuntime {
+            override fun use(files: List<File>) = throw RuntimeException("zip corrupt on use")
+            override fun drop() = Unit
+            override fun status(): String = error("should not reach status")
+        }
+
+        assertNull(sets2.activate(failingUsePython))
+        assertTrue(sets2.isUnitSkipped("gallery-dl", "1.33.1"))
+        assertFalse(sets2.isUnitSkipped("yt-dlp", bundled.getValue("yt-dlp")))
+    }
 }

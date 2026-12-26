@@ -48,6 +48,109 @@ def test_status_reports_what_the_engine_runs_on_and_that_the_solver_is_registere
     assert status['yt_dlp_ejs'].count('.') == 2
     assert status['gallery_dl'].count('.') == 2
     assert status['post_links_known'] is True
+    assert 'yt_dlp_error' not in status
+    assert 'gallery_dl_error' not in status
+
+
+def test_status_isolates_gallery_dl_import_error_while_reporting_healthy_yt_dlp(monkeypatch):
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+    for name in [k for k in sys.modules if k == 'gallery_dl' or k.startswith('gallery_dl.')]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == 'gallery_dl' or name.startswith('gallery_dl.'):
+            raise ImportError('gallery_dl broken on purpose')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', failing_import)
+
+    status = json.loads(selftest.status())
+
+    assert status['yt_dlp'].startswith('20')
+    assert status['yt_dlp_ejs'].count('.') == 2
+    assert status['provider_registered'] is True
+    assert 'yt_dlp_error' not in status
+    assert status['gallery_dl'] is None
+    assert status['post_links_known'] is False
+    assert 'ImportError: gallery_dl broken on purpose' in status['gallery_dl_error']
+    assert isinstance(status['files'], list)
+
+
+def test_status_isolates_gallery_dl_runtime_failure_while_reporting_healthy_yt_dlp(monkeypatch):
+    from gallery_dl import extractor as gdl_extractor
+
+    def broken_find(link):
+        raise RuntimeError('extractor crashed on purpose')
+
+    monkeypatch.setattr(gdl_extractor, 'find', broken_find)
+
+    status = json.loads(selftest.status())
+
+    assert status['yt_dlp'].startswith('20')
+    assert status['yt_dlp_ejs'].count('.') == 2
+    assert status['provider_registered'] is True
+    assert 'yt_dlp_error' not in status
+    assert status['gallery_dl'] is None
+    assert status['post_links_known'] is False
+    assert 'RuntimeError: extractor crashed on purpose' in status['gallery_dl_error']
+
+
+def test_status_isolates_yt_dlp_import_error_while_reporting_healthy_gallery_dl(monkeypatch):
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+    for name in [
+        k for k in sys.modules
+        if k == 'yt_dlp' or k.startswith('yt_dlp.') or k == 'chaya_engine.jsc_provider'
+    ]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == 'yt_dlp' or name.startswith('yt_dlp.'):
+            raise ImportError('yt_dlp broken on purpose')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', failing_import)
+
+    status = json.loads(selftest.status())
+
+    assert status['gallery_dl'].count('.') == 2
+    assert status['post_links_known'] is True
+    assert 'gallery_dl_error' not in status
+    assert status['yt_dlp'] is None
+    assert status['yt_dlp_ejs'] is None
+    assert status['provider_registered'] is False
+    assert 'ImportError: yt_dlp broken on purpose' in status['yt_dlp_error']
+
+
+def test_status_isolates_yt_dlp_ejs_import_error_while_reporting_healthy_gallery_dl(monkeypatch):
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+    for name in [k for k in sys.modules if k == 'yt_dlp_ejs' or k.startswith('yt_dlp_ejs.')]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == 'yt_dlp_ejs' or name.startswith('yt_dlp_ejs.'):
+            raise ImportError('yt_dlp_ejs broken on purpose')
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', failing_import)
+
+    status = json.loads(selftest.status())
+
+    assert status['gallery_dl'].count('.') == 2
+    assert status['post_links_known'] is True
+    assert 'gallery_dl_error' not in status
+    assert status['yt_dlp'] is None
+    assert status['yt_dlp_ejs'] is None
+    assert status['provider_registered'] is False
+    assert 'ImportError: yt_dlp_ejs broken on purpose' in status['yt_dlp_error']
 
 
 def test_the_solver_check_hands_yt_dlps_real_scripts_to_kotlin(fake_java, monkeypatch):
