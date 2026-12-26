@@ -14,12 +14,12 @@ CONSTANTS MaxRun, MaxCrashes, Tracks
 TwoTracks == "snd" \in Tracks
 NoRun == -1
 
-VARIABLES state,        \* "downloading" | "paused" | "failed" | "done" | "removed"
+VARIABLES state,        \* "downloading" | "waiting" | "paused" | "failed" | "done" | "removed"
           failKind,     \* "none" | "denied" | "other" (only non-"none" when state = "failed")
-          run,          \* runOf(id): 0 until the first pause, resume or removal
+          run,          \* runOf(id): 0 until the first pause, cancel, resume or removal
           mem,          \* the address (and identity) the task holds in memory
           db,           \* the address stored in Room, or "none" while there is no row
-          dbState,      \* the state stored in Room: "none" | "downloading" | "paused" | "failed" | "done"
+          dbState,      \* the state stored in Room: "none" | "downloading" | "waiting" | "paused" | "failed" | "done"
           dbFailKind,   \* the failure kind stored in Room: "none" | "denied" | "other"
           disk,         \* per track, what its bytes are: "none" | "old" | "fresh" | "mixed"
           full,         \* per track, every byte of the file its bytes belong to is there
@@ -52,7 +52,7 @@ vars == <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole,
           output, refreshes, resumers, handover, refreshedRun, writes, starting, removed, crashes, completing,
           exporting, gallery, exported, meta, dbMeta, metaSet, retries>>
 
-Resumable == {"paused", "failed"}
+Resumable == {"paused", "failed", "waiting"}
 None == [tr \in Tracks |-> "none"]
 No == [tr \in Tracks |-> FALSE]
 Now == [kind |-> "now", addr |-> "none", st |-> "none", fk |-> "none", mt |-> 0]
@@ -208,6 +208,9 @@ Callback(c) ==
      ELSE IF ~c.denied
      THEN \/ /\ state' = "failed" /\ failKind' = "other" /\ writes' = writes \cup {Now}
              /\ UNCHANGED <<refreshes, refreshedRun, retries>>
+          \/ \* network drop: waitForNetwork(id, run) moves DOWNLOADING -> WAITING_FOR_NETWORK without bumping run
+             /\ state' = "waiting" /\ failKind' = "none" /\ writes' = writes \cup {Now}
+             /\ UNCHANGED <<refreshes, refreshedRun, retries>>
           \/ \* multi-step archive continuation: schedule a run-bound delayed retry while staying DOWNLOADING
              /\ ~TwoTracks /\ retries = {}
              /\ retries' = retries \cup {c.run}
@@ -310,18 +313,19 @@ UpdateMeta ==
                  gallery, exported, dbMeta, retries>>
 
 (* ---- the person ---- *)
-Pause == /\ Shown /\ state = "downloading"
-         /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
-         \* Dropping the refresh future flips CancelOnDrop for in-flight/queued lookups.
-         /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
-         /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output,
-                        resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
-                        exported, meta, dbMeta, metaSet, retries>>
+Pause == \* atomic under lockOf(id): commit PAUSED (or CANCELLED) and bump run before stopping transfers
+  /\ Shown /\ state \in {"downloading", "waiting"}
+  /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
+  \* Dropping the refresh future flips CancelOnDrop for in-flight/queued lookups.
+  /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, disk, full, whole, cbs, done, joining, gen, output,
+                 resumers, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
+                 exported, meta, dbMeta, metaSet, retries>>
 
 CancelAll == \* WindowEvent::CloseRequested: pause_all() + ProcessRegistry::cancel_all()
   /\ Shown /\ run < MaxRun
-  /\ (state = "downloading" \/ \E f \in refreshes : f.phase \in {"queued", "lookup"} /\ ~f.cancelled)
-  /\ IF state = "downloading"
+  /\ (state \in {"downloading", "waiting"} \/ \E f \in refreshes : f.phase \in {"queued", "lookup"} /\ ~f.cancelled)
+  /\ IF state \in {"downloading", "waiting"}
      THEN /\ run' = run + 1 /\ xfers' = {} /\ state' = "paused" /\ failKind' = "none" /\ writes' = writes \cup {Now}
      ELSE UNCHANGED <<run, xfers, state, failKind, writes>>
   /\ refreshes' = {[f EXCEPT !.cancelled = IF f.phase \in {"queued", "lookup"} THEN TRUE ELSE f.cancelled] : f \in refreshes}
@@ -342,26 +346,37 @@ Remove == \* deleteTask: a new run, clear refreshedRun, cancel transfer & galler
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, cbs, done, joining, resumers, handover, starting, crashes,
                  completing, dbMeta, retries>>
 
-TapResume(k) ==  \* engine resumeDownload: canResume checked, a coroutine launched; retry decision deferred to ResumeTake
-  /\ Shown /\ state \in Resumable
+TapResume(k) ==  \* engine resumeDownload / auto-resume: canResume checked and startRun recorded; retry deferred to ResumeTake
+  /\ Shown /\ run < MaxRun /\ state \in Resumable
   /\ ~\E x \in resumers : x.id = k
-  /\ resumers' = resumers \cup {[id |-> k, phase |-> "await", retry |-> FALSE, myRun |-> 0]}
+  /\ resumers' = resumers \cup {[id |-> k, phase |-> "await", retry |-> FALSE, myRun |-> 0, startRun |-> run]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
                  gallery, exported, meta, dbMeta, metaSet, retries>>
 
-TapDirectResume(k) == \* non-engine resumeDownload (plain HTTP, stream, archive): canResume checked, no handover wait
-  /\ Shown /\ state \in Resumable /\ ~TwoTracks /\ ~handover /\ refreshes = {}
+TapDirectResume(k) == \* non-engine resumeDownload (plain HTTP, stream, archive): canResume checked, startRun recorded
+  /\ Shown /\ run < MaxRun /\ state \in Resumable /\ ~TwoTracks /\ ~handover /\ refreshes = {}
   /\ ~\E x \in resumers : x.id = k
-  /\ resumers' = resumers \cup {[id |-> k, phase |-> "direct", retry |-> FALSE, myRun |-> 0]}
+  /\ resumers' = resumers \cup {[id |-> k, phase |-> "direct", retry |-> FALSE, myRun |-> 0, startRun |-> run]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
                  output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
                  gallery, exported, meta, dbMeta, metaSet, retries>>
 
-DirectResume(x) == \* non-engine resume under lockOf(id): recheck Resumable, newRun, apply DOWNLOADING, start transfer
+StorageFullFail(x) == \* checkStorageForResume on low disk: fails only if run = x.startRun and state is still Resumable
+  /\ x \in resumers /\ x.phase \in {"await", "direct"}
+  /\ (run # x.startRun \/ state \in {"waiting", "paused"})
+  /\ resumers' = resumers \ {x}
+  /\ IF run = x.startRun /\ state \in Resumable
+     THEN /\ state' = "failed" /\ failKind' = "other" /\ writes' = writes \cup {Now}
+     ELSE UNCHANGED <<state, failKind, writes>>
+  /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen, output,
+                 refreshes, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
+                 exported, meta, dbMeta, metaSet, retries>>
+
+DirectResume(x) == \* non-engine resume under lockOf(id): require run = x.startRun and Resumable, newRun, start transfer
   /\ x \in resumers /\ x.phase = "direct" /\ ~handover
   /\ resumers' = resumers \ {x}
-  /\ IF state \notin Resumable
+  /\ IF run # x.startRun \/ state \notin Resumable
      THEN /\ NoGo /\ UNCHANGED <<state, failKind, run, refreshedRun, writes>>
      ELSE /\ state' = "downloading" /\ failKind' = "none" /\ run' = run + 1 /\ refreshedRun' = NoRun
           /\ writes' = writes \cup {Now}
@@ -377,9 +392,9 @@ ResumeAwait(x) == \* takeForResume: handovers[id]?.await(), outside the lock
                  output, refreshes, handover, refreshedRun, writes, starting, removed, crashes, completing, exporting,
                  gallery, exported, meta, dbMeta, metaSet, retries>>
 
-ResumeTake(x) == \* under lockOf(id): compute lookUpFirst from pre-resume state/failKind and tracks on disk
+ResumeTake(x) == \* under lockOf(id): require run = x.startRun and Resumable; compute lookUpFirst from pre-resume state
   /\ x \in resumers /\ x.phase = "take"
-  /\ IF state \notin Resumable
+  /\ IF run # x.startRun \/ state \notin Resumable
      THEN /\ resumers' = resumers \ {x}
           /\ UNCHANGED <<state, failKind, run, refreshedRun, writes>>
      ELSE IF handover
@@ -457,7 +472,7 @@ Step == \/ Insert \/ StartFirst
         \/ UpdateMeta
         \/ Pause \/ CancelAll \/ Remove
         \/ \E k \in 1..2 : TapResume(k) \/ TapDirectResume(k)
-        \/ \E x \in resumers : ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x) \/ DirectResume(x)
+        \/ \E x \in resumers : StorageFullFail(x) \/ ResumeAwait(x) \/ ResumeTake(x) \/ ResumeGo(x) \/ DirectResume(x)
         \/ \E w \in writes : Snap(w) \/ DbWrite(w)
         \/ Crash
 
@@ -494,6 +509,9 @@ AtMostOneLookupTurn == Cardinality({f \in refreshes : f.phase = "lookup"}) <= 1
 
 \* Any refresh whose run is no longer active has its CancelFlag set so it cannot hold Lookups::turn indefinitely.
 NoUnsignaledStaleLookup == \A f \in refreshes : (f.phase \in {"queued", "lookup"} /\ ~StillRunning(f.run)) => f.cancelled
+
+\* Every resume that claims the download must advance directly from the startRun it observed (no stale resurrection).
+ResumeMatchesStartRun == \A x \in resumers : x.phase = "ran" => x.myRun = x.startRun + 1
 
 RunBound == run <= MaxRun
 =============================================================================

@@ -24,6 +24,7 @@ interleaving against twelve rules, for one file (`DownloadRefresh.cfg`) and for 
 | `NoLeakedGallery` | removing a download never leaves a leaked MediaStore gallery entry once any in-flight export settles |
 | `RefreshedRunValid` | the run-scoped refresh claim is always unset or bound to a run no newer than the current run |
 | `MetaPreserved` | same-run metadata updates (such as `subtitlePipeline`) survive in-flight link refreshes |
+| `ResumeMatchesStartRun` | every resume that claims the download advances directly from the `startRun` it observed (no stale resurrection) |
 
 Run it after changing the run, refresh, pause, resume or completion code, and change the model with the code:
 
@@ -45,11 +46,15 @@ Modelled retry, refresh, completion and recovery actions:
   tracks on disk. `Callback` atomically checks `StillRunning(c.run)` and claims the run's refresh budget
   (`refreshedRun' = c.run`) or schedules a run-bound multi-step continuation (`retries`, modelling archive retry timers
   and listing continuations) under `lockOf(id)`, so a stale callback or timer never restarts a stopped or deleted task.
-- `ResumeTake` + `ResumeGo` and `TapDirectResume` + `DirectResume`: engine resumes compute the eager relookup decision
-  under `lockOf(id)` from pre-resume state, failure kind, and whether any track is still missing on disk
+- `ResumeTake` + `ResumeGo`, `TapDirectResume` + `DirectResume`, and `StorageFullFail`: every resume tap records
+  `startRun = run` before leaving `lockOf(id)` and requires `run = x.startRun` before claiming the download or failing
+  it for low disk space (`checkStorageForResume`), so a stale tap or low-disk check cannot resurrect or overwrite a
+  paused or cancelled download. `Pause` and `CancelAll` transition both `downloading` and `waiting`
+  (`WAITING_FOR_NETWORK`) atomically under `lockOf(id)` while bumping `run`. Engine resumes compute the eager relookup
+  decision under `lockOf(id)` from pre-resume state, failure kind, and whether any track is still missing on disk
   (`failKind = "denied" /\ HasMissingTrack(whole)`), so non-denied failures and join-only retries skip
   `refreshAddresses`. Non-engine resumes (plain HTTP, stream, archive) skip `handovers` and atomically recheck
-  `canResume`, bump `run`, apply `DOWNLOADING`, and start the transfer under `lockOf(id)`.
+  `startRun` and `canResume`, bump `run`, apply `DOWNLOADING`, and start the transfer under `lockOf(id)`.
 - `UpdateMeta` + `Publish`: same-run metadata updates (such as `updateSubtitlePipeline`) during an in-flight refresh
   survive `Publish` because `refreshAddresses` reads the live task under `lockOf(id)` rather than copying a stale
   snapshot.
