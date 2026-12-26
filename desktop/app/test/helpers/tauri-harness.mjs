@@ -624,7 +624,20 @@ export function createDom(html = htmlSource) {
 
     click() {
       if (this.disabled) return;
-      this.dispatchEvent(makeEvent('click', { bubbles: true }));
+      const ev = makeEvent('click', { bubbles: true });
+      this.dispatchEvent(ev);
+      if (!ev.defaultPrevented && this.tagName === 'BUTTON') {
+        const type = (this.getAttribute('type') || this.type || 'submit').toLowerCase();
+        if (type === 'submit') {
+          const form = this.closest('form');
+          if (form) form.requestSubmit(this);
+        }
+      }
+    }
+
+    requestSubmit(submitter) {
+      const ev = makeEvent('submit', { bubbles: true, cancelable: true, submitter: submitter ?? null });
+      this.dispatchEvent(ev);
     }
 
     play() { this.paused = false; return Promise.resolve(); }
