@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.chaya.app.torrent.rememberTorrentStarter
 import com.chaya.app.ui.components.HeaderButton
@@ -476,9 +478,16 @@ private fun opensAs(foundAs: FoundAs): String = when (foundAs) {
     FoundAs.TORRENT -> "Save it"
 }
 
+internal val LocalSearchThumbnailImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
+
 /** The result's picture; its kind's icon underneath shows through until it loads, or without one. */
 @Composable
 private fun Picture(file: FoundFile) {
+    val context = LocalContext.current
+    val imageLoader = LocalSearchThumbnailImageLoader.current ?: remember(context.applicationContext) {
+        SearchThumbnailLoader.forContext(context)
+    }
+    val thumbnailUrl = file.thumbnailUrl?.takeIf { it.startsWith("https://") }
     Box(
         modifier = Modifier
             .size(width = 104.dp, height = 64.dp)
@@ -492,10 +501,11 @@ private fun Picture(file: FoundFile) {
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(24.dp),
         )
-        if (file.thumbnailUrl != null) {
+        if (thumbnailUrl != null) {
             AsyncImage(
-                model = file.thumbnailUrl,
+                model = thumbnailUrl,
                 contentDescription = null,
+                imageLoader = imageLoader,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
             )
