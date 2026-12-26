@@ -154,7 +154,7 @@ class DownloadManagerFileNameReservationTest {
         // Deleting the first completed task must leave the second task's file intact.
         manager.deleteTask(tasks[0].id)
         assertTrue(awaitUntil { manager.downloads.value.size == 1 })
-        assertFalse(File(path1).exists())
+        assertTrue(awaitUntil { !File(path1).exists() })
         assertTrue("deleting one download must leave the other's finished file untouched", File(path2).isFile)
     }
 
@@ -195,7 +195,7 @@ class DownloadManagerFileNameReservationTest {
         // Delete the paused first download; the second's work file must remain untouched.
         manager.deleteTask(first.id)
         assertTrue(awaitUntil { manager.downloads.value.size == 1 })
-        assertFalse(firstPart.exists())
+        assertTrue(awaitUntil { !firstPart.exists() })
         assertTrue("second download's work file must not be deleted", secondPart.isFile)
         assertEquals(64L, secondPart.length())
     }

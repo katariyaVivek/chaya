@@ -7,29 +7,51 @@ import json
 import time
 
 
+def _error_summary(exc):
+    lines = str(exc).splitlines()
+    first = next((line.strip() for line in lines if line.strip()), '')
+    name = type(exc).__name__
+    return f'{name}: {first}' if first else name
+
+
 def status():
     """Versions of what the engine runs on, whether its YouTube challenge solver is registered, and whether
     gallery-dl (pictures in posts) recognises Instagram and X post links. Nothing here uses the network.
     A set of packages fetched from PyPI is trusted only once this reports its versions (EngineSets)."""
-    from gallery_dl import extractor as gdl_extractor
-    from gallery_dl.version import __version__ as gallery_dl_version
-    from yt_dlp.extractor.youtube.jsc._registry import _jsc_providers
-    from yt_dlp.version import __version__ as yt_dlp_version
-    import yt_dlp_ejs
-
-    from . import jsc_provider  # noqa: F401  (importing registers the provider)
     from . import paths
 
-    post_links = ('https://www.instagram.com/p/C0abcDEFghi/', 'https://x.com/someone/status/1234567890')
-    return json.dumps({
-        'yt_dlp': yt_dlp_version,
-        'yt_dlp_ejs': yt_dlp_ejs.version,
-        'provider_registered': 'ChayaQuickJS' in _jsc_providers.value,
-        'gallery_dl': gallery_dl_version,
-        'post_links_known': all(gdl_extractor.find(link) is not None for link in post_links),
-        # The updated copies in use (EngineSets), or nothing while the app's own copy is.
-        'files': paths.active(),
-    })
+    result = {}
+    try:
+        from yt_dlp.extractor.youtube.jsc._registry import _jsc_providers
+        from yt_dlp.version import __version__ as yt_dlp_version
+        import yt_dlp_ejs
+
+        from . import jsc_provider  # noqa: F401  (importing registers the provider)
+
+        result['yt_dlp'] = yt_dlp_version
+        result['yt_dlp_ejs'] = yt_dlp_ejs.version
+        result['provider_registered'] = 'ChayaQuickJS' in _jsc_providers.value
+    except Exception as exc:
+        result['yt_dlp'] = None
+        result['yt_dlp_ejs'] = None
+        result['provider_registered'] = False
+        result['yt_dlp_error'] = _error_summary(exc)
+
+    try:
+        from gallery_dl import extractor as gdl_extractor
+        from gallery_dl.version import __version__ as gallery_dl_version
+
+        post_links = ('https://www.instagram.com/p/C0abcDEFghi/', 'https://x.com/someone/status/1234567890')
+        result['gallery_dl'] = gallery_dl_version
+        result['post_links_known'] = all(gdl_extractor.find(link) is not None for link in post_links)
+    except Exception as exc:
+        result['gallery_dl'] = None
+        result['post_links_known'] = False
+        result['gallery_dl_error'] = _error_summary(exc)
+
+    # The updated copies in use (EngineSets), or nothing while the app's own copy is.
+    result['files'] = paths.active()
+    return json.dumps(result)
 
 
 def _solver_script(player):

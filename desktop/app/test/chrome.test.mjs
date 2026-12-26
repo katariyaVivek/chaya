@@ -3,7 +3,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { SPEEDS, nextSpeed } from '../ui/shortcuts.js';
 import { rovingIndex, applyRovingTabIndex, moveRovingFocus } from '../ui/player-keys.js';
 
@@ -1568,4 +1573,457 @@ test("Home's hero keeps its own track, so a stronger seek bar on the video leave
   assert.match(rule('.hero__watched') ?? '', /background:\s*var\(--hero-track\)/);
   const css = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
   assert.match(css, /--hero-track:\s*rgb\(255 255 255 \/ 0\.25\);/);
+});
+
+test('Find files and Your sites reflow inside @media (max-width: 56rem) without altering wide or page-level Found layouts', () => {
+  const remMediaBlocks = [...css.matchAll(/@media\s*\(\s*max-width:\s*56rem\s*\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  assert.ok(remMediaBlocks.length > 0, 'expected @media (max-width: 56rem) blocks in app.css');
+  const combined = remMediaBlocks.join('\n');
+
+  // 1. Narrow/200%-scaled Find files header, result rows, PR #429 inline lookup cards, actions, and Your sites
+  assert.match(
+    combined,
+    /body\.finding-files\s+\.main\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    'body.finding-files .main must constrain its grid track to minmax(0, 1fr) at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__head\s*\{[^}]*flex-wrap:\s*wrap\b/,
+    '.files__head must wrap at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__item\s*\{[^}]*flex-wrap:\s*wrap\b[^}]*align-items:\s*flex-start\b/,
+    '.files__found .found__item must wrap and align-items: flex-start at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    '.files__found .found__body must constrain its grid track to minmax(0, 1fr) at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__meta\s*\{[^}]*white-space:\s*normal\b[^}]*overflow-wrap:\s*anywhere\b/,
+    '.files__found .found__meta must wrap with overflow-wrap: anywhere at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__state\s*\{[^}]*min-width:\s*0\b/,
+    '.files__found .found__state must allow shrinking (min-width: 0) for inline lookup cards at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__state\s+\.card__meta\s*\{[^}]*overflow-wrap:\s*anywhere\b/,
+    '.files__found .found__state .card__meta must wrap long URLs at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__found\s+\.found__state\s+\.choice\s*\{[^}]*box-sizing:\s*border-box\b[^}]*flex-wrap:\s*wrap\b/,
+    '.files__found .found__state .choice must wrap cleanly without padding overflow at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__list\s+\.found__action\s*\{[^}]*flex:\s*1\s+0\s+100%[^}]*justify-content:\s*flex-start\b/,
+    '.files__list .found__action must wrap onto a full-width trailing row at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__site-add\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    '.files__site-add must stack into a single column at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__site\s*\{[^}]*flex-wrap:\s*wrap\b/,
+    '.files__site must wrap at 56rem',
+  );
+  assert.match(
+    combined,
+    /\.files__site\s+\.found__name\s*,\s*\.files__site\s+\.found__meta\s*\{[^}]*white-space:\s*normal\b[^}]*overflow-wrap:\s*anywhere\b[^}]*text-overflow:\s*clip\b/,
+    '.files__site .found__name and .found__meta must wrap without ellipsis clipping at 56rem',
+  );
+
+  // 2. Keep page-level .found__item untouched and preserve wide desktop layout above 56rem
+  assert.doesNotMatch(
+    combined,
+    /(?:^|\n)\s*\.found__item\s*\{/,
+    'narrow reflow must stay scoped to .files__found .found__item, not bare .found__item',
+  );
+  assert.doesNotMatch(rule('.files__head') ?? '', /flex-wrap:\s*wrap\b/, 'wide .files__head must stay single-row');
+  assert.match(rule('.files__found .found__icon') ?? '', /width:\s*104px\b/, 'wide thumbnail stays 104px');
+  assert.match(rule('.files__found .found__icon') ?? '', /aspect-ratio:\s*16\s*\/\s*9\b/, 'wide thumbnail stays 16:9');
+  assert.match(rule('.files__site-add') ?? '', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\b/, 'wide Your sites form stays two-column');
+
+  // 3. Cover all current Find files row entry paths in files.js (including PR #427 and PR #429)
+  const filesJs = read('files.js');
+  assert.match(filesJs, /Open in torrent app/);
+  assert.match(filesJs, /Open page/);
+  assert.match(filesJs, /Save…/);
+  assert.match(filesJs, /Open folder/);
+  assert.match(filesJs, /files__suggested/);
+  assert.match(filesJs, /files__site/);
+});
+
+test('Find files and Your sites render with zero horizontal overflow at 720px, 640px, and 200% text scaling while keeping wide layout unchanged', async (t) => {
+  const chromeBin = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].find((p) => p && existsSync(p));
+  if (!chromeBin) {
+    t.skip('headless Chromium binary not installed');
+    return;
+  }
+
+  const uiDir = fileURLToPath(new URL('../ui', import.meta.url));
+  const designDir = fileURLToPath(new URL('../../design', import.meta.url));
+  const mime = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.svg': 'image/svg+xml',
+  };
+
+  const server = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    const filePath =
+      urlPath === '/' || urlPath === '/index.html'
+        ? path.join(uiDir, 'index.html')
+        : urlPath.startsWith('/design/')
+          ? path.join(designDir, urlPath.slice('/design/'.length))
+          : path.join(uiDir, urlPath.slice(1));
+    if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': mime[path.extname(filePath)] || 'application/octet-stream' });
+    res.end(readFileSync(filePath));
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  async function measureWithFont(fontSize, viewports) {
+    const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'chaya-files-layout-'));
+    const defaultDir = path.join(userDataDir, 'Default');
+    mkdirSync(defaultDir, { recursive: true });
+    writeFileSync(
+      path.join(defaultDir, 'Preferences'),
+      JSON.stringify({ webkit: { webprefs: { default_font_size: fontSize, default_fixed_font_size: fontSize } } }),
+    );
+
+    const chrome = spawn(chromeBin, [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${userDataDir}`,
+      '--window-size=720,520',
+      'about:blank',
+    ]);
+
+    let ws = null;
+    try {
+      const wsUrl = await new Promise((resolve, reject) => {
+        chrome.stderr.on('data', (chunk) => {
+          const m = chunk.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/);
+          if (m) resolve(m[1]);
+        });
+        chrome.once('exit', (code) => reject(new Error(`Chrome exited early: ${code}`)));
+      });
+
+      const debugPort = new URL(wsUrl).port;
+      const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json();
+      const pageTarget = targets.find((entry) => entry.type === 'page');
+      ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => {
+        ws.addEventListener('open', resolve, { once: true });
+        ws.addEventListener('error', reject, { once: true });
+      });
+
+      let nextId = 1;
+      const pending = new Map();
+      const waiters = new Map();
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.id && pending.has(msg.id)) {
+          const { resolve, reject } = pending.get(msg.id);
+          pending.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message));
+          else resolve(msg.result);
+        } else if (msg.method && waiters.has(msg.method)) {
+          const list = waiters.get(msg.method);
+          waiters.delete(msg.method);
+          for (const resolve of list) resolve(msg.params);
+        }
+      });
+      const send = (method, params = {}) =>
+        new Promise((resolve, reject) => {
+          const id = nextId++;
+          pending.set(id, { resolve, reject });
+          ws.send(JSON.stringify({ id, method, params }));
+        });
+      const onceEvent = (method) =>
+        new Promise((resolve) => {
+          const list = waiters.get(method) ?? [];
+          list.push(resolve);
+          waiters.set(method, list);
+        });
+
+      await send('Page.enable');
+      await send('Runtime.enable');
+      await send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+          window.__TAURI__ = {
+            core: {
+              invoke: async (cmd) => {
+                if (cmd === 'list_downloads' || cmd === 'list_own' || cmd === 'read_sites') return [];
+                if (cmd === 'get_settings') return { theme: 'day', saveDir: '/tmp', clipboard: false, shield: true };
+                if (cmd === 'app_info') return { version: '1.0.0', engine: 'ready' };
+                return null;
+              },
+              convertFileSrc: (p) => p,
+            },
+            event: { listen: async () => () => {} },
+            window: {
+              getCurrentWindow: () => ({
+                setTheme: async () => {},
+                isFullscreen: async () => false,
+                setFullscreen: async () => {},
+                onResized: async () => () => {},
+              }),
+            },
+            app: { getVersion: async () => '1.0.0' },
+          };
+        `,
+      });
+
+      const loaded = onceEvent('Page.loadEventFired');
+      await send('Page.navigate', { url: `${baseUrl}/index.html` });
+      await loaded;
+
+      // Populate Find files and Your sites once with all current row variants (incl. PR #427 & #429)
+      await send('Runtime.evaluate', {
+        expression: `(() => {
+          document.body.classList.remove('browsing', 'showing-downloads');
+          document.body.classList.add('finding-files');
+          const box = document.getElementById('files');
+          box.hidden = false;
+          box.querySelector('.files__title').textContent = 'Files named “big buck bunny documentary”';
+
+          const sitesBox = document.getElementById('files-sites');
+          sitesBox.hidden = false;
+          const sugBtn = document.createElement('button');
+          sugBtn.type = 'button';
+          sugBtn.className = 'pill glass pressable';
+          sugBtn.textContent = 'Suggested plugin: Internet Archive torrents';
+          sitesBox.querySelector('.files__suggested').replaceChildren(sugBtn);
+
+          const sitesList = sitesBox.querySelector('ul.files__list');
+          const siteData = [
+            ['archive.example.org/collections/public-domain-cinema/restored-1960s-films/index', '1,248 files and pages'],
+            ['videos.community-media-archive.example.net/channels/nature-documentaries/2026', 'Does not let Chaya read it'],
+          ];
+          sitesList.replaceChildren(...siteData.map(([name, meta]) => {
+            const li = document.createElement('li');
+            li.className = 'files__site';
+            const body = document.createElement('div');
+            body.className = 'found__body';
+            const p1 = document.createElement('p');
+            p1.className = 'found__name';
+            p1.textContent = name;
+            const p2 = document.createElement('p');
+            p2.className = 'found__meta num';
+            p2.textContent = meta;
+            body.append(p1, p2);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pill glass pressable';
+            btn.textContent = 'Remove';
+            li.append(body, btn);
+            return li;
+          }));
+
+          const foundList = box.querySelector('.files__found');
+          const tpl = document.getElementById('found-template');
+          const lookupTpl = document.getElementById('lookup-template');
+          const mkPill = (label, primary = false) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = primary ? 'pill pill--primary glass pressable' : 'pill glass pressable';
+            b.textContent = label;
+            return b;
+          };
+
+          const rows = [
+            {
+              name: 'Big Buck Bunny 2008 1080p Restored Director Cut.mp4',
+              meta: 'Video · 412 MB · 9:56 · archive.org/details/BigBuckBunny',
+              actions: [mkPill('Open folder'), mkPill('Save', true)],
+            },
+            {
+              name: 'Nature Photography Gallery — Alpine Meadows and Glaciers (24 high-res photos)',
+              meta: 'Page · commons.wikimedia.org/wiki/Category:Alpine_Meadows',
+              actions: [mkPill('Open page'), mkPill('Save…', true)],
+              expandedCard: true,
+            },
+            {
+              name: 'Open Source Documentary Collection Complete Archive Torrent',
+              meta: 'Archive · 4.2 GB · Torrents',
+              actions: [mkPill('Open in torrent app')],
+            },
+          ];
+
+          foundList.replaceChildren(...rows.map((r) => {
+            const li = tpl.content.firstElementChild.cloneNode(true);
+            li.querySelector('.found__name').textContent = r.name;
+            li.querySelector('.found__meta').textContent = r.meta;
+            li.querySelector('.found__action').append(...r.actions);
+            if (r.expandedCard) {
+              const card = lookupTpl.content.firstElementChild.cloneNode(true);
+              card.querySelector('.card__title').textContent = 'commons.wikimedia.org files';
+              card.querySelector('.card__meta').textContent = 'https://commons.wikimedia.org/wiki/Category:Alpine_Meadows_and_Glaciers_High_Resolution_2026';
+              const choice = document.createElement('div');
+              choice.className = 'choice';
+              const lbl = document.createElement('span');
+              lbl.className = 'choice__label';
+              lbl.textContent = '24 pictures and 2 videos';
+              const det = document.createElement('span');
+              det.className = 'choice__detail';
+              det.textContent = 'each saved as it is';
+              choice.append(lbl, det);
+              const saveWrap = document.createElement('div');
+              saveWrap.className = 'card__save';
+              saveWrap.append(mkPill('Save', true));
+              card.querySelector('.card__state').append(choice, saveWrap);
+              li.querySelector('.found__state').append(card);
+            }
+            return li;
+          }));
+        })()`,
+      });
+
+      const results = [];
+      for (const vp of viewports) {
+        await send('Emulation.setDeviceMetricsOverride', {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        const { result } = await send('Runtime.evaluate', {
+          returnByValue: true,
+          expression: `(() => {
+            const box = document.getElementById('files');
+            void box.offsetHeight;
+            const mainRect = document.querySelector('.main').getBoundingClientRect();
+            const boxRect = box.getBoundingClientRect();
+            const m = (el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                w: r.width,
+                top: r.top,
+                bottom: r.bottom,
+                left: r.left,
+                right: r.right,
+                overflowX: Math.max(0, el.scrollWidth - el.clientWidth),
+                rightOverflow: Math.max(0, r.right - boxRect.right),
+              };
+            };
+            const siteAdd = box.querySelector('.files__site-add');
+            const items = [...box.querySelectorAll('.files__found .found__item')].map((li) => ({
+              item: m(li),
+              icon: m(li.querySelector('.found__icon')),
+              body: m(li.querySelector('.found__body')),
+              name: m(li.querySelector('.found__name')),
+              meta: m(li.querySelector('.found__meta')),
+              action: m(li.querySelector('.found__action')),
+            }));
+            const sites = [...box.querySelectorAll('.files__site')].map((li) => ({
+              row: m(li),
+              body: m(li.querySelector('.found__body')),
+              name: m(li.querySelector('.found__name')),
+              meta: m(li.querySelector('.found__meta')),
+            }));
+            return {
+              media56: window.matchMedia('(max-width: 56rem)').matches,
+              rootFontSize: parseFloat(getComputedStyle(document.documentElement).fontSize),
+              filesRightOverflowMain: Math.max(0, boxRect.right - mainRect.right),
+              files: m(box),
+              head: m(box.querySelector('.files__head')),
+              siteAdd: m(siteAdd),
+              siteInput: m(siteAdd.querySelector('input')),
+              siteAddBtn: m(siteAdd.querySelector('button')),
+              suggested: m(box.querySelector('.files__suggested')),
+              items,
+              sites,
+            };
+          })()`,
+        });
+        results.push({ ...vp, ...result.value });
+      }
+      return results;
+    } finally {
+      ws?.close();
+      const exited = new Promise((resolve) => chrome.once('exit', resolve));
+      chrome.kill();
+      await exited;
+      try {
+        rmSync(userDataDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+
+  try {
+    const standard = await measureWithFont(16, [
+      { label: '720x520 @ 100%', width: 720, height: 520, narrow: true },
+      { label: '640x520 @ 100%', width: 640, height: 520, narrow: true },
+      { label: '1100x760 @ 100%', width: 1100, height: 760, narrow: false },
+    ]);
+    const scaled = await measureWithFont(32, [
+      { label: '720x520 @ 200% text scaling', width: 720, height: 520, narrow: true },
+    ]);
+
+    for (const r of [...standard, ...scaled]) {
+      assert.equal(r.media56, r.narrow, `${r.label}: expected max-width:56rem=${r.narrow}`);
+      assert.ok(r.filesRightOverflowMain <= 1, `${r.label}: .files ran past .main by ${r.filesRightOverflowMain}px`);
+      if (r.narrow) {
+        assert.equal(r.files.overflowX, 0, `${r.label}: .files overflowed by ${r.files.overflowX}px`);
+        assert.equal(r.head.overflowX, 0, `${r.label}: .files__head overflowed by ${r.head.overflowX}px`);
+        assert.equal(r.siteAdd.overflowX, 0, `${r.label}: .files__site-add overflowed by ${r.siteAdd.overflowX}px`);
+        assert.equal(r.suggested.overflowX, 0, `${r.label}: .files__suggested overflowed by ${r.suggested.overflowX}px`);
+        assert.ok(r.siteAddBtn.top >= r.siteInput.bottom - 1, `${r.label}: Add button must stack below URL input`);
+
+        for (const [i, it] of r.items.entries()) {
+          assert.equal(it.item.overflowX, 0, `${r.label}: found__item[${i}] overflowed by ${it.item.overflowX}px`);
+          assert.ok(it.item.rightOverflow <= 1, `${r.label}: found__item[${i}] ran past .files by ${it.item.rightOverflow}px`);
+          assert.ok(it.icon.w >= 103 && it.icon.w <= 105, `${r.label}: found__icon[${i}] must stay 104px, got ${it.icon.w}`);
+          assert.ok(it.body.w >= 200, `${r.label}: found__body[${i}] collapsed to ${it.body.w}px`);
+          assert.equal(it.body.overflowX, 0, `${r.label}: found__body[${i}] overflowed by ${it.body.overflowX}px`);
+          assert.equal(it.name.overflowX, 0, `${r.label}: found__name[${i}] overflowed by ${it.name.overflowX}px`);
+          assert.equal(it.meta.overflowX, 0, `${r.label}: found__meta[${i}] overflowed by ${it.meta.overflowX}px`);
+          assert.ok(it.action.top >= it.body.bottom - 1, `${r.label}: found__action[${i}] must wrap below .found__body`);
+        }
+
+        for (const [i, s] of r.sites.entries()) {
+          assert.equal(s.row.overflowX, 0, `${r.label}: files__site[${i}] overflowed by ${s.row.overflowX}px`);
+          assert.ok(s.row.rightOverflow <= 1, `${r.label}: files__site[${i}] ran past .files by ${s.row.rightOverflow}px`);
+          assert.equal(s.name.overflowX, 0, `${r.label}: files__site[${i}] name clipped by ${s.name.overflowX}px`);
+          assert.equal(s.meta.overflowX, 0, `${r.label}: files__site[${i}] meta clipped by ${s.meta.overflowX}px`);
+        }
+      } else {
+        // Wide desktop layout above 56rem stays side-by-side
+        assert.ok(r.siteAddBtn.left >= r.siteInput.right - 1, `${r.label}: wide Your sites Add button stays beside input`);
+        for (const [i, it] of r.items.entries()) {
+          assert.ok(it.action.left >= it.body.right - 1, `${r.label}: wide found__action[${i}] stays beside .found__body`);
+        }
+      }
+    }
+  } finally {
+    server.close();
+  }
 });

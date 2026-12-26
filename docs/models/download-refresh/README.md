@@ -7,7 +7,7 @@ the step from a finished picture to its sound and on to the join, two-phase comp
 memory, persisting to Room before deleting intermediate tracks, and exporting to the gallery asynchronously), while the
 person pauses, resumes, taps Try again (twice) or removes it, late successes and failures arrive, Room's writes
 (address, state, error kind, metadata) land in any order, and Android ends the app at any point. TLC checks every
-interleaving against twelve rules, for one file (`DownloadRefresh.cfg`) and for a picture and a sound
+interleaving against fifteen rules, for one file (`DownloadRefresh.cfg`) and for a picture and a sound
 (`DownloadRefreshTracks.cfg`):
 
 | Rule | What it means for the person |
@@ -15,9 +15,11 @@ interleaving against twelve rules, for one file (`DownloadRefresh.cfg`) and for 
 | `NeverMixed` | a partial file never holds bytes of two different files |
 | `PauseStands` | paused, failed, finished or removed, nothing is being fetched |
 | `OneTransfer` | one transfer at a time per download |
+| `QuiescentBeforeStart` | no new transfer starts while a retiring writer is still active |
 | `DiskMatchesStore` | the bytes on disk belong to the address stored in Room, so a restart resumes the right file |
 | `WholeIsWhole` | a track's `.part` is renamed to the whole file only once all of it is there |
 | `RemovedStaysGone` | a removed download does not come back after a restart |
+| `RemovedFilesGone` | once post-quiescence delete cleanup finishes, no retiring writer recreates deleted files |
 | `JoinedIsCurrent` | a finished picture-and-sound download holds the file joined from the tracks of the address it has |
 | `NeverStuck` | a download that says it is downloading always has a transfer, a callback, a lookup or a join under way |
 | `ArtifactsKeptUntilPersisted` | intermediate tracks are never deleted before `COMPLETED` is persisted in Room |
@@ -35,7 +37,7 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -c
 java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
 ```
 
-Each ends with "No error has been found" (about 2,707,000 and 3,452,000 distinct states, ~49s and ~65s). A rule that
+Each ends with "No error has been found" (about 9,550,000 and 12,375,000 distinct states, ~3.5 min and ~5 min). A rule that
 breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
 
 Modelled retry, refresh, completion and recovery actions:
