@@ -49,7 +49,7 @@ internal object SearchThumbnailLoader {
         .followRedirects(false)
         .followSslRedirects(false)
         .dns(PublicOnlyDns(delegate = dns, isPublic = isPublic))
-        .addInterceptor(HttpsOnlyRedirectInterceptor(maxRedirects = maxRedirects))
+        .addInterceptor(HttpsOnlyRedirectInterceptor(maxRedirects = maxRedirects, isPublic = isPublic))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
@@ -94,6 +94,7 @@ internal class PublicOnlyDns(
  */
 internal class HttpsOnlyRedirectInterceptor(
     private val maxRedirects: Int = MAX_REDIRECTS,
+    private val isPublic: (InetAddress) -> Boolean = ::isPublicAddress,
 ) : Interceptor {
 
     init {
@@ -111,6 +112,7 @@ internal class HttpsOnlyRedirectInterceptor(
             if (!currentRequest.url.isHttps) {
                 throw ProtocolException("Blocked non-HTTPS thumbnail request")
             }
+            refuseLocalAddress(currentRequest.url.host)
 
             val response = chain.proceed(currentRequest)
             if (response.code !in REDIRECT_CODES) {
@@ -143,6 +145,14 @@ internal class HttpsOnlyRedirectInterceptor(
                 statusCode = statusCode,
             )
             redirectCount++
+        }
+    }
+
+    /** OkHttp connects to a host that is already an address without asking [PublicOnlyDns], so it is checked here. */
+    private fun refuseLocalAddress(host: String) {
+        val isAddress = ':' in host || host.all { it.isDigit() || it == '.' }
+        if (isAddress && !isPublic(InetAddress.getByName(host))) {
+            throw UnknownHostException("Blocked non-public address $host")
         }
     }
 

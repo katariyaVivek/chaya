@@ -287,6 +287,28 @@ class SearchThumbnailLoaderTest {
     }
 
     @Test
+    fun `blocks local addresses written as numbers, asked for or redirected to`() {
+        // OkHttp never asks its Dns about a host that is already an address. 127.0.0.1 stands in for a public server.
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val client = testClient(dns = dnsOf { listOf(loopback) }, isPublic = { it == loopback || isPublicAddress(it) })
+        // 2130706434 is 127.0.0.2 written as one number
+        for (host in listOf("127.0.0.2", "2130706434", "[::1]")) {
+            val server = startHttpsServer()
+            val local = "https://$host:${server.port}/admin.png"
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", local))
+            for ((url, reached) in listOf(local to 0, "https://public.example:${server.port}/start.png" to 1)) {
+                try {
+                    client.newCall(Request.Builder().url(url).build()).execute().close()
+                    fail("Expected $host to be blocked, from $url")
+                } catch (_: UnknownHostException) {
+                    // expected: refused before connecting, which would fail differently
+                }
+                assertEquals("requests after $url", reached, server.requestCount)
+            }
+        }
+    }
+
+    @Test
     fun `allows up to three HTTPS redirects and rejects a fourth redirect`() {
         val server = startHttpsServer()
         val loopback = InetAddress.getByName("127.0.0.1")
