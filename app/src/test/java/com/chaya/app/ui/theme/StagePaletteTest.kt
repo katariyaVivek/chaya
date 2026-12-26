@@ -6,6 +6,13 @@ import com.chaya.app.browser.addressBarContainerColor
 import com.chaya.app.browser.addressBarPlaceholderColor
 import com.chaya.app.download.DownloadState
 import com.chaya.app.downloads.stateDotColor
+import com.chaya.app.home.CardGround
+import com.chaya.app.home.CardQuiet
+import com.chaya.app.home.CardWords
+import com.chaya.app.home.DECK_TEXT_SCRIM_ALPHA
+import com.chaya.app.home.DeckProgressTrack
+import com.chaya.app.home.SoundGrounds
+import com.chaya.app.home.groundOf
 import com.chaya.app.library.VIEWER_COUNTER_ALPHA
 import com.chaya.app.library.VIEWER_TOP_BAR_SCRIM_ALPHA
 import com.chaya.app.ui.player.PLAYING_TRANSLATED_LINE_ALPHA
@@ -206,5 +213,32 @@ class StagePaletteTest {
         assertEquals(StageAmber, DarkExtendedColors.signal)
         assertEquals(StageAmber, LightExtendedColors.signalOnPrimary)
         assertEquals(DayAmberDeep, DarkExtendedColors.signalOnPrimary)
+    }
+
+    private fun deckGrounds(): List<Pair<String, Color>> = buildList {
+        add("CardGround" to CardGround)
+        SoundGrounds.forEachIndexed { index, color -> add("SoundGrounds[$index]" to color) }
+        add("CoverLooks.groundOf(white)" to groundOf(intArrayOf(0xFFFFFF)))
+        add("CoverLooks.groundOf(red)" to groundOf(intArrayOf(0xFF0000)))
+        add("CoverLooks.groundOf(green)" to groundOf(intArrayOf(0x00FF00)))
+        add("CoverLooks.groundOf(blue)" to groundOf(intArrayOf(0x0000FF)))
+        add("DARK_ENOUGH limit (#454545)" to Color(0xFF454545))
+    }
+
+    @Test
+    fun `Home deck card words and quiet label stay readable over a white tall cover on every ground`() {
+        for ((name, ground) in deckGrounds()) {
+            val effectiveGround = compositeOver(ground.copy(alpha = DECK_TEXT_SCRIM_ALPHA), Color.White)
+            assertReadable("DeckCard CardWords on $name over white", CardWords, effectiveGround, at = 9.0)
+            assertReadable("DeckCard CardQuiet on $name over white", CardQuiet, effectiveGround, at = 4.5)
+        }
+    }
+
+    @Test
+    fun `Home deck progress track meets non-text contrast against every ground and filled progress`() {
+        for ((name, ground) in deckGrounds()) {
+            assertReadable("DeckProgressTrack on $name", DeckProgressTrack, ground, at = 3.0)
+        }
+        assertReadable("DeckCard CardWords on DeckProgressTrack", CardWords, DeckProgressTrack, at = 3.0)
     }
 }

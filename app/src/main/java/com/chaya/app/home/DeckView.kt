@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -285,9 +286,14 @@ private fun GraphicsLayerScope.lay(index: Int, place: Float, landing: Float, on:
 }
 
 /** A card's words are white on its picture's own colour, made this dark; before the picture is there, on this. */
-private val CardGround = Color(0xFF2A2830)
-private val CardWords = Color.White
-private val CardQuiet = Color.White.copy(alpha = 0.8f)
+internal val CardGround = Color(0xFF2A2830)
+internal val CardWords = Color.White
+internal val CardQuiet = Color.White.copy(alpha = 0.8f)
+internal const val DECK_TEXT_SCRIM_ALPHA = 1f
+internal val DeckProgressTrack = Color(0xFF939393)
+internal const val DECK_TEXT_FEATHER_TAG = "deck-text-feather"
+internal const val DECK_TEXT_BAND_TAG = "deck-text-band"
+internal const val DECK_PROGRESS_TRACK_TAG = "deck-progress-track"
 
 /** A saved thing's card: its picture, going over into its own colour at the foot, why it is here, its name and Play. */
 @Composable
@@ -337,26 +343,50 @@ private fun DeckCard(item: LibraryItem, why: String, watched: Watched?, files: L
                 Icon(icon, contentDescription = null, tint = CardGround, modifier = Modifier.size(28.dp))
             }
         }
-        if (isLargeText()) {
-            Column(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                titleBlock(Modifier.fillMaxWidth())
-                playCircle()
-            }
-        } else {
-            Row(
-                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                titleBlock(Modifier.weight(1f))
-                playCircle()
+        Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag(DECK_TEXT_FEATHER_TAG)
+                    .background(Brush.verticalGradient(0f to ground.copy(alpha = 0f), 1f to ground.copy(alpha = DECK_TEXT_SCRIM_ALPHA))),
+            )
+            if (isLargeText()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(DECK_TEXT_BAND_TAG)
+                        .background(ground.copy(alpha = DECK_TEXT_SCRIM_ALPHA))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    titleBlock(Modifier.fillMaxWidth())
+                    playCircle()
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(DECK_TEXT_BAND_TAG)
+                        .background(ground.copy(alpha = DECK_TEXT_SCRIM_ALPHA))
+                        .padding(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    titleBlock(Modifier.weight(1f))
+                    playCircle()
+                }
             }
         }
         if (watched != null && watched.lengthMs > 0) {
-            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(CardWords.copy(alpha = 0.3f))) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .testTag(DECK_PROGRESS_TRACK_TAG)
+                    .background(DeckProgressTrack),
+            ) {
                 Box(Modifier.fillMaxWidth((watched.atMs.toFloat() / watched.lengthMs).coerceIn(0f, 1f)).fillMaxHeight().background(CardWords))
             }
         }
@@ -411,7 +441,7 @@ private fun SoundBars(id: Long, modifier: Modifier) {
     }
 }
 
-private val SoundGrounds = listOf(Color(0xFF5A3B2E), Color(0xFF3C4A3A), Color(0xFF2F4350), Color(0xFF4B3448))
+internal val SoundGrounds = listOf(Color(0xFF5A3B2E), Color(0xFF3C4A3A), Color(0xFF2F4350), Color(0xFF4B3448))
 private fun soundGround(id: Long) = SoundGrounds[(id % SoundGrounds.size).toInt().let(::abs)]
 
 /** What a card takes from its picture: the colour it goes over into, and whether it is tall enough to fill the card. */
