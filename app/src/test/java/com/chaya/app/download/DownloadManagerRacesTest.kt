@@ -1169,12 +1169,12 @@ class DownloadManagerRacesTest {
             val releaseSecond = CountDownLatch(1)
             val mgr = newManager(
                 freeBytes = {
-                    when (checks.incrementAndGet()) {
-                        1 -> secondInSpaceCheck.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                        2 -> {
-                            secondInSpaceCheck.countDown()
-                            releaseSecond.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                        }
+                    if (checks.incrementAndGet() == 1) {
+                        // The first goes on only once the second is in as well: earlier, the second tap finds nothing to resume
+                        secondInSpaceCheck.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                    } else {
+                        secondInSpaceCheck.countDown()
+                        releaseSecond.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     }
                     Long.MAX_VALUE
                 },
