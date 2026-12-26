@@ -121,8 +121,12 @@ class DownloadManager(
     private var scope = CoroutineScope(backgroundJob + Dispatchers.IO)
     private val saveDir = File(context.filesDir, "downloads").also { it.mkdirs() }
 
-    /** Completed once [restore] has seeded state — startDownload waits on it. */
+    /** Completed once [restore] has seeded state and reconciled Media3 — actions during startup queue until then. */
     private val ready = CompletableDeferred<Unit>()
+    @Volatile
+    private var startupSettled = false
+    private val startupActionsLock = Any()
+    private val pendingStartupActions = ArrayDeque<() -> Unit>()
     private val idCounter = AtomicLong(0)
 
     /**
@@ -209,11 +213,86 @@ class DownloadManager(
     // Restore / lifecycle
     // ------------------------------------------------------------------ //
 
+    @VisibleForTesting
+    internal var beforeReconcileStreams: suspend () -> Unit = {}
+
+    /**
+     * Runs [action] immediately once startup restoration has settled, or queues it in call order to run off the main
+     * thread as soon as [restore] finishes. Never blocks the caller and never drops an action pressed during startup.
+     */
+    private fun runAfterRestore(action: () -> Unit) {
+        if (startupSettled) {
+            action()
+            return
+        }
+        val runNow = synchronized(startupActionsLock) {
+            if (startupSettled) {
+                true
+            } else {
+                pendingStartupActions.addLast(action)
+                false
+            }
+        }
+        if (runNow) action()
+    }
+
+    private fun flushPendingStartupActions() {
+        while (true) {
+            val next = synchronized(startupActionsLock) {
+                if (pendingStartupActions.isEmpty()) {
+                    startupSettled = true
+                    return
+                }
+                pendingStartupActions.removeFirst()
+            }
+            // One that fails (a stream cache that can't be opened) must not leave every later press queued for good.
+            try {
+                next()
+            } catch (e: Exception) {
+                recordStartupFailure("queued action", e)
+            }
+        }
+    }
+
+    private fun recordStartupFailure(what: String, e: Exception) {
+        eventLog?.record(
+            ChayaEvent.CaughtException(
+                tag = "stream-reconcile",
+                message = ChayaEvent.scrubbedText("$what: ${e::class.simpleName}: ${e.message}").take(300),
+            ),
+        )
+    }
+
+    /**
+     * The stream downloader with its Media3 entries reconciled, still paused; null when it can't be made. One whose
+     * reconciliation failed is returned too: it is kept for the session, and left paused every stream would wait at 0%.
+     */
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private suspend fun reconcileStreamDownloader(
+        cookieFree: Boolean,
+        reconcileAction: (Long, Int) -> StreamDownloader.ReconcileAction,
+    ): StreamDownloader? = withContext(Dispatchers.IO) {
+        val which = if (cookieFree) "engine" else "browser"
+        val sd = try {
+            obtainStreamDownloader(cookieFree = cookieFree, resumeImmediately = false)
+        } catch (e: Exception) {
+            recordStartupFailure(which, e)
+            return@withContext null
+        }
+        try {
+            sd.reconcile(reconcileAction)
+        } catch (e: Exception) {
+            recordStartupFailure(which, e)
+        }
+        sd
+    }
+
     /**
      * Loads persisted downloads. Rows stuck in DOWNLOADING/QUEUED (app was
      * killed mid-download) are moved to PAUSED — partial files are kept, so
      * the user can resume them. Sweeps orphaned `*.saving` files and reconciles
-     * Media3's persisted [DownloadIndex] before resuming Media3 downloads.
+     * Media3's persisted [DownloadIndex] before publishing restored tasks and
+     * resuming Media3 downloads.
      */
     @androidx.annotation.OptIn(UnstableApi::class)
     suspend fun restore() {
@@ -228,8 +307,7 @@ class DownloadManager(
                 e.toTask()
             }
         }
-        _downloads.value = tasks
-        idCounter.set(dao.getMaxId())
+        val maxId = dao.getMaxId()
         val tasksById = tasks.associateBy { it.id }
         val reconcileAction: (Long, Int) -> StreamDownloader.ReconcileAction = { taskId, media3State ->
             val task = tasksById[taskId]
@@ -244,27 +322,49 @@ class DownloadManager(
         }
         val needsBrowserReconcile = tasks.any { it.isStream && !it.usesCookieFreeStreamDownloader() } ||
             withContext(Dispatchers.IO) {
-                StreamDownloader.hasPersistedState(context, StreamDownloader.DEFAULT_CACHE_DIR_NAME)
+                runCatching {
+                    StreamDownloader.hasPersistedState(context, StreamDownloader.DEFAULT_CACHE_DIR_NAME)
+                }.getOrDefault(false)
             }
         val needsEngineReconcile = tasks.any { it.isStream && it.usesCookieFreeStreamDownloader() } ||
             withContext(Dispatchers.IO) {
-                StreamDownloader.hasPersistedState(context, StreamDownloader.ENGINE_CACHE_DIR_NAME)
+                runCatching {
+                    StreamDownloader.hasPersistedState(context, StreamDownloader.ENGINE_CACHE_DIR_NAME)
+                }.getOrDefault(false)
             }
+        beforeReconcileStreams()
+        val reconciledDownloaders = mutableListOf<StreamDownloader>()
         if (needsBrowserReconcile) {
-            withContext(Dispatchers.IO) {
-                obtainStreamDownloader(cookieFree = false, resumeImmediately = false)
-                    .reconcileAndResume(reconcileAction)
-            }
+            reconcileStreamDownloader(cookieFree = false, reconcileAction = reconcileAction)
+                ?.let(reconciledDownloaders::add)
         }
         if (needsEngineReconcile) {
-            withContext(Dispatchers.IO) {
-                obtainStreamDownloader(cookieFree = true, resumeImmediately = false)
-                    .reconcileAndResume(reconcileAction)
-            }
+            reconcileStreamDownloader(cookieFree = true, reconcileAction = reconcileAction)
+                ?.let(reconciledDownloaders::add)
         }
         val alreadyFinished = tasks.filter { it.state == DownloadState.COMPLETED }.map { it.id }.toSet()
+        _downloads.value = tasks
+        idCounter.set(maxId)
         ready.complete(Unit)
         _restored.value = true
+        val hasPending = synchronized(startupActionsLock) {
+            if (pendingStartupActions.isEmpty()) {
+                startupSettled = true
+                false
+            } else {
+                true
+            }
+        }
+        if (hasPending) {
+            withContext(Dispatchers.IO) { flushPendingStartupActions() }
+        }
+        for (sd in reconciledDownloaders) {
+            try {
+                sd.resumeDownloads()
+            } catch (e: Exception) {
+                recordStartupFailure("resume", e)
+            }
+        }
         scope.launch(Dispatchers.IO) {
             onRecoveringCompleted()
             reattachMissingFiles()
@@ -594,8 +694,15 @@ class DownloadManager(
     }
 
     fun pauseDownload(id: Long) {
+        runAfterRestore { pauseDownloadNow(id) }
+    }
+
+    private fun pauseDownloadNow(id: Long) {
         val before = find(id) ?: return
-        if (before.state != DownloadState.DOWNLOADING && before.state != DownloadState.WAITING_FOR_NETWORK) return
+        if (before.state != DownloadState.DOWNLOADING &&
+            before.state != DownloadState.WAITING_FOR_NETWORK &&
+            before.state != DownloadState.PAUSED
+        ) return
         if (stopSavingAsFile(id)) return
         // Commit PAUSED and bump the run atomically inside lockOf(id) before releasing the lock and stopping transfers,
         // so concurrent resumes cannot race against WAITING_FOR_NETWORK or DOWNLOADING and an earlier pause cannot
@@ -603,6 +710,8 @@ class DownloadManager(
         val (t, stopRun) = synchronized(lockOf(id)) {
             val current = find(id) ?: return@synchronized null
             if (current.state != DownloadState.DOWNLOADING && current.state != DownloadState.WAITING_FOR_NETWORK) {
+                // Bump the run even if already PAUSED so an earlier resume still awaiting pre-flight checks aborts.
+                if (current.state == DownloadState.PAUSED) newRun(id)
                 return@synchronized null
             }
             val stopRun = newRun(id)
@@ -653,15 +762,21 @@ class DownloadManager(
 
     /** Moves all tasks waiting for connectivity to PAUSED (used when the offline grace window expires). */
     fun pauseWaitingTasks() {
-        _downloads.value
-            .filter { it.state == DownloadState.WAITING_FOR_NETWORK }
-            .forEach { pauseDownload(it.id) }
+        runAfterRestore {
+            _downloads.value
+                .filter { it.state == DownloadState.WAITING_FOR_NETWORK }
+                .forEach { pauseDownloadNow(it.id) }
+        }
     }
 
     /** Resume a paused download, or retry a failed/cancelled one (keeps partial data). */
     fun resumeDownload(id: Long) = resumeDownloadInternal(id, onlyIfWaiting = false, expectedRun = null)
 
     private fun resumeDownloadInternal(id: Long, onlyIfWaiting: Boolean, expectedRun: Long?) {
+        runAfterRestore { resumeDownloadInternalNow(id, onlyIfWaiting, expectedRun) }
+    }
+
+    private fun resumeDownloadInternalNow(id: Long, onlyIfWaiting: Boolean, expectedRun: Long?) {
         val canTake: (DownloadTask) -> Boolean = { current ->
             if (onlyIfWaiting) current.state == DownloadState.WAITING_FOR_NETWORK else current.state.canResume
         }
@@ -783,6 +898,10 @@ class DownloadManager(
     }
 
     fun cancelDownload(id: Long) {
+        runAfterRestore { cancelDownloadNow(id) }
+    }
+
+    private fun cancelDownloadNow(id: Long) {
         val before = find(id) ?: return
         if (!before.state.isUnderway) return
         if (stopSavingAsFile(id)) return
@@ -812,9 +931,11 @@ class DownloadManager(
     }
 
     fun cancelAll() {
-        _downloads.value
-            .filter { it.state.isUnderway }
-            .forEach { cancelDownload(it.id) }
+        runAfterRestore {
+            _downloads.value
+                .filter { it.state.isUnderway }
+                .forEach { cancelDownloadNow(it.id) }
+        }
     }
 
     /**
@@ -889,6 +1010,10 @@ class DownloadManager(
      * only taken out of Chaya: the file stays where it is, and Chaya gives back the right to read it.
      */
     fun deleteTask(id: Long) {
+        runAfterRestore { deleteTaskNow(id) }
+    }
+
+    private fun deleteTaskNow(id: Long) {
         subtitles?.forget(id)
         val own = synchronized(lockOf(id)) {
             val found = find(id)?.takeIf { it.isOwn } ?: return@synchronized null
@@ -1034,6 +1159,7 @@ class DownloadManager(
 
     /** Returns cache-aware playback for a stream task, or null for plain files. */
     fun streamPlaybackFor(taskId: Long): StreamPlayback? {
+        if (!ready.isCompleted) return null
         val t = find(taskId) ?: return null
         if (!t.isStream) return null
         val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
@@ -2226,10 +2352,12 @@ class DownloadManager(
      * downloaded before Chaya did this itself or whose saving failed.
      */
     fun saveAsFile(id: Long) {
-        val t = find(id) ?: return
-        if (!t.canSaveAsFile) return
-        ensureServiceRunning()
-        startSavingAsFile(id)
+        runAfterRestore {
+            val t = find(id) ?: return@runAfterRestore
+            if (!t.canSaveAsFile) return@runAfterRestore
+            ensureServiceRunning()
+            startSavingAsFile(id)
+        }
     }
 
     private fun startSavingAsFile(id: Long) {
@@ -2248,6 +2376,7 @@ class DownloadManager(
      * download. Whatever goes wrong, the cached copy stays, so the stream still plays and can be saved again.
      */
     private suspend fun saveStreamAsFile(id: Long) {
+        ready.await()
         val t = find(id) ?: return
         val activeExporter = exporterFor(t)
         val cached = activeExporter.cachedBytes(id)

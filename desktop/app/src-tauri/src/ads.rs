@@ -572,6 +572,8 @@ mod webview2 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicU64;
+
     use super::*;
 
     #[test]
@@ -583,6 +585,17 @@ mod tests {
 
     fn blocking_tab() -> AdBlocker {
         let blocker = AdBlocker::new(Settings::in_memory(), public_suffix_site);
+        let mut rules = chaya_core::adblock::Builder::new(public_suffix_site);
+        rules.add("news.example##+js(aopr, ads.init)");
+        rules.add("||ads.example^");
+        blocker.use_engine(rules.build());
+        blocker.begin_page("https://www.news.example/story");
+        blocker
+    }
+
+    fn blocking_tab_with_clock(now: Arc<AtomicU64>) -> AdBlocker {
+        let clock: chaya_core::adblock::Clock = Arc::new(move || now.load(Ordering::SeqCst));
+        let blocker = AdBlocker::with_clock(Settings::in_memory(), public_suffix_site, clock);
         let mut rules = chaya_core::adblock::Builder::new(public_suffix_site);
         rules.add("news.example##+js(aopr, ads.init)");
         rules.add("||ads.example^");
@@ -644,10 +657,11 @@ mod tests {
     #[test]
     fn a_navigation_that_goes_is_the_tabs_new_page_and_one_stopped_is_not() {
         use chaya_core::adblock::Verdict;
-        let blocker = blocking_tab();
+        let now = Arc::new(AtomicU64::new(1_000_000));
+        let blocker = blocking_tab_with_clock(now.clone());
         ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
         // Long after anything was clicked, the page sends itself to another site.
-        std::thread::sleep(Duration::from_millis(5));
+        now.fetch_add(20_000, Ordering::SeqCst);
         let verdict = navigation_starting(&blocker, "https://redirect-ad.example/", false, false, false);
         assert_eq!(verdict, Verdict::BlockAndOffer);
         assert_eq!(blocker.shield().site, "news.example");
@@ -658,10 +672,11 @@ mod tests {
     #[test]
     fn an_address_the_person_opened_goes_though_webview2_says_a_click_started_it() {
         use chaya_core::adblock::Verdict;
-        let blocker = blocking_tab();
+        let now = Arc::new(AtomicU64::new(1_000_000));
+        let blocker = blocking_tab_with_clock(now.clone());
         // A page that reports its clicks, long after the last one.
         ask(&blocker, "scriptlets", "k3y\n1\nhttps://www.news.example/story").unwrap();
-        std::thread::sleep(Duration::from_millis(5));
+        now.fetch_add(20_000, Ordering::SeqCst);
         // The address bar's: WebView2 calls the app's own navigation user-initiated, with no click in the page.
         blocker.person_navigated("https://other.example/international");
         let verdict = navigation_starting(&blocker, "https://other.example/international", true, false, false);

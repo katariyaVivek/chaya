@@ -32,6 +32,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 import kotlin.random.Random
 
@@ -77,6 +82,45 @@ class DownloadManagerTorrentTest {
     private object Kept : GalleryExporter {
         override suspend fun export(file: File, displayName: String, mimeType: String): String? = null
         override fun delete(uri: String) = Unit
+    }
+
+    private class RecordingGalleryExporter : GalleryExporter {
+        data class ExportCall(val file: File, val displayName: String, val mimeType: String, val uri: String)
+
+        private val nextId = AtomicInteger()
+        val exports = CopyOnWriteArrayList<ExportCall>()
+        val deleted = CopyOnWriteArrayList<String>()
+
+        @Volatile
+        private var gate: CountDownLatch? = null
+
+        @Volatile
+        private var started = CountDownLatch(1)
+
+        fun hold(expectedStarts: Int = 1) {
+            started = CountDownLatch(expectedStarts)
+            gate = CountDownLatch(1)
+        }
+
+        fun awaitStarted() {
+            assertTrue("gallery export never started", started.await(10, TimeUnit.SECONDS))
+        }
+
+        fun release() {
+            gate?.countDown()
+        }
+
+        override suspend fun export(file: File, displayName: String, mimeType: String): String {
+            val uri = "content://media/external/file/${nextId.incrementAndGet()}"
+            exports += ExportCall(file, displayName, mimeType, uri)
+            started.countDown()
+            gate?.let { assertTrue("gallery export gate never released", it.await(10, TimeUnit.SECONDS)) }
+            return uri
+        }
+
+        override fun delete(uri: String) {
+            deleted += uri
+        }
     }
 
     private suspend fun until(what: String, done: () -> Boolean) {
@@ -344,6 +388,113 @@ class DownloadManagerTorrentTest {
         assertEquals(DownloadState.CANCELLED, manager.only().state)
         assertEquals(listOf(run.id), torrents.stopped)
         assertNull(manager.streamDownloaderForTest())
+    }
+
+    @Test
+    fun `starting a torrent below minimum free storage fails immediately without starting engine`() = runBlocking {
+        free = DownloadManager.MIN_FREE_BYTES_TO_START - 1
+        val manager = manager()
+
+        manager.startTorrent(FILM)
+        until("storage-full failure recorded") { manager.downloads.value.size == 1 }
+        manager.drainBackgroundWork()
+
+        assertTrue(torrents.runs.isEmpty())
+        val task = manager.only()
+        assertEquals(DownloadState.FAILED, task.state)
+        assertEquals(DownloadError.StorageFull, task.error)
+        val persisted = stored().single()
+        assertEquals(DownloadState.FAILED, persisted.state)
+        assertEquals(DownloadError.StorageFull, persisted.error)
+    }
+
+    @Test
+    fun `finishing a torrent with no regular files fails cleanly and exports nothing`() = runBlocking {
+        val exporter = RecordingGalleryExporter()
+        val manager = manager(exporter = exporter)
+
+        val emptyRun = manager.startOne(FILM)
+        emptyRun.listener.finished()
+        manager.drainBackgroundWork()
+
+        val emptyTask = manager.only()
+        assertEquals(DownloadState.FAILED, emptyTask.state)
+        val emptyError = emptyTask.error as DownloadError.Unknown
+        assertTrue(emptyError.cause is TorrentException)
+        assertEquals("There was nothing to save", emptyError.cause.message)
+        assertEquals(DownloadState.FAILED, stored().single().state)
+        assertTrue(exporter.exports.isEmpty())
+
+        val outside = temp.newFolder("private-secret")
+        val secretFile = File(outside, "secret.txt").apply { writeText("private") }
+        val symlinkRun = manager.startOne(ALBUM)
+        val filesDir = TorrentDownloader.filesIn(symlinkRun.folder).apply { mkdirs() }
+        Files.createSymbolicLink(File(filesDir, "secret.txt").toPath(), secretFile.toPath())
+        Files.createSymbolicLink(File(filesDir, "outside").toPath(), outside.toPath())
+        symlinkRun.write(".hidden.parts", 32)
+        symlinkRun.listener.finished()
+        manager.drainBackgroundWork()
+
+        val symlinkTask = manager.downloads.value.single { it.id == symlinkRun.id }
+        assertEquals(DownloadState.FAILED, symlinkTask.state)
+        val symlinkError = symlinkTask.error as DownloadError.Unknown
+        assertTrue(symlinkError.cause is TorrentException)
+        assertEquals("There was nothing to save", symlinkError.cause.message)
+        assertEquals(DownloadState.FAILED, stored().single { it.id == symlinkRun.id }.state)
+        assertTrue(exporter.exports.isEmpty())
+    }
+
+    @Test
+    fun `finishing a multi-file torrent exports every file, persists URIs, and deletes them on task removal`() = runBlocking {
+        val exporter = RecordingGalleryExporter()
+        val manager = manager(exporter = exporter)
+        val run = manager.startOne()
+        run.write("Film/Film.mkv", 500)
+        run.write("Film/notes.txt", 25)
+
+        run.listener.finished()
+        until("all torrent files exported") {
+            manager.downloads.value.size == 2 && manager.downloads.value.all { it.exportedUri != null }
+        }
+        manager.drainBackgroundWork()
+
+        val tasks = manager.downloads.value
+        assertEquals(2, exporter.exports.size)
+        assertEquals(setOf("Film.mkv", "notes.txt"), exporter.exports.map { it.displayName }.toSet())
+        val expectedById = tasks.associate { it.id to it.exportedUri!! }
+        assertEquals(exporter.exports.map { it.uri }.toSet(), expectedById.values.toSet())
+        assertEquals(expectedById, stored().associate { it.id to it.exportedUri!! })
+
+        val (first, second) = tasks
+        manager.deleteTask(first.id)
+        manager.drainBackgroundWork()
+        assertEquals(listOf(first.exportedUri), exporter.deleted.toList())
+
+        manager.deleteTask(second.id)
+        manager.drainBackgroundWork()
+        assertEquals(listOf(first.exportedUri, second.exportedUri), exporter.deleted.toList())
+        assertTrue(stored().isEmpty())
+    }
+
+    @Test
+    fun `deleting a completed torrent while gallery export is in flight deletes the exported URI`() = runBlocking {
+        val exporter = RecordingGalleryExporter().apply { hold(expectedStarts = 1) }
+        val manager = manager(exporter = exporter)
+        val run = manager.startOne()
+        run.write("Film/Film.mkv", 500)
+
+        run.listener.finished()
+        exporter.awaitStarted()
+        val taskId = manager.only().id
+        manager.deleteTask(taskId)
+        exporter.release()
+        manager.drainBackgroundWork()
+
+        assertEquals(1, exporter.exports.size)
+        assertEquals(listOf(exporter.exports.single().uri), exporter.deleted.toList())
+        assertTrue(manager.downloads.value.isEmpty())
+        assertTrue(stored().isEmpty())
+        assertFalse(run.folder.exists())
     }
 
     private companion object {

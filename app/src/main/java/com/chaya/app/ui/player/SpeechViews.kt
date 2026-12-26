@@ -42,6 +42,7 @@ import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceSurface
 import com.chaya.app.ui.components.SheetHeading
 import com.chaya.app.ui.components.assertiveLiveRegion
+import com.chaya.app.ui.components.politeLiveRegion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
@@ -100,7 +101,12 @@ fun MakeSubtitlesCard(
             Heading("No subtitles")
             when (state) {
                 Making.Waiting -> {
-                    Text("Waiting for the video before it", color = NightInk, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Waiting for the video before it",
+                        color = NightInk,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.politeLiveRegion(),
+                    )
                     Text(
                         "The phone and a service each make one video's subtitles at a time, both at once. This one starts when its turn comes, even if you leave Chaya.",
                         color = NightMuted,
@@ -109,11 +115,19 @@ fun MakeSubtitlesCard(
                     TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
                 is Making.Fetching -> {
-                    Text(
-                        "Fetching the ${state.model.label} model · ${state.done / 1_000_000} of ${state.total / 1_000_000} MB",
-                        color = NightInk,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                    FlowRow {
+                        Text(
+                            "Fetching the ${state.model.label} model",
+                            color = NightInk,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                        Text(
+                            " · ${state.done / 1_000_000} of ${state.total / 1_000_000} MB",
+                            color = NightInk,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                     LinearProgressIndicator(
                         progress = { if (state.total > 0) state.done / state.total.toFloat() else 0f },
                         color = StageAmber,
@@ -123,11 +137,19 @@ fun MakeSubtitlesCard(
                     TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                 }
                 is Making.Listening -> {
-                    Text(
-                        if (state.service == null) "Listening · ${state.percent}%" else "${state.service} is listening · ${state.percent}%",
-                        color = NightInk,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+                    FlowRow {
+                        Text(
+                            if (state.service == null) "Listening" else "${state.service} is listening",
+                            color = NightInk,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.politeLiveRegion(),
+                        )
+                        Text(
+                            " · ${state.percent}%",
+                            color = NightInk,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
                     LinearProgressIndicator(progress = { state.percent / 100f }, color = StageAmber, trackColor = NightGround, modifier = Modifier.fillMaxWidth())
                     Text(
                         if (state.service == null) "On this phone, nothing sent. A long video takes a while; you can leave Chaya, it carries on with a notification."

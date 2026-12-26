@@ -203,13 +203,19 @@ class StreamDownloader(
     }
 
     /**
-     * Reconciles persisted Media3 [DownloadIndex] entries against Room before resuming Media3's manager.
+     * Reconciles persisted Media3 [DownloadIndex] entries against Room without resuming Media3's manager yet.
      * Iterates `downloadIndex.getDownloads()` directly because `currentDownloads` omits completed and failed entries.
      */
-    fun reconcileAndResume(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
+    fun reconcile(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
         downloadManager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
-                val download = cursor.download
+                // One entry Media3 can't read must not leave the ones after it unreconciled, free to start again.
+                val download = try {
+                    cursor.download
+                } catch (e: RuntimeException) {
+                    DiagnosticLog.w(TAG, "Skipped a stream entry Media3 couldn't read", e)
+                    continue
+                }
                 val contentId = download.request.id
                 val taskId = taskIdFor(contentId) ?: continue
                 when (actionFor(taskId, download.state)) {
@@ -219,7 +225,20 @@ class StreamDownloader(
                 }
             }
         }
+    }
+
+    /** Resumes Media3's manager after startup reconciliation and task list publication have completed. */
+    fun resumeDownloads() {
         downloadManager.resumeDownloads()
+    }
+
+    /**
+     * Reconciles persisted Media3 [DownloadIndex] entries against Room before resuming Media3's manager.
+     * Iterates `downloadIndex.getDownloads()` directly because `currentDownloads` omits completed and failed entries.
+     */
+    fun reconcileAndResume(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
+        reconcile(actionFor)
+        resumeDownloads()
     }
 
     fun startStreamDownload(

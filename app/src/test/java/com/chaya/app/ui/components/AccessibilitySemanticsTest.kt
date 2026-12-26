@@ -1,12 +1,15 @@
 package com.chaya.app.ui.components
 
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -14,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import com.chaya.app.ChayaApplication
 import com.chaya.app.ai.AiModelActions
 import com.chaya.app.ai.AiModelContent
@@ -27,6 +32,7 @@ import com.chaya.app.detection.RankedMedia
 import com.chaya.app.diagnostics.CrashReporter
 import com.chaya.app.diagnostics.DiagnosticsScreen
 import com.chaya.app.diagnostics.EngineSection
+import com.chaya.app.diagnostics.InsightsSection
 import com.chaya.app.download.DownloadError
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
@@ -55,6 +61,7 @@ import com.chaya.app.platform.PostItem
 import com.chaya.app.platform.ProfileMatch
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.OwnSpeech
+import com.chaya.app.speech.SpeechModel
 import com.chaya.app.streaming.StreamTrack
 import com.chaya.app.subtitles.Chapter
 import com.chaya.app.subtitles.Finding
@@ -64,13 +71,17 @@ import com.chaya.app.subtitles.SubtitlePipelineStage
 import com.chaya.app.subtitles.Translating
 import com.chaya.app.subtitles.VideoTranslations
 import com.chaya.app.ui.player.ChapterSheet
+import com.chaya.app.ui.player.ChosenBar
 import com.chaya.app.ui.player.ExportPanel
 import com.chaya.app.ui.player.Exporting
+import com.chaya.app.ui.player.FixedBar
 import com.chaya.app.ui.player.HighlightsSheet
 import com.chaya.app.ui.player.MakeSubtitlesCard
+import com.chaya.app.ui.player.PlayerFailureOverlay
 import com.chaya.app.ui.player.PlayerSettingsSheet
 import com.chaya.app.ui.player.SleepTimer
 import com.chaya.app.ui.player.TranslateSheet
+import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Rule
@@ -726,5 +737,231 @@ class AccessibilitySemanticsTest {
 
         composeRule.onNodeWithText("Save as").assert(isHeading)
         composeRule.onNodeWithText("Not enough storage space").assert(isAssertive)
+    }
+
+    // ---- Player live regions & split-phase progress counters ---- //
+
+    @Test
+    fun `FixedBar exposes polite live region on confirmation status text`() {
+        composeRule.setContent {
+            FixedBar(said = "Lines moved 0.5 s later.", canUndo = true, onUndo = {})
+        }
+
+        composeRule.onNodeWithText("Lines moved 0.5 s later.").assert(isPolite)
+        composeRule.onNodeWithText("Undo").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `PlayerFailureOverlay exposes assertive live region on custom and fallback messages`() {
+        composeRule.setContent {
+            PlayerFailureOverlay(failure = "This file looks damaged or incomplete.", onOpenElsewhere = {})
+        }
+
+        composeRule.onNodeWithText("This file looks damaged or incomplete.").assert(isAssertive)
+        composeRule.onNodeWithText("Open in another app").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `PlayerFailureOverlay exposes assertive live region on default message when failure is null`() {
+        composeRule.setContent {
+            PlayerFailureOverlay(failure = null, onOpenElsewhere = {})
+        }
+
+        composeRule.onNodeWithText("Chaya can't play this file.").assert(isAssertive)
+    }
+
+    @Test
+    fun `SpeechViews Making Waiting exposes polite live region`() {
+        composeRule.setContent {
+            MakeSubtitlesCard(state = Making.Waiting, fetched = { true }, onMake = {}, onStop = {})
+        }
+
+        composeRule.onNodeWithText("Waiting for the video before it").assert(isPolite)
+    }
+
+    @Test
+    fun `SpeechViews Making Fetching exposes polite live region on phase label and omits it on MB counter`() {
+        composeRule.setContent {
+            MakeSubtitlesCard(
+                state = Making.Fetching(SpeechModel.BASE, done = 25_000_000L, total = 148_000_000L),
+                fetched = { false },
+                onMake = {},
+                onStop = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Fetching the Base model").assert(isPolite)
+        composeRule.onNodeWithText(" · 25 of 148 MB").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `SpeechViews Making Listening on phone exposes polite live region on phase label and omits it on percentage`() {
+        composeRule.setContent {
+            MakeSubtitlesCard(
+                state = Making.Listening(percent = 42, service = null),
+                fetched = { true },
+                onMake = {},
+                onStop = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Listening").assert(isPolite)
+        composeRule.onNodeWithText(" · 42%").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `SpeechViews Making Listening with cloud service exposes polite live region on phase label and omits it on percentage`() {
+        composeRule.setContent {
+            MakeSubtitlesCard(
+                state = Making.Listening(percent = 65, service = "Groq"),
+                fetched = { true },
+                onMake = {},
+                onStop = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Groq is listening").assert(isPolite)
+        composeRule.onNodeWithText(" · 65%").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `TranslateViews Translating Running exposes polite live region on language label and omits it on line counter`() {
+        composeRule.setContent {
+            TranslateSheet(
+                from = "en",
+                translations = VideoTranslations(emptyList(), null),
+                state = Translating.Running(to = "es", model = "Groq · llama", done = 40, total = 120),
+                onTranslate = {},
+                onStop = {},
+                onShow = {},
+                onSetUp = {},
+                onDismiss = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Translating into Spanish").assert(isPolite)
+        composeRule.onNodeWithText(" · 40 of 120 lines").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `HighlightViews Finding Running exposes polite live region`() {
+        composeRule.setContent {
+            HighlightsSheet(
+                found = null,
+                state = Finding.Running,
+                onPlay = {},
+                onFind = {},
+                onStop = {},
+                onSetUp = {},
+                onDismiss = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Finding highlights…").assert(isPolite)
+    }
+
+    @Test
+    fun `ExportViews Exporting Running exposes polite live region on phase label and omits it on percentage`() {
+        composeRule.setContent {
+            ExportPanel(
+                hasSubtitles = true,
+                state = Exporting.Running(progress = 0.55f),
+                onExport = { _, _, _ -> },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
+        }
+
+        composeRule.onNodeWithText("Making the clip").assert(isPolite)
+        composeRule.onNodeWithText(" · 55%").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `ExportViews Exporting Done exposes polite live region on output file name`() {
+        composeRule.setContent {
+            ExportPanel(
+                hasSubtitles = true,
+                state = Exporting.Done(File("Clip 1.mp4"), "video/mp4"),
+                onExport = { _, _, _ -> },
+                onStop = {},
+                onShare = { _, _ -> },
+                onSave = { _, _ -> },
+            )
+        }
+
+        composeRule.onNodeWithText("Clip 1.mp4").assert(isPolite)
+    }
+
+    @Test
+    fun `ClipViews ChosenBar exposes merged polite live region in normal text layout`() {
+        composeRule.setContent {
+            ChosenBar(count = 3, start = 12_000L, end = 31_000L, onClip = {}, onFix = null, onCancel = {})
+        }
+
+        composeRule.onNodeWithText("3 lines").assert(isPolite)
+        composeRule.onNodeWithText("0:12–0:31 · 19 s").assert(isPolite)
+        composeRule.onNodeWithText("Clip").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `ClipViews ChosenBar exposes merged polite live region in large text layout`() {
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                ChosenBar(count = 1, start = 5_000L, end = 19_000L, onClip = {}, onFix = {}, onCancel = {})
+            }
+        }
+
+        composeRule.onNodeWithText("1 line").assert(isPolite)
+        composeRule.onNodeWithText("0:05–0:19 · 14 s").assert(isPolite)
+        composeRule.onNodeWithText("Clip").assert(hasNoLiveRegion)
+    }
+
+    @Test
+    fun `DiagnosticsScreen InsightsSection exposes polite live region on Computing placeholder`() {
+        composeRule.setContent {
+            InsightsSection(expanded = true, insights = null, onToggle = {})
+        }
+
+        composeRule.onNodeWithText("Computing…").assert(isPolite)
+    }
+
+    @Test
+    fun `TabGrid exposes polite live region on empty tabs and empty search states`() {
+        composeRule.setContent {
+            TabGrid(
+                tabs = emptyList(),
+                activeId = -1L,
+                onSelect = {},
+                onClose = {},
+                onNewTab = {},
+                onCloseAll = {},
+                onDismiss = {},
+            )
+        }
+
+        composeRule.onNodeWithText("No tabs open").assert(isPolite)
+    }
+
+    @Test
+    fun `TabGrid exposes polite live region when search filters to zero matches`() {
+        composeRule.setContent {
+            TabGrid(
+                tabs = listOf(
+                    TabSummary(1, "Launch", "https://news.example/launch"),
+                    TabSummary(2, "Weather", "https://weather.example/"),
+                ),
+                activeId = 1,
+                onSelect = {},
+                onClose = {},
+                onNewTab = {},
+                onCloseAll = {},
+                onDismiss = {},
+            )
+        }
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("zzzz")
+        composeRule.onNodeWithText("No tab matches “zzzz”").assert(isPolite)
     }
 }
