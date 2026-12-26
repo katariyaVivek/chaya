@@ -50,6 +50,9 @@ These are deliberate scope decisions, not open bugs.
   torrents (Torrents.csv and Academic Torrents). All are free and need no key. *Newest first* puts the latest on top. Any
   kind of file can be found and saved: videos, sounds, pictures, documents, ZIPs, disc images and apps. A torrent
   is downloaded by Chaya itself on Android 9 and newer; on Android 8 and on Windows it opens in the torrent app you have.
+  A result that is a web page is saved from the results too: *Save* reads the page and offers the video or sound it
+  plays, or the pictures, videos and songs it links to (up to 60). What a page adds only by its scripts, or shows only to
+  somebody signed in, is not found that way; opened in the browser and played, Chaya sees it as on any page.
 - **Torrents** (Android 9 and newer): found by *Find files*, or a `magnet:` link tapped on a page, pasted or shared.
   Pause, resume and a lost connection work as for any download. How fast one comes, and whether it comes at all, depends
   on who is sharing it at that moment. Each file is saved in the Library by itself, an album of pictures together, and

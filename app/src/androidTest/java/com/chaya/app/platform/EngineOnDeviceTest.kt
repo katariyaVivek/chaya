@@ -209,6 +209,23 @@ class EngineOnDeviceTest {
         }
     }
 
+    /** An ordinary page is anyone's, so reading one never asks this phone or its network: here, a server on the phone. */
+    @Test
+    fun aPageOnTheOwnNetworkIsNotRead() {
+        runBlocking {
+            MockWebServer().use { server ->
+                server.start()
+                val failure = runCatching { PlatformEngine(context).extract(server.url("/story").toString(), page = true) }
+                    .exceptionOrNull()
+
+                assertTrue("expected a PlatformException, got $failure", failure is PlatformException)
+                assertTrue("the engine itself works", (failure as PlatformException).kind != PlatformException.Kind.ENGINE)
+                assertEquals(0, server.requestCount)
+                log("a page on this phone comes back as: ${failure.kind} / ${failure.detail}")
+            }
+        }
+    }
+
     // ---- the embedded JavaScript engine ---- //
 
     @Test

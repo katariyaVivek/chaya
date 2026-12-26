@@ -120,6 +120,18 @@ class LinkRelookupTest {
     private fun relookup(finder: Finder, signIn: SignIn = SignIn.None) = LinkRelookup(finder, signIn, canJoin = { true })
 
     @Test
+    fun `a file found in an ordinary page is found there again`() = runBlocking {
+        val address = "https://a.example/story"
+        val fresh = picture.copy(url = "https://cdn.example/moon.mp4?expires=2")
+        val finder = object : LinkFinder {
+            override suspend fun find(url: String, cookieFile: File?) = throw PlatformException(PlatformException.Kind.UNSUPPORTED)
+            override suspend fun findOnPage(url: String, cookieFile: File?) = media(fresh).also { assertEquals(address, url) }
+        }
+        val found = LinkRelookup(finder, SignIn.None, canJoin = { true }).find(LookupSource(address, picture = fresh.identity()), wantSound = false)
+        assertEquals(fresh.url, found?.picture?.url)
+    }
+
+    @Test
     fun `the same format is found by its id, with its fresh address and headers`() = runBlocking {
         val freshPicture = picture.copy(url = "https://rr2.googlevideo.com/videoplayback?id=1&lmt=1700000000&expire=2", headers = mapOf("A" to "b"))
         val freshSound = sound.copy(url = "https://rr2.googlevideo.com/videoplayback?id=2&lmt=1700000001&expire=2")

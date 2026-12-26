@@ -68,6 +68,7 @@ import coil3.compose.AsyncImage
 import com.chaya.app.detection.MediaNamer
 import com.chaya.app.download.DownloadNotification.formatFileSize
 import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PostItem
 import com.chaya.app.platform.firstPick
@@ -125,7 +126,7 @@ fun PlatformSheet(
                 onOpenAiModel = onOpenAiModel,
                 onOpenWebpage = onOpenWebpage,
             )
-            is LinkState.FoundPost -> Post(state, onSavePost)
+            is LinkState.FoundPost -> Post(state, onSavePost, onOpenWebpage)
             is LinkState.Failed -> Failed(state, onRetry, onRetryWithSignIn, onOpenWebpage)
         }
     }
@@ -588,7 +589,7 @@ private fun QualityTile(choice: PlatformChoice, picked: Boolean, onClick: () -> 
 }
 
 @Composable
-private fun Post(state: LinkState.FoundPost, onSaveThese: (List<Int>) -> Unit) {
+private fun Post(state: LinkState.FoundPost, onSaveThese: (List<Int>) -> Unit, onOpenWebpage: (String) -> Unit) {
     val haptics = rememberHaptics()
     fun onSave(chosen: List<Int>) {
         haptics.saved()
@@ -623,6 +624,12 @@ private fun Post(state: LinkState.FoundPost, onSaveThese: (List<Int>) -> Unit) {
                     Icon(ChayaIcons.Download, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(saveAllLabel(postItems), style = MaterialTheme.typography.labelLarge)
+                }
+                if (state.match.platform == Platform.OTHER) {
+                    // Read from the page as it came: what its scripts would add shows only when it is open
+                    TextButton(onClick = { onOpenWebpage(state.match.url) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("Open webpage", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
                 if (postItems.size > 1) {
                     Spacer(Modifier.height(8.dp))

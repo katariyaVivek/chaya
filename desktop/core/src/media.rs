@@ -172,6 +172,8 @@ pub enum FailureKind {
     NeedsLogin,
     Geo,
     Unsupported,
+    /// An ordinary page was read, and has nothing Chaya can save.
+    NothingHere,
     Unavailable,
     Live,
     NoFormat,
@@ -193,6 +195,9 @@ impl FailureKind {
             FailureKind::NeedsLogin => "This needs a signed-in account.",
             FailureKind::Geo => "This video isn't available in your country.",
             FailureKind::Unsupported => "This link isn't supported.",
+            FailureKind::NothingHere => {
+                "Nothing to save was found in this page. Open it and play the video: Chaya looks again as it plays."
+            }
             FailureKind::Unavailable => "This video is unavailable or has been removed.",
             FailureKind::Live => "This is a live broadcast. Live videos can't be saved yet.",
             FailureKind::NoFormat => "Chaya can't save any of this video's formats yet.",
@@ -211,6 +216,7 @@ impl FailureKind {
             "needs_login" => FailureKind::NeedsLogin,
             "geo" => FailureKind::Geo,
             "unsupported" => FailureKind::Unsupported,
+            "nothing_here" => FailureKind::NothingHere,
             "unavailable" => FailureKind::Unavailable,
             "live" => FailureKind::Live,
             "no_format" => FailureKind::NoFormat,
@@ -524,6 +530,7 @@ mod tests {
             ("needs_login", FailureKind::NeedsLogin),
             ("geo", FailureKind::Geo),
             ("unsupported", FailureKind::Unsupported),
+            ("nothing_here", FailureKind::NothingHere),
             ("unavailable", FailureKind::Unavailable),
             ("live", FailureKind::Live),
             ("rate_limited", FailureKind::RateLimited),
@@ -606,6 +613,7 @@ mod tests {
             FailureKind::NeedsLogin,
             FailureKind::Geo,
             FailureKind::Unsupported,
+            FailureKind::NothingHere,
             FailureKind::Unavailable,
             FailureKind::Live,
             FailureKind::NoFormat,

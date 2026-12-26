@@ -1,11 +1,14 @@
 package com.chaya.app.filesearch
 
+import android.Manifest
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -13,12 +16,23 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import com.chaya.app.ChayaApplication
 import com.chaya.app.browser.AddressBar
 import com.chaya.app.browser.isWords
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.platform.LinkFinder
+import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.PlatformException
+import com.chaya.app.platform.PlatformFormat
+import com.chaya.app.platform.PlatformFormatFixtures
+import com.chaya.app.platform.PlatformLinks
+import com.chaya.app.platform.PlatformMedia
+import com.chaya.app.platform.PostItem
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,8 +41,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 
 /** The Find files screen, and the way to it from the address bar. */
 @RunWith(RobolectricTestRunner::class)
@@ -67,7 +83,7 @@ class FileSearchScreenTest {
                 onTryAgain = { events += "again" },
                 onSave = { events += "save ${it.name}" },
                 onOpenPage = { events += "page $it" },
-                onOpenLink = { events += "link $it" },
+                onLookUp = { events += "look up $it" },
                 onTorrent = { events += "torrent ${it.url}" },
                 onManageSites = { events += "sites" },
                 onNavigateBack = {},
@@ -112,19 +128,85 @@ class FileSearchScreenTest {
     }
 
     @Test
-    fun `a page opens in the browser, and a torrent is saved until it is in the Library`() {
+    fun `a page opens in the browser or is read for what to save, and a torrent is saved until it is in the Library`() {
         val page = film.copy(name = "A story", url = "https://a.example/story", source = FileSource.MINE, foundAs = FoundAs.PAGE)
         val torrent = film.copy(name = "Ubuntu", url = "magnet:?xt=urn:btih:aa", source = FileSource.TORRENTS, foundAs = FoundAs.TORRENT, seeds = 4)
         val here = torrent.copy(name = "Debian", url = "magnet:?dn=Debian&xt=urn:btih:BB")
         val saved = savedAddresses(listOf(DownloadTask(id = 1, url = "magnet:?xt=urn:btih:bb&tr=x", pageUrl = null, fileName = "Debian", mimeType = null)))
         show(run(FileSource.MINE to SourceAnswer.Found(listOf(page)), FileSource.TORRENTS to SourceAnswer.Found(listOf(torrent, here))), saved)
         composeRule.onNodeWithText("A story").performClick()
-        composeRule.onNodeWithContentDescription("Open A story").performClick()
+        composeRule.onNodeWithContentDescription("Save A story").performClick()
         composeRule.onNodeWithContentDescription("Save Ubuntu").performClick()
         composeRule.onNodeWithText("Ubuntu").performClick()
         composeRule.onNodeWithContentDescription("Debian is in the Library").assertIsNotEnabled()
         composeRule.onNodeWithText("Debian").performClick()
-        assertEquals(listOf("page https://a.example/story", "page https://a.example/story", "torrent ${torrent.url}", "torrent ${torrent.url}"), events)
+        assertEquals(listOf("page https://a.example/story", "look up https://a.example/story", "torrent ${torrent.url}", "torrent ${torrent.url}"), events)
+    }
+
+    /** The screen over a finder of its own, with one of the person's pages looked up. */
+    private fun showLookedUp(answer: () -> PlatformMedia): FileSearchViewModel {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val finder = object : LinkFinder {
+            override suspend fun find(url: String, cookieFile: File?) = throw PlatformException(PlatformException.Kind.UNSUPPORTED)
+            override suspend fun findOnPage(url: String, cookieFile: File?) = answer()
+        }
+        val links = PlatformLinks(CoroutineScope(Dispatchers.Unconfined), finder, readsPages = true)
+        val viewModel = FileSearchViewModel(app, links = links)
+        composeRule.setContent {
+            ChayaTheme {
+                FileSearchScreen("", onNavigateBack = {}, onOpenPage = { events += "page $it" }, onOpenAiModel = {}, viewModel = viewModel)
+            }
+        }
+        viewModel.lookUp("https://a.example/story")
+        composeRule.waitForIdle()
+        return viewModel
+    }
+
+    private fun pageWith(items: List<PostItem> = emptyList(), formats: List<PlatformFormat> = emptyList()) = PlatformMedia(
+        id = null, title = "A story", author = null, durationSeconds = null, thumbnailUrl = null, pageUrl = "https://a.example/story",
+        extractor = "Generic", isLive = false, formats = formats, items = items,
+    )
+
+    private fun saved(): List<DownloadTask> {
+        val manager = (RuntimeEnvironment.getApplication() as ChayaApplication).downloadManager
+        composeRule.waitUntil(10_000) { manager.downloads.value.isNotEmpty() }
+        return manager.downloads.value
+    }
+
+    @Test
+    fun `a page's video is saved over the results, which stay`() {
+        val viewModel = showLookedUp {
+            pageWith(formats = listOf(PlatformFormatFixtures.format(id = "0", ext = "mp4", width = 1280, height = 720, url = "https://127.0.0.1:1/moon.mp4")))
+        }
+        composeRule.onNodeWithText("A story").assertExists()
+        composeRule.onNode(hasText("Save 720p") and hasClickAction()).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(LinkState.Idle, viewModel.linkState.value)
+        assertEquals("https://a.example/story", saved().single().pageUrl)
+        assertEquals(emptyList<String>(), events)
+    }
+
+    @Test
+    fun `a page's pictures are saved together, or the page is opened for the rest`() {
+        val picture = PostItem("https://127.0.0.1:1/moon.jpg", isVideo = false, ext = "jpg", width = null, height = null)
+        val viewModel = showLookedUp { pageWith(listOf(picture)) }
+        composeRule.onNodeWithText("Open webpage").assertExists()
+        assertTrue(viewModel.savePost(listOf(0)))
+        assertEquals("https://127.0.0.1:1/moon.jpg", saved().single().url)
+        assertEquals(LinkState.Idle, viewModel.linkState.value)
+        assertFalse("What is closed is not saved again", viewModel.savePost(listOf(0)))
+    }
+
+    @Test
+    fun `a page with nothing says so and offers to open it`() {
+        val viewModel = showLookedUp { throw PlatformException(PlatformException.Kind.NOTHING_HERE) }
+        composeRule.onNodeWithText("Nothing to save was found in this page", substring = true).assertExists()
+        composeRule.onNodeWithText("Open webpage").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("page https://a.example/story"), events)
+        assertEquals(LinkState.Idle, viewModel.linkState.value)
     }
 
     @Test
@@ -133,7 +215,7 @@ class FileSearchScreenTest {
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
         composeRule.setContent {
             ChayaTheme {
-                FileSearchScreen("big buck bunny", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel)
+                FileSearchScreen("big buck bunny", onNavigateBack = {}, onOpenPage = {}, onOpenAiModel = {}, viewModel = viewModel)
             }
         }
         composeRule.waitForIdle()
@@ -147,7 +229,7 @@ class FileSearchScreenTest {
         FileSearchViewModel(RuntimeEnvironment.getApplication()).search(FileQuery("moonlight sonata", SearchKind.AUDIO))
         val viewModel = FileSearchViewModel(RuntimeEnvironment.getApplication())
         composeRule.setContent {
-            ChayaTheme { FileSearchScreen("", onNavigateBack = {}, onOpenPage = {}, onOpenLink = {}, viewModel = viewModel) }
+            ChayaTheme { FileSearchScreen("", onNavigateBack = {}, onOpenPage = {}, onOpenAiModel = {}, viewModel = viewModel) }
         }
 
         composeRule.onNodeWithText("Audio").assertIsSelected()
@@ -186,8 +268,9 @@ class FileSearchScreenTest {
         composeRule.onNodeWithContentDescription("Save Big.Buck.Bunny.mkv").performClick()
         composeRule.onNodeWithText("Big.Buck.Bunny.mkv").performClick()
         composeRule.onNodeWithContentDescription("Save Big Buck Bunny on YouTube").performClick()
+        composeRule.onNodeWithText("Big Buck Bunny on YouTube").performClick()
         assertEquals(
-            listOf("save Big.Buck.Bunny.mkv", "page http://example.org/v/", "link https://www.youtube.com/watch?v=1"),
+            listOf("save Big.Buck.Bunny.mkv", "page http://example.org/v/") + List(2) { "look up https://www.youtube.com/watch?v=1" },
             events,
         )
     }

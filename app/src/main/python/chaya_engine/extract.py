@@ -57,7 +57,8 @@ def canonicalize_url(url):
     return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
-def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, referer=None, subtitles=False):
+def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, referer=None, subtitles=False,
+            page=False):
     """Returns a JSON string describing [url]: its title, poster, and the formats it can be saved in.
 
     [js_runtime] is the path of a QuickJS program for YouTube's challenges. Chaya for Windows ships one; the
@@ -72,6 +73,9 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     With [subtitles], the video's language and the subtitles the site has for it are listed too (`_subtitle_tracks`):
     Chaya for Windows saves them next to the video, and the phone keeps them with its download. So are its chapters
     (`_chapters`), which Windows marks on the seek bar and the clip timeline.
+
+    With [page], a page of a site yt-dlp has no reader for is itself read for what it plays or shows (`page_media`);
+    "nothing_here" is the error when that is nothing. Without, such a link is "unsupported" at once, asking nobody.
     """
     url = canonicalize_url(url)
     if _is_pin_short_link(url):
@@ -116,6 +120,8 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
             if instagram:
                 ydl.add_info_extractor(instagram)
             if not referer and not _is_pinterest(url) and not _is_direct_media(url) and not _has_dedicated_extractor(ydl, url):
+                if page:
+                    return _on_page(url, options, fragments, subtitles)
                 return json.dumps({'error': {'kind': 'unsupported', 'detail': f'Unsupported URL: {url}'}})
             info = ydl.sanitize_info(ydl.extract_info(url, download=False))
     except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
@@ -149,6 +155,19 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
                 return json.dumps({'media': post})
         return json.dumps({'media': _shape(info, fragments, subtitles)})
     except Exception as error:  # noqa: BLE001
+        return json.dumps(_error(error))
+
+
+def _on_page(url, options, fragments, subtitles):
+    from . import page_media
+
+    try:
+        # A sign-in is for the site it was made at, which a page like this is not
+        options = {name: value for name, value in options.items() if name != 'cookiefile'}
+        return json.dumps({'media': page_media.media_on(url, options, lambda info: _shape(info, fragments, subtitles))})
+    except page_media.Nothing as nothing:
+        return json.dumps(_error_of('nothing_here', nothing))
+    except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
         return json.dumps(_error(error))
 
 

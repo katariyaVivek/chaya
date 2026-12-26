@@ -236,7 +236,7 @@ export function siteName(address) {
 /**
  * Puts the search in the window. `box` is Home's section, `offer` the address bar's *Find files*, `address` its field.
  * `invoke` is Tauri's; `saveButton(start, label, state)`, `pill(text, onClick)` and `finding(text)` make the window's
- * own controls; `openFolder(url)` opens a page and `lookUp(url)` looks a link up; `home()` shows Home; `size` and
+ * own controls; `openFolder(url)` opens a page and `lookUp(url, place)` shows in `place` what it can be saved as; `home()` shows Home; `size` and
  * `clock` write a size and a length; `shown(on)` hears whether the search is on Home; `remembered(key, fallback)` and
  * `remember(key, value)` keep the person's sites in the window's storage.
  */
@@ -391,12 +391,10 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
       action.append(pill('Open in torrent app', open));
       return el;
     }
-    if (file.page) {
-      action.append(pill('Open page', () => openFolder(file.url)));
-      return el;
-    }
-    if (file.link) {
-      action.append(pill('Look it up', () => lookUp(file.url)));
+    if (file.page || file.link) {
+      const place = el.querySelector('.found__state');
+      place.setAttribute('aria-live', 'polite');
+      action.append(pill('Open page', () => openFolder(file.url)), pill('Save…', () => lookUp(file.url, place)));
       return el;
     }
     if (file.folder) action.append(pill('Open folder', () => openFolder(file.folder)));

@@ -289,6 +289,7 @@ class PlatformException(val kind: Kind, val detail: String? = null) : Exception(
         NEEDS_LOGIN("This needs a signed-in account. Sign in to the site in this browser, then try again."),
         GEO("This video isn't available in your country."),
         UNSUPPORTED("This link isn't supported."),
+        NOTHING_HERE("Nothing to save was found in this page. Open it and play the video: Chaya looks again as it plays."),
         UNAVAILABLE("This video is unavailable or has been removed."),
         LIVE("This is a live broadcast. Live videos can't be saved yet."),
         NO_FORMAT("Chaya can't save any of this video's formats yet."),
