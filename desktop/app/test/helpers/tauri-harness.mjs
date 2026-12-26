@@ -809,7 +809,7 @@ export async function bootApp({
     innerHeight: 800,
     addEventListener() {},
     removeEventListener() {},
-    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     location: { href: 'http://localhost/' },
   };

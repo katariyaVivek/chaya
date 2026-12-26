@@ -59,7 +59,8 @@ These are deliberate scope decisions, not open bugs.
 - **Your own sites, searched too** (*Your sites* in *Find files*): up to 20 addresses, each a whole site, an album or
   folder, a channel or account, or a qBittorrent search plugin's `.py` file on GitHub. Chaya reads a site from your
   device, a little more at every search (up to 2,000 pages), and remembers its titles, addresses, dates and pictures'
-  addresses. An album's files are found by the album's title too, and the photo or video pages it shows by their
+  addresses. What it remembers shows at once, before the sites are asked: a file taken off a site since is listed until
+  they have answered. An album's files are found by the album's title too, and the photo or video pages it shows by their
   pictures are read wherever they are on the same site. A link that has moved is read where it leads.
 - Pause, resume and retry, with a reason shown when something fails.
 - **A saved link's address expires, and Chaya looks it up again.** A video from YouTube, Instagram, TikTok, X or

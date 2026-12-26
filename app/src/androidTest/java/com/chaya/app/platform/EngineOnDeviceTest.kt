@@ -137,6 +137,33 @@ class EngineOnDeviceTest {
     }
 
     @Test
+    fun whatIsRememberedOfASiteIsFoundWithoutAskingIt() {
+        MockWebServer().use { server ->
+            server.start()
+            val site = server.url("/").toString()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path == "/") MockResponse().setHeader("Content-Type", "text/html").setBody("<a href='/moon-garden'>The moon garden</a>")
+                    else MockResponse().setResponseCode(404)
+            }
+            val search = python().getModule("chaya_engine.search")
+            val onTheInternet = search["_on_the_internet"]
+            try {
+                search.put("_on_the_internet", python().builtins["bool"])
+                val engine = PlatformEngine(context)
+                runBlocking { engine.read(listOf(site)) }
+                val asked = server.requestCount
+                val found = runBlocking { engine.known(FileQuery("mon gardn", sites = listOf(site))) }.single()
+                assertEquals(listOf("The moon garden", FoundAs.PAGE, FileSource.MINE), listOf(found.name, found.foundAs, found.source))
+                assertEquals(asked, server.requestCount)
+                runBlocking { engine.read(emptyList()) }
+            } finally {
+                search.put("_on_the_internet", onTheInternet)
+            }
+        }
+    }
+
+    @Test
     fun aDirectVideoLinkIsFoundThroughYtDlpOverARealSocket() {
         runBlocking {
             MockWebServer().use { server ->
