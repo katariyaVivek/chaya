@@ -16,10 +16,12 @@ import com.chaya.app.model.DetectionSource
 import com.chaya.app.streaming.StreamDownloader
 import com.chaya.app.streaming.StreamExport
 import com.chaya.app.streaming.StreamExporter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -177,7 +179,7 @@ class DownloadManagerStreamRestartTest {
         server.start()
     }
 
-    private suspend fun awaitUntil(timeoutMillis: Long = 15_000, predicate: () -> Boolean): Boolean {
+    private suspend fun awaitUntil(timeoutMillis: Long = 15_000, predicate: suspend () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMillis
         while (System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -524,6 +526,625 @@ class DownloadManagerStreamRestartTest {
         manager.restore()
 
         assertFalse("StreamDownloader should remain lazy on non-stream cold launches", manager.hasStreamDownloader)
+    }
+
+    private suspend fun seedQueuedMedia3Streams(vararg entries: Pair<Long, String>) {
+        val prev = StreamDownloader(
+            context,
+            object : StreamDownloader.Listener {
+                override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+                override fun onStreamCompleted(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
+                override fun onStreamPaused(taskId: Long) = Unit
+            },
+            resumeImmediately = false,
+        )
+        try {
+            for ((taskId, url) in entries) {
+                prev.startStreamDownload(taskId, url, "application/x-mpegURL", userAgent = null)
+            }
+            val expectedIds = entries.map { "chaya_task_${it.first}" }.toSet()
+            assertTrue(
+                "seeded Media3 entries never appeared in currentDownloads",
+                awaitUntil {
+                    expectedIds.all { id -> prev.downloadManager.currentDownloads.any { it.request.id == id } }
+                },
+            )
+        } finally {
+            prev.release()
+        }
+    }
+
+    private suspend fun inspectMedia3Download(taskId: Long): Download? {
+        val inspector = StreamDownloader(
+            context,
+            object : StreamDownloader.Listener {
+                override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+                override fun onStreamCompleted(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
+                override fun onStreamPaused(taskId: Long) = Unit
+            },
+            resumeImmediately = false,
+        )
+        return try {
+            inspector.downloadManager.downloadIndex.getDownload("chaya_task_$taskId")
+        } finally {
+            inspector.release()
+        }
+    }
+
+    @Test
+    fun `resumeDownload during startup stays active and never starts paused or orphaned streams`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/target/") -> hlsResponse(path, prefix = "/target")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                path.startsWith("/orphan/") -> hlsResponse(path, prefix = "/orphan")
+                else -> hlsResponse(path)
+            }
+        }
+        val targetId = 41L
+        val pausedId = 42L
+        val orphanId = 43L
+        val targetUrl = server.url("/target/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val orphanUrl = server.url("/orphan/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(targetId to targetUrl, pausedId to pausedUrl, orphanId to orphanUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = targetId,
+                    url = targetUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Target.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val manager = newManager()
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        assertTrue("downloads must not be published before reconciliation", manager.downloads.value.isEmpty())
+        manager.resumeDownload(targetId)
+        assertFalse("resumeDownload during startup must not instantiate StreamDownloader early", manager.hasStreamDownloader)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+
+        assertTrue(
+            "resumed stream during startup never completed",
+            awaitUntil {
+                manager.downloads.value.firstOrNull { it.id == targetId }
+                    ?.let { it.state == DownloadState.COMPLETED && it.filePath != null } == true
+            },
+        )
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
+        assertTrue("paused stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+        assertTrue("orphaned stream must never hit server: $requested", requested.none { it.startsWith("/orphan/") })
+    }
+
+    @Test
+    fun `deleteTask during startup removes stream without starting paused or orphaned streams`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/doomed/") -> hlsResponse(path, prefix = "/doomed")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                path.startsWith("/orphan/") -> hlsResponse(path, prefix = "/orphan")
+                else -> hlsResponse(path)
+            }
+        }
+        val doomedId = 51L
+        val pausedId = 52L
+        val orphanId = 53L
+        val doomedUrl = server.url("/doomed/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val orphanUrl = server.url("/orphan/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(doomedId to doomedUrl, pausedId to pausedUrl, orphanId to orphanUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = doomedId,
+                    url = doomedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Doomed.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.PAUSED,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val manager = newManager()
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        manager.deleteTask(doomedId)
+        assertFalse("deleteTask during startup must not instantiate StreamDownloader early", manager.hasStreamDownloader)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+
+        assertTrue(
+            "deleted task must disappear from downloads list",
+            awaitUntil { manager.downloads.value.none { it.id == doomedId } },
+        )
+        assertTrue(
+            "deleted task must be removed from Room",
+            awaitUntil { dao.getAllOnce().none { it.id == doomedId } },
+        )
+        assertTrue(
+            "deleted task must be removed from Media3 index",
+            awaitUntil {
+                manager.streamDownloaderForTest()
+                    ?.downloadManager?.downloadIndex?.getDownload("chaya_task_$doomedId") == null
+            },
+        )
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
+        assertTrue("doomed stream must never hit server: $requested", requested.none { it.startsWith("/doomed/") })
+        assertTrue("paused stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+        assertTrue("orphaned stream must never hit server: $requested", requested.none { it.startsWith("/orphan/") })
+    }
+
+    @Test
+    fun `saveAsFile during startup waits for reconciliation and exports without starting sibling streams`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/cached/") -> hlsResponse(path, prefix = "/cached")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                path.startsWith("/orphan/") -> hlsResponse(path, prefix = "/orphan")
+                else -> hlsResponse(path)
+            }
+        }
+        val cachedId = 61L
+        val pausedId = 62L
+        val orphanId = 63L
+        val cachedUrl = server.url("/cached/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val orphanUrl = server.url("/orphan/master.m3u8").toString()
+
+        // Seed cachedId as completed in Media3 and pausedId/orphanId as queued.
+        val prev = StreamDownloader(
+            context,
+            object : StreamDownloader.Listener {
+                override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+                override fun onStreamCompleted(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
+                override fun onStreamPaused(taskId: Long) = Unit
+            },
+        )
+        prev.startStreamDownload(cachedId, cachedUrl, "application/x-mpegURL", userAgent = null)
+        assertTrue(awaitUntil { prev.completedDownload(cachedId) != null })
+        prev.release()
+        seedQueuedMedia3Streams(pausedId to pausedUrl, orphanId to orphanUrl)
+
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = cachedId,
+                    url = cachedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Cached.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.COMPLETED,
+                    filePath = null,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val exportStarted = CompletableDeferred<Unit>()
+        val exporter = object : StreamExporter {
+            val exportedIds = CopyOnWriteArrayList<Long>()
+            override fun cachedBytes(taskId: Long): Long = 2L * SEGMENT_BYTES
+            override suspend fun export(taskId: Long, output: File, onProgress: (Float) -> Unit): StreamExport {
+                exportStarted.complete(Unit)
+                exportedIds += taskId
+                output.writeBytes(ByteArray(1024))
+                onProgress(1f)
+                return StreamExport(hasVideo = true, reencoded = false)
+            }
+            override fun removeCached(taskId: Long) = Unit
+        }
+        val manager = newManager(exporter = exporter)
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        assertTrue("downloads must not be published before reconciliation", manager.downloads.value.isEmpty())
+        manager.saveAsFile(cachedId)
+        assertFalse("saveAsFile during startup must not instantiate StreamDownloader early", manager.hasStreamDownloader)
+        assertFalse("saveAsFile during startup must not start export before restore finishes", exportStarted.isCompleted)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+
+        assertTrue(
+            "saveAsFile pressed during startup must export after restore finishes",
+            awaitUntil {
+                manager.downloads.value.single { it.id == cachedId }
+                    .let { it.state == DownloadState.COMPLETED && it.filePath != null }
+            },
+        )
+        assertEquals(listOf(cachedId), exporter.exportedIds.toList())
+        assertTrue("paused stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+        assertTrue("orphaned stream must never hit server: $requested", requested.none { it.startsWith("/orphan/") })
+    }
+
+    @Test
+    fun `pauseDownload during startup on WAITING_FOR_NETWORK stream stands and never hits server`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/waiting/") -> hlsResponse(path, prefix = "/waiting")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                path.startsWith("/orphan/") -> hlsResponse(path, prefix = "/orphan")
+                else -> hlsResponse(path)
+            }
+        }
+        val waitingId = 71L
+        val pausedId = 72L
+        val orphanId = 73L
+        val waitingUrl = server.url("/waiting/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val orphanUrl = server.url("/orphan/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(waitingId to waitingUrl, pausedId to pausedUrl, orphanId to orphanUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Waiting.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val manager = newManager()
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        manager.pauseDownload(waitingId)
+        assertFalse("pauseDownload during startup must not instantiate StreamDownloader early", manager.hasStreamDownloader)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+
+        assertTrue(
+            "waiting stream paused during startup must become PAUSED",
+            awaitUntil { manager.downloads.value.firstOrNull { it.id == waitingId }?.state == DownloadState.PAUSED },
+        )
+        assertTrue(
+            "Room must persist PAUSED for stream paused during startup",
+            awaitUntil { dao.getAllOnce().firstOrNull { it.id == waitingId }?.state == DownloadState.PAUSED },
+        )
+        manager.drainBackgroundWork()
+
+        assertEquals(Download.STATE_STOPPED, inspectMedia3Download(waitingId)?.state)
+        assertEquals(Download.STATE_STOPPED, inspectMedia3Download(pausedId)?.state)
+        assertNull(inspectMedia3Download(orphanId))
+        assertTrue("paused waiting stream must never hit server: $requested", requested.none { it.startsWith("/waiting/") })
+        assertTrue("paused sibling stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+        assertTrue("orphaned stream must never hit server: $requested", requested.none { it.startsWith("/orphan/") })
+    }
+
+    @Test
+    fun `cancelDownload during startup on WAITING_FOR_NETWORK stream stands and never hits server`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/waiting/") -> hlsResponse(path, prefix = "/waiting")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                path.startsWith("/orphan/") -> hlsResponse(path, prefix = "/orphan")
+                else -> hlsResponse(path)
+            }
+        }
+        val waitingId = 81L
+        val pausedId = 82L
+        val orphanId = 83L
+        val waitingUrl = server.url("/waiting/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val orphanUrl = server.url("/orphan/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(waitingId to waitingUrl, pausedId to pausedUrl, orphanId to orphanUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "WaitingCancel.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val manager = newManager()
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        manager.cancelDownload(waitingId)
+        assertFalse("cancelDownload during startup must not instantiate StreamDownloader early", manager.hasStreamDownloader)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+
+        assertTrue(
+            "waiting stream cancelled during startup must become CANCELLED",
+            awaitUntil { manager.downloads.value.firstOrNull { it.id == waitingId }?.state == DownloadState.CANCELLED },
+        )
+        assertTrue(
+            "Room must persist CANCELLED for stream cancelled during startup",
+            awaitUntil { dao.getAllOnce().firstOrNull { it.id == waitingId }?.state == DownloadState.CANCELLED },
+        )
+        manager.drainBackgroundWork()
+
+        assertEquals(Download.STATE_STOPPED, inspectMedia3Download(waitingId)?.state)
+        assertEquals(Download.STATE_STOPPED, inspectMedia3Download(pausedId)?.state)
+        assertNull(inspectMedia3Download(orphanId))
+        assertTrue("cancelled stream must never hit server: $requested", requested.none { it.startsWith("/waiting/") })
+        assertTrue("paused sibling stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+        assertTrue("orphaned stream must never hit server: $requested", requested.none { it.startsWith("/orphan/") })
+    }
+
+    @Test
+    fun `resumeDownload then pauseDownload during startup leaves task PAUSED`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/target/") -> hlsResponse(path, prefix = "/target")
+                else -> hlsResponse(path)
+            }
+        }
+        val targetId = 91L
+        val targetUrl = server.url("/target/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(targetId to targetUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = targetId,
+                    url = targetUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Toggle.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val reachedReconcile = CompletableDeferred<Unit>()
+        val releaseReconcile = CompletableDeferred<Unit>()
+        val manager = newManager()
+        manager.beforeReconcileStreams = {
+            reachedReconcile.complete(Unit)
+            releaseReconcile.await()
+        }
+
+        val restoreJob = launch(Dispatchers.IO) { manager.restore() }
+        reachedReconcile.await()
+
+        manager.resumeDownload(targetId)
+        manager.pauseDownload(targetId)
+
+        releaseReconcile.complete(Unit)
+        restoreJob.join()
+        manager.drainBackgroundWork()
+
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == targetId }.state)
+        assertEquals(Download.STATE_STOPPED, inspectMedia3Download(targetId)?.state)
+        assertTrue("paused stream must not hit server after resume+pause during startup: $requested", requested.isEmpty())
+    }
+
+    @Test
+    fun `unreconcilable Media3 cache still publishes restored downloads list`() = runBlocking {
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 101L,
+                    url = "https://example.test/live/master.m3u8",
+                    pageUrl = "https://example.test/watch",
+                    fileName = "BrokenStream.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 102L,
+                    url = "https://example.test/movie.mp4",
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Movie.mp4",
+                    mimeType = "video/mp4",
+                    state = DownloadState.COMPLETED,
+                    filePath = File(saveDir, "Movie.mp4").absolutePath,
+                ),
+            ),
+        )
+        // Hold Media3's cache lock so StreamDownloader construction fails during reconciliation.
+        val holder = StreamDownloader(
+            context,
+            object : StreamDownloader.Listener {
+                override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+                override fun onStreamCompleted(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
+                override fun onStreamPaused(taskId: Long) = Unit
+            },
+            resumeImmediately = false,
+        )
+        try {
+            val manager = newManager()
+            manager.restore()
+
+            assertTrue("restored must become true even when stream reconciliation fails", manager.restored.value)
+            assertEquals(setOf(101L, 102L), manager.downloads.value.map { it.id }.toSet())
+            assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == 101L }.state)
+            assertEquals(DownloadState.COMPLETED, manager.downloads.value.single { it.id == 102L }.state)
+        } finally {
+            holder.release()
+        }
+    }
+
+    @Test
+    fun `restored WAITING_FOR_NETWORK stream receives Media3 progress and completes after downloads are published`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/waiting/") -> hlsResponse(path, prefix = "/waiting")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                else -> hlsResponse(path)
+            }
+        }
+        val waitingId = 111L
+        val pausedId = 112L
+        val waitingUrl = server.url("/waiting/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(waitingId to waitingUrl, pausedId to pausedUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "WaitingResumed.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val exporter = FakeStreamExporter()
+        val manager = newManager(exporter)
+        manager.restore()
+
+        assertTrue(
+            "restored WAITING_FOR_NETWORK stream must complete with exported MP4",
+            awaitUntil {
+                manager.downloads.value.firstOrNull { it.id == waitingId }
+                    ?.let { it.state == DownloadState.COMPLETED && it.filePath != null } == true
+            },
+        )
+        assertEquals(listOf(waitingId), exporter.exportedIds.toList())
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
+        assertTrue("paused sibling stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
     }
 
     private companion object {

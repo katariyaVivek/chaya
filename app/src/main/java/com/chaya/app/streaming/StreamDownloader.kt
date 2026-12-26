@@ -203,10 +203,10 @@ class StreamDownloader(
     }
 
     /**
-     * Reconciles persisted Media3 [DownloadIndex] entries against Room before resuming Media3's manager.
+     * Reconciles persisted Media3 [DownloadIndex] entries against Room without resuming Media3's manager yet.
      * Iterates `downloadIndex.getDownloads()` directly because `currentDownloads` omits completed and failed entries.
      */
-    fun reconcileAndResume(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
+    fun reconcile(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
         downloadManager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
                 val download = cursor.download
@@ -219,7 +219,20 @@ class StreamDownloader(
                 }
             }
         }
+    }
+
+    /** Resumes Media3's manager after startup reconciliation and task list publication have completed. */
+    fun resumeDownloads() {
         downloadManager.resumeDownloads()
+    }
+
+    /**
+     * Reconciles persisted Media3 [DownloadIndex] entries against Room before resuming Media3's manager.
+     * Iterates `downloadIndex.getDownloads()` directly because `currentDownloads` omits completed and failed entries.
+     */
+    fun reconcileAndResume(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
+        reconcile(actionFor)
+        resumeDownloads()
     }
 
     fun startStreamDownload(
