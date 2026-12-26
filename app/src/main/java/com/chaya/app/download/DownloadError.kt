@@ -8,7 +8,7 @@ import androidx.media3.datasource.HttpDataSource
  * plus whether retrying could plausibly help.
  *
  * Raw OkHttp/Media3 exception text (e.g. "timeout", "Unable to resolve
- * host...") is never shown verbatim — [DownloadManager.failTask] classifies
+ * host...") is never shown verbatim — [DownloadManager.failRun] classifies
  * every failure through [from] first.
  */
 sealed class DownloadError(

@@ -1033,16 +1033,16 @@ class EngineCookieIsolationTest {
         val browserCheck = StreamDownloader(context, object : StreamDownloader.Listener {
             override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
             override fun onStreamCompleted(taskId: Long) = Unit
-            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-            override fun onStreamPaused(taskId: Long) = Unit
+            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+            override fun onStreamPaused(taskId: Long, run: Long) = Unit
         })
         val engineCheck = StreamDownloader(
             context = context,
             listener = object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             cookiesFor = { null },
             cacheDirName = StreamDownloader.ENGINE_CACHE_DIR_NAME,

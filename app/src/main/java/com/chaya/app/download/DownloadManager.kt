@@ -314,7 +314,7 @@ class DownloadManager(
             when {
                 task == null || (task.state == DownloadState.COMPLETED && task.filePath != null) ->
                     StreamDownloader.ReconcileAction.REMOVE
-                (task.state == DownloadState.PAUSED || task.state == DownloadState.CANCELLED) &&
+                (task.state.canResume && !task.state.isUnderway) &&
                     (media3State == Download.STATE_QUEUED || media3State == Download.STATE_DOWNLOADING) ->
                     StreamDownloader.ReconcileAction.PAUSE
                 else -> StreamDownloader.ReconcileAction.KEEP
@@ -839,11 +839,11 @@ class DownloadManager(
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
                     val current = find(id)?.takeIf(canTake) ?: return@synchronized false
-                    newRun(id)
+                    val run = newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
                     val headers = streamHeadersFor(current, fallbackUserAgent = fallbackUa)
                     sd.resumeStream(
-                        id, current.url, current.mimeType, headers.userAgent, headers.referer
+                        id, current.url, current.mimeType, headers.userAgent, headers.referer, run = run
                     )
                     true
                 }
@@ -1284,7 +1284,8 @@ class DownloadManager(
                 mimeType = task.mimeType,
                 userAgent = headers.userAgent,
                 referer = headers.referer,
-                streamKeys = streamKeys
+                streamKeys = streamKeys,
+                run = runOf(id),
             )
         }
     }
@@ -1632,8 +1633,9 @@ class DownloadManager(
             }
         }
         if (updated == null) return
-        // A fresh address is stored before the stream asks it for anything, so a restart never goes back to the old one.
-        if (fresh != null) persist(t.id)
+        // Persist DOWNLOADING (and any fresh address) before starting Media3, so a restart never sees FAILED in Room
+        // while Media3 is actively downloading. persist(id) reads live state, so a concurrent pause or cancel stands.
+        persist(t.id)
         val sd = obtainStreamDownloader(updated.usesCookieFreeStreamDownloader())
         val fallbackUa = userAgent()
         withRun(t.id, run) {
@@ -1645,6 +1647,7 @@ class DownloadManager(
                 mimeType = task.mimeType,
                 userAgent = headers.userAgent,
                 referer = headers.referer,
+                run = run,
             )
         }
     }
@@ -2600,19 +2603,6 @@ class DownloadManager(
         job.start()
     }
 
-    private fun failTask(id: Long, error: Throwable) {
-        scope.launch {
-            val t = find(id) ?: return@launch
-            val failed = t.copy(
-                state = DownloadState.FAILED,
-                error = DownloadError.from(error),
-                updatedAt = System.currentTimeMillis()
-            )
-            apply(failed)
-            persist(id)
-        }
-    }
-
     /** Routes HTTP transfer failures: network drops enter WAITING_FOR_NETWORK when a monitor is active. */
     private fun handleHttpFailure(id: Long, run: Long, error: Throwable) {
         if (networkMonitor != null && DownloadError.from(error) is DownloadError.Network) {
@@ -3162,6 +3152,37 @@ class DownloadManager(
         created
     }
 
+    @VisibleForTesting
+    internal fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
+        // The cause, when there is one, lets a refused or dropped connection be explained as such.
+        val error = cause ?: IOException("Stream download failed (reason $reason)")
+        if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
+            dropped(taskId, run) { failRun(taskId, run, cause) }
+        } else {
+            failRun(taskId, run, error)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun onStreamPaused(taskId: Long, run: Long) {
+        // pauseDownload, cancelDownload, and restore() already commit PAUSED or CANCELLED under lockOf(id)
+        // before signaling Media3. Late STATE_STOPPED callbacks must not overwrite DOWNLOADING, CANCELLED,
+        // FAILED, COMPLETED, WAITING_FOR_NETWORK, or a newer run.
+        val transitioned = synchronized(lockOf(taskId)) {
+            if (runOf(taskId) != run) return@synchronized false
+            val t = find(taskId) ?: return@synchronized false
+            if (t.state != DownloadState.QUEUED) return@synchronized false
+            apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
+            true
+        }
+        if (transitioned) {
+            scope.launch { persist(taskId) }
+        }
+    }
+
+    @VisibleForTesting
+    internal fun currentRunForTest(id: Long): Long = runOf(id)
+
     private fun streamListener(): StreamDownloader.Listener = object : StreamDownloader.Listener {
         override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
             val state = find(taskId)?.state ?: return
@@ -3175,21 +3196,12 @@ class DownloadManager(
 
         override fun onStreamCompleted(taskId: Long) = streamCompleted(taskId)
 
-        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
-            // The cause, when there is one, lets a refused or dropped connection be explained as such.
-            if (networkMonitor != null && cause != null && DownloadError.from(cause) is DownloadError.Network) {
-                val run = runOf(taskId)
-                dropped(taskId, run) { failRun(taskId, run, cause) }
-            } else {
-                failTask(taskId, cause ?: IOException("Stream download failed (reason $reason)"))
-            }
+        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
+            this@DownloadManager.onStreamFailed(taskId, reason, cause, run)
         }
 
-        override fun onStreamPaused(taskId: Long) {
-            val t = find(taskId) ?: return
-            if (t.state == DownloadState.PAUSED || t.state == DownloadState.CANCELLED) return
-            apply(t.copy(state = DownloadState.PAUSED, updatedAt = System.currentTimeMillis()))
-            scope.launch { persist(taskId) }
+        override fun onStreamPaused(taskId: Long, run: Long) {
+            this@DownloadManager.onStreamPaused(taskId, run)
         }
 
         override fun onStreamWaitingForNetwork(taskId: Long) {

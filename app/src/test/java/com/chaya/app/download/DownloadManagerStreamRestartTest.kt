@@ -242,8 +242,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -267,8 +267,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
         )
         prev.startStreamDownload(taskId, manifestUrl, "application/x-mpegURL", userAgent = null)
@@ -315,8 +315,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -349,8 +349,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -416,8 +416,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -456,8 +456,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
         )
         prev.startStreamDownload(taskId, manifestUrl, "application/x-mpegURL", userAgent = null)
@@ -534,8 +534,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -561,8 +561,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -752,8 +752,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
         )
         prev.startStreamDownload(cachedId, cachedUrl, "application/x-mpegURL", userAgent = null)
@@ -1086,8 +1086,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )
@@ -1199,8 +1199,8 @@ class DownloadManagerStreamRestartTest {
             object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             },
             resumeImmediately = false,
         )

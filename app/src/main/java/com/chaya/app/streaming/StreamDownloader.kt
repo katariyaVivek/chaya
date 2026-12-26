@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -75,8 +76,8 @@ class StreamDownloader(
         fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?)
         fun onStreamCompleted(taskId: Long)
         /** [cause] is what Media3 reported, when it reported one; it decides how the failure is explained. */
-        fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?)
-        fun onStreamPaused(taskId: Long)
+        fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long)
+        fun onStreamPaused(taskId: Long, run: Long)
         /** Media3 paused this stream because the network requirement is not met. */
         fun onStreamWaitingForNetwork(taskId: Long) {}
         /** Media3's network requirement is met again and this stream is resuming. */
@@ -162,10 +163,12 @@ class StreamDownloader(
                     Download.STATE_FAILED -> {
                         val scrubbedUri = ChayaEvent.scrubbed(download.request.uri.toString()) ?: download.request.uri.toString()
                         DiagnosticLog.w(TAG, "Stream download failed (reason ${download.failureReason}): $scrubbedUri", finalException)
-                        taskId?.let { listener.onStreamFailed(it, download.failureReason, finalException) }
+                        val run = decodeRun(download.request.data) ?: 0L
+                        taskId?.let { listener.onStreamFailed(it, download.failureReason, finalException, run) }
                     }
                     Download.STATE_STOPPED -> {
-                        taskId?.let { listener.onStreamPaused(it) }
+                        val run = decodeRun(download.request.data) ?: 0L
+                        taskId?.let { listener.onStreamPaused(it, run) }
                     }
                     Download.STATE_QUEUED -> {
                         taskId?.let {
@@ -247,7 +250,8 @@ class StreamDownloader(
         mimeType: String?,
         userAgent: String?,
         referer: String? = null,
-        streamKeys: List<StreamKey>? = null
+        streamKeys: List<StreamKey>? = null,
+        run: Long = 0L,
     ) {
         applyHeaders(url, userAgent, referer)
         if (completedDownload(taskId) != null) {
@@ -255,17 +259,19 @@ class StreamDownloader(
             return
         }
         val contentId = contentIdFor(taskId)
-        if (downloadManager.currentDownloads.any { it.request.id == contentId }) {
-            // Already known to Media3 (e.g. resume after process death) —
-            // clear the stop reason instead of re-adding, so cached segments
-            // and download progress survive.
-            downloadManager.setStopReason(contentId, Download.STOP_REASON_NONE)
-            return
+        val effectiveKeys = if (streamKeys.isNullOrEmpty()) {
+            existingStreamKeys(contentId)
+        } else {
+            streamKeys
         }
         val builder = DownloadRequest.Builder(contentId, url.toUri())
+            .setData(encodeRun(run))
         StreamMime.forMedia3(mimeType)?.let { builder.setMimeType(it) }
-        if (!streamKeys.isNullOrEmpty()) builder.setStreamKeys(streamKeys)
-        downloadManager.addDownload(builder.build())
+        if (effectiveKeys.isNotEmpty()) builder.setStreamKeys(effectiveKeys)
+        // Always merge through addDownload(request, STOP_REASON_NONE) so Media3 updates request.data with the
+        // current run token (and any refreshed URL) and clears STOP_REASON_PAUSED while preserving contentId
+        // and cached segments in SimpleCache.
+        downloadManager.addDownload(builder.build(), Download.STOP_REASON_NONE)
     }
 
     fun pauseStream(taskId: Long) {
@@ -282,25 +288,10 @@ class StreamDownloader(
         url: String,
         mimeType: String?,
         userAgent: String?,
-        referer: String? = null
+        referer: String? = null,
+        run: Long = 0L,
     ) {
-        applyHeaders(url, userAgent, referer)
-        if (completedDownload(taskId) != null) {
-            listener.onStreamCompleted(taskId)
-            return
-        }
-        val contentId = contentIdFor(taskId)
-        val stopped = downloadManager.currentDownloads.any {
-            it.request.id == contentId && it.state == Download.STATE_STOPPED
-        }
-        if (stopped) {
-            downloadManager.setStopReason(contentId, Download.STOP_REASON_NONE)
-        } else {
-            // Either the download is gone (failed/removed) or was
-            // never a stream download — (re)start is correct in both cases
-            // and reuses the same derived content id either way.
-            startStreamDownload(taskId, url, mimeType, userAgent, referer)
-        }
+        startStreamDownload(taskId, url, mimeType, userAgent, referer, run = run)
     }
 
     /** Cancel but keep cached segments so a later resume is cheap. */
@@ -359,6 +350,14 @@ class StreamDownloader(
             .takeIf { it != contentId }
             ?.toLongOrNull()
 
+    private fun existingStreamKeys(contentId: String): List<StreamKey> {
+        val fromCurrent = downloadManager.currentDownloads
+            .firstOrNull { it.request.id == contentId }
+            ?.request?.streamKeys
+        if (!fromCurrent.isNullOrEmpty()) return fromCurrent
+        return downloadManager.downloadIndex.getDownload(contentId)?.request?.streamKeys.orEmpty()
+    }
+
     private fun applyHeaders(url: String?, ua: String?, referer: String?) {
         val headers = StreamHeaders.of(ua, referer)
         latestHeaders.set(headers)
@@ -411,6 +410,18 @@ class StreamDownloader(
             val lower = mimeType.lowercase()
             return lower.contains("mpegurl") || lower.contains("dash+xml")
         }
+
+        /** Encodes a DownloadManager run token into [DownloadRequest.data]. */
+        internal fun encodeRun(run: Long): ByteArray =
+            ByteBuffer.allocate(java.lang.Long.BYTES).putLong(run).array()
+
+        /** Decodes a DownloadManager run token from [DownloadRequest.data], or null if absent/legacy. */
+        internal fun decodeRun(data: ByteArray?): Long? =
+            if (data != null && data.size == java.lang.Long.BYTES) {
+                ByteBuffer.wrap(data).long
+            } else {
+                null
+            }
 
         /** Any non-zero value marks a download STOPPED without touching sibling downloads. */
         private const val STOP_REASON_PAUSED = 1

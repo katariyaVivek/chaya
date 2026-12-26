@@ -172,11 +172,11 @@ class StreamExportOnDeviceTest {
         val listener = object : StreamDownloader.Listener {
             override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
             override fun onStreamCompleted(taskId: Long) = done.countDown()
-            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
                 failure = cause ?: Exception("reason $reason")
                 done.countDown()
             }
-            override fun onStreamPaused(taskId: Long) = Unit
+            override fun onStreamPaused(taskId: Long, run: Long) = Unit
         }
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             streams = StreamDownloader(context, listener).also {
@@ -217,8 +217,8 @@ class StreamExportOnDeviceTest {
             streams = StreamDownloader(context, object : StreamDownloader.Listener {
                 override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
                 override fun onStreamCompleted(taskId: Long) = Unit
-                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
-                override fun onStreamPaused(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) = Unit
+                override fun onStreamPaused(taskId: Long, run: Long) = Unit
             })
         }
         val exporter = Media3StreamExporter(context, streams!!)
@@ -265,11 +265,11 @@ class StreamExportOnDeviceTest {
         val listener = object : StreamDownloader.Listener {
             override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
             override fun onStreamCompleted(taskId: Long) = done.countDown()
-            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+            override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
                 failure = cause ?: Exception("reason $reason")
                 done.countDown()
             }
-            override fun onStreamPaused(taskId: Long) = Unit
+            override fun onStreamPaused(taskId: Long, run: Long) = Unit
         }
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             streams = StreamDownloader(context, listener).also {

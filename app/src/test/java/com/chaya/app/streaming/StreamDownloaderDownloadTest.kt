@@ -56,11 +56,11 @@ class StreamDownloaderDownloadTest {
             completed += taskId
         }
 
-        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
             failed += taskId to cause
         }
 
-        override fun onStreamPaused(taskId: Long) = Unit
+        override fun onStreamPaused(taskId: Long, run: Long) = Unit
     }
 
     private lateinit var context: Context

@@ -3,9 +3,12 @@ package com.chaya.app.streaming
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import androidx.media3.common.StreamKey
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.offline.Download
 import com.chaya.app.ChayaApplication
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -51,8 +54,10 @@ class StreamDownloaderResumeTest {
 
     private class FakeListener : StreamDownloader.Listener {
         val paused = mutableListOf<Long>()
+        val pausedRuns = mutableListOf<Pair<Long, Long>>()
         val completed = mutableListOf<Long>()
         val failed = mutableListOf<Long>()
+        val failedRuns = mutableListOf<Pair<Long, Long>>()
         val progress = mutableListOf<Long>()
 
         override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) {
@@ -63,12 +68,14 @@ class StreamDownloaderResumeTest {
             completed += taskId
         }
 
-        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) {
+        override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?, run: Long) {
             failed += taskId
+            failedRuns += taskId to run
         }
 
-        override fun onStreamPaused(taskId: Long) {
+        override fun onStreamPaused(taskId: Long, run: Long) {
             paused += taskId
+            pausedRuns += taskId to run
         }
 
         /** Any event at all for the task id — proves the id mapped back from Media3. */
@@ -353,5 +360,65 @@ class StreamDownloaderResumeTest {
         }
         assertTrue("reconcileAndResume did not remove orphan and pause active stream", reconciled)
         assertNull(sd.downloadManager.downloadIndex.getDownload("chaya_task_$orphanId"))
+    }
+
+    @Test
+    fun startAndResumeTagRequestsWithRunTokenAndPreserveStreamKeys() {
+        val hungUrl = startHangingMediaServer()
+        val sd = newDownloader()
+        val chosenKeys = listOf(StreamKey(0, 1))
+
+        sd.startStreamDownload(
+            taskId = taskId,
+            url = hungUrl,
+            mimeType = "application/x-mpegurl",
+            userAgent = null,
+            streamKeys = chosenKeys,
+            run = 3L,
+        )
+        assertTrue(awaitUntil { prefixDownloads(sd).any { it.request.id == contentId } })
+
+        sd.pauseStream(taskId)
+        assertTrue(awaitUntil { (taskId to 3L) in listener.pausedRuns })
+
+        sd.resumeStream(
+            taskId = taskId,
+            url = hungUrl,
+            mimeType = "application/x-mpegurl",
+            userAgent = null,
+            run = 7L,
+        )
+        val updated = awaitUntil {
+            val dl = prefixDownloads(sd).firstOrNull { it.request.id == contentId }
+            dl != null &&
+                StreamDownloader.decodeRun(dl.request.data) == 7L &&
+                dl.stopReason == Download.STOP_REASON_NONE
+        }
+        assertTrue("resumeStream did not update request run token to 7", updated)
+        val current = prefixDownloads(sd).first { it.request.id == contentId }
+        assertEquals("resumeStream must preserve chosen streamKeys", chosenKeys, current.request.streamKeys)
+        assertNull(StreamDownloader.decodeRun(null))
+        assertNull(StreamDownloader.decodeRun(ByteArray(0)))
+    }
+
+    @Test
+    fun failedStreamCallbackCarriesRunTokenOfFailingDownload() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(403))
+        server.start()
+        try {
+            val sd = newDownloader()
+            sd.downloadManager.minRetryCount = 0
+            sd.startStreamDownload(
+                taskId = taskId,
+                url = server.url("/denied.m3u8").toString(),
+                mimeType = "application/x-mpegurl",
+                userAgent = null,
+                run = 5L,
+            )
+            assertTrue("onStreamFailed never received run token 5", awaitUntil { (taskId to 5L) in listener.failedRuns })
+        } finally {
+            server.shutdown()
+        }
     }
 }
