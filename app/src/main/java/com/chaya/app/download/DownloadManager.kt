@@ -42,7 +42,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,9 +114,11 @@ class DownloadManager(
     /** Copies finished files to public storage (MediaStore); replaced in tests. */
     private val galleryExporter: GalleryExporter = MediaStoreGalleryExporter(context),
 ) {
-    /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] joins it. */
-    private val backgroundJob = SupervisorJob()
-    private val scope = CoroutineScope(backgroundJob + Dispatchers.IO)
+    /** Parent of all fire-and-forget persistence and transfer work; [drainBackgroundWork] cancels and joins it. */
+    @Volatile
+    private var backgroundJob = SupervisorJob()
+    @Volatile
+    private var scope = CoroutineScope(backgroundJob + Dispatchers.IO)
     private val saveDir = File(context.filesDir, "downloads").also { it.mkdirs() }
 
     /** Completed once [restore] has seeded state — startDownload waits on it. */
@@ -133,15 +134,22 @@ class DownloadManager(
      */
     @VisibleForTesting
     internal suspend fun drainBackgroundWork(settleMillis: Long = 500) {
+        val job = backgroundJob
         withTimeoutOrNull(settleMillis) {
             while (true) {
-                val active = backgroundJob.children.filter { it.isActive && it != networkJob && it != stallWatch }.toList()
+                val active = job.children.filter { it.isActive && it != networkJob && it != stallWatch }.toList()
                 if (active.isEmpty()) break
                 active.joinAll()
             }
         }
-        backgroundJob.cancelChildren()
-        backgroundJob.children.toList().joinAll()
+        job.cancel()
+        job.join()
+        networkJob = null
+        // Replace with a fresh SupervisorJob only after every child of the drained job has finished, so nothing
+        // in flight during drain can spawn a surviving child while mid-test callers can still reuse the manager.
+        val next = SupervisorJob()
+        backgroundJob = next
+        scope = CoroutineScope(next + Dispatchers.IO)
         releaseStreamDownloaders()
     }
 
@@ -1869,7 +1877,7 @@ class DownloadManager(
             } catch (e: Exception) {
                 val activeRun = synchronized(lockOf(t.id)) {
                     val askedBy = listing.remove(t.id) ?: return@synchronized null
-                    if (stillRunning(t.id, askedBy)) askedBy else null
+                    if (coroutineContext.isActive && stillRunning(t.id, askedBy)) askedBy else null
                 }
                 if (activeRun != null) {
                     if (networkMonitor != null && DownloadError.from(e) is DownloadError.Network) {
@@ -1883,7 +1891,7 @@ class DownloadManager(
             // No list means a pause or cancel stopped the listing. If it was resumed in the meantime, list again.
             synchronized(lockOf(t.id)) {
                 val askedBy = listing.remove(t.id) ?: return@synchronized
-                if (stillRunning(t.id, askedBy)) {
+                if (coroutineContext.isActive && stillRunning(t.id, askedBy)) {
                     runArchive(t.id, askedBy)
                 }
             }
