@@ -4299,8 +4299,9 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape') {
     if (panels.open) panels.set(panels.open, false);
     else if (document.body.classList.contains('showing-downloads')) showDownloads(false);
-    else if (foundFiles.isSitesOpen()) foundFiles.closeSites();
-    else if (foundFiles.isOpen()) foundFiles.close();
+    // Find files is Home's: over a page it waits out of sight, and Escape leaves it as it was.
+    else if (!browsing && foundFiles.isSitesOpen()) foundFiles.closeSites();
+    else if (!browsing && foundFiles.isOpen()) foundFiles.close();
     else if (document.activeElement === address && browsing) {
       // Back to the page's own address.
       setAddressEditing(false);

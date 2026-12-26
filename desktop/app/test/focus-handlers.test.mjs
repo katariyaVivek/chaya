@@ -1576,5 +1576,47 @@ test('Escape follows inner-to-outer order: Library, #files-sites, #files, then #
   }
 });
 
+test('Escape in #address over a page opened from Find files restores its address and keeps the hidden search', async () => {
+  const app = await bootApp({
+    invokeOverrides: {
+      find_files: () => [],
+      read_sites: () => [],
+      recognise_link: ({ text }) => ({ kind: 'search', query: text }),
+      open_page: ({ text }) => `https://${text}`,
+      stop_finding_files: () => null,
+    },
+  });
 
+  try {
+    const address = app.doc.getElementById('address');
+    const filesBox = app.doc.getElementById('files');
+    const sitesPanel = app.doc.getElementById('files-sites');
 
+    for (const sitesOpen of [false, true]) {
+      address.value = 'moon landing';
+      address.dispatchEvent(app.makeEvent('input'));
+      app.doc.getElementById('find-files').click();
+      if (sitesOpen) filesBox.querySelector('.files__manage').click();
+      await tick();
+
+      address.value = 'example.com/article';
+      app.doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+      await until(() => app.doc.body.classList.contains('browsing'), 'browsing mode active');
+      const stops = app.invokeCalls.filter((c) => c.cmd === 'stop_finding_files').length;
+
+      address.focus();
+      address.value = 'other words';
+      address.dispatchEvent(app.makeEvent('input'));
+      app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+
+      assert.equal(address.value, 'https://example.com/article', "Escape should put the page's address back");
+      assert.notEqual(app.doc.activeElement, address, 'Escape should leave #address');
+      assert.equal(filesBox.hidden, false, 'the search waiting on Home should be kept');
+      assert.equal(sitesPanel.hidden, !sitesOpen, 'Your sites should be left as it was');
+      assert.equal(app.invokeCalls.filter((c) => c.cmd === 'stop_finding_files').length, stops, 'the search should not be stopped');
+    }
+    await tick();
+  } finally {
+    app.restore();
+  }
+});
