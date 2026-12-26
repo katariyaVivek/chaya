@@ -245,32 +245,46 @@ class DownloadManager(
                 }
                 pendingStartupActions.removeFirst()
             }
-            next()
+            // One that fails (a stream cache that can't be opened) must not leave every later press queued for good.
+            try {
+                next()
+            } catch (e: Exception) {
+                recordStartupFailure("queued action", e)
+            }
         }
     }
 
+    private fun recordStartupFailure(what: String, e: Exception) {
+        eventLog?.record(
+            ChayaEvent.CaughtException(
+                tag = "stream-reconcile",
+                message = ChayaEvent.scrubbedText("$what: ${e::class.simpleName}: ${e.message}").take(300),
+            ),
+        )
+    }
+
+    /**
+     * The stream downloader with its Media3 entries reconciled, still paused; null when it can't be made. One whose
+     * reconciliation failed is returned too: it is kept for the session, and left paused every stream would wait at 0%.
+     */
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun reconcileStreamDownloader(
         cookieFree: Boolean,
         reconcileAction: (Long, Int) -> StreamDownloader.ReconcileAction,
     ): StreamDownloader? = withContext(Dispatchers.IO) {
-        try {
-            val sd = obtainStreamDownloader(cookieFree = cookieFree, resumeImmediately = false)
-            sd.reconcile(reconcileAction)
-            sd
-        } catch (e: CancellationException) {
-            throw e
+        val which = if (cookieFree) "engine" else "browser"
+        val sd = try {
+            obtainStreamDownloader(cookieFree = cookieFree, resumeImmediately = false)
         } catch (e: Exception) {
-            eventLog?.record(
-                ChayaEvent.CaughtException(
-                    tag = "stream-reconcile",
-                    message = ChayaEvent.scrubbedText(
-                        "${if (cookieFree) "engine" else "browser"}: ${e::class.simpleName}: ${e.message}",
-                    ).take(300),
-                ),
-            )
-            null
+            recordStartupFailure(which, e)
+            return@withContext null
         }
+        try {
+            sd.reconcile(reconcileAction)
+        } catch (e: Exception) {
+            recordStartupFailure(which, e)
+        }
+        sd
     }
 
     /**
@@ -347,15 +361,8 @@ class DownloadManager(
         for (sd in reconciledDownloaders) {
             try {
                 sd.resumeDownloads()
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
-                eventLog?.record(
-                    ChayaEvent.CaughtException(
-                        tag = "stream-reconcile",
-                        message = ChayaEvent.scrubbedText("resume: ${e::class.simpleName}: ${e.message}").take(300),
-                    ),
-                )
+                recordStartupFailure("resume", e)
             }
         }
         scope.launch(Dispatchers.IO) {

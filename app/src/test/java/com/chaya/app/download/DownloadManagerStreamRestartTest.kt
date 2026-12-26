@@ -1091,6 +1091,123 @@ class DownloadManagerStreamRestartTest {
     }
 
     @Test
+    fun `an unreadable Media3 entry neither holds up other streams nor lets a paused one start`() = runBlocking {
+        serve { path ->
+            when {
+                path.startsWith("/target/") -> hlsResponse(path, prefix = "/target")
+                path.startsWith("/paused/") -> hlsResponse(path, prefix = "/paused")
+                else -> hlsResponse(path)
+            }
+        }
+        val brokenId = 121L
+        val pausedId = 122L
+        val targetId = 123L
+        val brokenUrl = server.url("/broken/master.m3u8").toString()
+        val pausedUrl = server.url("/paused/master.m3u8").toString()
+        val targetUrl = server.url("/target/master.m3u8").toString()
+
+        seedQueuedMedia3Streams(brokenId to brokenUrl, pausedId to pausedUrl)
+        // A failed entry with stream keys Media3 can't parse. Media3 doesn't load failed entries itself at start;
+        // reconciliation reads every one.
+        StandaloneDatabaseProvider(context).use { provider ->
+            provider.writableDatabase.execSQL(
+                "UPDATE ExoPlayerDownloads SET state = ${Download.STATE_FAILED}, stream_keys = 'broken' " +
+                    "WHERE id = 'chaya_task_$brokenId'",
+            )
+        }
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Paused.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = targetId,
+                    url = targetUrl,
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Target.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.PAUSED,
+                ),
+            ),
+        )
+        requested.clear()
+
+        val manager = newManager()
+        manager.restore()
+        manager.resumeDownload(targetId)
+
+        assertTrue(
+            "a stream started after a failed reconciliation never completed",
+            awaitUntil { manager.downloads.value.single { it.id == targetId }.state == DownloadState.COMPLETED },
+        )
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
+        assertTrue("paused stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+    }
+
+    @Test
+    fun `an action that fails during startup does not hold up the ones after it`() = runBlocking {
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 131L,
+                    url = "https://example.test/live/master.m3u8",
+                    pageUrl = "https://example.test/watch",
+                    fileName = "BrokenStream.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.PAUSED,
+                ),
+            ),
+        )
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = 132L,
+                    url = "https://example.test/movie.mp4",
+                    pageUrl = "https://example.test/watch",
+                    fileName = "Movie.mp4",
+                    mimeType = "video/mp4",
+                    state = DownloadState.PAUSED,
+                ),
+            ),
+        )
+        // Hold Media3's cache lock, so deleting the stream fails when it asks for the stream downloader.
+        val holder = StreamDownloader(
+            context,
+            object : StreamDownloader.Listener {
+                override fun onStreamProgress(taskId: Long, downloadedBytes: Long, totalBytes: Long?) = Unit
+                override fun onStreamCompleted(taskId: Long) = Unit
+                override fun onStreamFailed(taskId: Long, reason: Int, cause: Exception?) = Unit
+                override fun onStreamPaused(taskId: Long) = Unit
+            },
+            resumeImmediately = false,
+        )
+        try {
+            val manager = newManager()
+            manager.beforeReconcileStreams = {
+                manager.deleteTask(131L)
+                manager.deleteTask(132L)
+            }
+            manager.restore()
+
+            assertTrue(
+                "an action queued behind a failing one never ran",
+                awaitUntil { manager.downloads.value.none { it.id == 132L } },
+            )
+        } finally {
+            holder.release()
+        }
+    }
+
+    @Test
     fun `restored WAITING_FOR_NETWORK stream receives Media3 progress and completes after downloads are published`() = runBlocking {
         serve { path ->
             when {

@@ -209,7 +209,13 @@ class StreamDownloader(
     fun reconcile(actionFor: (taskId: Long, media3State: Int) -> ReconcileAction) {
         downloadManager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
-                val download = cursor.download
+                // One entry Media3 can't read must not leave the ones after it unreconciled, free to start again.
+                val download = try {
+                    cursor.download
+                } catch (e: RuntimeException) {
+                    DiagnosticLog.w(TAG, "Skipped a stream entry Media3 couldn't read", e)
+                    continue
+                }
                 val contentId = download.request.id
                 val taskId = taskIdFor(contentId) ?: continue
                 when (actionFor(taskId, download.state)) {
