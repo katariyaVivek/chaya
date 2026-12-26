@@ -520,6 +520,182 @@
           }
         ]
       }
+    },
+    "silent_instagram_reel": {
+      "media": {
+        "id": "silent-ig-1",
+        "title": "Silent Instagram reel",
+        "webpage_url": "https://www.instagram.com/reel/silent123/",
+        "extractor_key": "Instagram",
+        "is_live": false,
+        "formats": [
+          {
+            "format_id": "ig-1080-webm",
+            "url": "https://scontent.cdninstagram.com/v/ig-1080.webm",
+            "ext": "webm",
+            "protocol": "https",
+            "width": 1080,
+            "height": 1920,
+            "vcodec": "vp9",
+            "acodec": "none",
+            "tbr": 5000.0,
+            "filesize": 7340032
+          },
+          {
+            "format_id": "ig-1080-hdr",
+            "url": "https://scontent.cdninstagram.com/v/ig-1080-hdr.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 1080,
+            "height": 1920,
+            "vcodec": "hvc1.2.4.L120.90",
+            "acodec": "none",
+            "tbr": 6000.0,
+            "dynamic_range": "HDR10",
+            "filesize": 8388608
+          },
+          {
+            "format_id": "ig-1080",
+            "url": "https://scontent.cdninstagram.com/v/ig-1080.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 1080,
+            "height": 1920,
+            "vcodec": "avc1.64002a",
+            "acodec": "none",
+            "tbr": 3200.0,
+            "dynamic_range": "SDR",
+            "filesize": 6291456
+          },
+          {
+            "format_id": "ig-720",
+            "url": "https://scontent.cdninstagram.com/v/ig-720.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 720,
+            "height": 1280,
+            "vcodec": "avc1.4d401f",
+            "acodec": "none",
+            "tbr": 1500.0,
+            "filesize": 3145728
+          }
+        ]
+      }
+    },
+    "silent_imgur_gifv": {
+      "media": {
+        "id": "silent-imgur-1",
+        "title": "Silent Imgur clip",
+        "webpage_url": "https://imgur.com/gallery/abc123",
+        "extractor_key": "Imgur",
+        "is_live": false,
+        "formats": [
+          {
+            "format_id": "mp4",
+            "url": "https://i.imgur.com/abc123.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 720,
+            "height": 1280,
+            "vcodec": "h264",
+            "acodec": "none",
+            "filesize": 2097152
+          }
+        ]
+      }
+    },
+    "silent_reddit_clip": {
+      "media": {
+        "id": "silent-reddit-1",
+        "title": "Silent Reddit clip",
+        "webpage_url": "https://www.reddit.com/r/gifs/comments/xyz/clip/",
+        "extractor_key": "Reddit",
+        "is_live": false,
+        "formats": [
+          {
+            "format_id": "hls-1080-silent",
+            "url": "https://v.redd.it/xyz/HLS_1080.m3u8",
+            "ext": "mp4",
+            "protocol": "m3u8_native",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "avc1.640028",
+            "acodec": "none"
+          },
+          {
+            "format_id": "dash-720-silent",
+            "url": "https://v.redd.it/xyz/DASH_720.mpd",
+            "ext": "mp4",
+            "protocol": "http_dash_segments",
+            "width": 1280,
+            "height": 720,
+            "vcodec": "avc1.4d401f",
+            "acodec": "none",
+            "fragments": ["https://v.redd.it/xyz/init.mp4", "https://v.redd.it/xyz/1.m4s"]
+          },
+          {
+            "format_id": "fallback-720",
+            "url": "https://v.redd.it/xyz/DASH_720.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "width": 1280,
+            "height": 720,
+            "vcodec": "avc1.4d401f",
+            "acodec": "none",
+            "filesize": 4194304
+          },
+          {
+            "format_id": "sb0",
+            "url": "https://v.redd.it/xyz/storyboard.mhtml",
+            "ext": "mhtml",
+            "protocol": "https",
+            "width": 48,
+            "height": 27,
+            "vcodec": "none",
+            "acodec": "none"
+          }
+        ]
+      }
+    },
+    "silent_unsized_direct_video": {
+      "media": {
+        "id": "silent-unsized-1",
+        "title": "Silent unsized clip",
+        "webpage_url": "https://example.com/silent-clip",
+        "extractor_key": "Generic",
+        "is_live": false,
+        "formats": [
+          {
+            "format_id": "webm-high",
+            "url": "https://cdn.example/silent-high.webm",
+            "ext": "webm",
+            "protocol": "https",
+            "vcodec": "vp9",
+            "acodec": "none",
+            "tbr": 5000.0
+          },
+          {
+            "format_id": "mp4-low",
+            "url": "https://cdn.example/silent-low.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "avc1.4d401f",
+            "acodec": "none",
+            "tbr": 800.0,
+            "filesize": 524288
+          },
+          {
+            "format_id": "mp4-high",
+            "url": "https://cdn.example/silent-high.mp4",
+            "ext": "mp4",
+            "protocol": "https",
+            "vcodec": "avc1.4d401f",
+            "acodec": "none",
+            "tbr": 1600.0,
+            "filesize": 1048576
+          }
+        ]
+      }
     }
   },
   "relookup": {

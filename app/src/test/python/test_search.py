@@ -24,7 +24,8 @@ class Web:
                 parts = urlsplit(self.path)
                 body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
                 request = {'path': unquote(parts.path), 'query': parse_qs(parts.query), 'headers': dict(self.headers),
-                           'body': json.loads(body) if body else None}
+                           'method': self.command, 'raw': body,
+                           'body': json.loads(body) if body.startswith((b'{', b'[')) else None}
                 web.asked.append(request)
                 page = web.pages.get(request['path'], (404, {}, b''))
                 status, headers, content = page(request) if callable(page) else page
@@ -454,5 +455,6 @@ def test_the_program_searches_one_source_and_takes_words_that_look_like_options(
                         lambda *asked: seen.append(asked) or '{"results": []}')
     assert cli.main(['search', 'archive', '--cache', '/c', '--kind', 'video', '--', '--big buck']) == 0
     assert cli.main(['search', 'mine', '--cache', '/c', '--newest', '--site', 'a.example', '--site', 'b.example', '--', 'x']) == 0
-    assert seen == [('archive', '--big buck', 'video', '/c', False, []), ('mine', 'x', None, '/c', True, ['a.example', 'b.example'])]
+    assert seen == [('archive', '--big buck', 'video', '/c', False, [], 'unboxed'),
+                    ('mine', 'x', None, '/c', True, ['a.example', 'b.example'], 'unboxed')]
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == {'results': []}

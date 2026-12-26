@@ -9,6 +9,7 @@ import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.streaming.StreamExport
 import com.chaya.app.streaming.StreamExporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,10 +77,10 @@ class DownloadManagerFileNameReservationTest {
 
     @After
     fun tearDown() {
-        dao.releaseAll()
-        exporter.releaseAll()
-        lister.releaseAll()
         runBlocking { managers.forEach { it.drainBackgroundWork() } }
+        lister.releaseAll()
+        exporter.releaseAll()
+        dao.releaseAll()
         db.close()
         saveDir.deleteRecursively()
     }
@@ -233,6 +234,80 @@ class DownloadManagerFileNameReservationTest {
         manager.deleteTask(tasks[0].id)
         assertTrue(awaitUntil { manager.downloads.value.size == 1 })
         assertTrue("deleting first archive must leave second archive's .items untouched", marker.isFile)
+    }
+
+    @Test
+    fun `drainBackgroundWork stops archive relisting when lister returns as cancellation arrives`() = runBlocking {
+        manager.restore()
+        val listEntered = CountDownLatch(1)
+        lister.gate = CompletableDeferred()
+        lister.onListEntered = { listEntered.countDown() }
+        lister.swallowCancellation = true
+
+        manager.startArchive(
+            ArchiveRequest(
+                source = "${ARCHIVE_SCHEME}instagram:alice",
+                fileName = "alice.zip",
+                title = "@alice",
+                pageUrl = "https://instagram.com/alice",
+            ),
+        )
+        assertTrue("archive listing must start", listEntered.await(5, TimeUnit.SECONDS))
+        val task = manager.downloads.value.single()
+        val itemsDir = File("${task.filePath}.items")
+        assertTrue(itemsDir.deleteRecursively())
+
+        withTimeout(5_000) { manager.drainBackgroundWork(settleMillis = 0) }
+
+        assertEquals("cancelled archive listing must not relist during drain", 1, lister.callCount.get())
+        assertFalse("runArchive must not recreate .items after cancellation", itemsDir.exists())
+    }
+
+    @Test
+    fun `drainBackgroundWork ignores archive listing error after cancellation arrives`() = runBlocking {
+        manager.restore()
+        val listEntered = CountDownLatch(1)
+        lister.gate = CompletableDeferred()
+        lister.onListEntered = { listEntered.countDown() }
+        lister.failOnCancel = IOException("interrupted during drain")
+
+        manager.startArchive(
+            ArchiveRequest(
+                source = "${ARCHIVE_SCHEME}instagram:bob",
+                fileName = "bob.zip",
+                title = "@bob",
+                pageUrl = "https://instagram.com/bob",
+            ),
+        )
+        assertTrue("archive listing must start", listEntered.await(5, TimeUnit.SECONDS))
+
+        manager.drainBackgroundWork(settleMillis = 0)
+
+        assertEquals("listing error after cancellation must not mark the task failed", DownloadState.DOWNLOADING, manager.downloads.value.single().state)
+        assertEquals(1, lister.callCount.get())
+    }
+
+    @Test
+    fun `drainBackgroundWork is idempotent when called twice on the same manager`() = runBlocking {
+        manager.restore()
+        val listEntered = CountDownLatch(1)
+        lister.gate = CompletableDeferred()
+        lister.onListEntered = { listEntered.countDown() }
+
+        manager.startArchive(
+            ArchiveRequest(
+                source = "${ARCHIVE_SCHEME}instagram:carol",
+                fileName = "carol.zip",
+                title = "@carol",
+                pageUrl = "https://instagram.com/carol",
+            ),
+        )
+        assertTrue("archive listing must start", listEntered.await(5, TimeUnit.SECONDS))
+
+        manager.drainBackgroundWork(settleMillis = 0)
+        manager.drainBackgroundWork(settleMillis = 0)
+
+        assertEquals(1, lister.callCount.get())
     }
 
     // ---- 3. Concurrent startHttp ---- //
@@ -887,6 +962,13 @@ class DownloadManagerFileNameReservationTest {
     private class RecordingArchiveLister : ArchiveLister {
         @Volatile
         var gate: CompletableDeferred<Unit>? = null
+        @Volatile
+        var onListEntered: (() -> Unit)? = null
+        @Volatile
+        var swallowCancellation: Boolean = false
+        @Volatile
+        var failOnCancel: Exception? = null
+        val callCount = AtomicInteger(0)
 
         fun releaseAll() {
             gate?.complete(Unit)
@@ -899,7 +981,17 @@ class DownloadManagerFileNameReservationTest {
             stop: File,
             onFound: (Int) -> Unit,
         ) {
-            gate?.await()
+            val attempt = callCount.incrementAndGet()
+            onListEntered?.invoke()
+            try {
+                gate?.await()
+            } catch (e: CancellationException) {
+                if (attempt == 1) {
+                    failOnCancel?.let { throw it }
+                    if (swallowCancellation) return
+                }
+                throw e
+            }
         }
     }
 

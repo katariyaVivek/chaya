@@ -8,6 +8,8 @@
 
 # Called from Python (Chaquopy looks it up by name): yt-dlp's YouTube challenge solver runs through it.
 -keep class com.chaya.app.platform.JsSolver { *; }
+# Likewise: the engine hands search plugins to it (chaya_engine/plugins.py).
+-keep class com.chaya.app.platform.BoxForEngine { *; }
 
 # whisper.cpp's bridge (src/main/cpp/chaya_whisper.c) calls back into Kotlin by name: R8 renaming
 # Whisper.Listener.heard made "Make subtitles" close the app in release builds (NoSuchMethodError).

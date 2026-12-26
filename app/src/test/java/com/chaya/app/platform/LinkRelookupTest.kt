@@ -3,7 +3,9 @@ package com.chaya.app.platform
 import com.chaya.app.SharedFixtures
 import com.chaya.app.download.LookupSource
 import com.chaya.app.download.TrackIdentity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -463,4 +465,194 @@ class LinkRelookupTest {
             negative.identity().sameFileAs(negative.identity()),
         )
     }
+
+    @Test
+    fun `silent direct videos refresh on format-ID and label paths while rejecting stream swaps and missing-audio merges`() =
+        runBlocking {
+            val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
+            val ig = PlatformMedia.parse(cases.obj("silent_instagram_reel").toJsonString())
+            val unsized = PlatformMedia.parse(cases.obj("silent_unsized_direct_video").toJsonString())
+
+            // Sized silent direct video: format-ID path and label-fallback path (canJoin = false).
+            val igChoice = FormatSelector.choices(ig, canMerge = false).first()
+            assertEquals("1080p", igChoice.label)
+            assertNull(igChoice.audioToMerge)
+            val igFreshUrl = "https://scontent.cdninstagram.com/v/ig-1080-fresh.mp4"
+            val igFresh = ig.copy(
+                formats = ig.formats.map { if (it.id == "ig-1080") it.copy(url = igFreshUrl) else it },
+            )
+            val igRequest = igChoice.toDownloadRequest(ig, pageUrl = ig.pageUrl!!, usedSignIn = false)
+            val igLookup = requireNotNull(igRequest.lookup)
+            val igRelookup = LinkRelookup(Finder { igFresh }, canJoin = { false })
+
+            val byId = igRelookup.find(igLookup, wantSound = false)!!
+            assertEquals(igFreshUrl, byId.picture.url)
+            assertNull(byId.sound)
+
+            val igNoIds = igFresh.copy(formats = igFresh.formats.map { it.copy(formatId = null, exactSize = null) })
+            val igLabelSource = igLookup.copy(picture = TrackIdentity())
+            val byLabel = LinkRelookup(Finder { igNoIds }, canJoin = { false }).find(igLabelSource, wantSound = false)!!
+            assertEquals(igFreshUrl, byLabel.picture.url)
+            assertNull(byLabel.sound)
+
+            // Unsized silent direct video ("Video"): format-ID path and label-fallback path.
+            val unsizedChoice = FormatSelector.choices(unsized, canMerge = false).single()
+            assertEquals("Video", unsizedChoice.label)
+            val unsizedFreshUrl = "https://cdn.example/silent-high-fresh.mp4"
+            val unsizedFresh = unsized.copy(
+                formats = unsized.formats.map { if (it.id == "mp4-high") it.copy(url = unsizedFreshUrl) else it },
+            )
+            val unsizedRequest = unsizedChoice.toDownloadRequest(unsized, pageUrl = unsized.pageUrl!!, usedSignIn = false)
+            val unsizedLookup = requireNotNull(unsizedRequest.lookup)
+            val unsizedById = LinkRelookup(Finder { unsizedFresh }, canJoin = { false })
+                .find(unsizedLookup, wantSound = false)!!
+            assertEquals(unsizedFreshUrl, unsizedById.picture.url)
+            assertNull(unsizedById.sound)
+
+            val unsizedNoIds = unsizedFresh.copy(
+                formats = unsizedFresh.formats.map { it.copy(formatId = null, exactSize = null) },
+            )
+            val unsizedLabelSource = unsizedLookup.copy(picture = TrackIdentity())
+            val unsizedByLabel = LinkRelookup(Finder { unsizedNoIds }, canJoin = { false })
+                .find(unsizedLabelSource, wantSound = false)!!
+            assertEquals(unsizedFreshUrl, unsizedByLabel.picture.url)
+            assertNull(unsizedByLabel.sound)
+
+            // Guard: silent direct video never refreshes to a silent HLS manifest.
+            val silentManifest = ig.formats.first { it.id == "ig-1080" }.copy(
+                protocol = "m3u8_native",
+                url = "https://scontent.cdninstagram.com/v/ig-1080.m3u8",
+            )
+            assertNull(LinkRelookup(Finder { ig.copy(formats = listOf(silentManifest)) }, canJoin = { true }).find(igLookup, wantSound = false))
+            assertNull(
+                LinkRelookup(Finder { ig.copy(formats = listOf(silentManifest.copy(formatId = null))) }, canJoin = { true })
+                    .find(igLabelSource, wantSound = false),
+            )
+
+            // Guard: a merge task (wantSound = true) whose audio track disappears is still rejected on both paths.
+            val mergeByIdSource = LookupSource(page, choice = "1080p", picture = picture.identity(), sound = sound.identity())
+            assertNull(relookup(Finder { media(picture) }).find(mergeByIdSource, wantSound = true))
+            val mergeByLabelSource = LookupSource(page, choice = "1080p", picture = TrackIdentity(), sound = TrackIdentity())
+            assertNull(
+                relookup(Finder { media(picture.copy(formatId = null, exactSize = null)) })
+                    .find(mergeByLabelSource, wantSound = true),
+            )
+        }
+
+    @Test
+    fun `silent direct video completes through first start 403 refresh, Try again, and restored-after-restart resume`() =
+        runBlocking {
+            val cases = SharedFixtures.load("media-parity.json").obj("format_selection")
+            val ig = PlatformMedia.parse(cases.obj("silent_instagram_reel").toJsonString())
+            val payload = ByteArray(1024) { (it % 251).toByte() }
+            val allowFresh = java.util.concurrent.atomic.AtomicBoolean(true)
+            val server = okhttp3.mockwebserver.MockWebServer()
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    return when {
+                        request.path == "/expired.mp4" -> okhttp3.mockwebserver.MockResponse().setResponseCode(403)
+                        request.path == "/fresh.mp4" && !allowFresh.get() ->
+                            okhttp3.mockwebserver.MockResponse().setResponseCode(403)
+                        request.path == "/fresh.mp4" -> okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "video/mp4")
+                            .setHeader("Accept-Ranges", "bytes")
+                            .setBody(okio.Buffer().write(payload))
+                        else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+            val context = org.robolectric.RuntimeEnvironment.getApplication()
+            val db = androidx.room.Room.inMemoryDatabaseBuilder(
+                context,
+                com.chaya.app.database.ChayaDatabase::class.java,
+            ).allowMainThreadQueries().build()
+            val expiredUrl = server.url("/expired.mp4").toString()
+            val freshUrl = server.url("/fresh.mp4").toString()
+            val initialMedia = ig.copy(
+                formats = ig.formats.map {
+                    if (it.id == "ig-1080") it.copy(url = expiredUrl, formatId = null, exactSize = null) else it
+                },
+            )
+            val freshMedia = ig.copy(
+                formats = ig.formats.map {
+                    if (it.id == "ig-1080") it.copy(url = freshUrl, formatId = null, exactSize = null) else it
+                },
+            )
+            val choice = FormatSelector.choices(initialMedia, canMerge = false).first()
+            val request = choice.toDownloadRequest(initialMedia, pageUrl = initialMedia.pageUrl!!, usedSignIn = false)
+
+            val manager = com.chaya.app.download.DownloadManager(
+                context = context,
+                dao = db.downloadDao(),
+                downloader = com.chaya.app.download.HttpDownloader(chunkBytesFor = { null }),
+                relookup = LinkRelookup(Finder { freshMedia }, canJoin = { false }),
+            )
+            var restarted: com.chaya.app.download.DownloadManager? = null
+            try {
+                manager.restore()
+
+                // 1. First start hits 403 -> automatic label-fallback relookup selects silent direct MP4 -> completes.
+                manager.startDownload(request)
+                val completedFirst = withTimeout(5_000) {
+                    manager.downloads.first { list ->
+                        list.any { it.state == com.chaya.app.download.DownloadState.COMPLETED }
+                    }.first { it.state == com.chaya.app.download.DownloadState.COMPLETED }
+                }
+                assertEquals(payload.size.toLong(), completedFirst.downloadedBytes)
+
+                // 2. Try again after failure: first fails with 403, then Try again refreshes and completes.
+                allowFresh.set(false)
+                manager.startDownload(request.copy(title = "Silent Retry", fileName = "Silent Retry.mp4"))
+                val failedForRetry = withTimeout(5_000) {
+                    manager.downloads.first { list ->
+                        list.any { it.title == "Silent Retry" && it.state == com.chaya.app.download.DownloadState.FAILED }
+                    }.first { it.title == "Silent Retry" }
+                }
+                allowFresh.set(true)
+                manager.resumeDownload(failedForRetry.id)
+                val completedRetry = withTimeout(5_000) {
+                    manager.downloads.first { list ->
+                        list.any { it.id == failedForRetry.id && it.state == com.chaya.app.download.DownloadState.COMPLETED }
+                    }.first { it.id == failedForRetry.id }
+                }
+                assertEquals(payload.size.toLong(), completedRetry.downloadedBytes)
+
+                // 3. Restored after restart: insert a paused/failed silent task from DB, restore a new DownloadManager, resume.
+                allowFresh.set(false)
+                manager.startDownload(request.copy(title = "Silent Restart", fileName = "Silent Restart.mp4"))
+                val beforeRestart = withTimeout(5_000) {
+                    manager.downloads.first { list ->
+                        list.any { it.title == "Silent Restart" && it.state == com.chaya.app.download.DownloadState.FAILED }
+                    }.first { it.title == "Silent Restart" }
+                }
+                manager.drainBackgroundWork()
+
+                allowFresh.set(true)
+                restarted = com.chaya.app.download.DownloadManager(
+                    context = context,
+                    dao = db.downloadDao(),
+                    downloader = com.chaya.app.download.HttpDownloader(chunkBytesFor = { null }),
+                    relookup = LinkRelookup(Finder { freshMedia }, canJoin = { false }),
+                )
+                restarted.restore()
+                withTimeout(5_000) {
+                    restarted.downloads.first { list -> list.any { it.id == beforeRestart.id } }
+                }
+                restarted.resumeDownload(beforeRestart.id)
+                val completedAfterRestart = withTimeout(5_000) {
+                    restarted.downloads.first { list ->
+                        list.any { it.id == beforeRestart.id && it.state == com.chaya.app.download.DownloadState.COMPLETED }
+                    }.first { it.id == beforeRestart.id }
+                }
+                assertEquals(payload.size.toLong(), completedAfterRestart.downloadedBytes)
+            } finally {
+                restarted?.drainBackgroundWork()
+                manager.drainBackgroundWork()
+                server.shutdown()
+                db.close()
+                File(context.filesDir, "downloads").deleteRecursively()
+            }
+        }
 }

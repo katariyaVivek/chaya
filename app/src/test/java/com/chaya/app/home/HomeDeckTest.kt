@@ -2,12 +2,15 @@ package com.chaya.app.home
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -20,10 +23,15 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import com.chaya.app.download.DownloadState
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.DownloadActions
@@ -51,6 +59,7 @@ class HomeDeckTest {
     private val events = mutableListOf<String>()
     private var tasks by mutableStateOf(listOf(task(3), task(2), task(1)))
     private var seenAt by mutableStateOf(0L)
+    private var fontScale by mutableStateOf(1f)
 
     private fun task(id: Long, state: DownloadState = DownloadState.COMPLETED, title: String = "Video $id") = DownloadTask(
         id = id, url = "https://cdn.example/$id", pageUrl = "https://www.youtube.com/watch?v=$id", fileName = "$title.mp4",
@@ -58,16 +67,19 @@ class HomeDeckTest {
     )
 
     private val home = @androidx.compose.runtime.Composable {
-        ChayaTheme {
-            Box(Modifier.fillMaxSize()) {
-                HomeContent(
-                    tasks = tasks,
-                    files = null,
-                    onPlace = { events += "place $it" },
-                    actions = DownloadActions(play = { events += "play $it" }, resume = { events += "again $it" }, pause = { events += "pause $it" }),
-                    failuresSeenAt = seenAt,
-                    onFailuresSeen = { seenAt = now },
-                )
+        val base = LocalDensity.current
+        CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
+            ChayaTheme {
+                Box(Modifier.fillMaxSize()) {
+                    HomeContent(
+                        tasks = tasks,
+                        files = null,
+                        onPlace = { events += "place $it" },
+                        actions = DownloadActions(play = { events += "play $it" }, resume = { events += "again $it" }, pause = { events += "pause $it" }),
+                        failuresSeenAt = seenAt,
+                        onFailuresSeen = { seenAt = now },
+                    )
+                }
             }
         }
     }
@@ -219,5 +231,164 @@ class HomeDeckTest {
         val card = card("Video 3").getUnclippedBoundsInRoot()
         assertTrue("The card keeps its height", card.bottom - card.top >= 299.dp)
         assertFalse("It starts under the suns", card.top < 56.dp)
+    }
+
+    private fun assertInsideEndCard(text: String) {
+        val interaction = composeRule.onNodeWithText(text)
+        interaction.performScrollTo().assertIsDisplayed()
+        val node = interaction.fetchSemanticsNode()
+        val cardBounds = checkNotNull(node.parent) { "$text has no parent EndCard" }.boundsInRoot
+        val childBounds = node.boundsInRoot
+        assertTrue(
+            "$text extends outside EndCard bounds: child=$childBounds card=$cardBounds",
+            childBounds.top >= cardBounds.top - 1f && childBounds.bottom <= cardBounds.bottom + 1f,
+        )
+        val layouts = mutableListOf<TextLayoutResult>()
+        interaction.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertFalse("$text overflowed height: ${layout.multiParagraph.height}px in ${childBounds.height}px", layout.didOverflowHeight)
+        assertTrue(
+            "$text was squeezed vertically: textHeight=${layout.multiParagraph.height}px child=${childBounds.height}px",
+            childBounds.height >= layout.multiParagraph.height - 1f,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h624dp")
+    fun `at 2x text on a 360dp phone EndCard scrolls to every control when all cards are shown and still swipes right`() {
+        fontScale = 2f
+        composeRule.setContent(home)
+        listOf(3, 2, 1).forEach {
+            card("Video $it").performTouchInput { swipeLeft() }
+            composeRule.waitForIdle()
+        }
+
+        // Heading and body are reachable unclipped inside EndCard
+        assertInsideEndCard("That's everything")
+        assertTrue(
+            "Heading should be marked as heading",
+            composeRule.onNodeWithText("That's everything").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Heading) != null,
+        )
+        assertInsideEndCard("What you save next is laid on top.")
+
+        // EndCard scrolls vertically to reach Open the Library unclipped and clickable
+        assertInsideEndCard("Open the Library")
+        val openLibrary = composeRule.onNodeWithText("Open the Library")
+        openLibrary.performClick()
+        assertEquals(listOf("place LIBRARY"), events)
+
+        // Vertical scrolling inside EndCard must not block the horizontal swipe back to the previous card
+        openLibrary.performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        card("Video 1").assertExists()
+
+        // Swipe back to EndCard and verify Start over is reachable unclipped and works
+        card("Video 1").performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertInsideEndCard("Start over")
+        composeRule.onNodeWithText("Start over").performClick()
+        composeRule.waitForIdle()
+        card("Video 3").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h624dp")
+    fun `at 2x text on a 360dp phone EndCard scrolls to every control when more remain in the Library`() {
+        fontScale = 2f
+        tasks = (8L downTo 1L).map { task(it) }
+        composeRule.setContent(home)
+        repeat(Deck.MOST) {
+            composeRule.onNode(hasContentDescription(" of ", substring = true)).performTouchInput { swipeLeft() }
+            composeRule.waitForIdle()
+        }
+
+        assertInsideEndCard("That's your deck")
+        assertInsideEndCard("The rest is in the Library. There's a new deck tomorrow.")
+
+        assertInsideEndCard("Open the Library")
+        composeRule.onNodeWithText("Open the Library").performClick()
+        assertEquals(listOf("place LIBRARY"), events)
+
+        assertInsideEndCard("Start over")
+        composeRule.onNodeWithText("Start over").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasContentDescription("1 of ${Deck.MOST}", substring = true)).assertExists()
+    }
+
+    @Test
+    fun `at 2x text DeckCard gives the title the full inner card width above Play, keeping the row at default text`() {
+        val longTitle = "A wonderfully long documentary title about mountains and rivers"
+        tasks = listOf(task(1, title = longTitle))
+        composeRule.setContent(home)
+
+        // Default 1.0x keeps the side-by-side Row (~212dp beside the 56dp Play circle + 12dp gap)
+        val defaultBounds = composeRule.onNodeWithText(longTitle, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Default title should stay beside Play circle (~212dp), got ${defaultBounds.width}", defaultBounds.width <= 220.dp)
+
+        // Under isLargeText() (2.0x), DeckCard stacks text above Play so the title uses the full 280dp inner width
+        fontScale = 2f
+        composeRule.waitForIdle()
+        val largeBounds = composeRule.onNodeWithText(longTitle, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Large-text title should use full inner card width (~280dp), got ${largeBounds.width}", largeBounds.width >= 260.dp)
+    }
+
+    @Test
+    fun `a screen reader can reach EndCard via Next card and step back with Card before while reading EndCard's controls`() {
+        composeRule.setContent(home)
+        fun actOnDeckCard(label: String) {
+            val action = inHand.config.getOrNull(SemanticsActions.CustomActions).orEmpty().first { it.label == label }
+            composeRule.runOnIdle { action.action() }
+            composeRule.waitForIdle()
+        }
+
+        // Advance from Video 3 -> Video 2 -> Video 1
+        actOnDeckCard("Next card")
+        card("Video 2").assertExists()
+        actOnDeckCard("Next card")
+        card("Video 1").assertExists()
+
+        // While Video 1 is in hand, the peeking background EndCard must remain hidden from semantics
+        composeRule.onNodeWithText("That's everything").assertDoesNotExist()
+
+        // Advance from Video 1 -> EndCard via Next card
+        actOnDeckCard("Next card")
+        composeRule.onNodeWithText("That's everything").assertIsDisplayed()
+        composeRule.onNodeWithText("What you save next is laid on top.").assertExists()
+        composeRule.onNodeWithText("Start over").assertExists()
+        composeRule.onNodeWithText("Open the Library").assertExists()
+
+        // EndCard exposes Card before custom action and returns to Video 1
+        val endCardNode = composeRule.onNode(
+            SemanticsMatcher("EndCard with Card before") { node ->
+                node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Card before" }
+            },
+        ).fetchSemanticsNode()
+        val cardBefore = endCardNode.config[SemanticsActions.CustomActions].first { it.label == "Card before" }
+        composeRule.runOnIdle { cardBefore.action() }
+        composeRule.waitForIdle()
+
+        card("Video 1").assertExists()
+        composeRule.onNodeWithText("That's everything").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a screen reader can step back from EndCard with Card before after swiping left to it`() {
+        composeRule.setContent(home)
+        listOf(3, 2, 1).forEach {
+            card("Video $it").performTouchInput { swipeLeft() }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithText("That's everything").assertIsDisplayed()
+
+        val endCardNode = composeRule.onNode(
+            SemanticsMatcher("EndCard with Card before") { node ->
+                node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().any { it.label == "Card before" }
+            },
+        ).fetchSemanticsNode()
+        val cardBefore = endCardNode.config[SemanticsActions.CustomActions].first { it.label == "Card before" }
+        composeRule.runOnIdle { cardBefore.action() }
+        composeRule.waitForIdle()
+
+        card("Video 1").assertExists()
     }
 }
