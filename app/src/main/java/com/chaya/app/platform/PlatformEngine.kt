@@ -35,17 +35,20 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
 
     override suspend fun find(url: String, cookieFile: File?): PlatformMedia = extract(url, cookieFile)
 
+    override suspend fun findOnPage(url: String, cookieFile: File?): PlatformMedia = extract(url, cookieFile, page = true)
+
     // One lookup at a time keeps memory and CPU bounded on a phone; Python would serialize them anyway.
     private val oneAtATime = Mutex()
 
     /**
-     * Looks up [url]. [cookieFile] (Netscape format) lets yt-dlp see what the signed-in browser sees.
+     * Looks up [url]. [cookieFile] (Netscape format) lets yt-dlp see what the signed-in browser sees. With [page], an
+     * ordinary page is read for what it has (`chaya_engine.page_media`).
      * @throws PlatformException with a message fit for the screen when the link can't be used.
      */
-    suspend fun extract(url: String, cookieFile: File? = null): PlatformMedia =
+    suspend fun extract(url: String, cookieFile: File? = null, page: Boolean = false): PlatformMedia =
         oneAtATime.withLock {
             withContext(Dispatchers.IO) {
-                PlatformMedia.parse(runEngine(url, cookieFile))
+                PlatformMedia.parse(runEngine(url, cookieFile, page))
             }
         }
 
@@ -81,12 +84,16 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
     private val searches = Dispatchers.IO.limitedParallelism(2 * FileSource.entries.size)
 
     /** Asks one source for files (`chaya_engine.search`). */
-    override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> =
+    override suspend fun find(source: FileSource, query: FileQuery): List<FoundFile> = ask(source.id, source, query)
+
+    override suspend fun known(query: FileQuery): List<FoundFile> = ask("known", FileSource.MINE, query)
+
+    private suspend fun ask(name: String, source: FileSource, query: FileQuery): List<FoundFile> =
         withContext(searches) {
             val answer = try {
                 python().getModule("chaya_engine.search")
                     .callAttr(
-                        "search", source.id, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
+                        "search", name, query.words, query.kind?.id, cacheDir().absolutePath, query.newest,
                         query.sites.joinToString("\n"), box,
                     )
                     .toString()
@@ -118,12 +125,14 @@ class PlatformEngine(context: Context, private val sets: EngineSets? = null) :
 
     private fun cacheDir() = File(appContext.cacheDir, "yt-dlp").apply { mkdirs() }
 
-    private fun runEngine(url: String, cookieFile: File?): String {
+    private fun runEngine(url: String, cookieFile: File?, page: Boolean): String {
         val cacheDir = cacheDir()
         return try {
             python().getModule("chaya_engine.extract")
                 // The site's subtitles too, saved with the video; its chapters come with every answer
-                .callAttr("extract", url, cacheDir.absolutePath, cookieFile?.absolutePath, Kwarg("subtitles", true))
+                .callAttr(
+                    "extract", url, cacheDir.absolutePath, cookieFile?.absolutePath, Kwarg("subtitles", true), Kwarg("page", page),
+                )
                 .toString()
                 .also { sets?.runFinished(engineFailed = false) }
         } catch (e: PyException) {

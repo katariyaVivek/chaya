@@ -316,7 +316,12 @@ def tap_when(label, timeout=40, fallback=None, expect=None, expect_gone=None, **
     if node:
         tap_node(node)
         if expect or expect_gone:
-            retap_until(criteria, expect=expect, expect_gone=expect_gone)
+            if not retap_until(criteria, expect=expect, expect_gone=expect_gone):
+                expected = ", ".join(
+                    f"{k}={v}" for k, v in (("expect", expect), ("expect_gone", expect_gone)) if v
+                )
+                record(f"{label}: transition", False, f"expected state not reached: {expected}")
+                return False
         return True
     if fallback:
         tap_fraction(*fallback)
@@ -325,7 +330,7 @@ def tap_when(label, timeout=40, fallback=None, expect=None, expect_gone=None, **
 
 def retap_until(criteria, expect=None, expect_gone=None, tries=2, wait=10):
     """Taps again (at most tries times) while the expected transition has not happened and the tapped node is still
-    there. The step after says whether it worked: this records nothing itself."""
+    there. Returns True once the expected transition is observed, or False if it never completes."""
     for _ in range(tries):
         deadline = time.time() + wait
         while time.time() < deadline:
@@ -333,20 +338,21 @@ def retap_until(criteria, expect=None, expect_gone=None, tries=2, wait=10):
             nodes, _ = ui_dump()
             dismiss_not_responding(nodes)
             if _transition_done(nodes, expect=expect, expect_gone=expect_gone):
-                return
+                return True
             time.sleep(1.5)
         require_app()
         nodes, _ = ui_dump()
         dismiss_not_responding(nodes)
         if _transition_done(nodes, expect=expect, expect_gone=expect_gone):
-            return
+            return True
         if not nodes:
             continue
         node = find(nodes, **criteria)
         if node is None:
-            return
+            return False
         log(f"the tap on {criteria} did nothing, tapping again")
         tap_node(node)
+    return False
 
 
 def snapshot(name):
@@ -496,12 +502,15 @@ def saved_kb():
     return int(match.group(1)) if match else out.strip()[:60]
 
 
-def monitor_download(tag, seconds):
-    """Watches the Downloads screen and the on-disk stream cache until the file is saved or time runs out."""
+def monitor_download(tag, seconds, expected_saved=1, required_titles=(), poll=15):
+    """Watches the Downloads screen and the on-disk stream cache until expected_saved downloads (and any
+    required_titles) are saved, a download fails, or time runs out."""
     start = time.time()
     last_shot = 0.0
     done = False
     failure_detail = None
+    saved_count = 0
+    missing_titles = list(required_titles)
     while time.time() - start < seconds:
         require_app()
         nodes, _ = ui_dump()
@@ -509,20 +518,36 @@ def monitor_download(tag, seconds):
         texts = visible_texts(nodes)
         interesting = [t.replace("\n", " / ") for t in texts if re.search(r"\d+%|Saved|Failed|Paused|\bMB\b|\bKB\b| B /", t)]
         log(f"[{tag}] t={int(time.time() - start)}s cache={cache_kb()}KB ui={interesting[:6]}")
-        if any("Saved" in t for t in texts):
-            done = True
-            break
         if any("Failed" in t for t in texts):
             failed_texts = [t.replace("\n", " / ") for t in texts if "Failed" in t]
             failure_detail = f"download failed after {int(time.time() - start)}s: {' | '.join(failed_texts[:3])}"
             break
+        saved_count = sum(
+            1 for node in nodes
+            if "Saved" in (node.get("text") or "") or "Saved" in (node.get("content-desc") or "")
+        )
+        missing_titles = [title for title in required_titles if find(nodes, text_contains=title) is None]
+        if saved_count >= expected_saved and not missing_titles:
+            done = True
+            break
         if time.time() - last_shot > 60:
             snapshot(f"{tag}-downloads-{int(time.time() - start)}s")
             last_shot = time.time()
-        time.sleep(15)
+        time.sleep(poll)
     snapshot(f"{tag}-downloads-final")
-    detail = failure_detail if failure_detail is not None else f"after {int(time.time() - start)}s"
+    if failure_detail is not None:
+        detail = failure_detail
+    elif done:
+        detail = f"after {int(time.time() - start)}s"
+    else:
+        parts = [f"after {int(time.time() - start)}s"]
+        if expected_saved > 1:
+            parts.append(f"{saved_count}/{expected_saved} saved")
+        if missing_titles:
+            parts.append(f"missing titles: {', '.join(missing_titles)}")
+        detail = "; ".join(parts)
     record(f"{tag}: download finishes", done, detail)
+    return done
 
 
 def detect_crash(text, pkg=PKG):
@@ -851,10 +876,41 @@ def scenario_tabs():
     snapshot("tabs-first-shown")
 
 
-def press_back(label, timeout=20, **criteria):
-    """The phone's Back, then what must be on screen."""
+def press_back(label, timeout=20, tries=2, retry_wait=8, **criteria):
+    """The phone's Back, then what must be on screen. Resends Back (at most tries times) only when
+    the screen stays unchanged after retry_wait seconds, so a dropped key event recovers without
+    masking a wrong-screen navigation."""
+    deadline = time.time() + timeout
+    require_app()
+    before_nodes, _ = ui_dump()
+    if any("responding" in (n.get("text") or "") for n in before_nodes):
+        dismiss_not_responding(before_nodes)
+        before_nodes, _ = ui_dump()
+    before_texts = visible_texts(before_nodes)
+
     adb("shell", "input", "keyevent", "4")
-    return wait_for(label, timeout, **criteria)[1]
+    retries_left = tries
+    retry_at = time.time() + retry_wait
+
+    while True:
+        require_app()
+        nodes, _ = ui_dump()
+        dismiss_not_responding(nodes)
+        node = find(nodes, **criteria)
+        if node:
+            record(label, True)
+            return node
+        now = time.time()
+        if now > deadline:
+            record(label, False, f"not found: {criteria}")
+            return None
+        if retries_left > 0 and now >= retry_at:
+            if before_texts and nodes and visible_texts(nodes) == before_texts:
+                log(f"Back for {label!r} did not change the screen, pressing Back again")
+                adb("shell", "input", "keyevent", "4")
+                retries_left -= 1
+                retry_at = now + retry_wait
+        time.sleep(2)
 
 
 def scenario_back():
@@ -894,14 +950,21 @@ def scenario_site_downloads():
     open_url(f"{HOST_URL}/save.html")
     tap_when("site downloads: the site's Download button", 60, expect={"text_contains": "Downloading Site talk"},
              text_contains="Download the talk")
-    time.sleep(5)
     tap_when("site downloads: a file the page makes", 30, expect={"text_contains": "Made here.mp4"}, text_contains="Make my copy")
-    time.sleep(3)
     snapshot("site-downloads-page")
     tap_when("site downloads: open the Library", 20, FALLBACK["downloads_button"],
              expect={"desc_contains": "Search downloads"}, desc_contains="Library")
-    wait_for("site downloads: the site's file is in the Library", 30, text_contains="Site talk")
-    wait_for("site downloads: the page's file is in the Library", 30, text_contains="Made here")
+    monitor_download("site downloads", 90, expected_saved=2, required_titles=("Site talk", "Made here"), poll=5)
+    if READS_FILES:
+        listing = sh(f"run-as {PKG} ls -la files/downloads 2>&1").strip()
+        log("saved files: " + listing)
+        has_files = "Site talk" in listing and "Made here" in listing
+        saved = saved_kb()
+        record(
+            "site downloads: saved files are on disk",
+            has_files and isinstance(saved, int) and saved > 0,
+            f"{saved} KB; {listing[:160]}",
+        )
     snapshot("site-downloads-library")
 
 
@@ -928,12 +991,22 @@ def scenario_history():
     wait_for("history: today's pages", 30, text="Today")
     wait_for("history: the page is listed", 20, text_contains="Launch Event")
     snapshot("history-screen")
-    adb("shell", "input", "keyevent", "4")  # Back to the browser
-    _, field = wait_for("history: back on the start screen", 20, cls="android.widget.EditText")
+    field = press_back("history: back on the start screen", 20, cls="android.widget.EditText")
     if field and focus_address_bar("history: focus address bar", field=field):
         type_text("Launch")
         wait_for("history: typing suggests the bookmark", 20, desc_contains="Bookmark")
         snapshot("history-suggestions")
+
+
+SCENARIOS = (
+    ("hls", "scenario_hls"),
+    ("engine", "scenario_engine"),
+    ("local", "scenario_local"),
+    ("tabs", "scenario_tabs"),
+    ("back", "scenario_back"),
+    ("site-downloads", "scenario_site_downloads"),
+    ("history", "scenario_history"),
+)
 
 
 def main():
@@ -961,11 +1034,9 @@ def main():
 
     # The engine runs early: on the release build it is the check that matters most.
     gone = None
-    for name, scenario in (("hls", scenario_hls), ("engine", scenario_engine), ("local", scenario_local),
-                           ("tabs", scenario_tabs), ("back", scenario_back),
-                           ("site-downloads", scenario_site_downloads), ("history", scenario_history)):
+    for name, fn_name in SCENARIOS:
         try:
-            scenario()
+            globals()[fn_name]()
         except EmulatorGone as vanished:
             gone = (name, str(vanished))
         except AppDied as died:

@@ -58,7 +58,7 @@ impl Search {
     /// Remembers an answer. More of the person's own sites is known at every search, so those are asked each time.
     fn remember(&mut self, place: Place, query: &Query, files: &[FoundFile], now: Instant) {
         self.kept.retain(|k| now.duration_since(k.at) < KEPT_FOR);
-        if place != Place::Mine {
+        if !matches!(place, Place::Mine | Place::Known) {
             self.kept.push(Kept { place, query: everybodys(query), at: now, files: files.to_vec() });
         }
     }
@@ -174,7 +174,7 @@ mod tests {
         let mut search = Search::default();
         let (start, moon) = (Instant::now(), Query { words: "moon".into(), ..Query::default() });
         search.take(1);
-        for place in [Place::Archive, Place::Mine] {
+        for place in [Place::Archive, Place::Mine, Place::Known] {
             search.remember(place, &moon, &[file("moon.mp4")], start);
         }
         search.take(2);
@@ -183,6 +183,7 @@ mod tests {
         assert_eq!(search.remembered(Place::Archive, &with_sites, after(299)).unwrap().len(), 1);
         assert!(search.remembered(Place::Archive, &moon, after(300)).is_none(), "too long ago");
         assert!(search.remembered(Place::Mine, &moon, start).is_none());
+        assert!(search.remembered(Place::Known, &moon, start).is_none());
         assert!(
             search.remembered(Place::Archive, &Query { newest: true, ..moon }, start).is_none(),
             "another question"

@@ -42,6 +42,7 @@ import com.chaya.app.library.ZipView
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.MediaKind
+import com.chaya.app.platform.ItemKind
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformChoice
@@ -371,9 +372,9 @@ class FontScalingLayoutTest {
                 isLive = false,
                 formats = emptyList(),
                 items = listOf(
-                    PostItem(url = "https://cdn.example/1.jpg", ext = "jpg", width = 1080, height = 1080, isVideo = false),
-                    PostItem(url = "https://cdn.example/2.jpg", ext = "jpg", width = 1080, height = 1080, isVideo = false),
-                    PostItem(url = "https://cdn.example/3.jpg", ext = "jpg", width = 1080, height = 1080, isVideo = false),
+                    PostItem(url = "https://cdn.example/1.jpg", ext = "jpg", width = 1080, height = 1080, kind = ItemKind.PICTURE),
+                    PostItem(url = "https://cdn.example/2.jpg", ext = "jpg", width = 1080, height = 1080, kind = ItemKind.PICTURE),
+                    PostItem(url = "https://cdn.example/3.jpg", ext = "jpg", width = 1080, height = 1080, kind = ItemKind.PICTURE),
                 ),
             ),
         )

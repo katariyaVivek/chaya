@@ -15,22 +15,18 @@ import com.chaya.app.detection.sniffContentType
 import com.chaya.app.diagnostics.ChayaEvent
 import com.chaya.app.download.DownloadManager
 import com.chaya.app.download.DownloadTask
-import com.chaya.app.download.LookupSource
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.platform.LinkState
 import com.chaya.app.platform.PlatformChoice
 import com.chaya.app.platform.PlatformException
-import com.chaya.app.platform.PlatformFormat
 import com.chaya.app.platform.Platform
 import com.chaya.app.platform.PlatformLinks
 import com.chaya.app.platform.ProfileMatch
 import com.chaya.app.platform.ProfileMatcher
 import com.chaya.app.platform.SignIn
 import com.chaya.app.platform.WebViewSignIn
-import com.chaya.app.platform.identity
-import com.chaya.app.platform.subtitlesToSave
-import com.chaya.app.platform.toDownloadRequest
+import com.chaya.app.platform.save
 import com.chaya.app.subtitles.SubtitlePipeline
 import com.chaya.app.streaming.ManifestHelper
 import com.chaya.app.streaming.StreamTrack
@@ -50,7 +46,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -848,34 +843,7 @@ class BrowserViewModel @JvmOverloads constructor(
             return
         }
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
-        val effectivePipeline = if (choice.isAudioOnly) null else subtitlePipeline
-        if (choice.file.isDirectFile) {
-            downloadManager.startDownload(
-                choice.toDownloadRequest(
-                    found.media,
-                    pageUrl = found.match.url,
-                    usedSignIn = found.usedSignIn,
-                    subtitlePipeline = effectivePipeline,
-                )
-            )
-        } else {
-            val subtitles = if (choice.isAudioOnly) null else found.media.subtitlesToSave(choice.file.url, choice.file.headers)
-            val lookup = LookupSource(
-                url = found.match.url,
-                usedSignIn = found.usedSignIn,
-                choice = choice.label,
-                picture = choice.file.identity(),
-                sound = choice.audioToMerge?.identity(),
-            )
-            downloadManager.startDownload(
-                media = streamMediaFor(found, choice),
-                subtitles = subtitles,
-                chapters = found.media.chapters,
-                subtitlePipeline = effectivePipeline,
-                lookup = lookup,
-                requestHeaders = choice.file.headers,
-            )
-        }
+        downloadManager.save(found, choice, subtitlePipeline)
         onStarted(choice.label)
     }
 
@@ -889,13 +857,7 @@ class BrowserViewModel @JvmOverloads constructor(
         val chosen = indices.distinct().filter { it in post.items.indices }
         if (chosen.isEmpty()) return
         _uiState.update { it.copy(sheet = it.sheet.without<BrowserSheet.Link>()) }
-        chosen.forEach { index ->
-            val request = post.items[index].toDownloadRequest(
-                post.media, number = index + 1, count = post.items.size, pageUrl = post.match.url,
-                usedSignIn = post.usedSignIn,
-            )
-            downloadManager.startDownload(request)
-        }
+        downloadManager.save(post, chosen)
         onStarted(chosen.size)
     }
 
@@ -908,27 +870,6 @@ class BrowserViewModel @JvmOverloads constructor(
         /** The first address in a piece of text, such as the sentence a share button produces. */
         val LINK_IN_TEXT = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
     }
-}
-
-/**
- * A streaming quality (an HLS or DASH manifest) in the form the stream downloader takes for a stream found in
- * a page, named after the video and the quality.
- */
-internal fun streamMediaFor(found: LinkState.Found, choice: PlatformChoice): DetectedMedia = DetectedMedia(
-    url = choice.file.url,
-    pageUrl = found.match.url,
-    mimeType = if (isDash(choice.file)) "application/dash+xml" else "application/x-mpegURL",
-    source = DetectionSource.MANIFEST,
-    suggestedName = MediaNamer.fileBaseName(found.media.title, choice.quality),
-    title = found.media.title,
-    thumbnailUrl = found.media.thumbnailUrl,
-    qualityHeight = choice.quality,
-)
-
-/** The engine names a DASH stream in its protocol; an address can say `.mpd` too, but need not. */
-private fun isDash(format: PlatformFormat): Boolean {
-    val protocol = format.protocol?.lowercase(Locale.ROOT).orEmpty()
-    return "dash" in protocol || ("m3u" !in protocol && ".mpd" in format.url.lowercase(Locale.ROOT))
 }
 
 /** The state for a new document at [url]; about:blank is the start screen. */
