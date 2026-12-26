@@ -772,4 +772,132 @@ mod tests {
         assert_eq!(refreshed.source.url, "https://cdn.example/fresh-1080.m3u8");
         assert_eq!(refreshed.sound.as_ref().unwrap().url, "https://cdn.example/fresh-audio.m3u8");
     }
+
+    #[test]
+    fn silent_direct_videos_plan_and_refresh_across_id_and_label_paths_while_keeping_guards() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/media-parity.json")).unwrap();
+        let cases = &fixture["format_selection"];
+
+        let ig = parse(&serde_json::to_string(&cases["silent_instagram_reel"]).unwrap()).unwrap();
+        let reddit = parse(&serde_json::to_string(&cases["silent_reddit_clip"]).unwrap()).unwrap();
+        let unsized_media = parse(&serde_json::to_string(&cases["silent_unsized_direct_video"]).unwrap()).unwrap();
+
+        // First start (plan) works for sized and unsized silent direct files even with can_join = NEVER, streams = false.
+        let ig_plan = plan(&ig, "1080p", "https://www.instagram.com/reel/silent123/", Path::new("D"), NEVER, false)
+            .expect("silent Instagram reel should plan");
+        assert_eq!(ig_plan.len(), 1);
+        assert_eq!(ig_plan[0].file_name, "Silent Instagram reel (1080p).mp4");
+        assert_eq!(ig_plan[0].kind, Kind::Video);
+        assert!(!ig_plan[0].source.stream);
+        assert_eq!(ig_plan[0].sound, None);
+
+        let reddit_plan =
+            plan(&reddit, "720p", "https://www.reddit.com/r/gifs/comments/xyz/clip/", Path::new("D"), NEVER, false)
+                .expect("silent Reddit clip should plan");
+        assert_eq!(reddit_plan[0].file_name, "Silent Reddit clip (720p).mp4");
+        assert_eq!(reddit_plan[0].sound, None);
+
+        let unsized_plan =
+            plan(&unsized_media, "Video", "https://example.com/silent-clip", Path::new("D"), NEVER, false)
+                .expect("unsized silent direct video should plan");
+        assert_eq!(unsized_plan[0].file_name, "Silent unsized clip.mp4");
+        assert_eq!(unsized_plan[0].choice, "Video");
+        assert!(!unsized_plan[0].source.stream);
+        assert_eq!(unsized_plan[0].sound, None);
+
+        let task_from = |planned: &NewDownload| {
+            let mut task: Task =
+                serde_json::from_str(include_str!("../../../app/tour/fixtures/saved-video.json")).unwrap();
+            task.kind = planned.kind;
+            task.choice = planned.choice.clone();
+            task.source = planned.source.clone();
+            task.sound = planned.sound.clone();
+            task
+        };
+
+        // Resume / Try again / restart refresh (format-ID path) for sized silent video.
+        let ig_task = task_from(&ig_plan[0]);
+        let mut ig_fresh_media = ig.clone();
+        ig_fresh_media.formats.iter_mut().find(|f| f.id == "ig-1080").unwrap().url =
+            "https://scontent.cdninstagram.com/v/ig-1080-fresh.mp4".into();
+        let ig_refreshed = fresh(&ig_fresh_media, &ig_task, NEVER, false).expect("format-ID refresh should succeed");
+        assert_eq!(ig_refreshed.source.url, "https://scontent.cdninstagram.com/v/ig-1080-fresh.mp4");
+        assert_eq!(ig_refreshed.sound, None);
+        assert!(!ig_refreshed.source.stream);
+
+        // Label-fallback refresh (no format_id) for sized silent video.
+        let mut ig_label_task = ig_task.clone();
+        ig_label_task.source.format_id = None;
+        let mut ig_no_ids = ig_fresh_media.clone();
+        for f in &mut ig_no_ids.formats {
+            f.format_id = None;
+        }
+        let ig_label_refreshed =
+            fresh(&ig_no_ids, &ig_label_task, NEVER, false).expect("label-fallback refresh should succeed");
+        assert_eq!(ig_label_refreshed.source.url, "https://scontent.cdninstagram.com/v/ig-1080-fresh.mp4");
+        assert_eq!(ig_label_refreshed.sound, None);
+
+        // Format-ID and label-fallback refresh for unsized silent video ("Video").
+        let unsized_task = task_from(&unsized_plan[0]);
+        let mut unsized_fresh_media = unsized_media.clone();
+        unsized_fresh_media.formats.iter_mut().find(|f| f.id == "mp4-high").unwrap().url =
+            "https://cdn.example/silent-high-fresh.mp4".into();
+        let unsized_by_id =
+            fresh(&unsized_fresh_media, &unsized_task, NEVER, false).expect("unsized format-ID refresh should succeed");
+        assert_eq!(unsized_by_id.source.url, "https://cdn.example/silent-high-fresh.mp4");
+        assert_eq!(unsized_by_id.sound, None);
+
+        let mut unsized_label_task = unsized_task.clone();
+        unsized_label_task.source.format_id = None;
+        let mut unsized_no_ids = unsized_fresh_media.clone();
+        for f in &mut unsized_no_ids.formats {
+            f.format_id = None;
+        }
+        let unsized_by_label = fresh(&unsized_no_ids, &unsized_label_task, NEVER, false)
+            .expect("unsized label-fallback refresh should succeed");
+        assert_eq!(unsized_by_label.source.url, "https://cdn.example/silent-high-fresh.mp4");
+        assert_eq!(unsized_by_label.sound, None);
+
+        // Guard: silent direct task never swaps to a stream manifest on refresh.
+        let stream_only = Media {
+            formats: vec![Format {
+                id: "ig-1080".into(),
+                format_id: Some("ig-1080".into()),
+                url: "https://scontent.cdninstagram.com/v/ig-1080.m3u8".into(),
+                ext: Some("mp4".into()),
+                protocol: Some("m3u8_native".into()),
+                width: Some(1080),
+                height: Some(1920),
+                video_codec: Some("avc1.64002a".into()),
+                audio_codec: Some("none".into()),
+                ..Format::default()
+            }],
+            ..ig.clone()
+        };
+        assert!(fresh(&stream_only, &ig_task, |_| true, true).is_none());
+
+        // Guard: a merge task whose audio track disappears (leaving only silent video) is still rejected on both paths.
+        let zoo_media = zoo();
+        let merge_plan =
+            plan(&zoo_media, "240p", "https://youtu.be/jNQXAC9IVRw", Path::new("D"), |_| true, true).unwrap().remove(0);
+        let merge_task = task_from(&merge_plan);
+        assert!(merge_task.sound.is_some());
+        let mut silent_only_zoo = zoo_media.clone();
+        silent_only_zoo.formats.retain(|f| !f.has_audio());
+        assert!(
+            fresh(&silent_only_zoo, &merge_task, |_| true, true).is_none(),
+            "merge task must not refresh to silent video when audio disappears (format-ID path)"
+        );
+        let mut merge_label_task = merge_task.clone();
+        merge_label_task.source.format_id = None;
+        merge_label_task.sound.as_mut().unwrap().format_id = None;
+        for f in &mut silent_only_zoo.formats {
+            f.format_id = None;
+        }
+        assert!(
+            fresh(&silent_only_zoo, &merge_label_task, |_| true, true).is_none(),
+            "merge task must not refresh to silent video when audio disappears (label-fallback path)"
+        );
+    }
 }

@@ -152,6 +152,7 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
     if media.is_live {
         return Vec::new();
     }
+    let has_any_audio = media.formats.iter().any(|f| f.has_audio());
     let audio_only: Vec<&Format> = media.formats.iter().filter(|f| f.is_audio_only() && f.is_direct_file()).collect();
     let audio_streams = || media.formats.iter().filter(|f| f.is_audio_only() && f.is_savable_stream());
     let best_audio =
@@ -180,16 +181,18 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
         .iter()
         .rev()
         .filter_map(|(quality, candidates)| {
-            choice_for(*quality, candidates, (merge_audio, stream_sound, webm_sound), &can_join)
+            choice_for(*quality, candidates, (merge_audio, stream_sound, webm_sound), has_any_audio, &can_join)
         })
         .collect();
 
     if choices.is_empty() {
         // A bare link to a video file or unsized stream has no picture size to name a quality by. Prefer a complete
-        // direct file, then a savable stream with audio, and keep an unsavable stream with audio as a last resort
-        // so lookup can report `more_later`.
-        let unsized_files =
-            media.formats.iter().filter(|f| f.is_complete_file() && f.quality().is_none() && !f.is_audio_only());
+        // direct file (or a silent direct video when the lookup has no sound at all), then a savable stream with
+        // audio, and keep an unsavable stream with audio as a last resort so lookup can report `more_later`.
+        let unsized_files = media.formats.iter().filter(|f| {
+            let direct_video = f.is_complete_file() || (!has_any_audio && f.is_direct_file() && f.has_video());
+            direct_video && f.quality().is_none() && !f.is_audio_only()
+        });
         let unsized_streams = || {
             media
                 .formats
@@ -209,17 +212,26 @@ pub fn choices(media: &Media, can_join: impl Fn(&Format) -> bool) -> Vec<Choice>
     choices
 }
 
-/// One choice per quality. A ready-made file wins; then, when joining is possible, a separate picture and sound;
-/// then a stream with picture and sound; then a picture-only stream and sound; then the same in WebM, for a
-/// quality whose picture is only VP8 or VP9; a stream the app cannot save (DASH without its pieces listed) is the
-/// last resort.
+/// One choice per quality. A ready-made file wins (or a silent direct video when no format has sound); then, when
+/// joining is possible, a separate picture and sound; then a stream with picture and sound; then a picture-only
+/// stream and sound; then the same in WebM, for a quality whose picture is only VP8 or VP9; a stream the app
+/// cannot save (DASH without its pieces listed) is the last resort.
 fn choice_for(
     quality: i64,
     candidates: &[&Format],
     (merge_audio, stream_sound, webm_sound): (Option<&Format>, Option<&Format>, Option<&Format>),
+    has_any_audio: bool,
     can_join: &impl Fn(&Format) -> bool,
 ) -> Option<Choice> {
     let complete_file = best(candidates.iter().copied().filter(|f| f.is_complete_file()), by_preference);
+    let silent_file = if !has_any_audio {
+        best(
+            candidates.iter().copied().filter(|f| f.is_direct_file() && f.has_video() && !f.is_audio_only()),
+            by_preference,
+        )
+    } else {
+        None
+    };
     let picture_only = best(
         candidates.iter().copied().filter(|f| {
             f.is_direct_file()
@@ -250,6 +262,8 @@ fn choice_for(
     let webm_picture = best(webm().filter(|f| f.audio_codec.as_deref() == Some("none")), by_preference);
 
     let (file, audio) = if let Some(file) = complete_file {
+        (file, None)
+    } else if let Some(file) = silent_file {
         (file, None)
     } else if let (Some(picture), Some(audio)) = (picture_only, merge_audio) {
         (picture, Some(audio))
@@ -1050,5 +1064,133 @@ mod tests {
         let dynamic_range = parse(&serde_json::to_string(&cases["non_string_dynamic_range"]).unwrap()).unwrap();
         let dr_choice = choices(&dynamic_range, NEVER);
         assert_eq!(ids(&dr_choice), ["high"]);
+    }
+
+    #[test]
+    fn silent_direct_videos_from_shared_fixtures_are_offered_regardless_of_can_join() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/media-parity.json")).unwrap();
+        let cases = &fixture["format_selection"];
+
+        // Instagram reel: 1080p MP4 SDR beats WebM and HDR, 720p follows, no Audio only, no merge.
+        let ig = parse(&serde_json::to_string(&cases["silent_instagram_reel"]).unwrap()).unwrap();
+        for can_join in [NEVER, ALWAYS] {
+            let picked = choices(&ig, can_join);
+            assert_eq!(labels(&picked), ["1080p", "720p"]);
+            assert_eq!(ids(&picked), ["ig-1080", "ig-720"]);
+            assert!(picked.iter().all(|c| !c.needs_merge() && !c.is_audio_only));
+            assert_eq!(picked[0].saved_as(), Some("mp4"));
+            assert_eq!(picked[0].detail, "MP4 · ≈ 6.0 MB");
+            assert_eq!(picked[1].detail, "MP4 · ≈ 3.0 MB");
+        }
+        let crate::lookup::Lookup::Found(ig_found) = crate::lookup::Lookup::from_media(&ig, NEVER, false) else {
+            panic!("expected Found for silent Instagram reel")
+        };
+        assert_eq!(ig_found.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1080p", "720p"]);
+
+        // Imgur GIFV: single 720p direct MP4.
+        let imgur = parse(&serde_json::to_string(&cases["silent_imgur_gifv"]).unwrap()).unwrap();
+        for can_join in [NEVER, ALWAYS] {
+            let picked = choices(&imgur, can_join);
+            assert_eq!(labels(&picked), ["720p"]);
+            assert_eq!(ids(&picked), ["mp4"]);
+            assert!(!picked[0].needs_merge());
+            assert_eq!(picked[0].saved_as(), Some("mp4"));
+            assert_eq!(picked[0].detail, "MP4 · ≈ 2.0 MB");
+        }
+        assert!(matches!(crate::lookup::Lookup::from_media(&imgur, NEVER, false), crate::lookup::Lookup::Found(_)));
+
+        // Reddit clip: offers direct 720p MP4 fallback while rejecting silent HLS/DASH manifests and storyboard.
+        let reddit = parse(&serde_json::to_string(&cases["silent_reddit_clip"]).unwrap()).unwrap();
+        for can_join in [NEVER, ALWAYS] {
+            let picked = choices(&reddit, can_join);
+            assert_eq!(labels(&picked), ["720p"]);
+            assert_eq!(ids(&picked), ["fallback-720"]);
+            assert!(!picked[0].needs_merge());
+            assert_eq!(picked[0].saved_as(), Some("mp4"));
+            assert_eq!(picked[0].detail, "MP4 · ≈ 4.0 MB");
+        }
+        let crate::lookup::Lookup::Found(reddit_found) = crate::lookup::Lookup::from_media(&reddit, NEVER, false)
+        else {
+            panic!("expected Found for silent Reddit clip")
+        };
+        assert_eq!(reddit_found.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["720p"]);
+
+        // Unsized silent direct video: single "Video" choice ranked by by_preference (MP4 high bitrate wins).
+        let unsized_media = parse(&serde_json::to_string(&cases["silent_unsized_direct_video"]).unwrap()).unwrap();
+        for can_join in [NEVER, ALWAYS] {
+            let picked = choices(&unsized_media, can_join);
+            assert_eq!(labels(&picked), ["Video"]);
+            assert_eq!(ids(&picked), ["mp4-high"]);
+            assert_eq!(picked[0].quality, None);
+            assert!(!picked[0].needs_merge());
+            assert!(!picked[0].is_audio_only);
+            assert_eq!(picked[0].saved_as(), Some("mp4"));
+            assert_eq!(picked[0].detail, "MP4 · ≈ 1.0 MB");
+        }
+        assert!(matches!(
+            crate::lookup::Lookup::from_media(&unsized_media, NEVER, false),
+            crate::lookup::Lookup::Found(_)
+        ));
+    }
+
+    #[test]
+    fn silent_direct_webm_keeps_container_and_guards_reject_audio_present_or_silent_streams() {
+        // Silent direct WebM keeps its WebM container and detail formatting.
+        let silent_webm = media(vec![Format {
+            ext: Some("webm".into()),
+            size_bytes: Some(2_097_152),
+            ..picture_only("vp9-720", 1280, 720, "vp9")
+        }]);
+        let webm_choices = choices(&silent_webm, NEVER);
+        assert_eq!(labels(&webm_choices), ["720p"]);
+        assert_eq!(webm_choices[0].saved_as(), Some("webm"));
+        assert_eq!(webm_choices[0].detail, "WebM · ≈ 2.0 MB");
+        assert!(!webm_choices[0].needs_merge());
+
+        // When any format has audio (muxed 360p, audio-only track, or audio-only stream), never offer silent video.
+        let muxed_plus_silent =
+            media(vec![complete("18", Some(640), Some(360)), picture_only("137", 1920, 1080, "avc1.640028")]);
+        assert_eq!(labels(&choices(&muxed_plus_silent, NEVER)), ["360p"]);
+
+        let unsized_silent_plus_audio = media(vec![
+            Format {
+                width: None,
+                height: None,
+                video_codec: Some("avc1.640028".into()),
+                audio_codec: Some("none".into()),
+                ..format("silent-unsized")
+            },
+            audio("140", "m4a"),
+        ]);
+        assert_eq!(labels(&choices(&unsized_silent_plus_audio, NEVER)), ["Audio only"]);
+
+        let silent_plus_audio_stream = media(vec![
+            picture_only("137", 1920, 1080, "avc1.640028"),
+            Format {
+                width: None,
+                height: None,
+                video_codec: Some("none".into()),
+                audio_codec: Some("mp4a.40.2".into()),
+                ..stream("hls-audio", 0, 0)
+            },
+        ]);
+        assert_eq!(labels(&choices(&silent_plus_audio_stream, NEVER)), ["Audio only"]);
+
+        // Silent HLS and DASH manifests (sized or unsized) are never offered even when has_any_audio is false.
+        let silent_manifests = media(vec![
+            Format { audio_codec: Some("none".into()), ..stream("hls-720", 1280, 720) },
+            Format {
+                audio_codec: Some("none".into()),
+                fragments: vec!["https://cdn.example/init.mp4".into()],
+                ..dash("dash-720", 1280, 720)
+            },
+            Format { width: None, height: None, audio_codec: Some("none".into()), ..stream("hls-unsized", 0, 0) },
+        ]);
+        assert!(choices(&silent_manifests, ALWAYS).is_empty());
+        assert_eq!(
+            crate::lookup::Lookup::from_media(&silent_manifests, ALWAYS, true),
+            crate::lookup::Lookup::failed(crate::media::FailureKind::NoFormat)
+        );
     }
 }
