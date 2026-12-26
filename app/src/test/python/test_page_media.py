@@ -71,6 +71,14 @@ def test_several_videos_are_all_offered(web):
     assert found['title'] == 'Moon walk'
 
 
+def test_a_stream_beside_several_videos_does_not_hide_them(web):
+    page(web, '/moon', '''<video><source src="/moon.m3u8" type="application/x-mpegURL"></video>
+        <video src="/one.mp4"></video><video src="/two.mp4"></video>''')
+    web.pages['/moon.m3u8'] = (200, {'Content-Type': 'application/x-mpegURL'},
+                               b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n')
+    assert [item['url'].rsplit('/', 1)[1] for item in media(web)['items']] == ['one.mp4', 'two.mp4']
+
+
 @pytest.mark.parametrize('name, sound', [('moon.mp4', False), ('moon.mp3', True)])
 def test_a_file_a_page_only_links_to_is_found(web, name, sound):
     page(web, '/moon', f'<a href="/files/{name}">Download</a> <a href="/login">Sign in</a>')

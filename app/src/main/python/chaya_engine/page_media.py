@@ -86,7 +86,8 @@ def _read(url, options, shape):
         return _linked(url)
     title = info.get('title') or entries[0].get('title')
     files = [file for file in map(_plain_file, entries) if file]
-    if len(files) > 1 and len(files) == len(entries):
+    if len(files) > 1:
+        # A stream among them cannot be one of a post's files, and is there when the page is opened
         return _post(url, title, files, info.get('thumbnail') or entries[0].get('thumbnail'))
     shaped = shape(entries[0])
     if len(entries) == 1:
