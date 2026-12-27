@@ -1,6 +1,13 @@
 package com.chaya.app.library
 
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -9,7 +16,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.chaya.app.download.DownloadTask
+import com.chaya.app.ui.components.ChayaSheet
+import com.chaya.app.ui.theme.pressScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,11 +130,35 @@ internal fun rememberCarefulOpener(): (FileToOpen, () -> Unit) -> Unit {
 
 @Composable
 internal fun RiskExplained(name: String, risk: FileRisk, onOpen: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(risk.title) },
-        text = { Text(risk.wordsFor(name)) },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Don't open") } },
-        dismissButton = { TextButton(onClick = onOpen) { Text("Open anyway") } },
-    )
+    ChayaSheet(
+        onDismiss = onDismiss,
+        title = risk.title,
+        topPadding = 0.dp,
+        bottomPadding = 24.dp,
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = risk.wordsFor(name),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onDismiss,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).pressScale(0.98f),
+        ) {
+            Text("Don't open", style = MaterialTheme.typography.labelLarge)
+        }
+        Spacer(Modifier.height(4.dp))
+        TextButton(
+            onClick = onOpen,
+            modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp).pressScale(),
+        ) {
+            Text("Open anyway", style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
