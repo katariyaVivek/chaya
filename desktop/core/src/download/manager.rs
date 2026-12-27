@@ -338,6 +338,13 @@ enum RefreshOutcome {
 /// wait on the browser, so it is called off the runtime's threads.
 pub type Session = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
 
+/// Active or cancelled-draining worker state held in `Inner::running` until `Manager::run` finishes
+/// (including `delete_leftovers` on cancel).
+struct Running {
+    stop: watch::Sender<bool>,
+    path: PathBuf,
+}
+
 #[derive(Clone)]
 pub struct Manager {
     inner: Arc<Inner>,
@@ -358,9 +365,10 @@ struct Inner {
     /// Downloads waiting for a fresh lookup when their turn comes.
     retries: Mutex<HashSet<u64>>,
     refresh: Mutex<Option<Refresh>>,
-    /// The stop signal of each download that is running. A stopped download stays here until its transfer has
-    /// really stopped, so resuming it straight away never starts a second transfer into the same file.
-    running: Mutex<HashMap<u64, watch::Sender<bool>>>,
+    /// The stop signal and reserved destination path of each download that is running. A stopped or cancelled
+    /// download stays here until its transfer has really stopped and (if cancelled) `delete_leftovers` has
+    /// finished, so resuming or re-adding straight away never starts a second transfer into the same file.
+    running: Mutex<HashMap<u64, Running>>,
     /// What joins picture and sound, and turns streams into MP4s; without it, such downloads fail.
     joiner: Mutex<Option<Joiner>>,
     /// The browser's sign-in, for sources saved from a page; without it, they are fetched without one.
@@ -379,6 +387,8 @@ struct Inner {
     #[cfg(test)]
     on_pack_sync: Mutex<Option<PackSyncHook>>,
     #[cfg(test)]
+    on_delete_leftovers: Mutex<Option<DeleteLeftoversHook>>,
+    #[cfg(test)]
     archive_retry_waits: Mutex<Vec<Duration>>,
     #[cfg(test)]
     http_retry_waits: Mutex<Vec<Duration>>,
@@ -386,6 +396,8 @@ struct Inner {
 
 #[cfg(test)]
 type PackSyncHook = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>;
+#[cfg(test)]
+type DeleteLeftoversHook = Arc<dyn Fn(&Task) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -433,6 +445,8 @@ impl Manager {
                 #[cfg(test)]
                 on_pack_sync: Mutex::new(None),
                 #[cfg(test)]
+                on_delete_leftovers: Mutex::new(None),
+                #[cfg(test)]
                 archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
                 #[cfg(test)]
                 http_retry_waits: Mutex::new(http::RETRY_WAITS.to_vec()),
@@ -471,6 +485,19 @@ impl Manager {
     #[cfg(test)]
     fn set_http_retry_waits(&self, waits: Vec<Duration>) {
         *lock(&self.inner.http_retry_waits) = waits;
+    }
+
+    #[cfg(test)]
+    fn set_on_delete_leftovers(&self, hook: Option<DeleteLeftoversHook>) {
+        *lock(&self.inner.on_delete_leftovers) = hook;
+    }
+
+    fn cleanup_leftovers(&self, task: &Task) {
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.inner.on_delete_leftovers).clone() {
+            hook(task);
+        }
+        delete_leftovers(task);
     }
 
     /// Newest first.
@@ -572,11 +599,14 @@ impl Manager {
         let id = self.next_id();
         before_start(id);
         let task = {
+            let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
             let taken: HashSet<String> = tasks
                 .iter()
                 .filter(|t| t.state != State::Completed)
-                .filter_map(|t| t.path.file_name()?.to_str().map(str::to_lowercase))
+                .map(|t| &t.path)
+                .chain(running.values().map(|r| &r.path))
+                .filter_map(|p| p.file_name()?.to_str().map(str::to_lowercase))
                 .collect();
             let task = Task {
                 id,
@@ -615,8 +645,8 @@ impl Manager {
             match tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Queued | State::Downloading)) {
                 Some(task) => {
                     task.state = State::Paused;
-                    if let Some(stop) = running.get(&id) {
-                        let _ = stop.send(true);
+                    if let Some(entry) = running.get(&id) {
+                        let _ = entry.stop.send(true);
                     }
                     true
                 }
@@ -637,14 +667,14 @@ impl Manager {
             for task in tasks.iter_mut() {
                 if matches!(task.state, State::Queued | State::Downloading) {
                     task.state = State::Paused;
-                    if let Some(stop) = running.get(&task.id) {
-                        let _ = stop.send(true);
+                    if let Some(entry) = running.get(&task.id) {
+                        let _ = entry.stop.send(true);
                     }
                     ids.push(task.id);
                 }
             }
-            for stop in running.values() {
-                let _ = stop.send(true);
+            for entry in running.values() {
+                let _ = entry.stop.send(true);
             }
             ids
         };
@@ -711,8 +741,8 @@ impl Manager {
             let mut tasks = lock(&self.inner.tasks);
             let index = tasks.iter().position(|t| t.id == id)?;
             lock(&self.inner.retries).remove(&id);
-            let was_running = if let Some(stop) = running.get(&id) {
-                let _ = stop.send(true);
+            let was_running = if let Some(entry) = running.get(&id) {
+                let _ = entry.stop.send(true);
                 true
             } else {
                 false
@@ -768,7 +798,7 @@ impl Manager {
         task.state = State::Downloading;
         let retry = lock(&self.inner.retries).contains(&task.id);
         let (stop_tx, stop_rx) = watch::channel(false);
-        running.insert(task.id, stop_tx);
+        running.insert(task.id, Running { stop: stop_tx, path: task.path.clone() });
         Some((task.clone(), retry, stop_rx))
     }
 
@@ -800,7 +830,7 @@ impl Manager {
         if self.get(task.id).is_none() {
             // Cancelled while it ran. Cancelling deleted what had arrived, but a file opened since (the `.part`
             // as the server answered, a half renamed into place) is deleted here, now that nothing writes.
-            delete_leftovers(&task);
+            self.cleanup_leftovers(&task);
             lock(&self.inner.running).remove(&task.id);
             self.pump_async().await;
             return;
@@ -858,7 +888,7 @@ impl Manager {
             absent
         };
         if cancelled_late {
-            delete_leftovers(&task);
+            self.cleanup_leftovers(&task);
             lock(&self.inner.running).remove(&task.id);
         }
         self.pump_async().await;
@@ -2765,6 +2795,37 @@ mod tests {
         );
     }
 
+    /// Seeds a paused task at `new.folder.join(&new.file_name)` so tests of resuming from existing
+    /// sidecars (e.g. `.picture` or `.sound.part` from before a restart) exercise `resume` rather
+    /// than `add` (which intentionally picks a fresh name when sidecars already exist on disk).
+    fn seed_paused(manager: &Manager, new: NewDownload) -> Task {
+        let task = Task {
+            id: manager.next_id(),
+            title: new.title,
+            page_url: new.page_url,
+            lookup_from: new.lookup_from,
+            choice: new.choice,
+            kind: new.kind,
+            path: new.folder.join(&new.file_name),
+            source: new.source,
+            thumbnail: new.thumbnail,
+            group: new.group,
+            state: State::Paused,
+            done: 0,
+            total: None,
+            added: now(),
+            ended: None,
+            sound: new.sound,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: new.subtitles,
+        };
+        lock(&manager.inner.tasks).push(task.clone());
+        manager.save();
+        task
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_joined_download_carries_on_from_the_halves_already_whole() {
         let Some(joiner) = joiner() else { return };
@@ -2779,7 +2840,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("Me at the zoo (240p).mp4.picture"), PICTURE).unwrap();
 
-        let task = s.manager.add(joined_download(&s, &picture, &sound));
+        let task = seed_paused(&s.manager, joined_download(&s, &picture, &sound));
+        s.manager.resume(task.id);
         wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
 
         assert!(picture.requests().is_empty(), "the whole picture is not fetched again");
@@ -2802,7 +2864,8 @@ mod tests {
         let sound_part = new.folder.join("Me at the zoo (240p).mp4.sound.part");
         std::fs::create_dir_all(&new.folder).unwrap();
         std::fs::write(&sound_part, vec![0; 1_000]).unwrap();
-        let task = s.manager.add(new.clone());
+        let task = seed_paused(&s.manager, new.clone());
+        s.manager.resume(task.id);
         let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
         assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
 
@@ -3062,7 +3125,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("Me at the zoo (240p).mp4.picture"), PICTURE).unwrap();
 
-        let task = s.manager.add(joined_download(&s, &server, &server));
+        let task = seed_paused(&s.manager, joined_download(&s, &server, &server));
+        s.manager.resume(task.id);
         wait_for(&s.manager, task.id, |_| s.manager.get(task.id).is_some_and(|t| t.step == Some(Step::Sound))).await;
         s.manager.cancel(task.id);
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -8263,5 +8327,427 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert_eq!(persisted[0].source.headers, expected);
         assert_eq!(persisted[0].sound.as_ref().unwrap().headers, expected);
         assert_eq!(persisted[0].subtitles.as_ref().unwrap().headers, expected);
+    }
+
+    #[derive(Clone, Default)]
+    struct TestGate(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl TestGate {
+        fn wait(&self) {
+            let (open, opened) = &*self.0;
+            drop(opened.wait_while(open.lock().unwrap(), |open| !*open).unwrap());
+        }
+
+        fn open(&self) {
+            let (open, opened) = &*self.0;
+            *open.lock().unwrap() = true;
+            opened.notify_all();
+        }
+
+        fn open_on_drop(&self) -> OpenOnDrop {
+            OpenOnDrop(self.clone())
+        }
+    }
+
+    struct OpenOnDrop(TestGate);
+
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+
+    async fn wait_for_running_clear(manager: &Manager, id: u64) {
+        for _ in 0..400 {
+            if !lock(&manager.inner.running).contains_key(&id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("running slot for download {id} was never released");
+    }
+
+    fn hold_cleanup_for(manager: &Manager, target_id: u64) -> (std::sync::mpsc::Receiver<()>, TestGate, OpenOnDrop) {
+        let gate = TestGate::default();
+        let guard = gate.open_on_drop();
+        let gate_bg = gate.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        manager.set_on_delete_leftovers(Some(Arc::new(move |task| {
+            if task.id == target_id {
+                let _ = tx.send(());
+                gate_bg.wait();
+            }
+        })));
+        (rx, gate, guard)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_single_file_before_response_and_readding_same_name_allocates_distinct_path() {
+        let first_gate = TestGate::default();
+        let _open_first = first_gate.open_on_drop();
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let first_gate_bg = first_gate.clone();
+        let on_first = crate::download::testserver::PathHook::new(move |_| {
+            let _ = arrived_tx.send(());
+            first_gate_bg.wait();
+        });
+        let second_content = b"fresh single file bytes".to_vec();
+        let server = TestServer::with_files(
+            vec![("/first".into(), b"stale first bytes".to_vec()), ("/second".into(), second_content.clone())],
+            Behaviour { on_path: [("/first".to_string(), on_first)].into(), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+
+        let mut first_req = new_download(&s, &server, "Clip.mp4");
+        first_req.source.url = server.url("/first");
+        let first = s.manager.add(first_req);
+        arrived_rx.recv_timeout(Duration::from_secs(3)).expect("first request reached server");
+        assert!(!first.part_path().exists(), "pre-response transfer has not created .part yet");
+        assert!(lock(&s.manager.inner.running).contains_key(&first.id));
+
+        let (draining_rx, release_cleanup, _open_cleanup) = hold_cleanup_for(&s.manager, first.id);
+
+        // Cancel and immediately re-add with the same name (and also different casing) while first is still draining.
+        s.manager.cancel(first.id);
+        draining_rx.recv_timeout(Duration::from_secs(3)).expect("first worker reached delete_leftovers");
+        assert!(!first.part_path().exists(), "pre-response cancel still has no .part on disk");
+        assert!(lock(&s.manager.inner.running).contains_key(&first.id), "draining worker still holds running slot");
+
+        let mut second_req = new_download(&s, &server, "Clip.mp4");
+        second_req.source.url = server.url("/second");
+        let second = s.manager.add(second_req);
+        assert_eq!(
+            second.path,
+            s.folder.path().join("Downloads").join("Clip (2).mp4"),
+            "re-added download must not reuse draining path before delete_leftovers finishes",
+        );
+
+        let mut cased_req = new_download(&s, &server, "CLIP.MP4");
+        cased_req.source.url = server.url("/second");
+        let cased = s.manager.add(cased_req);
+        assert_eq!(
+            cased.path,
+            s.folder.path().join("Downloads").join("CLIP (3).MP4"),
+            "draining path reservation must match case-insensitively",
+        );
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        let done_cased = wait_for(&s.manager, cased.id, |st| *st == State::Completed).await;
+
+        // Release the cancelled worker so delete_leftovers runs after second has finished.
+        release_cleanup.open();
+        first_gate.open();
+        wait_for_running_clear(&s.manager, first.id).await;
+
+        assert!(!first.path.exists());
+        assert!(!first.part_path().exists());
+        assert_eq!(std::fs::read(&done.path).unwrap(), second_content);
+        assert_eq!(std::fs::read(&done_cased.path).unwrap(), second_content);
+
+        // Once cleanup finishes, a later add reuses the original name.
+        let mut third_req = new_download(&s, &server, "Clip.mp4");
+        third_req.source.url = server.url("/second");
+        let third = s.manager.add(third_req);
+        assert_eq!(third.path, s.folder.path().join("Downloads").join("Clip.mp4"));
+        let done_third = wait_for(&s.manager, third.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done_third.path).unwrap(), second_content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_single_file_mid_transfer_and_readding_same_name_preserves_new_download() {
+        let first_content = body(128 * 1024);
+        let second_content = vec![b'B'; 64 * 1024];
+        let gate = TestGate::default();
+        let _open_gate = gate.open_on_drop();
+        let (second_req_tx, second_req_rx) = std::sync::mpsc::channel();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate_bg = gate.clone();
+        let hits_bg = hits.clone();
+        let on_first = crate::download::testserver::PathHook::new(move |_| {
+            if hits_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                let _ = second_req_tx.send(());
+                gate_bg.wait();
+            }
+        });
+        let server = TestServer::with_files(
+            vec![("/first".into(), first_content), ("/second".into(), second_content.clone())],
+            Behaviour {
+                cut_first_after: Some(32 * 1024),
+                on_path: [("/first".to_string(), on_first)].into(),
+                ..Behaviour::default()
+            },
+        );
+        let s = setup(AT_ONCE);
+        s.manager.set_http_retry_waits(vec![Duration::ZERO]);
+
+        let mut first_req = new_download(&s, &server, "Clip.mp4");
+        first_req.source.url = server.url("/first");
+        let first = s.manager.add(first_req);
+        second_req_rx.recv_timeout(Duration::from_secs(3)).expect("first download reached retry after writing .part");
+        assert!(first.part_path().exists(), "mid-transfer download must have .part on disk");
+
+        let (draining_rx, release_cleanup, _open_cleanup) = hold_cleanup_for(&s.manager, first.id);
+
+        s.manager.cancel(first.id);
+        draining_rx.recv_timeout(Duration::from_secs(3)).expect("first worker reached delete_leftovers");
+
+        let mut second_req = new_download(&s, &server, "Clip.mp4");
+        second_req.source.url = server.url("/second");
+        let second = s.manager.add(second_req);
+        assert_eq!(second.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        release_cleanup.open();
+        gate.open();
+        wait_for_running_clear(&s.manager, first.id).await;
+
+        assert!(!first.part_path().exists(), "cancelled .part must be deleted");
+        assert!(!first.path.exists());
+        assert_eq!(std::fs::read(&done.path).unwrap(), second_content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_two_track_download_and_readding_same_name_avoids_half_collisions() {
+        let s = setup(AT_ONCE);
+        let Some(joiner) = test_joiner(s.folder.path()) else { return };
+        s.manager.set_joiner(Some(joiner));
+        s.manager.set_http_retry_waits(vec![Duration::ZERO]);
+
+        // Cancel while fetching .sound.part (after .picture is already whole on disk) and re-add immediately.
+        let gate = TestGate::default();
+        let _open_gate = gate.open_on_drop();
+        let (sound_retry_tx, sound_retry_rx) = std::sync::mpsc::channel();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate_bg = gate.clone();
+        let hits_bg = hits.clone();
+        let on_sound = crate::download::testserver::PathHook::new(move |_| {
+            if hits_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                let _ = sound_retry_tx.send(());
+                gate_bg.wait();
+            }
+        });
+        let slow_picture = TestServer::start(PICTURE.to_vec(), Behaviour::default());
+        let slow_sound = TestServer::start(
+            SOUND.to_vec(),
+            Behaviour {
+                cut_first_after: Some(1024),
+                on_path: [("/140".to_string(), on_sound)].into(),
+                ..Behaviour::default()
+            },
+        );
+        let fast_picture = TestServer::start(PICTURE.to_vec(), Behaviour::default());
+        let fast_sound = TestServer::start(SOUND.to_vec(), Behaviour::default());
+
+        let first = s.manager.add(joined_download(&s, &slow_picture, &slow_sound));
+        sound_retry_rx.recv_timeout(Duration::from_secs(3)).expect("first reached sound fetch with .sound.part");
+        assert!(first.half("picture").exists(), "picture half should be whole on disk");
+        assert!(with_suffix(&first.half("sound"), ".part").exists(), "sound .part should be on disk");
+        assert!(!first.part_path().exists(), "final .part does not exist yet during sound fetch");
+
+        let (draining_rx, release_cleanup, _open_cleanup) = hold_cleanup_for(&s.manager, first.id);
+
+        s.manager.cancel(first.id);
+        draining_rx.recv_timeout(Duration::from_secs(3)).expect("first two-track worker reached delete_leftovers");
+
+        let second = s.manager.add(joined_download(&s, &fast_picture, &fast_sound));
+        assert_eq!(
+            second.path,
+            s.folder.path().join("Downloads").join("Me at the zoo (240p) (2).mp4"),
+            "re-added two-track download must get a distinct path",
+        );
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        release_cleanup.open();
+        gate.open();
+        wait_for_running_clear(&s.manager, first.id).await;
+
+        assert!(!first.half("picture").exists());
+        assert!(!with_suffix(&first.half("sound"), ".part").exists());
+        assert!(!first.path.exists());
+        assert!(done.path.exists() && file_size(&done.path) > 0);
+
+        // Standalone cancel during picture fetch (.picture.part) cleans up cleanly without re-add.
+        let pic_gate = TestGate::default();
+        let _open_pic = pic_gate.open_on_drop();
+        let (pic_retry_tx, pic_retry_rx) = std::sync::mpsc::channel();
+        let pic_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pic_gate_bg = pic_gate.clone();
+        let pic_hits_bg = pic_hits.clone();
+        let on_pic = crate::download::testserver::PathHook::new(move |_| {
+            if pic_hits_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                let _ = pic_retry_tx.send(());
+                pic_gate_bg.wait();
+            }
+        });
+        let gated_picture = TestServer::start(
+            PICTURE.to_vec(),
+            Behaviour {
+                cut_first_after: Some(1024),
+                on_path: [("/133".to_string(), on_pic)].into(),
+                ..Behaviour::default()
+            },
+        );
+        let solo = s.manager.add(joined_download(&s, &gated_picture, &fast_sound));
+        pic_retry_rx.recv_timeout(Duration::from_secs(3)).expect("solo reached picture retry");
+        assert!(with_suffix(&solo.half("picture"), ".part").exists());
+        s.manager.cancel(solo.id);
+        pic_gate.open();
+        wait_for_running_clear(&s.manager, solo.id).await;
+        assert!(!with_suffix(&solo.half("picture"), ".part").exists());
+        assert!(!solo.half("picture").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_stream_download_and_readding_same_name_avoids_stream_part_collisions() {
+        let s = setup(AT_ONCE);
+        let Some(joiner) = test_joiner(s.folder.path()) else { return };
+        s.manager.set_joiner(Some(joiner));
+
+        let gate = TestGate::default();
+        let _open_gate = gate.open_on_drop();
+        let (seg1_tx, seg1_rx) = std::sync::mpsc::channel();
+        let gate_bg = gate.clone();
+        let on_seg1 = crate::download::testserver::PathHook::new(move |_| {
+            let _ = seg1_tx.send(());
+            gate_bg.wait();
+        });
+        let slow_stream = stream_server_with(Behaviour {
+            on_path: [("/seg-1.ts".to_string(), on_seg1)].into(),
+            ..Behaviour::default()
+        });
+        let fast_stream = stream_server();
+
+        let first = s.manager.add(stream_download(&s, &slow_stream));
+        seg1_rx.recv_timeout(Duration::from_secs(3)).expect("first stream reached seg-1");
+        let stream_part = with_suffix(&first.half("stream"), ".part");
+        wait_for_file(&stream::log_path(&stream_part)).await;
+        assert!(stream_part.exists(), ".stream.part should exist after seg-0");
+        assert!(stream::log_path(&stream_part).exists(), ".stream.part.segments should exist after seg-0");
+        assert!(!first.part_path().exists(), "final .part does not exist yet during stream fetch");
+
+        let (draining_rx, release_cleanup, _open_cleanup) = hold_cleanup_for(&s.manager, first.id);
+
+        s.manager.cancel(first.id);
+        draining_rx.recv_timeout(Duration::from_secs(3)).expect("first stream worker reached delete_leftovers");
+
+        let second = s.manager.add(stream_download(&s, &fast_stream));
+        assert_eq!(
+            second.path,
+            s.folder.path().join("Downloads").join("Clip (720p) (2).mp4"),
+            "re-added stream download must get a distinct path",
+        );
+
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        release_cleanup.open();
+        gate.open();
+        wait_for_running_clear(&s.manager, first.id).await;
+
+        assert!(!stream_part.exists());
+        assert!(!stream::log_path(&stream_part).exists());
+        assert!(!first.path.exists());
+        assert!(done.path.exists() && file_size(&done.path) > 0);
+
+        // Standalone stream cancel cleans up .stream.part and .segments cleanly.
+        let solo_gate = TestGate::default();
+        let _open_solo = solo_gate.open_on_drop();
+        let (solo_tx, solo_rx) = std::sync::mpsc::channel();
+        let solo_gate_bg = solo_gate.clone();
+        let on_solo_seg1 = crate::download::testserver::PathHook::new(move |_| {
+            let _ = solo_tx.send(());
+            solo_gate_bg.wait();
+        });
+        let solo_server = stream_server_with(Behaviour {
+            on_path: [("/seg-1.ts".to_string(), on_solo_seg1)].into(),
+            ..Behaviour::default()
+        });
+        let solo = s.manager.add(stream_download(&s, &solo_server));
+        solo_rx.recv_timeout(Duration::from_secs(3)).expect("solo stream reached seg-1");
+        let solo_part = with_suffix(&solo.half("stream"), ".part");
+        assert!(solo_part.exists());
+        s.manager.cancel(solo.id);
+        solo_gate.open();
+        wait_for_running_clear(&s.manager, solo.id).await;
+        assert!(!solo_part.exists());
+        assert!(!stream::log_path(&solo_part).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_archive_during_listing_and_readding_same_account_preserves_stop_sentinel_and_new_files() {
+        let entry_bytes = b"fresh archive entry bytes".to_vec();
+        let server = TestServer::with_files(vec![("/photo.jpg".into(), entry_bytes.clone())], Behaviour::default());
+        let s = setup(AT_ONCE);
+
+        let (first_started_tx, first_started_rx) = std::sync::mpsc::channel();
+        let (first_saw_stop_tx, first_saw_stop_rx) = std::sync::mpsc::channel();
+        let release_first = TestGate::default();
+        let _open_first = release_first.open_on_drop();
+        let release_first_bg = release_first.clone();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let photo_url = server.url("/photo.jpg");
+
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let call = calls_bg.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                let _ = first_started_tx.send(request.stop.clone());
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if request.stop.exists() {
+                        let _ = first_saw_stop_tx.send(());
+                        // Hold here until the second archive has listed and completed, verifying
+                        // list_account for the second archive never removes this stop file.
+                        release_first_bg.wait();
+                        return Ok(Listed::Stopped);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                panic!("first archive lister never saw folder/stop");
+            }
+            let line = serde_json::json!({"name": "photo.jpg", "url": photo_url}).to_string();
+            std::fs::write(&request.list, line).unwrap();
+            Ok(Listed::Whole)
+        })));
+
+        let first = s.manager.add_archive(new_archive(&s));
+        let first_stop_file = first_started_rx.recv_timeout(Duration::from_secs(3)).expect("first lister started");
+        let first_folder = zip_archive::folder_of(&first.path);
+
+        s.manager.cancel(first.id);
+        let second = s.manager.add_archive(new_archive(&s));
+        assert_eq!(
+            second.path,
+            s.folder.path().join("Downloads").join("someone (Instagram) (2).zip"),
+            "re-added archive must use a distinct ZIP and .files folder",
+        );
+
+        first_saw_stop_rx.recv_timeout(Duration::from_secs(3)).expect("first lister saw folder/stop");
+        let done = wait_for(&s.manager, second.id, |st| *st == State::Completed).await;
+        assert!(first_stop_file.exists(), "second archive's list_account must not remove first archive's folder/stop");
+
+        release_first.open();
+        wait_for_running_clear(&s.manager, first.id).await;
+
+        assert!(!first_folder.exists(), "cancelled archive's .files folder must be deleted");
+        assert!(!first.path.exists());
+        assert_eq!(zip_names(&done.path), ["photo.jpg"]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut extracted = Vec::new();
+        zip.by_name("photo.jpg").unwrap().read_to_end(&mut extracted).unwrap();
+        assert_eq!(extracted, entry_bytes);
+    }
+
+    #[test]
+    fn finish_avoids_colliding_with_active_sidecars_when_target_exists() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Clip.mp4");
+        let part = folder.path().join("Clip.mp4.part");
+        std::fs::write(&target, b"existing").unwrap();
+        std::fs::write(&part, b"finished bytes").unwrap();
+        std::fs::write(folder.path().join("Clip (2).mp4.picture.part"), b"in progress").unwrap();
+        std::fs::create_dir_all(folder.path().join("Clip (3).mp4.files")).unwrap();
+
+        let final_path = finish(&part, &target).unwrap();
+        assert_eq!(final_path, folder.path().join("Clip (4).mp4"));
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"finished bytes");
     }
 }

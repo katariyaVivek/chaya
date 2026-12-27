@@ -65,13 +65,30 @@ fn is_reserved_base(base: &str) -> bool {
         })
 }
 
-/// `name` in `folder`, or "name (2).ext", "name (3).ext"... when that is taken by a file, by a download's
-/// `.part`, or by another download still on its way (`taken`, compared without case, as Windows does).
+/// Work-file suffixes a download creates while in progress (`Task::leftovers` in `manager.rs`).
+const WORK_SUFFIXES: &[&str] =
+    &[".part", ".picture", ".picture.part", ".sound", ".sound.part", ".stream", ".stream.part"];
+
+/// Piece and segment log suffixes attached to work files (`pieces::log_path`, `stream::log_path`,
+/// `stream::log_tmp_path`).
+const LOG_SUFFIXES: &[&str] = &[".pieces", ".segments", ".segments.tmp"];
+
+fn has_existing_artifact(folder: &Path, candidate: &str) -> bool {
+    if folder.join(candidate).exists() || folder.join(format!("{candidate}.files")).exists() {
+        return true;
+    }
+    WORK_SUFFIXES.iter().any(|suffix| {
+        let work = format!("{candidate}{suffix}");
+        folder.join(&work).exists() || LOG_SUFFIXES.iter().any(|log| folder.join(format!("{work}{log}")).exists())
+    })
+}
+
+/// `name` in `folder`, or "name (2).ext", "name (3).ext"... when that is taken by a file, by any download
+/// sidecar (`.part`, `.files`, `.picture`/`.sound`/`.stream` halves, or piece/segment logs), or by another
+/// download still on its way (`taken`, compared without case, as Windows does).
 pub fn unique_path(folder: &Path, name: &str, taken: &HashSet<String>) -> PathBuf {
     unique_path_with(folder, name, |candidate| {
-        taken.contains(&candidate.to_lowercase())
-            || folder.join(candidate).exists()
-            || folder.join(format!("{candidate}.part")).exists()
+        taken.contains(&candidate.to_lowercase()) || has_existing_artifact(folder, candidate)
     })
 }
 
@@ -212,5 +229,51 @@ mod tests {
 
         assert!(!path.exists(), "{} would replace a file already there", path.display());
         assert_eq!(path.parent(), Some(folder.path()));
+    }
+
+    #[test]
+    fn unique_path_avoids_every_download_sidecar_and_log_on_disk() {
+        let none = HashSet::new();
+        let work_suffixes = [".part", ".picture", ".picture.part", ".sound", ".sound.part", ".stream", ".stream.part"];
+        let log_suffixes = [".pieces", ".segments", ".segments.tmp"];
+
+        // Archive .files directory on disk.
+        let dir_folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir_folder.path().join("alice (Instagram).zip.files")).unwrap();
+        assert_eq!(
+            unique_path(dir_folder.path(), "alice (Instagram).zip", &none),
+            dir_folder.path().join("alice (Instagram) (2).zip"),
+            "must skip candidate when .files folder exists",
+        );
+
+        // Every work-file suffix and its piece/segment logs.
+        for suffix in work_suffixes {
+            let folder = tempfile::tempdir().unwrap();
+            let artifact = format!("Clip.mp4{suffix}");
+            std::fs::write(folder.path().join(&artifact), b"partial").unwrap();
+            assert_eq!(
+                unique_path(folder.path(), "Clip.mp4", &none),
+                folder.path().join("Clip (2).mp4"),
+                "must skip candidate when {artifact} exists",
+            );
+
+            for log in log_suffixes {
+                let log_folder = tempfile::tempdir().unwrap();
+                let log_artifact = format!("Clip.mp4{suffix}{log}");
+                std::fs::write(log_folder.path().join(&log_artifact), b"0\n").unwrap();
+                assert_eq!(
+                    unique_path(log_folder.path(), "Clip.mp4", &none),
+                    log_folder.path().join("Clip (2).mp4"),
+                    "must skip candidate when {log_artifact} exists",
+                );
+            }
+        }
+
+        // Chained collisions across different sidecar kinds.
+        let chained = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(chained.path().join("Clip.mp4.files")).unwrap();
+        std::fs::write(chained.path().join("Clip (2).mp4.picture.part"), b"").unwrap();
+        std::fs::write(chained.path().join("Clip (3).mp4.stream.part.segments"), b"").unwrap();
+        assert_eq!(unique_path(chained.path(), "Clip.mp4", &none), chained.path().join("Clip (4).mp4"));
     }
 }
