@@ -50,15 +50,27 @@ pub fn place(window: &WebviewWindow, path: PathBuf) {
                 }
             }
             let app = watched.app_handle();
-            if let Some(downloads) = app.try_state::<crate::Downloads>() {
-                downloads.manager.pause_all();
-            }
-            if let Some(lookups) = app.try_state::<crate::Lookups>() {
-                lookups.engine.registry.cancel_all_and_wait(Duration::from_secs(2));
-            }
+            let downloads = app.try_state::<crate::Downloads>();
+            let lookups = app.try_state::<crate::Lookups>();
+            drain_on_close(downloads.as_deref().map(|d| &d.manager), lookups.as_deref().map(|l| &l.engine.registry));
         }
         _ => {}
     });
+}
+
+/// Bounded wait for active downloads and engine lookups to stop cleanly when Chaya closes.
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(crate) fn drain_on_close(
+    downloads: Option<&chaya_core::download::manager::Manager>,
+    registry: Option<&chaya_core::engine::ProcessRegistry>,
+) {
+    if let Some(manager) = downloads {
+        manager.pause_all_and_wait(SHUTDOWN_DRAIN_TIMEOUT);
+    }
+    if let Some(registry) = registry {
+        registry.cancel_all_and_wait(SHUTDOWN_DRAIN_TIMEOUT);
+    }
 }
 
 fn work_area(screen: &Monitor) -> Bounds {
@@ -111,4 +123,111 @@ fn press_win_z() {
     let inputs = [key(VK_LWIN, false), key(z, false), key(z, true), key(VK_LWIN, true)];
     // SAFETY: plain input records, the size Windows expects.
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use chaya_core::download::archive::{Account, ListRequest, Listed};
+    use chaya_core::download::manager::{Manager as DownloadManager, NewArchive, State};
+    use chaya_core::engine::ProcessRegistry;
+    use chaya_core::links::Platform;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("chaya-window-test-{}-{n}-{label}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn new_archive(folder: &std::path::Path) -> NewArchive {
+        NewArchive {
+            account: Account { platform: Platform::Instagram, username: "example".into(), sign_in: false },
+            title: "example".into(),
+            page_url: "https://www.instagram.com/example/".into(),
+            file_name: String::new(),
+            folder: folder.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn drain_on_close_drains_active_skips_queued_and_is_idempotent_when_idle() {
+        let dir = TempDir::new("drain");
+        let store = dir.0.join("downloads.json");
+        let downloads_dir = dir.0.join("Downloads");
+        let handle = tauri::async_runtime::handle().inner().clone();
+        let manager =
+            DownloadManager::with_limit(store, chaya_core::reqwest::Client::new(), handle, Box::new(|_| {}), 1);
+        let registry = ProcessRegistry::new();
+
+        let started = Arc::new(AtomicUsize::new(0));
+        let started_bg = started.clone();
+        let (active_tx, active_rx) = std::sync::mpsc::channel();
+        manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let n = started_bg.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                let _ = active_tx.send(());
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if request.stop.exists() || request.cancel.load(Ordering::Acquire) {
+                    return Ok(Listed::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Stopped)
+        })));
+
+        let first = manager.add_archive(new_archive(&downloads_dir));
+        active_rx.recv_timeout(Duration::from_secs(3)).expect("first download started");
+        let second = manager.add_archive(new_archive(&downloads_dir));
+        assert_eq!(manager.get(second.id).unwrap().state, State::Queued);
+
+        drain_on_close(Some(&manager), Some(&registry));
+
+        assert_eq!(manager.get(first.id).unwrap().state, State::Paused);
+        assert_eq!(manager.get(second.id).unwrap().state, State::Paused);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "queued download must not start after closing");
+
+        // Resuming or adding after closing starts nothing, and a second drain returns immediately.
+        manager.resume(second.id);
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        let again = Instant::now();
+        drain_on_close(Some(&manager), Some(&registry));
+        assert!(again.elapsed() < Duration::from_secs(1), "idle second drain must return immediately");
+    }
+
+    #[test]
+    fn drain_on_close_returns_immediately_when_idle_or_missing_state() {
+        let dir = TempDir::new("idle");
+        let handle = tauri::async_runtime::handle().inner().clone();
+        let manager = DownloadManager::open(
+            dir.0.join("downloads.json"),
+            chaya_core::reqwest::Client::new(),
+            handle,
+            Box::new(|_| {}),
+        );
+        let registry = ProcessRegistry::new();
+
+        let started = Instant::now();
+        drain_on_close(None, None);
+        drain_on_close(Some(&manager), Some(&registry));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 }

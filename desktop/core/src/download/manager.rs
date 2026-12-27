@@ -17,8 +17,8 @@ use std::future::Future;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
@@ -346,6 +346,10 @@ pub type Session = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
 struct Running {
     stop: watch::Sender<bool>,
     path: PathBuf,
+    /// True after `finish_file` moves `.part` to its final path while `commit_completed` persists `State::Completed`.
+    /// While true, `pause`, `pause_all`, and `pause_all_and_wait` leave the task finishing rather than overwriting it
+    /// to `State::Paused`.
+    finishing: bool,
 }
 
 #[derive(Clone)]
@@ -372,6 +376,10 @@ struct Inner {
     /// download stays here until its transfer has really stopped and (if cancelled) `delete_leftovers` has
     /// finished, so resuming or re-adding straight away never starts a second transfer into the same file.
     running: Mutex<HashMap<u64, Running>>,
+    /// Set under `running`'s lock once Chaya is closing: `take_next_queued` starts no new downloads after this.
+    closing: AtomicBool,
+    /// Notified whenever `running` becomes empty, so `pause_all_and_wait` wakes as soon as active workers exit.
+    idle: Condvar,
     /// What joins picture and sound, and turns streams into MP4s; without it, such downloads fail.
     joiner: Mutex<Option<Joiner>>,
     /// The browser's sign-in, for sources saved from a page; without it, they are fetched without one.
@@ -438,6 +446,60 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Ensures every worker spawned by `Manager::run` removes its slot from `running` and notifies `idle`
+/// on normal return, early exit, or panic.
+struct RunGuard {
+    manager: Manager,
+    id: u64,
+    released: bool,
+}
+
+impl RunGuard {
+    fn new(manager: Manager, id: u64) -> Self {
+        Self { manager, id, released: false }
+    }
+
+    fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.manager.release_running(self.id);
+        }
+    }
+
+    fn mark_released(&mut self) {
+        self.released = true;
+    }
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.manager.release_running(self.id);
+        }
+    }
+}
+
+fn pause_active_locked(running: &HashMap<u64, Running>, tasks: &mut [Task]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for task in tasks.iter_mut() {
+        if running.get(&task.id).is_some_and(|entry| entry.finishing) {
+            continue;
+        }
+        if matches!(task.state, State::Queued | State::Downloading) {
+            task.state = State::Paused;
+            if let Some(entry) = running.get(&task.id) {
+                let _ = entry.stop.send(true);
+            }
+            ids.push(task.id);
+        }
+    }
+    for entry in running.values() {
+        let _ = entry.stop.send(true);
+    }
+    ids
+}
+
 impl Manager {
     /// The downloads kept in `store`, those that were running brought back paused.
     pub fn open(store: PathBuf, client: Client, runtime: Handle, listener: Listener) -> Manager {
@@ -468,6 +530,8 @@ impl Manager {
                 retries: Mutex::new(HashSet::new()),
                 refresh: Mutex::new(None),
                 running: Mutex::new(HashMap::new()),
+                closing: AtomicBool::new(false),
+                idle: Condvar::new(),
                 joiner: Mutex::new(None),
                 session: Mutex::new(None),
                 unread_store: std::sync::atomic::AtomicBool::new(found == Found::Unread),
@@ -702,6 +766,9 @@ impl Manager {
         let changed = {
             let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
+            if running.get(&id).is_some_and(|entry| entry.finishing) {
+                return;
+            }
             match tasks.iter_mut().find(|t| t.id == id && matches!(t.state, State::Queued | State::Downloading)) {
                 Some(task) => {
                     task.state = State::Paused;
@@ -718,30 +785,58 @@ impl Manager {
         }
     }
 
-    /// Pauses every queued or active download and signals every running transfer to stop (for app shutdown).
+    /// Pauses every queued or active download (except any already finishing) and signals every running transfer to stop.
     pub fn pause_all(&self) {
         let changed_ids: Vec<u64> = {
             let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
-            let mut ids = Vec::new();
-            for task in tasks.iter_mut() {
-                if matches!(task.state, State::Queued | State::Downloading) {
-                    task.state = State::Paused;
-                    if let Some(entry) = running.get(&task.id) {
-                        let _ = entry.stop.send(true);
-                    }
-                    ids.push(task.id);
-                }
-            }
-            for entry in running.values() {
-                let _ = entry.stop.send(true);
-            }
-            ids
+            pause_active_locked(&running, &mut tasks)
         };
         if !changed_ids.is_empty() {
             self.save();
             for id in changed_ids {
                 self.notify_changed(id);
+            }
+        }
+    }
+
+    /// Pauses every queued or active download (except any already finishing), stops new downloads from starting, and
+    /// waits up to `timeout` for every running worker to exit (reaping child processes and finishing any in-flight
+    /// completion). For app shutdown: returns `true` if all active workers exited before `timeout`, and returns
+    /// immediately when nothing is running or when called again.
+    pub fn pause_all_and_wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let changed_ids: Vec<u64> = {
+            let running = lock(&self.inner.running);
+            self.inner.closing.store(true, Ordering::Release);
+            let mut tasks = lock(&self.inner.tasks);
+            pause_active_locked(&running, &mut tasks)
+        };
+        if !changed_ids.is_empty() {
+            self.save();
+            for id in changed_ids {
+                self.notify_changed(id);
+            }
+        }
+        let mut running = lock(&self.inner.running);
+        loop {
+            for entry in running.values() {
+                let _ = entry.stop.send(true);
+            }
+            if running.is_empty() {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, wait_res) =
+                self.inner.idle.wait_timeout(running, remaining).unwrap_or_else(PoisonError::into_inner);
+            running = guard;
+            if wait_res.timed_out() && running.is_empty() {
+                return true;
             }
         }
     }
@@ -845,9 +940,16 @@ impl Manager {
         true
     }
 
+    fn release_running(&self, id: u64) {
+        let mut running = lock(&self.inner.running);
+        if running.remove(&id).is_some() && running.is_empty() {
+            self.inner.idle.notify_all();
+        }
+    }
+
     fn take_next_queued(&self) -> Option<(Task, bool, watch::Receiver<bool>)> {
         let mut running = lock(&self.inner.running);
-        if running.len() >= self.inner.at_once {
+        if self.inner.closing.load(Ordering::Acquire) || running.len() >= self.inner.at_once {
             return None;
         }
         let mut tasks = lock(&self.inner.tasks);
@@ -858,7 +960,7 @@ impl Manager {
         task.state = State::Downloading;
         let retry = lock(&self.inner.retries).contains(&task.id);
         let (stop_tx, stop_rx) = watch::channel(false);
-        running.insert(task.id, Running { stop: stop_tx, path: task.path.clone() });
+        running.insert(task.id, Running { stop: stop_tx, path: task.path.clone(), finishing: false });
         Some((task.clone(), retry, stop_rx))
     }
 
@@ -883,6 +985,7 @@ impl Manager {
     }
 
     async fn run(&self, mut task: Task, retry: bool, stop: watch::Receiver<bool>) {
+        let mut guard = RunGuard::new(self.clone(), task.id);
         let part = task.part_path();
         let result = self.transfer(&mut task, retry, &stop).await;
         // Not signalled means nobody paused or cancelled it while it ran.
@@ -891,7 +994,7 @@ impl Manager {
             // Cancelled while it ran. Cancelling deleted what had arrived, but a file opened since (the `.part`
             // as the server answered, a half renamed into place) is deleted here, now that nothing writes.
             self.cleanup_leftovers(&task);
-            lock(&self.inner.running).remove(&task.id);
+            guard.release();
             self.pump_async().await;
             return;
         }
@@ -976,19 +1079,22 @@ impl Manager {
             let tasks = lock(&self.inner.tasks);
             let absent = !tasks.iter().any(|t| t.id == task.id);
             if !absent {
-                running.remove(&task.id);
+                if running.remove(&task.id).is_some() && running.is_empty() {
+                    self.inner.idle.notify_all();
+                }
+                guard.mark_released();
             }
             absent
         };
         if cancelled_late {
             self.cleanup_leftovers(&task);
-            lock(&self.inner.running).remove(&task.id);
+            guard.release();
         }
         self.pump_async().await;
     }
 
     fn finish_file(&self, id: u64, part: &Path) -> Result<FinishOutcome, DownloadError> {
-        let running = lock(&self.inner.running);
+        let mut running = lock(&self.inner.running);
         let mut tasks = lock(&self.inner.tasks);
         let Some(index) = tasks
             .iter()
@@ -1004,6 +1110,9 @@ impl Manager {
         let path = tasks[index].path.clone();
         let target = finish_with_taken(part, &path, &taken)?;
         tasks[index].path = target.clone();
+        if let Some(entry) = running.get_mut(&id) {
+            entry.finishing = true;
+        }
         Ok(FinishOutcome::Finished(target))
     }
 
@@ -1012,8 +1121,11 @@ impl Manager {
     /// value. Returns `false` if the task was cancelled meanwhile so the caller can remove its exclusive finished
     /// file and leftovers.
     fn rollback_finish(&self, id: u64, finished_path: &Path, part: &Path, original_path: &Path) -> bool {
-        let _running = lock(&self.inner.running);
+        let mut running = lock(&self.inner.running);
         let mut tasks = lock(&self.inner.tasks);
+        if let Some(entry) = running.get_mut(&id) {
+            entry.finishing = false;
+        }
         let Some(task) = tasks
             .iter_mut()
             .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
@@ -10434,5 +10546,514 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         assert_eq!(std::fs::read(&shared_pic).unwrap(), b"in-progress picture");
         assert_eq!(std::fs::read(&shared_archive_part).unwrap(), b"in-progress archive part");
         assert_eq!(std::fs::read(shared_archive_dir.join("1.jpg")).unwrap(), b"in-progress archive item");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_during_completion_never_overwrites_to_paused() {
+        let payload = b"finished bytes during pause_all".to_vec();
+        let server = TestServer::start(payload.clone(), Behaviour::default());
+        let s = setup(AT_ONCE);
+
+        let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+        let release_commit = TestGate::default();
+        let _open_commit = release_commit.open_on_drop();
+        let release_commit_bg = release_commit.clone();
+        s.manager.set_on_before_commit(Some(Arc::new(move |_| {
+            let _ = commit_tx.send(());
+            release_commit_bg.wait();
+        })));
+
+        let task = s.manager.add(new_download(&s, &server, "Finishing.mp4"));
+        commit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_commit after finish_file");
+        assert!(task.path.exists(), "finish_file moved .part to final path");
+        assert!(!task.part_path().exists(), ".part is already gone");
+
+        // pause_all lands between finish_file and commit_completed: it must never overwrite to Paused.
+        s.manager.pause_all();
+
+        assert_ne!(
+            s.manager.get(task.id).unwrap().state,
+            State::Paused,
+            "finishing task must not be overwritten to Paused in memory"
+        );
+        let on_disk_mid = load_tasks_from(&s.manager.inner.store).unwrap();
+        assert_ne!(
+            on_disk_mid.iter().find(|t| t.id == task.id).unwrap().state,
+            State::Paused,
+            "finishing task must not be saved as Paused with .part gone"
+        );
+
+        release_commit.open();
+        let completed = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        wait_for_running_clear(&s.manager, task.id).await;
+        assert_eq!(completed.state, State::Completed);
+        assert_eq!(std::fs::read(&completed.path).unwrap(), payload);
+        assert!(!task.part_path().exists());
+
+        // Reopening the store keeps it Completed.
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert_eq!(reopened.get(task.id).unwrap().state, State::Completed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_drains_active_transfer_and_persists_paused() {
+        let gate = Gate::default();
+        let server = TestServer::with_files(
+            vec![("/video.mp4".into(), body(64 * 1024))],
+            Behaviour { on_path: HashMap::from([("/video.mp4".into(), gate.hook())]), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+
+        let task = s.manager.add(NewDownload {
+            source: Source { url: server.url("/video.mp4"), ..Source::default() },
+            ..new_download(&s, &server, "Transfer.mp4")
+        });
+        wait_for_requests(&server, &["/video.mp4"]).await;
+        assert!(lock(&s.manager.inner.running).contains_key(&task.id));
+
+        let manager = s.manager.clone();
+        let drained =
+            tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2))).await.unwrap();
+        gate.open();
+
+        assert!(drained, "pause_all_and_wait must drain active HTTP transfer");
+        assert!(lock(&s.manager.inner.running).is_empty(), "no workers may remain running");
+        assert_eq!(s.manager.get(task.id).unwrap().state, State::Paused);
+        let on_disk = load_tasks_from(&s.manager.inner.store).unwrap();
+        assert_eq!(on_disk.iter().find(|t| t.id == task.id).unwrap().state, State::Paused);
+
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert_eq!(reopened.get(task.id).unwrap().state, State::Paused);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_reaps_ffmpeg_child_during_join_and_persists_paused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let server = TestServer::with_files(
+            vec![("/pic.mp4".into(), b"picture-bytes".to_vec()), ("/snd.m4a".into(), b"sound-bytes".to_vec())],
+            Behaviour::default(),
+        );
+        let s = setup(AT_ONCE);
+        let pid_file = s.folder.path().join("ffmpeg.pid");
+        let fake_path = s.folder.path().join("fake-ffmpeg");
+        let script = format!(
+            r#"#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+    out="$1"
+    shift
+done
+exec 5> "$out"
+printf 'half-joined' >&5
+echo $$ > '{pid}.tmp'
+mv '{pid}.tmp' '{pid}'
+exec sleep 60
+"#,
+            pid = pid_file.display()
+        );
+        std::fs::write(&fake_path, script).unwrap();
+        std::fs::set_permissions(&fake_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Avoid Linux ETXTBSY if a concurrent test forks before our write fd closes.
+        tokio::task::yield_now().await;
+        s.manager.set_joiner(Some(Joiner { ffmpeg: fake_path }));
+
+        let task = s.manager.add(NewDownload {
+            source: Source { url: server.url("/pic.mp4"), ..Source::default() },
+            sound: Some(Source { url: server.url("/snd.m4a"), ..Source::default() }),
+            ..new_download(&s, &server, "Joined.mp4")
+        });
+
+        let pid = {
+            let mut found = None;
+            for _ in 0..400 {
+                if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(pid) = text.trim().parse::<u32>() {
+                        found = Some(pid);
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            found.expect("fake ffmpeg never started and wrote its pid file")
+        };
+        assert!(task.part_path().exists(), "fake ffmpeg opened .part output");
+
+        let manager = s.manager.clone();
+        let drained =
+            tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2))).await.unwrap();
+
+        assert!(drained, "pause_all_and_wait must reap ffmpeg and drain worker within 2 s");
+        assert!(lock(&s.manager.inner.running).is_empty(), "worker must have exited before returning");
+        #[cfg(target_os = "linux")]
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "ffmpeg child pid {pid} must be reaped before pause_all_and_wait returns"
+        );
+        let _ = pid;
+        assert!(!task.part_path().exists(), "partial joined output must be removed");
+        assert!(task.half("picture").exists() && task.half("sound").exists(), "input halves stay for resume");
+        assert_eq!(s.manager.get(task.id).unwrap().state, State::Paused);
+
+        let on_disk = load_tasks_from(&s.manager.inner.store).unwrap();
+        assert_eq!(on_disk.iter().find(|t| t.id == task.id).unwrap().state, State::Paused);
+
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert_eq!(reopened.get(task.id).unwrap().state, State::Paused);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_waits_for_finishing_download_to_commit_completed() {
+        let payload = b"finished bytes during shutdown drain".to_vec();
+
+        // Case A: shutdown lands between finish_file and commit_completed.
+        {
+            let server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+
+            let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+            let release_commit = TestGate::default();
+            let _open_commit = release_commit.open_on_drop();
+            let release_commit_bg = release_commit.clone();
+            s.manager.set_on_before_commit(Some(Arc::new(move |_| {
+                let _ = commit_tx.send(());
+                release_commit_bg.wait();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "CommitDrain.mp4"));
+            commit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_commit");
+
+            let manager = s.manager.clone();
+            let drain_handle = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2)));
+            for _ in 0..400 {
+                if s.manager.inner.closing.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(s.manager.inner.closing.load(Ordering::Acquire));
+            assert_ne!(s.manager.get(task.id).unwrap().state, State::Paused);
+
+            release_commit.open();
+            let drained = drain_handle.await.unwrap();
+
+            assert!(drained);
+            assert!(lock(&s.manager.inner.running).is_empty());
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Completed);
+            assert_eq!(std::fs::read(&task.path).unwrap(), payload);
+            assert!(!task.part_path().exists());
+
+            let on_disk = load_tasks_from(&s.manager.inner.store).unwrap();
+            assert_eq!(on_disk.iter().find(|t| t.id == task.id).unwrap().state, State::Completed);
+
+            let reopened = Manager::with_limit(
+                s.manager.inner.store.clone(),
+                Client::new(),
+                Handle::current(),
+                Box::new(|_| {}),
+                AT_ONCE,
+            );
+            assert_eq!(reopened.get(task.id).unwrap().state, State::Completed);
+        }
+
+        // Case B: shutdown lands just after transfer returns Done, before finish_file runs.
+        {
+            let server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+
+            let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+            let release_finish = TestGate::default();
+            let _open_finish = release_finish.open_on_drop();
+            let release_finish_bg = release_finish.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = finish_tx.send(());
+                release_finish_bg.wait();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "FinishDrain.mp4"));
+            finish_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_finish");
+
+            let manager = s.manager.clone();
+            let drain_handle = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2)));
+            for _ in 0..400 {
+                if s.manager.inner.closing.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(s.manager.inner.closing.load(Ordering::Acquire));
+
+            release_finish.open();
+            let drained = drain_handle.await.unwrap();
+
+            assert!(drained);
+            assert!(lock(&s.manager.inner.running).is_empty());
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Completed);
+            assert_eq!(std::fs::read(&task.path).unwrap(), payload);
+            assert!(!task.part_path().exists());
+
+            let on_disk = load_tasks_from(&s.manager.inner.store).unwrap();
+            assert_eq!(on_disk.iter().find(|t| t.id == task.id).unwrap().state, State::Completed);
+
+            let reopened = Manager::with_limit(
+                s.manager.inner.store.clone(),
+                Client::new(),
+                Handle::current(),
+                Box::new(|_| {}),
+                AT_ONCE,
+            );
+            assert_eq!(reopened.get(task.id).unwrap().state, State::Completed);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_during_completion_still_stands_while_pause_all_and_wait_drains() {
+        let server = TestServer::start(b"cancelled during shutdown completion".to_vec(), Behaviour::default());
+        let s = setup(AT_ONCE);
+
+        let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+        let release_commit = TestGate::default();
+        let _open_commit = release_commit.open_on_drop();
+        let release_commit_bg = release_commit.clone();
+        s.manager.set_on_before_commit(Some(Arc::new(move |_| {
+            let _ = commit_tx.send(());
+            release_commit_bg.wait();
+        })));
+
+        let task = s.manager.add(new_download(&s, &server, "CancelDuringDrain.mp4"));
+        commit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_commit");
+
+        let manager = s.manager.clone();
+        let drain_handle = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2)));
+        for _ in 0..400 {
+            if s.manager.inner.closing.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(s.manager.inner.closing.load(Ordering::Acquire));
+
+        // User's cancel arrives while completion is in flight and shutdown is waiting.
+        s.manager.cancel(task.id);
+        release_commit.open();
+
+        let drained = drain_handle.await.unwrap();
+        assert!(drained);
+        assert!(lock(&s.manager.inner.running).is_empty());
+        assert!(s.manager.get(task.id).is_none(), "cancel must still stand");
+        assert!(!task.path.exists(), "cancelled final file must be removed");
+        assert!(!task.part_path().exists(), "cancelled .part must be removed");
+
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert!(reopened.get(task.id).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_preserves_rollback_when_completion_save_fails() {
+        let payload = b"rollback during shutdown drain".to_vec();
+        let server = TestServer::start(payload.clone(), Behaviour::default());
+        let s = setup(AT_ONCE);
+        s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+        s.manager.set_on_save_rename(Some(Arc::new(|src, dst, tasks| {
+            if tasks.iter().any(|t| t.state == State::Completed) {
+                return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+            }
+            std::fs::rename(src, dst)
+        })));
+
+        let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+        let release_commit = TestGate::default();
+        let _open_commit = release_commit.open_on_drop();
+        let release_commit_bg = release_commit.clone();
+        s.manager.set_on_before_commit(Some(Arc::new(move |_| {
+            let _ = commit_tx.send(());
+            release_commit_bg.wait();
+        })));
+
+        let task = s.manager.add(new_download(&s, &server, "RollbackDrain.mp4"));
+        commit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_commit");
+
+        let manager = s.manager.clone();
+        let drain_handle = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2)));
+        for _ in 0..400 {
+            if s.manager.inner.closing.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        release_commit.open();
+
+        let drained = drain_handle.await.unwrap();
+        assert!(drained);
+        assert!(lock(&s.manager.inner.running).is_empty());
+        assert_eq!(s.manager.get(task.id).unwrap().state, State::Failed(DownloadError::CantWrite));
+        assert!(!task.path.exists(), "rollback moved finished file back to .part");
+        assert_eq!(std::fs::read(task.part_path()).unwrap(), payload);
+
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert_eq!(reopened.get(task.id).unwrap().state, State::Failed(DownloadError::CantWrite));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_pauses_queued_and_refuses_new_starts_after_closing() {
+        let s = setup(1);
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started_bg = started.clone();
+        let (active_tx, active_rx) = std::sync::mpsc::channel();
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let n = started_bg.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                let _ = active_tx.send(());
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if request.stop.exists() || request.cancel.load(Ordering::Acquire) {
+                    return Ok(Listed::Stopped);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Listed::Stopped)
+        })));
+
+        let first = s.manager.add_archive(new_archive(&s));
+        active_rx.recv_timeout(Duration::from_secs(3)).expect("first archive started");
+        let second = s.manager.add_archive(new_archive(&s));
+        assert_eq!(s.manager.get(second.id).unwrap().state, State::Queued);
+
+        let manager = s.manager.clone();
+        let drained =
+            tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2))).await.unwrap();
+
+        assert!(drained);
+        assert!(lock(&s.manager.inner.running).is_empty());
+        assert_eq!(started.load(Ordering::SeqCst), 1, "queued download must never start when closing");
+        assert_eq!(s.manager.get(first.id).unwrap().state, State::Paused);
+        assert_eq!(s.manager.get(second.id).unwrap().state, State::Paused);
+
+        // Resuming or adding after closing must never start a worker.
+        s.manager.resume(second.id);
+        let third = s.manager.add_archive(new_archive(&s));
+        assert!(lock(&s.manager.inner.running).is_empty());
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(s.manager.get(third.id).unwrap().state, State::Queued);
+
+        let reopened = Manager::with_limit(
+            s.manager.inner.store.clone(),
+            Client::new(),
+            Handle::current(),
+            Box::new(|_| {}),
+            AT_ONCE,
+        );
+        assert_eq!(reopened.get(first.id).unwrap().state, State::Paused);
+        assert_eq!(reopened.get(second.id).unwrap().state, State::Paused);
+        assert_eq!(reopened.get(third.id).unwrap().state, State::Paused);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_all_and_wait_is_idempotent_bounds_stuck_workers_and_clears_on_panic() {
+        // 1. Idle manager returns immediately, and calling twice is idempotent with no extra saves.
+        {
+            let s = setup(AT_ONCE);
+            let saves_before = s.manager.inner.save_count.load(Ordering::Relaxed);
+            let started = Instant::now();
+            assert!(s.manager.pause_all_and_wait(Duration::from_secs(2)));
+            assert!(s.manager.pause_all_and_wait(Duration::from_secs(2)));
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(s.manager.inner.save_count.load(Ordering::Relaxed), saves_before);
+        }
+
+        // 2. A stuck worker bounds the wait to the timeout and returns false; once unstuck, a second call returns true.
+        {
+            let server = TestServer::start(b"stuck".to_vec(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                release_bg.wait();
+            })));
+
+            let _task = s.manager.add(new_download(&s, &server, "Stuck.mp4"));
+            entered_rx.recv_timeout(Duration::from_secs(3)).expect("worker entered hook");
+
+            let manager = s.manager.clone();
+            let started = Instant::now();
+            let drained = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_millis(40)))
+                .await
+                .unwrap();
+            assert!(!drained, "stuck worker must cause bounded timeout to return false");
+            assert!(started.elapsed() < Duration::from_secs(1), "timeout must stay bounded");
+
+            release.open();
+            let manager = s.manager.clone();
+            let drained_second =
+                tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2))).await.unwrap();
+            assert!(drained_second, "second call after worker exits returns true");
+            assert!(s.manager.pause_all_and_wait(Duration::from_secs(2)), "calling again when idle returns at once");
+        }
+
+        // 3. A worker that panics still releases its running slot and wakes pause_all_and_wait via RunGuard.
+        {
+            let server = TestServer::start(b"panic".to_vec(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = entered_tx.send(());
+                release_bg.wait();
+                panic!("simulated worker panic");
+            })));
+
+            let _task = s.manager.add(new_download(&s, &server, "Panic.mp4"));
+            entered_rx.recv_timeout(Duration::from_secs(3)).expect("worker entered hook");
+
+            let manager = s.manager.clone();
+            let drain_handle = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(2)));
+            for _ in 0..400 {
+                if s.manager.inner.closing.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            release.open();
+
+            assert!(drain_handle.await.unwrap(), "RunGuard must clear running and notify idle on panic");
+            assert!(lock(&s.manager.inner.running).is_empty());
+        }
     }
 }
