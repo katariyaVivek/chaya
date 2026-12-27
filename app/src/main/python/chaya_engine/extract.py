@@ -142,6 +142,16 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         post = _instagram_post_or_none(instagram)
         if post:
             return json.dumps({'media': post})
+        # Some extractors (e.g. InstagramStoryIE for a single photo story with noplaylist=True) return None
+        # without raising. Give gallery-dl a chance on post sites; otherwise report unavailable cleanly.
+        if not isinstance(info, dict):
+            if _is_post_site(url):
+                post, fallback_error = _post_or_none(url, cache_dir, cookie_file)
+                if post:
+                    return json.dumps({'media': post})
+                if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
+                    return json.dumps(fallback_error)
+            return json.dumps(_error_of('unavailable', 'This link has nothing to download.'))
         # A carousel arrives as a playlist of its videos only; when it holds pictures too, the whole post is wanted.
         if info.get('_type') == 'playlist' and _is_post_site(url):
             post, _ = _post_or_none(url, cache_dir, cookie_file)
