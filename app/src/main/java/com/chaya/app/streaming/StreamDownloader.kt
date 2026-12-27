@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.DownloaderFactory
 import androidx.media3.exoplayer.scheduler.Requirements
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,6 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Handles HLS/DASH stream downloads using Media3's [DownloadManager].
@@ -54,7 +54,7 @@ class StreamDownloader(
     /** Told what the server answered for the first requests of each stream (see [ReportingDataSource]). */
     private val onFetch: (String) -> Unit = {},
     /** The cookies the browser would send to an address; asked at every request and redirect. */
-    cookiesFor: (url: String) -> String? = ::browserCookies,
+    private val cookiesFor: (url: String) -> String? = ::browserCookies,
     /** Subdirectory under [Context.getCacheDir] where Media3 caches segments. */
     cacheDirName: String = DEFAULT_CACHE_DIR_NAME,
     /** Namespace for Media3's [DefaultDownloadIndex] table; empty string is Media3's default table. */
@@ -88,39 +88,30 @@ class StreamDownloader(
     private val cacheDir = File(context.cacheDir, cacheDirName).also { it.mkdirs() }
     private val cache = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
 
-    /** Each stream's headers but Cookie, by its manifest's origin, so two downloads at once each send their own. */
-    private val headersByOrigin = ConcurrentHashMap<String, Map<String, String>>()
-
-    /** The headers of the stream started last, for a request to an origin no manifest came from (a CDN's pieces). */
-    private val latestHeaders = AtomicReference<Map<String, String>>(emptyMap())
-
-    private val httpFactory = BrowserCookieHttpDataSource.Factory(
+    /** Shared OkHttpClient across all per-stream and playback data source factories. */
+    private val httpClient = BrowserCookieHttpDataSource.Factory.newClient(
         connectTimeoutMs = 30_000L,
         readTimeoutMs = 60_000L,
-        headersFor = { url -> StreamHeaders.originOf(url)?.let(headersByOrigin::get) ?: latestHeaders.get() },
-        cookiesFor = cookiesFor,
     )
 
-    /** How many more requests of the stream started last are reported to [onFetch]. */
-    private val requestsToReport = AtomicInteger(0)
+    /** Non-credential headers (User-Agent, Referer, Origin) keyed by Room task id. */
+    private val headersByTaskId = ConcurrentHashMap<Long, Map<String, String>>()
 
-    /** Reports the first requests of the stream started last to [onFetch]. */
-    private val upstreamFactory = DataSource.Factory {
-        val source = httpFactory.createDataSource()
-        if (requestsToReport.getAndDecrement() > 0) ReportingDataSource(source, onFetch) else source
+    /** Builds a per-request [CacheDataSource.Factory] so concurrent streams never share mutable headers or reporting counters. */
+    private val downloaderFactory = DownloaderFactory { request ->
+        val taskId = taskIdFor(request.id)
+        val headers = taskId?.let(headersByTaskId::get).orEmpty()
+        val requestCacheFactory = cacheDataSourceFactoryFor(
+            headersFor = { headers },
+            reportRequests = true,
+        )
+        DefaultDownloaderFactory(requestCacheFactory, Runnable::run).createDownloader(request)
     }
-
-    // The sink factory needs the cache itself: handed over bare, every data source created from this
-    // factory threw a NullPointerException, so no stream download or playback could ever start.
-    private val cacheDataSourceFactory = CacheDataSource.Factory()
-        .setCache(cache)
-        .setUpstreamDataSourceFactory(upstreamFactory)
-        .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(cache).setFragmentSize(2 * 1024 * 1024))
 
     val downloadManager: DownloadManager = DownloadManager(
         context,
         DefaultDownloadIndex(databaseProvider, indexName),
-        DefaultDownloaderFactory(cacheDataSourceFactory, Runnable::run),
+        downloaderFactory,
     ).apply {
         maxParallelDownloads = 3
         requirements = Requirements(Requirements.NETWORK)
@@ -158,7 +149,10 @@ class StreamDownloader(
                 val taskId = taskIdFor(download.request.id)
                 when (download.state) {
                     Download.STATE_COMPLETED -> {
-                        if (taskId != null) listener.onStreamCompleted(taskId)
+                        if (taskId != null) {
+                            headersByTaskId.remove(taskId)
+                            listener.onStreamCompleted(taskId)
+                        }
                     }
                     Download.STATE_FAILED -> {
                         val scrubbedUri = ChayaEvent.scrubbed(download.request.uri.toString()) ?: download.request.uri.toString()
@@ -222,7 +216,10 @@ class StreamDownloader(
                 val contentId = download.request.id
                 val taskId = taskIdFor(contentId) ?: continue
                 when (actionFor(taskId, download.state)) {
-                    ReconcileAction.REMOVE -> downloadManager.removeDownload(contentId)
+                    ReconcileAction.REMOVE -> {
+                        headersByTaskId.remove(taskId)
+                        downloadManager.removeDownload(contentId)
+                    }
                     ReconcileAction.PAUSE -> downloadManager.setStopReason(contentId, STOP_REASON_PAUSED)
                     ReconcileAction.KEEP -> Unit
                 }
@@ -244,6 +241,11 @@ class StreamDownloader(
         resumeDownloads()
     }
 
+    /** Registers or updates non-credential headers (User-Agent, Referer, Origin) for [taskId]. */
+    fun setTaskHeaders(taskId: Long, userAgent: String?, referer: String? = null) {
+        headersByTaskId[taskId] = StreamHeaders.of(userAgent, referer)
+    }
+
     fun startStreamDownload(
         taskId: Long,
         url: String,
@@ -253,11 +255,12 @@ class StreamDownloader(
         streamKeys: List<StreamKey>? = null,
         run: Long = 0L,
     ) {
-        applyHeaders(url, userAgent, referer)
         if (completedDownload(taskId) != null) {
+            headersByTaskId.remove(taskId)
             listener.onStreamCompleted(taskId)
             return
         }
+        setTaskHeaders(taskId, userAgent, referer)
         val contentId = contentIdFor(taskId)
         val effectiveKeys = if (streamKeys.isNullOrEmpty()) {
             existingStreamKeys(contentId)
@@ -297,14 +300,16 @@ class StreamDownloader(
     /** Cancel but keep cached segments so a later resume is cheap. */
     fun stopStream(taskId: Long) = pauseStream(taskId)
 
-    /** Cache-aware data source factory for in-app playback of finished streams. */
+    /** Isolated cache-aware data source factory for in-app playback of finished streams. */
     fun playbackDataSourceFactory(
         userAgent: String?,
         referer: String?,
-        url: String? = null,
     ): DataSource.Factory {
-        applyHeaders(url, userAgent, referer)
-        return cacheDataSourceFactory
+        val headers = StreamHeaders.of(userAgent, referer)
+        return cacheDataSourceFactoryFor(
+            headersFor = { headers },
+            reportRequests = false,
+        )
     }
 
     /**
@@ -324,12 +329,14 @@ class StreamDownloader(
             .setCacheWriteDataSinkFactory(null)
 
     fun deleteStream(taskId: Long) {
+        headersByTaskId.remove(taskId)
         // Safe for any taskId: removing an id absent from Media3's index is a
         // no-op on the index, so HTTP task ids pass through harmlessly.
         downloadManager.removeDownload(contentIdFor(taskId))
     }
 
     fun cancelAll() {
+        headersByTaskId.clear()
         downloadManager.removeAllDownloads()
     }
 
@@ -358,14 +365,30 @@ class StreamDownloader(
         return downloadManager.downloadIndex.getDownload(contentId)?.request?.streamKeys.orEmpty()
     }
 
-    private fun applyHeaders(url: String?, ua: String?, referer: String?) {
-        val headers = StreamHeaders.of(ua, referer)
-        latestHeaders.set(headers)
-        url?.let(StreamHeaders::originOf)?.let { origin ->
-            headersByOrigin[origin] = headers
+    private fun cacheDataSourceFactoryFor(
+        headersFor: (url: String) -> Map<String, String>,
+        reportRequests: Boolean,
+    ): CacheDataSource.Factory {
+        val httpFactory = BrowserCookieHttpDataSource.Factory(
+            client = httpClient,
+            headersFor = headersFor,
+            cookiesFor = cookiesFor,
+        )
+        val upstreamFactory = if (reportRequests) {
+            val remaining = AtomicInteger(REPORTED_REQUESTS)
+            DataSource.Factory {
+                val source = httpFactory.createDataSource()
+                if (remaining.getAndDecrement() > 0) ReportingDataSource(source, onFetch) else source
+            }
+        } else {
+            httpFactory
         }
-        // The playlists and the first pieces: enough to see whether the server sends video or something else.
-        requestsToReport.set(REPORTED_REQUESTS)
+        // The sink factory needs the cache itself: handed over bare, every data source created from this
+        // factory threw a NullPointerException, so no stream download or playback could ever start.
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(cache).setFragmentSize(2 * 1024 * 1024))
     }
 
     private fun tickProgress() {

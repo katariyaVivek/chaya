@@ -3,7 +3,9 @@ package com.chaya.app.streaming
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.offline.Download
 import com.chaya.app.ChayaApplication
 import kotlinx.coroutines.Dispatchers
@@ -487,6 +489,302 @@ class StreamDownloaderDownloadTest {
         restarted.startStreamDownload(taskId, manifestUrl, "application/x-mpegURL", userAgent = "chaya-test")
         assertTrue("startStreamDownload did not complete from cache", awaitUntil { taskId in listener.completed })
         assertTrue("startStreamDownload must not hit the network: $requested", requested.isEmpty())
+    }
+
+    private data class RequestHeadersSnapshot(
+        val path: String,
+        val userAgent: String?,
+        val referer: String?,
+        val origin: String?,
+    )
+
+    private fun RecordedRequest.headerSnapshot(): RequestHeadersSnapshot = RequestHeadersSnapshot(
+        path = path.orEmpty(),
+        userAgent = getHeader("User-Agent"),
+        referer = getHeader("Referer"),
+        origin = getHeader("Origin"),
+    )
+
+    @Test
+    fun concurrentStreamsWithSeparateCdnSegmentHostKeepTheirOwnHeaders() {
+        val cdnServer = MockWebServer()
+        val secondServer = MockWebServer()
+        val serverAHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val cdnAHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val serverBHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val streamAReady = CountDownLatch(1)
+        val streamBStarted = CountDownLatch(1)
+        try {
+            cdnServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    cdnAHeaders += request.headerSnapshot()
+                    return when (request.path) {
+                        "/seg0.ts", "/seg1.ts" -> MockResponse()
+                            .setHeader("Content-Type", "video/mp2t")
+                            .setBody(Buffer().write(ByteArray(SEGMENT_BYTES) { 0x47 }))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            cdnServer.start()
+            val cdnSeg0 = cdnServer.url("/seg0.ts").toString()
+            val cdnSeg1 = cdnServer.url("/seg1.ts").toString()
+
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    serverAHeaders += request.headerSnapshot()
+                    return when (val path = request.path.orEmpty()) {
+                        "/master.m3u8" -> playlist(
+                            "#EXTM3U\n#EXT-X-VERSION:3\n" +
+                                "#EXT-X-STREAM-INF:BANDWIDTH=150000,RESOLUTION=320x184\nlow/index.m3u8\n",
+                        )
+                        "/low/index.m3u8" -> {
+                            streamAReady.countDown()
+                            assertTrue("stream B never started", streamBStarted.await(10, TimeUnit.SECONDS))
+                            playlist(
+                                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n" +
+                                    "#EXTINF:2.0,\n$cdnSeg0\n#EXTINF:2.0,\n$cdnSeg1\n#EXT-X-ENDLIST\n",
+                            )
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            secondServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    serverBHeaders += request.headerSnapshot()
+                    if (request.path == "/master.m3u8") {
+                        streamBStarted.countDown()
+                    }
+                    return hlsStream(request.path.orEmpty())
+                }
+            }
+            server.start()
+            secondServer.start()
+
+            val sd = newDownloader()
+            val taskA = 21L
+            val taskB = 22L
+            sd.startStreamDownload(
+                taskA,
+                server.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "UA-Stream-A",
+                referer = "https://site-a.example/watch/1",
+            )
+            assertTrue("stream A never fetched its playlist", streamAReady.await(10, TimeUnit.SECONDS))
+            sd.startStreamDownload(
+                taskB,
+                secondServer.url("/master.m3u8").toString(),
+                "application/x-mpegURL",
+                userAgent = "UA-Stream-B",
+                referer = "https://site-b.example/watch/2",
+            )
+
+            assertTrue(
+                "downloads never completed: completed=${listener.completed}, failed=${listener.failed}",
+                awaitUntil { taskA in listener.completed && taskB in listener.completed },
+            )
+            assertTrue("server A requests: $serverAHeaders", serverAHeaders.isNotEmpty())
+            assertTrue("CDN A requests: $cdnAHeaders", cdnAHeaders.size == 2)
+            assertTrue("server B requests: $serverBHeaders", serverBHeaders.isNotEmpty())
+            for (req in serverAHeaders + cdnAHeaders) {
+                assertEquals("UA mismatch on ${req.path}", "UA-Stream-A", req.userAgent)
+                assertEquals("Referer mismatch on ${req.path}", "https://site-a.example/watch/1", req.referer)
+                assertEquals("Origin mismatch on ${req.path}", "https://site-a.example", req.origin)
+            }
+            for (req in serverBHeaders) {
+                assertEquals("UA mismatch on ${req.path}", "UA-Stream-B", req.userAgent)
+                assertEquals("Referer mismatch on ${req.path}", "https://site-b.example/watch/2", req.referer)
+                assertEquals("Origin mismatch on ${req.path}", "https://site-b.example", req.origin)
+            }
+        } finally {
+            runCatching { cdnServer.shutdown() }
+            runCatching { secondServer.shutdown() }
+        }
+    }
+
+    @Test
+    fun concurrentStreamsSharingManifestOriginKeepDistinctHeaders() {
+        val streamAHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val streamBHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val streamAMasterFetched = CountDownLatch(1)
+        val streamBMasterFetched = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/a/") -> {
+                        streamAHeaders += request.headerSnapshot()
+                        if (path == "/a/master.m3u8") {
+                            streamAMasterFetched.countDown()
+                            assertTrue("stream B never started", streamBMasterFetched.await(10, TimeUnit.SECONDS))
+                        }
+                        hlsStream(path.removePrefix("/a"))
+                    }
+                    path.startsWith("/b/") -> {
+                        streamBHeaders += request.headerSnapshot()
+                        if (path == "/b/master.m3u8") {
+                            streamBMasterFetched.countDown()
+                        }
+                        hlsStream(path.removePrefix("/b"))
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        val sd = newDownloader()
+        val taskA = 31L
+        val taskB = 32L
+        sd.startStreamDownload(
+            taskA,
+            server.url("/a/master.m3u8").toString(),
+            "application/x-mpegURL",
+            userAgent = "UA-Shared-A",
+            referer = "https://page-a.example/video/1",
+        )
+        assertTrue("stream A never fetched master", streamAMasterFetched.await(10, TimeUnit.SECONDS))
+        sd.startStreamDownload(
+            taskB,
+            server.url("/b/master.m3u8").toString(),
+            "application/x-mpegURL",
+            userAgent = "UA-Shared-B",
+            referer = "https://page-b.example/video/2",
+        )
+
+        assertTrue(
+            "downloads never completed: completed=${listener.completed}, failed=${listener.failed}",
+            awaitUntil { taskA in listener.completed && taskB in listener.completed },
+        )
+        assertEquals(4, streamAHeaders.size)
+        assertEquals(4, streamBHeaders.size)
+        for (req in streamAHeaders) {
+            assertEquals("UA mismatch on ${req.path}", "UA-Shared-A", req.userAgent)
+            assertEquals("Referer mismatch on ${req.path}", "https://page-a.example/video/1", req.referer)
+            assertEquals("Origin mismatch on ${req.path}", "https://page-a.example", req.origin)
+        }
+        for (req in streamBHeaders) {
+            assertEquals("UA mismatch on ${req.path}", "UA-Shared-B", req.userAgent)
+            assertEquals("Referer mismatch on ${req.path}", "https://page-b.example/video/2", req.referer)
+            assertEquals("Origin mismatch on ${req.path}", "https://page-b.example", req.origin)
+        }
+    }
+
+    @Test
+    fun playbackDataSourceFactoryDoesNotMutateActiveDownloadHeaders() {
+        val downloadHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val playbackHeaders = CopyOnWriteArrayList<RequestHeadersSnapshot>()
+        val downloadMidFlight = CountDownLatch(1)
+        val playbackDone = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/playback.ts") {
+                    playbackHeaders += request.headerSnapshot()
+                    return MockResponse()
+                        .setHeader("Content-Type", "video/mp2t")
+                        .setBody(Buffer().write(ByteArray(256) { 0x47 }))
+                }
+                downloadHeaders += request.headerSnapshot()
+                if (path == "/low/index.m3u8") {
+                    downloadMidFlight.countDown()
+                    assertTrue("playback never ran", playbackDone.await(10, TimeUnit.SECONDS))
+                }
+                return hlsStream(path)
+            }
+        }
+        server.start()
+
+        val sd = newDownloader()
+        sd.startStreamDownload(
+            taskId,
+            server.url("/master.m3u8").toString(),
+            "application/x-mpegURL",
+            userAgent = "UA-Active-Download",
+            referer = "https://download.example/watch",
+        )
+        assertTrue("download never reached playlist", downloadMidFlight.await(10, TimeUnit.SECONDS))
+
+        val playbackFactory = sd.playbackDataSourceFactory(
+            userAgent = "UA-Playback-Session",
+            referer = "https://playback.example/embed",
+        )
+        val source = playbackFactory.createDataSource()
+        try {
+            source.open(DataSpec(Uri.parse(server.url("/playback.ts").toString())))
+            val buf = ByteArray(256)
+            assertTrue(source.read(buf, 0, buf.size) > 0)
+        } finally {
+            source.close()
+            playbackDone.countDown()
+        }
+
+        assertTrue("download never completed: ${listener.failed}", awaitUntil { taskId in listener.completed })
+        assertEquals(4, downloadHeaders.size)
+        for (req in downloadHeaders) {
+            assertEquals("UA mismatch on ${req.path}", "UA-Active-Download", req.userAgent)
+            assertEquals("Referer mismatch on ${req.path}", "https://download.example/watch", req.referer)
+            assertEquals("Origin mismatch on ${req.path}", "https://download.example", req.origin)
+        }
+        assertEquals(1, playbackHeaders.size)
+        assertEquals("UA-Playback-Session", playbackHeaders.single().userAgent)
+        assertEquals("https://playback.example/embed", playbackHeaders.single().referer)
+        assertEquals("https://playback.example", playbackHeaders.single().origin)
+    }
+
+    @Test
+    fun concurrentStreamsEachGetTheirOwnReportingRequestBudget() {
+        val reports = CopyOnWriteArrayList<String>()
+        val bothStarted = CountDownLatch(2)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/a/") -> {
+                        if (path == "/a/master.m3u8") {
+                            bothStarted.countDown()
+                            bothStarted.await(5, TimeUnit.SECONDS)
+                        }
+                        hlsStream(path.removePrefix("/a"))
+                    }
+                    path.startsWith("/b/") -> {
+                        if (path == "/b/master.m3u8") {
+                            bothStarted.countDown()
+                            bothStarted.await(5, TimeUnit.SECONDS)
+                        }
+                        hlsStream(path.removePrefix("/b"))
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        val sd = StreamDownloader(
+            context,
+            listener,
+            onFetch = { reports += it },
+            cookiesFor = { url -> StreamHeaders.originOf(url)?.let(browserCookies::get) },
+        ).also { streamDownloader = it }
+
+        val taskA = 41L
+        val taskB = 42L
+        sd.startStreamDownload(taskA, server.url("/a/master.m3u8").toString(), "application/x-mpegURL", userAgent = "UA-A")
+        sd.startStreamDownload(taskB, server.url("/b/master.m3u8").toString(), "application/x-mpegURL", userAgent = "UA-B")
+
+        assertTrue(
+            "downloads never completed: completed=${listener.completed}, failed=${listener.failed}",
+            awaitUntil { taskA in listener.completed && taskB in listener.completed },
+        )
+        // Each 2-segment stream makes 4 requests (<= REPORTED_REQUESTS = 6), so all 8 must be reported.
+        val reportsA = reports.filter { "/a/" in it }
+        val reportsB = reports.filter { "/b/" in it }
+        assertEquals("expected all 4 requests of stream A to be reported: $reports", 4, reportsA.size)
+        assertEquals("expected all 4 requests of stream B to be reported: $reports", 4, reportsB.size)
     }
 
     private companion object {
