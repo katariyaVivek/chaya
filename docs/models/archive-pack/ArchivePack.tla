@@ -54,7 +54,7 @@ Shown == starting = "over"
    Adopts an existing listing or pack by updating askedBy = r instead of launching a second coroutine. *)
 RunArchive(r, isListed, isFetched) ==
   IF ~isListed THEN
-    /\ listing' = IF listing = {} THEN {[askedBy |-> r, stopFile |-> FALSE, cancelFlag |-> FALSE]}
+    /\ listing' = IF listing = {} THEN {[askedBy |-> r, stopFile |-> FALSE, cancelFlag |-> FALSE, deleteFolder |-> FALSE]}
                   ELSE {[l EXCEPT !.askedBy = r] : l \in listing}
     /\ UNCHANGED <<xfers, packs>>
   ELSE IF ~isFetched THEN
@@ -89,35 +89,45 @@ EscalateListingCancel(l) == \* After 2 s grace on folder/stop, Manager::list_acc
 ListCancelled(l) == \* wait_at_most observes CancelFlag, kills Python, returns Ok(Listed::Stopped)
   /\ l \in listing /\ l.cancelFlag
   /\ listing' = {}
-  /\ IF StillRunning(l.askedBy)
-     THEN /\ listed' = listed /\ items' = items
+  /\ IF l.deleteFolder
+     THEN /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
+          /\ UNCHANGED <<xfers, packs>>
+     ELSE IF StillRunning(l.askedBy)
+     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched
           /\ RunArchive(l.askedBy, listed, fetched)
-     ELSE /\ UNCHANGED <<listed, items, xfers, packs>>
-  /\ UNCHANGED <<state, run, dbState, starting, fetched, done, cbs, retries,
+     ELSE /\ UNCHANGED <<listed, items, fetched, xfers, packs>>
+  /\ UNCHANGED <<state, run, dbState, starting, done, cbs, retries,
                  zipping, output, completing, resumers, writes, removed, crashes>>
 
 ListFinish(l, stopped) ==
   /\ l \in listing
   /\ listing' = {}
-  /\ IF ~stopped /\ StillRunning(l.askedBy)
-     THEN /\ listed' = TRUE /\ items' = TRUE
+  /\ IF l.deleteFolder
+     THEN /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
+          /\ UNCHANGED <<xfers, packs>>
+     ELSE IF ~stopped /\ StillRunning(l.askedBy)
+     THEN /\ listed' = TRUE /\ items' = TRUE /\ fetched' = fetched
           /\ xfers' = {[run |-> l.askedBy]}
           /\ UNCHANGED <<packs>>
      ELSE IF stopped /\ StillRunning(l.askedBy)
-     THEN /\ listed' = listed /\ items' = items
+     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched
           /\ RunArchive(l.askedBy, listed, fetched)
-     ELSE /\ UNCHANGED <<listed, items, xfers, packs>>
-  /\ UNCHANGED <<state, run, dbState, starting, fetched, done, cbs, retries,
+     ELSE /\ UNCHANGED <<listed, items, fetched, xfers, packs>>
+  /\ UNCHANGED <<state, run, dbState, starting, done, cbs, retries,
                  zipping, output, completing, resumers, writes, removed, crashes>>
 
 ListFail(l) ==
   /\ l \in listing
   /\ listing' = {}
-  /\ IF StillRunning(l.askedBy)
+  /\ IF l.deleteFolder
+     THEN /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
+          /\ UNCHANGED <<state, writes>>
+     ELSE IF StillRunning(l.askedBy)
      THEN /\ state' = "failed" /\ writes' = writes \cup {Now}
-     ELSE /\ UNCHANGED <<state, writes>>
-  /\ UNCHANGED <<run, dbState, starting, listed, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+          /\ UNCHANGED <<items, listed, fetched>>
+     ELSE /\ UNCHANGED <<state, writes, items, listed, fetched>>
+  /\ UNCHANGED <<run, dbState, starting, xfers, done, cbs, retries, packs,
+                 zipping, output, completing, resumers, removed, crashes>>
 
 (* ---- fetchArchiveEntry ---- *)
 XferSuccess(t) ==
@@ -226,9 +236,13 @@ Cancel ==
 DeleteTask ==
   /\ Shown /\ state # "removed" /\ run < MaxRun
   /\ run' = run + 1 /\ state' = "removed" /\ removed' = TRUE
-  /\ xfers' = {} /\ retries' = {} /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
+  /\ xfers' = {} /\ retries' = {}
   /\ output' = "none" /\ zipping' = "none"
-  /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
+  /\ IF listing # {}
+     THEN /\ listing' = {[l EXCEPT !.stopFile = TRUE, !.deleteFolder = TRUE] : l \in listing}
+          /\ UNCHANGED <<items, listed, fetched>>
+     ELSE /\ listing' = {}
+          /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
   /\ writes' = writes \cup {Delete}
   /\ UNCHANGED <<dbState, starting, done, cbs, packs,
                  completing, resumers, crashes>>
@@ -271,9 +285,9 @@ Crash == \* Process kill + restore(): DOWNLOADING -> PAUSED, cleans leftover .it
               ELSE IF dbState = "downloading" THEN "paused" ELSE dbState
   /\ dbState' = IF dbState = "none" THEN "none"
                 ELSE IF dbState = "downloading" THEN "paused" ELSE dbState
-  /\ items' = IF dbState # "none" /\ dbState = "done" THEN FALSE ELSE items
-  /\ listed' = IF dbState # "none" /\ dbState = "done" THEN FALSE ELSE listed
-  /\ fetched' = IF dbState # "none" /\ dbState = "done" THEN FALSE ELSE fetched
+  /\ items' = IF dbState = "none" \/ dbState = "done" THEN FALSE ELSE items
+  /\ listed' = IF dbState = "none" \/ dbState = "done" THEN FALSE ELSE listed
+  /\ fetched' = IF dbState = "none" \/ dbState = "done" THEN FALSE ELSE fetched
   /\ zipping' = "none"
   /\ run' = 0 /\ listing' = {} /\ xfers' = {} /\ done' = {} /\ cbs' = {} /\ retries' = {} /\ packs' = {}
   /\ resumers' = {} /\ writes' = {} /\ starting' = "over" /\ removed' = FALSE /\ completing' = FALSE
@@ -306,6 +320,8 @@ CompletedHasValidZip    == (state = "done" /\ (output # "none" \/ crashes = 0)) 
 NeverStuck              == (state = "downloading" /\ starting = "over") =>
                              (listing # {} \/ xfers # {} \/ done # {} \/ cbs # {} \/ run \in retries \/ packs # {})
 StoppedListingSignaled  == (state # "downloading") => \A l \in listing : (l.stopFile \/ l.cancelFlag)
+StopFileIntactWhileListing == \A l \in listing : l.stopFile => items
+NoOrphanItemsAfterDelete == (state = "removed" /\ listing = {}) => ~items
 
 RunBound == run <= MaxRun
 =============================================================================

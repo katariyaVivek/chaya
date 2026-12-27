@@ -42,6 +42,8 @@ def list_profile(platform, username, cache_dir, cookie_file, out_path, stop_path
     count = 0
     try:
         with posts.LOCK:
+            if os.path.exists(stop_path):
+                return json.dumps({'stopped': True, 'count': 0})
             posts._configure(cache_dir, cookie_file)
             extractor = (find or gdl_extractor.find)(posts_url(platform, username))
             if extractor is None:
