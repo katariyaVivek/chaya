@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { noticeSlot } from '../ui/notices.js';
+import { noticeSlot, keyedNoticeSlot } from '../ui/notices.js';
 
 test('each press of the copied-link key leaves one notice: "Nothing to save" goes when "Saving" comes', () => {
   const removed = [];
@@ -23,6 +23,43 @@ test('a notice put again stays, and an empty slot has nothing to take away', () 
   put('Saving “Origami”');
   put('Saving “Origami”');
   assert.deepEqual(removed, []);
+});
+
+test('keyedNoticeSlot replaces per key, keeps distinct keys independent, and clears cleanly', () => {
+  const removed = [];
+  const slot = keyedNoticeSlot((notice) => removed.push(notice));
+
+  assert.equal(slot.get(1), null);
+  slot.clear(1);
+  assert.deepEqual(removed, []);
+
+  assert.equal(slot.put(1, 'warn-1a'), 'warn-1a');
+  assert.equal(slot.get(1), 'warn-1a');
+  assert.equal(slot.put(2, 'warn-2a'), 'warn-2a');
+  assert.equal(slot.get(2), 'warn-2a');
+  assert.deepEqual(removed, [], 'distinct keys must not remove each other');
+
+  // Putting the same notice again is a no-op
+  slot.put(1, 'warn-1a');
+  assert.deepEqual(removed, []);
+
+  // Replacing key 1 removes only key 1's previous notice
+  slot.put(1, 'warn-1b');
+  assert.deepEqual(removed, ['warn-1a']);
+  assert.equal(slot.get(1), 'warn-1b');
+  assert.equal(slot.get(2), 'warn-2a');
+
+  // clear(key) removes only that key and is idempotent
+  slot.clear(1);
+  slot.clear(1);
+  assert.deepEqual(removed, ['warn-1a', 'warn-1b']);
+  assert.equal(slot.get(1), null);
+  assert.equal(slot.get(2), 'warn-2a');
+
+  // put(key, null) also clears that key
+  slot.put(2, null);
+  assert.deepEqual(removed, ['warn-1a', 'warn-1b', 'warn-2a']);
+  assert.equal(slot.get(2), null);
 });
 
 /** A clock the test turns by hand. */
