@@ -389,6 +389,10 @@ struct Inner {
     #[cfg(test)]
     on_delete_leftovers: Mutex<Option<DeleteLeftoversHook>>,
     #[cfg(test)]
+    on_before_finish: Mutex<Option<TaskHook>>,
+    #[cfg(test)]
+    on_before_commit: Mutex<Option<TaskHook>>,
+    #[cfg(test)]
     archive_retry_waits: Mutex<Vec<Duration>>,
     #[cfg(test)]
     http_retry_waits: Mutex<Vec<Duration>>,
@@ -398,6 +402,16 @@ struct Inner {
 type PackSyncHook = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>;
 #[cfg(test)]
 type DeleteLeftoversHook = Arc<dyn Fn(&Task) + Send + Sync>;
+#[cfg(test)]
+type TaskHook = Arc<dyn Fn(&Task) + Send + Sync>;
+
+#[derive(Debug, PartialEq, Eq)]
+enum FinishOutcome {
+    /// Moved `.part` into an exclusive path and updated `task.path` in memory.
+    Finished(PathBuf),
+    /// The task was cancelled or is no longer finishable before finalizing.
+    Cancelled,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -447,6 +461,10 @@ impl Manager {
                 #[cfg(test)]
                 on_delete_leftovers: Mutex::new(None),
                 #[cfg(test)]
+                on_before_finish: Mutex::new(None),
+                #[cfg(test)]
+                on_before_commit: Mutex::new(None),
+                #[cfg(test)]
                 archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
                 #[cfg(test)]
                 http_retry_waits: Mutex::new(http::RETRY_WAITS.to_vec()),
@@ -490,6 +508,16 @@ impl Manager {
     #[cfg(test)]
     fn set_on_delete_leftovers(&self, hook: Option<DeleteLeftoversHook>) {
         *lock(&self.inner.on_delete_leftovers) = hook;
+    }
+
+    #[cfg(test)]
+    fn set_on_before_finish(&self, hook: Option<TaskHook>) {
+        *lock(&self.inner.on_before_finish) = hook;
+    }
+
+    #[cfg(test)]
+    fn set_on_before_commit(&self, hook: Option<TaskHook>) {
+        *lock(&self.inner.on_before_commit) = hook;
     }
 
     fn cleanup_leftovers(&self, task: &Task) {
@@ -601,13 +629,7 @@ impl Manager {
         let task = {
             let running = lock(&self.inner.running);
             let mut tasks = lock(&self.inner.tasks);
-            let taken: HashSet<String> = tasks
-                .iter()
-                .filter(|t| t.state != State::Completed)
-                .map(|t| &t.path)
-                .chain(running.values().map(|r| &r.path))
-                .filter_map(|p| p.file_name()?.to_str().map(str::to_lowercase))
-                .collect();
+            let taken = reserved_file_names(&tasks, &running, None);
             let task = Task {
                 id,
                 title: new.title,
@@ -837,37 +859,54 @@ impl Manager {
         }
         match result {
             // Whole, even if a pause came at the last moment: a finished file is finished.
-            Ok(Outcome::Done) => match self.finish_file(&part, &task.path) {
-                Ok(path) => {
-                    if task.kind == Kind::File {
-                        mark_from_the_web(&path);
+            Ok(Outcome::Done) => {
+                #[cfg(test)]
+                {
+                    let hook = lock(&self.inner.on_before_finish).clone();
+                    if let Some(hook) = hook {
+                        hook(&task);
                     }
-                    if self.commit_completed(&task, &path).await {
-                        if let Some(from) = task.subtitles.clone() {
-                            let manager = self.clone();
-                            let id = task.id;
-                            let source_url = task.source.url.clone();
-                            self.inner.runtime.spawn(async move {
-                                manager.save_subtitles(&from, &source_url, &path).await;
-                                manager.notify_subtitles_settled(id);
-                            });
-                        } else {
-                            self.notify_subtitles_settled(task.id);
+                }
+                match self.finish_file(task.id, &part) {
+                    Ok(FinishOutcome::Finished(path)) => {
+                        if task.kind == Kind::File {
+                            mark_from_the_web(&path);
                         }
-                    } else {
-                        let _ = std::fs::remove_file(&path);
-                        delete_leftovers(&task);
+                        #[cfg(test)]
+                        {
+                            let hook = lock(&self.inner.on_before_commit).clone();
+                            if let Some(hook) = hook {
+                                hook(&task);
+                            }
+                        }
+                        if self.commit_completed(&task, &path).await {
+                            if let Some(from) = task.subtitles.clone() {
+                                let manager = self.clone();
+                                let id = task.id;
+                                let source_url = task.source.url.clone();
+                                self.inner.runtime.spawn(async move {
+                                    manager.save_subtitles(&from, &source_url, &path).await;
+                                    manager.notify_subtitles_settled(id);
+                                });
+                            } else {
+                                self.notify_subtitles_settled(task.id);
+                            }
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                            delete_leftovers(&task);
+                        }
+                    }
+                    Ok(FinishOutcome::Cancelled) => {}
+                    Err(error) => {
+                        self.set_state_async(
+                            task.id,
+                            |s| matches!(s, State::Downloading | State::Paused | State::Queued),
+                            State::Failed(error),
+                        )
+                        .await;
                     }
                 }
-                Err(error) => {
-                    self.set_state_async(
-                        task.id,
-                        |s| matches!(s, State::Downloading | State::Paused | State::Queued),
-                        State::Failed(error),
-                    )
-                    .await;
-                }
-            },
+            }
             // Paused or cancelled: whoever stopped it already changed its state.
             Ok(Outcome::Stopped) => {}
             Err(error) if still_running => {
@@ -894,12 +933,24 @@ impl Manager {
         self.pump_async().await;
     }
 
-    fn finish_file(&self, part: &Path, path: &Path) -> Result<PathBuf, DownloadError> {
+    fn finish_file(&self, id: u64, part: &Path) -> Result<FinishOutcome, DownloadError> {
+        let running = lock(&self.inner.running);
+        let mut tasks = lock(&self.inner.tasks);
+        let Some(index) = tasks
+            .iter()
+            .position(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+        else {
+            return Ok(FinishOutcome::Cancelled);
+        };
         #[cfg(test)]
         if self.inner.fail_finish_once.swap(false, Ordering::SeqCst) {
             return Err(DownloadError::CantWrite);
         }
-        finish(part, path)
+        let taken = reserved_file_names(&tasks, &running, Some(id));
+        let path = tasks[index].path.clone();
+        let target = finish_with_taken(part, &path, &taken)?;
+        tasks[index].path = target.clone();
+        Ok(FinishOutcome::Finished(target))
     }
 
     /// Persists `State::Completed` and final metadata to `downloads.json`, deletes intermediates only after
@@ -1673,16 +1724,84 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Lowercased file names currently reserved by unfinished tasks and active/draining workers,
+/// optionally excluding `exclude_id` (the download currently finalizing).
+fn reserved_file_names(tasks: &[Task], running: &HashMap<u64, Running>, exclude_id: Option<u64>) -> HashSet<String> {
+    tasks
+        .iter()
+        .filter(|t| t.state != State::Completed && Some(t.id) != exclude_id)
+        .map(|t| &t.path)
+        .chain(running.iter().filter(|(&id, _)| Some(id) != exclude_id).map(|(_, r)| &r.path))
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_lowercase))
+        .collect()
+}
+
+fn is_name_taken(path: &Path, taken: &HashSet<String>) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| taken.contains(&n.to_lowercase()))
+}
+
+fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::CrossesDevices | ErrorKind::PermissionDenied) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(1 | 50)) {
+        // ERROR_INVALID_FUNCTION (1) / ERROR_NOT_SUPPORTED (50) on FAT32/exFAT volumes.
+        return true;
+    }
+    false
+}
+
+/// Moves the whole `.part` file to its name, or the next free one if a file of that name appeared meanwhile.
+#[cfg(test)]
 fn finish(part: &Path, path: &Path) -> Result<PathBuf, DownloadError> {
-    let target = if path.exists() {
-        let folder = path.parent().unwrap_or(Path::new("."));
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Download");
-        names::unique_path(folder, name, &HashSet::new())
-    } else {
-        path.to_path_buf()
-    };
-    std::fs::rename(part, &target).map_err(|e| DownloadError::from_io(&e))?;
-    Ok(target)
+    finish_with_taken(part, path, &HashSet::new())
+}
+
+fn finish_with_taken(part: &Path, path: &Path, taken: &HashSet<String>) -> Result<PathBuf, DownloadError> {
+    finish_with_mover(part, path, taken, |src, dst| std::fs::hard_link(src, dst), |src, dst| std::fs::rename(src, dst))
+}
+
+fn finish_with_mover(
+    part: &Path,
+    path: &Path,
+    taken: &HashSet<String>,
+    mut link: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<PathBuf, DownloadError> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Download");
+    let mut avoided = taken.clone();
+    for attempt in 0..=(names::MAX_COLLISION_ATTEMPTS + 1) {
+        let target = if attempt == 0 && !path.exists() && !is_name_taken(path, &avoided) {
+            path.to_path_buf()
+        } else {
+            names::unique_path(folder, name, &avoided)
+        };
+        match link(part, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(target);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                if let Some(n) = target.file_name().and_then(|n| n.to_str()) {
+                    avoided.insert(n.to_lowercase());
+                }
+            }
+            Err(error) if is_hard_link_unsupported(&error) => {
+                if target.exists() {
+                    if let Some(n) = target.file_name().and_then(|n| n.to_str()) {
+                        avoided.insert(n.to_lowercase());
+                    }
+                    continue;
+                }
+                rename(part, &target).map_err(|e| DownloadError::from_io(&e))?;
+                return Ok(target);
+            }
+            Err(error) => return Err(DownloadError::from_io(&error)),
+        }
+    }
+    Err(DownloadError::CantWrite)
 }
 
 /// Tells Windows the file came from the internet, as browsers do, so it checks an app or a document before opening it.
@@ -8749,5 +8868,595 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         let final_path = finish(&part, &target).unwrap();
         assert_eq!(final_path, folder.path().join("Clip (4).mp4"));
         assert_eq!(std::fs::read(&final_path).unwrap(), b"finished bytes");
+    }
+
+    #[test]
+    fn finish_with_taken_skips_reserved_names_even_without_existing_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Clip.mp4");
+        let part = folder.path().join("Clip.mp4.part");
+        std::fs::write(&part, b"finished bytes").unwrap();
+
+        // Even when Clip.mp4 does not exist on disk, reserved names in `taken` are skipped case-insensitively.
+        let taken: HashSet<String> = ["clip.mp4".to_string(), "clip (2).mp4".to_string()].into();
+        let final_path = finish_with_taken(&part, &target, &taken).unwrap();
+        assert_eq!(final_path, folder.path().join("Clip (3).mp4"));
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"finished bytes");
+        assert!(!part.exists());
+        assert!(!target.exists());
+
+        // When target exists on disk and Clip (2).mp4 is reserved in `taken`, finalization moves to Clip (3).mp4.
+        let folder2 = tempfile::tempdir().unwrap();
+        let target2 = folder2.path().join("Clip.mp4");
+        let part2 = folder2.path().join("Clip.mp4.part");
+        std::fs::write(&target2, b"existing").unwrap();
+        std::fs::write(&part2, b"new bytes").unwrap();
+        let taken2: HashSet<String> = ["clip (2).mp4".to_string()].into();
+        let final_path2 = finish_with_taken(&part2, &target2, &taken2).unwrap();
+        assert_eq!(final_path2, folder2.path().join("Clip (3).mp4"));
+        assert_eq!(std::fs::read(&target2).unwrap(), b"existing");
+        assert_eq!(std::fs::read(&final_path2).unwrap(), b"new bytes");
+        assert!(!part2.exists());
+    }
+
+    #[test]
+    fn finish_with_mover_retries_on_already_exists_without_clobbering() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Clip.mp4");
+        let part = folder.path().join("Clip.mp4.part");
+        std::fs::write(&part, b"finished bytes").unwrap();
+
+        let mut link_attempts = 0usize;
+        let final_path = finish_with_mover(
+            &part,
+            &target,
+            &HashSet::new(),
+            |src, dst| {
+                link_attempts += 1;
+                if link_attempts == 1 {
+                    // Simulate an external process creating Clip.mp4 right before hard_link.
+                    std::fs::write(dst, b"external file").unwrap();
+                }
+                std::fs::hard_link(src, dst)
+            },
+            |src, dst| std::fs::rename(src, dst),
+        )
+        .unwrap();
+
+        assert_eq!(link_attempts, 2);
+        assert_eq!(final_path, folder.path().join("Clip (2).mp4"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"external file");
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"finished bytes");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn finish_with_mover_falls_back_to_rename_when_hard_link_unsupported() {
+        // Case 1: target does not exist -> falls back to rename at target.
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Clip.mp4");
+        let part = folder.path().join("Clip.mp4.part");
+        std::fs::write(&part, b"fat32 bytes").unwrap();
+
+        let mut rename_calls = 0usize;
+        let final_path = finish_with_mover(
+            &part,
+            &target,
+            &HashSet::new(),
+            |_, _| Err(std::io::Error::new(ErrorKind::Unsupported, "hard links unsupported")),
+            |src, dst| {
+                rename_calls += 1;
+                std::fs::rename(src, dst)
+            },
+        )
+        .unwrap();
+        assert_eq!(rename_calls, 1);
+        assert_eq!(final_path, target);
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"fat32 bytes");
+        assert!(!part.exists());
+
+        // Case 2: external file appears before fallback -> re-check skips Clip.mp4 and renames to Clip (2).mp4.
+        let folder2 = tempfile::tempdir().unwrap();
+        let target2 = folder2.path().join("Clip.mp4");
+        let part2 = folder2.path().join("Clip.mp4.part");
+        std::fs::write(&part2, b"fat32 bytes 2").unwrap();
+
+        let mut first_call = true;
+        let final_path2 = finish_with_mover(
+            &part2,
+            &target2,
+            &HashSet::new(),
+            |_, dst| {
+                if first_call {
+                    first_call = false;
+                    std::fs::write(dst, b"appeared concurrently").unwrap();
+                }
+                Err(std::io::Error::new(ErrorKind::Unsupported, "hard links unsupported"))
+            },
+            |src, dst| std::fs::rename(src, dst),
+        )
+        .unwrap();
+        assert_eq!(final_path2, folder2.path().join("Clip (2).mp4"));
+        assert_eq!(std::fs::read(&target2).unwrap(), b"appeared concurrently");
+        assert_eq!(std::fs::read(&final_path2).unwrap(), b"fat32 bytes 2");
+        assert!(!part2.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finish_failure_keeps_task_path_and_part_for_try_again() {
+        let content = b"retryable finished bytes".to_vec();
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let s = setup(AT_ONCE);
+        let downloads = s.folder.path().join("Downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+        let release = TestGate::default();
+        let _open = release.open_on_drop();
+        let release_bg = release.clone();
+        s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+            let _ = hit_tx.send(());
+            release_bg.wait();
+        })));
+
+        let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+        hit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_finish");
+        std::fs::write(&task.path, b"occupied before finish").unwrap();
+        s.manager.inner.fail_finish_once.store(true, Ordering::SeqCst);
+        s.manager.set_on_before_finish(None);
+        release.open();
+
+        let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+        assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+        assert_eq!(failed.path, task.path, "task.path must stay unchanged on finish I/O error");
+        assert!(failed.part_path().exists(), ".part file must remain for Try again");
+
+        s.manager.retry(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+        assert_eq!(done.path, downloads.join("Clip (2).mp4"));
+        assert_eq!(std::fs::read(&task.path).unwrap(), b"occupied before finish");
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finalization_respects_reserved_paths_on_first_start_resume_retry_and_restart() {
+        let first_bytes = b"first download payload".to_vec();
+        let second_bytes = b"second reserved payload".to_vec();
+
+        // 1. First start: Task 1 finishes while Clip.mp4 exists and queued Task 2 reserves Clip (2).mp4 (no .part yet).
+        {
+            let server = TestServer::with_files(
+                vec![("/first".into(), first_bytes.clone()), ("/second".into(), second_bytes.clone())],
+                Behaviour::default(),
+            );
+            let s = setup(1);
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |task| {
+                if task.id == 1 {
+                    let _ = hit_tx.send(());
+                    release_bg.wait();
+                }
+            })));
+
+            let mut req1 = new_download(&s, &server, "Clip.mp4");
+            req1.source.url = server.url("/first");
+            let task1 = s.manager.add(req1);
+            hit_rx.recv_timeout(Duration::from_secs(3)).expect("first start reached before_finish");
+
+            std::fs::write(&task1.path, b"preexisting clip").unwrap();
+            let mut req2 = new_download(&s, &server, "Clip.mp4");
+            req2.source.url = server.url("/second");
+            let task2 = s.manager.add(req2);
+            assert_eq!(task2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert!(!task2.part_path().exists(), "queued task2 has no .part on disk yet");
+
+            release.open();
+            let done1 = wait_for(&s.manager, task1.id, |st| *st == State::Completed).await;
+            let done2 = wait_for(&s.manager, task2.id, |st| *st == State::Completed).await;
+            assert_eq!(done1.path, s.folder.path().join("Downloads").join("Clip (3).mp4"));
+            assert_eq!(done2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert_eq!(std::fs::read(&task1.path).unwrap(), b"preexisting clip");
+            assert_eq!(std::fs::read(&done1.path).unwrap(), first_bytes);
+            assert_eq!(std::fs::read(&done2.path).unwrap(), second_bytes);
+        }
+
+        // 2. Resume: paused Task 1 resumes while Clip.mp4 exists and paused Task 2 reserves Clip (2).mp4.
+        {
+            let full_first = body(96 * 1024);
+            let gate = TestGate::default();
+            let _open_gate = gate.open_on_drop();
+            let (retry_tx, retry_rx) = std::sync::mpsc::channel();
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gate_bg = gate.clone();
+            let hits_bg = hits.clone();
+            let on_first = crate::download::testserver::PathHook::new(move |_| {
+                if hits_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let _ = retry_tx.send(());
+                    gate_bg.wait();
+                }
+            });
+            let server = TestServer::with_files(
+                vec![("/first".into(), full_first.clone()), ("/second".into(), second_bytes.clone())],
+                Behaviour {
+                    cut_first_after: Some(16 * 1024),
+                    on_path: [("/first".to_string(), on_first)].into(),
+                    ..Behaviour::default()
+                },
+            );
+            let s = setup(1);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO]);
+
+            let mut req1 = new_download(&s, &server, "Clip.mp4");
+            req1.source.url = server.url("/first");
+            let task1 = s.manager.add(req1);
+            retry_rx.recv_timeout(Duration::from_secs(3)).expect("task1 wrote partial bytes");
+            s.manager.pause(task1.id);
+            gate.open();
+            wait_for_running_clear(&s.manager, task1.id).await;
+            assert!(task1.part_path().exists());
+
+            // Resume task1 with a before_finish gate; once it finishes transferring, occupy Clip.mp4 and queue task2.
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open_release = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |task| {
+                if task.id == task1.id {
+                    let _ = hit_tx.send(());
+                    release_bg.wait();
+                }
+            })));
+            s.manager.resume(task1.id);
+            hit_rx.recv_timeout(Duration::from_secs(3)).expect("resumed task1 reached before_finish");
+
+            std::fs::write(&task1.path, b"preexisting on resume").unwrap();
+            let mut req2 = new_download(&s, &server, "Clip.mp4");
+            req2.source.url = server.url("/second");
+            let task2 = s.manager.add(req2);
+            assert_eq!(task2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert!(!task2.part_path().exists());
+
+            release.open();
+            let done1 = wait_for(&s.manager, task1.id, |st| *st == State::Completed).await;
+            let done2 = wait_for(&s.manager, task2.id, |st| *st == State::Completed).await;
+            assert_eq!(done1.path, s.folder.path().join("Downloads").join("Clip (3).mp4"));
+            assert_eq!(done2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert_eq!(std::fs::read(&task1.path).unwrap(), b"preexisting on resume");
+            assert_eq!(std::fs::read(&done1.path).unwrap(), full_first);
+            assert_eq!(std::fs::read(&done2.path).unwrap(), second_bytes);
+        }
+
+        // 3. Try again (retry): failed Task 1 retries while Clip.mp4 exists and queued Task 2 reserves Clip (2).mp4.
+        {
+            let refusing = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+            let fresh_server = TestServer::with_files(
+                vec![("/fresh".into(), first_bytes.clone()), ("/second".into(), second_bytes.clone())],
+                Behaviour::default(),
+            );
+            let s = setup(1);
+            let task1 = s.manager.add(new_download(&s, &refusing, "Clip.mp4"));
+            let failed = wait_for(&s.manager, task1.id, |st| matches!(st, State::Failed(_))).await;
+            assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
+            wait_for_running_clear(&s.manager, task1.id).await;
+
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open_release = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |task| {
+                if task.id == task1.id {
+                    let _ = hit_tx.send(());
+                    release_bg.wait();
+                }
+            })));
+            fresh_on_retry(
+                &s,
+                Fresh {
+                    source: Source { url: fresh_server.url("/fresh"), ..Source::default() },
+                    sound: None,
+                    subtitles: None,
+                },
+            );
+            s.manager.retry(task1.id);
+            hit_rx.recv_timeout(Duration::from_secs(3)).expect("retried task1 reached before_finish");
+
+            std::fs::write(&task1.path, b"preexisting on retry").unwrap();
+            let mut req2 = new_download(&s, &fresh_server, "Clip.mp4");
+            req2.source.url = fresh_server.url("/second");
+            let task2 = s.manager.add(req2);
+            assert_eq!(task2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert!(!task2.part_path().exists());
+
+            release.open();
+            let done1 = wait_for(&s.manager, task1.id, |st| *st == State::Completed).await;
+            let done2 = wait_for(&s.manager, task2.id, |st| *st == State::Completed).await;
+            assert_eq!(done1.path, s.folder.path().join("Downloads").join("Clip (3).mp4"));
+            assert_eq!(done2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+            assert_eq!(std::fs::read(&task1.path).unwrap(), b"preexisting on retry");
+            assert_eq!(std::fs::read(&done1.path).unwrap(), first_bytes);
+            assert_eq!(std::fs::read(&done2.path).unwrap(), second_bytes);
+        }
+
+        // 4. Restored after restart: both Task 1 (Clip.mp4) and Task 2 (Clip (2).mp4, no .part) come back Paused.
+        {
+            let server = TestServer::with_files(
+                vec![("/first".into(), first_bytes.clone()), ("/second".into(), second_bytes.clone())],
+                Behaviour::default(),
+            );
+            let folder = tempfile::tempdir().unwrap();
+            let store = folder.path().join("data").join("downloads.json");
+            let downloads = folder.path().join("Downloads");
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&downloads).unwrap();
+
+            let path1 = downloads.join("Clip.mp4");
+            let path2 = downloads.join("Clip (2).mp4");
+            let restored_json = serde_json::json!([
+                {
+                    "id": 1,
+                    "title": "Clip 1",
+                    "page_url": "https://example.com/1",
+                    "choice": "Audio only",
+                    "kind": "audio",
+                    "path": path1,
+                    "source": { "url": server.url("/first") },
+                    "thumbnail": null,
+                    "group": null,
+                    "state": "paused",
+                    "done": 0,
+                    "total": null,
+                    "added": 1700000000
+                },
+                {
+                    "id": 2,
+                    "title": "Clip 2",
+                    "page_url": "https://example.com/2",
+                    "choice": "Audio only",
+                    "kind": "audio",
+                    "path": path2,
+                    "source": { "url": server.url("/second") },
+                    "thumbnail": null,
+                    "group": null,
+                    "state": "paused",
+                    "done": 0,
+                    "total": null,
+                    "added": 1700000001
+                }
+            ]);
+            std::fs::write(&store, serde_json::to_vec_pretty(&restored_json).unwrap()).unwrap();
+            std::fs::write(&path1, b"preexisting after restart").unwrap();
+
+            let reopened = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+            assert!(!with_suffix(&path2, ".part").exists());
+
+            reopened.resume(1);
+            let done1 = wait_for(&reopened, 1, |st| *st == State::Completed).await;
+            assert_eq!(done1.path, downloads.join("Clip (3).mp4"));
+            assert_eq!(std::fs::read(&path1).unwrap(), b"preexisting after restart");
+            assert_eq!(std::fs::read(&done1.path).unwrap(), first_bytes);
+
+            reopened.resume(2);
+            let done2 = wait_for(&reopened, 2, |st| *st == State::Completed).await;
+            assert_eq!(done2.path, path2);
+            assert_eq!(std::fs::read(&done2.path).unwrap(), second_bytes);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finalization_skips_draining_cancelled_task_path() {
+        let second_gate = TestGate::default();
+        let _open_second = second_gate.open_on_drop();
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let second_gate_bg = second_gate.clone();
+        let on_second = crate::download::testserver::PathHook::new(move |_| {
+            let _ = arrived_tx.send(());
+            second_gate_bg.wait();
+        });
+        let first_bytes = b"first bytes avoiding draining".to_vec();
+        let server = TestServer::with_files(
+            vec![("/first".into(), first_bytes.clone()), ("/second".into(), b"cancelled".to_vec())],
+            Behaviour { on_path: [("/second".to_string(), on_second)].into(), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let release_finish = TestGate::default();
+        let _open_finish = release_finish.open_on_drop();
+        let release_finish_bg = release_finish.clone();
+        s.manager.set_on_before_finish(Some(Arc::new(move |task| {
+            if task.id == 1 {
+                let _ = finish_tx.send(());
+                release_finish_bg.wait();
+            }
+        })));
+
+        let mut req1 = new_download(&s, &server, "Clip.mp4");
+        req1.source.url = server.url("/first");
+        let task1 = s.manager.add(req1);
+        finish_rx.recv_timeout(Duration::from_secs(3)).expect("task1 reached before_finish");
+
+        // Occupy Clip.mp4 on disk, add task2 (gets Clip (2).mp4), then cancel task2 while holding it in draining cleanup.
+        std::fs::write(&task1.path, b"occupied clip").unwrap();
+        let mut req2 = new_download(&s, &server, "Clip.mp4");
+        req2.source.url = server.url("/second");
+        let task2 = s.manager.add(req2);
+        assert_eq!(task2.path, s.folder.path().join("Downloads").join("Clip (2).mp4"));
+        arrived_rx.recv_timeout(Duration::from_secs(3)).expect("task2 reached server pre-response");
+        assert!(!task2.part_path().exists());
+
+        let (draining_rx, release_cleanup, _open_cleanup) = hold_cleanup_for(&s.manager, task2.id);
+        s.manager.cancel(task2.id);
+        draining_rx.recv_timeout(Duration::from_secs(3)).expect("task2 draining in delete_leftovers");
+        assert!(s.manager.get(task2.id).is_none());
+        assert!(lock(&s.manager.inner.running).contains_key(&task2.id));
+
+        // Release task1: it must see task2's draining path in Inner::running and choose Clip (3).mp4.
+        release_finish.open();
+        let done1 = wait_for(&s.manager, task1.id, |st| *st == State::Completed).await;
+        release_cleanup.open();
+        second_gate.open();
+        wait_for_running_clear(&s.manager, task2.id).await;
+
+        assert_eq!(done1.path, s.folder.path().join("Downloads").join("Clip (3).mp4"));
+        assert_eq!(std::fs::read(&task1.path).unwrap(), b"occupied clip");
+        assert_eq!(std::fs::read(&done1.path).unwrap(), first_bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_completions_colliding_on_fallback_path_never_overwrite_each_other() {
+        let bytes_a = b"payload from download A".to_vec();
+        let bytes_b = b"payload from download B".to_vec();
+        let server = TestServer::with_files(
+            vec![("/a".into(), bytes_a.clone()), ("/b".into(), bytes_b.clone())],
+            Behaviour::default(),
+        );
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        let downloads = folder.path().join("Downloads");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let path_a = downloads.join("Clip.mp4");
+        let path_b = downloads.join("Clip (2).mp4");
+        // Seed two tasks whose original paths are both occupied on disk, so both must pick fallback names at once.
+        let seeded = serde_json::json!([
+            {
+                "id": 1,
+                "title": "Clip A",
+                "page_url": "https://example.com/a",
+                "choice": "Audio only",
+                "kind": "audio",
+                "path": path_a,
+                "source": { "url": server.url("/a") },
+                "thumbnail": null,
+                "group": null,
+                "state": "paused",
+                "done": 0,
+                "total": null,
+                "added": 1700000000
+            },
+            {
+                "id": 2,
+                "title": "Clip B",
+                "page_url": "https://example.com/b",
+                "choice": "Audio only",
+                "kind": "audio",
+                "path": path_b,
+                "source": { "url": server.url("/b") },
+                "thumbnail": null,
+                "group": null,
+                "state": "paused",
+                "done": 0,
+                "total": null,
+                "added": 1700000001
+            }
+        ]);
+        std::fs::write(&store, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+        std::fs::write(&path_a, b"existing A").unwrap();
+        std::fs::write(&path_b, b"existing B").unwrap();
+
+        let manager = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let barrier_bg = barrier.clone();
+        manager.set_on_before_finish(Some(Arc::new(move |_| {
+            barrier_bg.wait();
+        })));
+
+        manager.resume(1);
+        manager.resume(2);
+        let done_a = wait_for(&manager, 1, |st| *st == State::Completed).await;
+        let done_b = wait_for(&manager, 2, |st| *st == State::Completed).await;
+
+        assert_ne!(done_a.path, done_b.path, "concurrent completions must land on distinct paths");
+        assert_eq!(std::fs::read(&path_a).unwrap(), b"existing A");
+        assert_eq!(std::fs::read(&path_b).unwrap(), b"existing B");
+        assert_eq!(std::fs::read(&done_a.path).unwrap(), bytes_a);
+        assert_eq!(std::fs::read(&done_b.path).unwrap(), bytes_b);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn late_cancel_before_finish_and_before_commit_never_deletes_another_downloads_file() {
+        let server = TestServer::start(b"cancelled download payload".to_vec(), Behaviour::default());
+
+        // Case A: cancel arrives after transfer completes but before finish_file acquires locks.
+        {
+            let s = setup(AT_ONCE);
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = hit_tx.send(());
+                release_bg.wait();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+            hit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_finish");
+
+            // Another completed download owns Clip.mp4 on disk.
+            std::fs::write(&task.path, b"other completed download").unwrap();
+            s.manager.cancel(task.id);
+            release.open();
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(
+                std::fs::read(&task.path).unwrap(),
+                b"other completed download",
+                "late cancel before finish_file must never delete another download's file",
+            );
+            assert!(!task.part_path().exists(), "cancelled task .part must be cleaned up");
+            assert!(
+                !s.folder.path().join("Downloads").join("Clip (2).mp4").exists(),
+                "cancelled task must not rename into a fallback path",
+            );
+        }
+
+        // Case B: cancel arrives after finish_file moved to an exclusive fallback path, before commit_completed.
+        {
+            let s = setup(AT_ONCE);
+            let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+            let release_finish = TestGate::default();
+            let _open_finish = release_finish.open_on_drop();
+            let release_finish_bg = release_finish.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = finish_tx.send(());
+                release_finish_bg.wait();
+            })));
+
+            let (commit_tx, commit_rx) = std::sync::mpsc::channel();
+            let release_commit = TestGate::default();
+            let _open_commit = release_commit.open_on_drop();
+            let release_commit_bg = release_commit.clone();
+            s.manager.set_on_before_commit(Some(Arc::new(move |_| {
+                let _ = commit_tx.send(());
+                release_commit_bg.wait();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+            finish_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_finish");
+
+            // Another completed download owns Clip.mp4; finish_file will claim Clip (2).mp4 exclusively.
+            std::fs::write(&task.path, b"other completed download").unwrap();
+            release_finish.open();
+            commit_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_commit");
+
+            let exclusive = s.folder.path().join("Downloads").join("Clip (2).mp4");
+            assert!(exclusive.exists(), "finish_file must have moved .part to exclusive Clip (2).mp4");
+
+            s.manager.cancel(task.id);
+            release_commit.open();
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(
+                std::fs::read(&task.path).unwrap(),
+                b"other completed download",
+                "late cancel before commit_completed must leave other download's file untouched",
+            );
+            assert!(!exclusive.exists(), "late cancel must remove only the cancelled task's own exclusive file");
+            assert!(!task.part_path().exists(), "cancelled task .part must be gone");
+        }
     }
 }
