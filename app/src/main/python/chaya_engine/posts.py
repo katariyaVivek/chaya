@@ -122,7 +122,10 @@ def _list(url, find, hops):
         file_url = plain_address(message[1], message[2])
         item = _item(file_url, message[2]) if file_url else None
         if item:
-            meta = meta or message[2]
+            if meta is None:
+                meta = dict(message[2])
+                if not meta.get('category'):
+                    meta['category'] = extractor.category
             items.append(item)
     return (meta or {}), items
 
