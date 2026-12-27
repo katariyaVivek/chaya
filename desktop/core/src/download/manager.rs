@@ -129,6 +129,18 @@ pub enum Step {
 }
 
 impl Task {
+    /// Strips credential headers (`Cookie`, `Authorization`, `Proxy-Authorization`) from every header map on the task.
+    /// Called when loading `downloads.json` so lists written by older versions are scrubbed on startup.
+    fn scrub_credentials(&mut self) {
+        self.source.headers = http::without_credentials(&self.source.headers);
+        if let Some(sound) = &mut self.sound {
+            sound.headers = http::without_credentials(&sound.headers);
+        }
+        if let Some(subtitles) = &mut self.subtitles {
+            subtitles.headers = http::without_credentials(&subtitles.headers);
+        }
+    }
+
     /// One of the person's own files, listed where it is (`Manager::add_own`), not downloaded.
     pub fn is_own(&self) -> bool {
         self.source.url.starts_with("file:")
@@ -388,6 +400,7 @@ impl Manager {
     pub fn with_limit(store: PathBuf, client: Client, runtime: Handle, listener: Listener, at_once: usize) -> Manager {
         let Loaded { mut tasks, store: found } = load_store(&store);
         for task in &mut tasks {
+            task.scrub_credentials();
             if matches!(task.state, State::Downloading | State::Queued) {
                 task.state = State::Paused;
             }
@@ -7788,5 +7801,467 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 PipelineAction::Translate { from: Some("es".into()), to: "en".into() }
             );
         }
+    }
+
+    fn credential_headers(tag: &str) -> std::collections::BTreeMap<String, String> {
+        [
+            ("cOoKiE", format!("sid=cookie-{tag}")),
+            ("aUtHoRiZaTiOn", format!("Bearer auth-{tag}")),
+            ("PrOxY-AuThOrIzAtIoN", format!("Basic proxy-{tag}")),
+            ("User-Agent", "Chaya-test".to_string()),
+            ("Referer", "https://site.example/watch".to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
+    fn kept_non_credential_headers() -> std::collections::BTreeMap<String, String> {
+        [
+            ("Referer".to_string(), "https://site.example/watch".to_string()),
+            ("User-Agent".to_string(), "Chaya-test".to_string()),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    fn assert_no_credential_keys(headers: &std::collections::BTreeMap<String, String>, label: &str) {
+        for key in headers.keys() {
+            assert!(
+                !key.eq_ignore_ascii_case("cookie")
+                    && !key.eq_ignore_ascii_case("authorization")
+                    && !key.eq_ignore_ascii_case("proxy-authorization"),
+                "{label} still contains credential header {key:?}: {headers:?}"
+            );
+        }
+    }
+
+    fn assert_store_has_no_credentials(store: &Path, tags: &[&str]) {
+        let raw = std::fs::read_to_string(store).expect("downloads.json must exist");
+        let lower = raw.to_ascii_lowercase();
+        for tag in tags {
+            for secret in [format!("cookie-{tag}"), format!("auth-{tag}"), format!("proxy-{tag}")] {
+                assert!(!lower.contains(&secret.to_ascii_lowercase()), "downloads.json leaked {secret}: {raw}");
+            }
+        }
+        let tasks: Vec<Task> = serde_json::from_str(&raw).expect("downloads.json must be valid JSON");
+        for task in &tasks {
+            assert_no_credential_keys(&task.source.headers, "source.headers on disk");
+            if let Some(sound) = &task.sound {
+                assert_no_credential_keys(&sound.headers, "sound.headers on disk");
+            }
+            if let Some(subtitles) = &task.subtitles {
+                assert_no_credential_keys(&subtitles.headers, "subtitles.headers on disk");
+            }
+        }
+    }
+
+    fn assert_request_has_credentials(request: &str, tag: &str, label: &str) {
+        assert!(request.contains(&format!("cookie: sid=cookie-{tag}")), "{label} missing Cookie: {request}");
+        assert!(
+            request.contains(&format!("authorization: bearer auth-{tag}")),
+            "{label} missing Authorization: {request}"
+        );
+        assert!(
+            request.contains(&format!("proxy-authorization: basic proxy-{tag}")),
+            "{label} missing Proxy-Authorization: {request}"
+        );
+        assert!(request.contains("user-agent: chaya-test"), "{label} missing User-Agent: {request}");
+        assert!(request.contains("referer: https://site.example/watch"), "{label} missing Referer: {request}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_start_keeps_credentials_in_memory_and_never_writes_them_to_downloads_json() {
+        let vtt = b"WEBVTT\n\n00:00.500 --> 00:02.000\nSigned in.\n".to_vec();
+        let content = body(50_000);
+        let server = TestServer::with_files(
+            vec![("/video.mp4".into(), content.clone()), ("/subs.vtt".into(), vtt)],
+            Behaviour::default(),
+        );
+        let s = setup(AT_ONCE);
+        let store = s.folder.path().join("data").join("downloads.json");
+        let headers = credential_headers("first");
+
+        let task = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            source: Source { url: server.url("/video.mp4"), headers: headers.clone(), ..Source::default() },
+            subtitles: Some(FromSite { language: "en".into(), url: server.url("/subs.vtt"), headers }),
+            ..new_download(&s, &server, "First.mp4")
+        });
+        let done = wait_for_settled(&s.events, task.id).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        assert!(done.path.with_file_name("First.en.srt").exists());
+        let reqs = server.requests();
+        let video_req = reqs.iter().find(|r| r.contains("get /video.mp4")).expect("video request");
+        let subs_req = reqs.iter().find(|r| r.contains("get /subs.vtt")).expect("subtitles request");
+        assert_request_has_credentials(video_req, "first", "first-start video");
+        assert_request_has_credentials(subs_req, "first", "first-start same-origin subtitles");
+
+        assert_store_has_no_credentials(&store, &["first"]);
+        let persisted: Vec<Task> = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        assert_eq!(persisted[0].source.headers, kept_non_credential_headers());
+        assert_eq!(persisted[0].subtitles.as_ref().unwrap().headers, kept_non_credential_headers());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_and_resume_in_same_session_keeps_credentials_in_memory_off_disk() {
+        let content = body(300_000);
+        let server = TestServer::start(
+            content.clone(),
+            Behaviour { chunk_delay: Duration::from_millis(15), ..Behaviour::default() },
+        );
+        let s = setup(AT_ONCE);
+        let store = s.folder.path().join("data").join("downloads.json");
+
+        let task = s.manager.add(NewDownload {
+            source: Source { url: server.url("/slow.mp4"), headers: credential_headers("resume"), ..Source::default() },
+            ..new_download(&s, &server, "PauseResume.mp4")
+        });
+        for _ in 0..200 {
+            if s.manager.get(task.id).is_some_and(|t| t.state == State::Downloading && t.done > 0) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            s.manager.get(task.id).is_some_and(|t| t.state == State::Downloading && t.done > 0),
+            "expected transfer to make progress before pausing"
+        );
+        s.manager.pause(task.id);
+        wait_until_not_running(&s.manager, task.id).await;
+
+        assert_store_has_no_credentials(&store, &["resume"]);
+        // In-memory headers stay intact for same-session resume.
+        assert_eq!(s.manager.get(task.id).unwrap().source.headers, credential_headers("resume"));
+
+        s.manager.resume(task.id);
+        let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+
+        assert_eq!(std::fs::read(&done.path).unwrap(), content);
+        let reqs = server.requests();
+        assert!(reqs.len() >= 2, "expected initial and resumed requests: {reqs:?}");
+        assert!(reqs.last().unwrap().contains("range: bytes="), "expected ranged resume request: {reqs:?}");
+        assert_request_has_credentials(reqs.last().unwrap(), "resume", "resumed request");
+        assert_store_has_no_credentials(&store, &["resume"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn try_again_keeps_and_refreshes_credentials_without_writing_them_to_disk() {
+        let vtt = b"WEBVTT\n\n00:00.500 --> 00:02.000\nRetried.\n".to_vec();
+        let content = body(40_000);
+        let server = TestServer::with_files(
+            vec![
+                ("/flaky.mp4".into(), content.clone()),
+                ("/expired.mp4".into(), content.clone()),
+                ("/fresh.mp4".into(), content.clone()),
+                ("/fresh.vtt".into(), vtt),
+            ],
+            Behaviour {
+                path_status: HashMap::from([
+                    ("/flaky.mp4".into(), (404, Some(1))),
+                    ("/expired.mp4".into(), (410, None)),
+                ]),
+                ..Behaviour::default()
+            },
+        );
+        let s = setup(AT_ONCE);
+        let store = s.folder.path().join("data").join("downloads.json");
+
+        // 1. Try again without refresh (non-expired 404): keeps in-memory credentials.
+        let flaky = s.manager.add(NewDownload {
+            source: Source { url: server.url("/flaky.mp4"), headers: credential_headers("try1"), ..Source::default() },
+            ..new_download(&s, &server, "Flaky.mp4")
+        });
+        wait_for(&s.manager, flaky.id, |st| matches!(st, State::Failed(DownloadError::Http(404)))).await;
+        assert_store_has_no_credentials(&store, &["try1"]);
+
+        s.manager.retry(flaky.id);
+        let done_flaky = wait_for(&s.manager, flaky.id, |st| *st == State::Completed).await;
+        assert_eq!(std::fs::read(&done_flaky.path).unwrap(), content);
+        let flaky_reqs: Vec<_> = server.requests().into_iter().filter(|r| r.contains("get /flaky.mp4")).collect();
+        assert_eq!(flaky_reqs.len(), 2);
+        assert_request_has_credentials(&flaky_reqs[1], "try1", "Try again without refresh");
+        assert_store_has_no_credentials(&store, &["try1"]);
+
+        // 2. Try again with refresh (expired 410): refreshes credentials in memory, never on disk.
+        fresh_on_retry(
+            &s,
+            Fresh {
+                source: Source {
+                    url: server.url("/fresh.mp4"),
+                    headers: credential_headers("try2fresh"),
+                    ..Source::default()
+                },
+                sound: None,
+                subtitles: Some(FromSite {
+                    language: "en".into(),
+                    url: server.url("/fresh.vtt"),
+                    headers: credential_headers("try2fresh"),
+                }),
+            },
+        );
+        let expired = s.manager.add(NewDownload {
+            kind: Kind::Video,
+            lookup_from: Some(LookupFrom::Link { sign_in: true }),
+            source: Source {
+                url: server.url("/expired.mp4"),
+                headers: credential_headers("try2old"),
+                ..Source::default()
+            },
+            ..new_download(&s, &server, "Expired.mp4")
+        });
+        wait_for(&s.manager, expired.id, |st| matches!(st, State::Failed(DownloadError::Http(410)))).await;
+        assert_store_has_no_credentials(&store, &["try1", "try2old"]);
+
+        s.manager.retry(expired.id);
+        let done_expired = wait_for_settled(&s.events, expired.id).await;
+        assert_eq!(std::fs::read(&done_expired.path).unwrap(), content);
+        assert!(done_expired.path.with_file_name("Expired.en.srt").exists());
+        let reqs = server.requests();
+        let fresh_vid = reqs.iter().find(|r| r.contains("get /fresh.mp4")).expect("refreshed video");
+        let fresh_sub = reqs.iter().find(|r| r.contains("get /fresh.vtt")).expect("refreshed subtitles");
+        assert_request_has_credentials(fresh_vid, "try2fresh", "Try again refreshed video");
+        assert_request_has_credentials(fresh_sub, "try2fresh", "Try again refreshed subtitles");
+        assert_store_has_no_credentials(&store, &["try1", "try2old", "try2fresh"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refresh_after_401_or_403_uses_fresh_credentials_without_writing_them_to_disk() {
+        let vtt = b"WEBVTT\n\n00:00.500 --> 00:02.000\nRefreshed.\n".to_vec();
+        let content = body(40_000);
+        for status in [401u16, 403u16] {
+            let server = TestServer::with_files(
+                vec![
+                    ("/stale.mp4".into(), content.clone()),
+                    ("/fresh.mp4".into(), content.clone()),
+                    ("/fresh.vtt".into(), vtt.clone()),
+                ],
+                Behaviour {
+                    path_status: HashMap::from([("/stale.mp4".into(), (status, None))]),
+                    ..Behaviour::default()
+                },
+            );
+            let s = setup(AT_ONCE);
+            let store = s.folder.path().join("data").join("downloads.json");
+            let old_tag = format!("old{status}");
+            let new_tag = format!("new{status}");
+
+            fresh_on_retry(
+                &s,
+                Fresh {
+                    source: Source {
+                        url: server.url("/fresh.mp4"),
+                        headers: credential_headers(&new_tag),
+                        ..Source::default()
+                    },
+                    sound: None,
+                    subtitles: Some(FromSite {
+                        language: "en".into(),
+                        url: server.url("/fresh.vtt"),
+                        headers: credential_headers(&new_tag),
+                    }),
+                },
+            );
+
+            let task = s.manager.add(NewDownload {
+                kind: Kind::Video,
+                lookup_from: Some(LookupFrom::Link { sign_in: true }),
+                source: Source {
+                    url: server.url("/stale.mp4"),
+                    headers: credential_headers(&old_tag),
+                    ..Source::default()
+                },
+                ..new_download(&s, &server, &format!("Refused{status}.mp4"))
+            });
+            let done = wait_for_settled(&s.events, task.id).await;
+
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert!(done.path.with_file_name(format!("Refused{status}.en.srt")).exists());
+            let reqs = server.requests();
+            let stale_req = reqs.iter().find(|r| r.contains("get /stale.mp4")).expect("stale request");
+            let fresh_vid = reqs.iter().find(|r| r.contains("get /fresh.mp4")).expect("fresh video");
+            let fresh_sub = reqs.iter().find(|r| r.contains("get /fresh.vtt")).expect("fresh subtitles");
+            assert_request_has_credentials(stale_req, &old_tag, &format!("initial {status} request"));
+            assert_request_has_credentials(fresh_vid, &new_tag, &format!("refreshed {status} video"));
+            assert_request_has_credentials(fresh_sub, &new_tag, &format!("refreshed {status} subtitles"));
+
+            assert_store_has_no_credentials(&store, &[&old_tag, &new_tag]);
+            let persisted: Vec<Task> = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+            assert_eq!(persisted[0].source.headers, kept_non_credential_headers());
+            assert_eq!(persisted[0].subtitles.as_ref().unwrap().headers, kept_non_credential_headers());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restart_strips_credentials_and_recovers_via_refresh_on_401_or_403() {
+        let vtt = b"WEBVTT\n\n00:00.500 --> 00:02.000\nAfter restart.\n".to_vec();
+        let content = body(40_000);
+        for status in [401u16, 403u16] {
+            let server = TestServer::with_files(
+                vec![
+                    ("/old.mp4".into(), content.clone()),
+                    ("/fresh.mp4".into(), content.clone()),
+                    ("/fresh.vtt".into(), vtt.clone()),
+                ],
+                Behaviour { path_status: HashMap::from([("/old.mp4".into(), (status, None))]), ..Behaviour::default() },
+            );
+            let folder = tempfile::tempdir().unwrap();
+            let store = folder.path().join("data").join("downloads.json");
+            let old_tag = format!("before{status}");
+            let new_tag = format!("after{status}");
+
+            // Queue a download before shutdown (at_once = 0 keeps it Queued without hitting the server yet).
+            let first_session =
+                Manager::with_limit(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}), 0);
+            let task = first_session.add(NewDownload {
+                title: "Restarted".into(),
+                page_url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+                lookup_from: Some(LookupFrom::Link { sign_in: true }),
+                choice: "720p".into(),
+                kind: Kind::Video,
+                file_name: format!("Restart{status}.mp4"),
+                folder: folder.path().join("Downloads"),
+                source: Source {
+                    url: server.url("/old.mp4"),
+                    headers: credential_headers(&old_tag),
+                    ..Source::default()
+                },
+                sound: None,
+                thumbnail: None,
+                group: None,
+                subtitles: Some(FromSite {
+                    language: "en".into(),
+                    url: server.url("/old.vtt"),
+                    headers: credential_headers(&old_tag),
+                }),
+            });
+            drop(first_session);
+            assert_store_has_no_credentials(&store, &[&old_tag]);
+
+            // Restart: reopened task has no credentials, returns paused, and recovers via 401/403 refresh.
+            let events = Arc::new(Mutex::new(Vec::<Event>::new()));
+            let ev = events.clone();
+            let reopened = Manager::with_limit(
+                store.clone(),
+                Client::new(),
+                Handle::current(),
+                Box::new(move |e| ev.lock().unwrap().push(e)),
+                AT_ONCE,
+            );
+            let loaded = reopened.get(task.id).expect("task restored after restart");
+            assert_eq!(loaded.state, State::Paused);
+            assert_eq!(loaded.source.headers, kept_non_credential_headers());
+            assert_eq!(loaded.subtitles.as_ref().unwrap().headers, kept_non_credential_headers());
+
+            let fresh = Fresh {
+                source: Source {
+                    url: server.url("/fresh.mp4"),
+                    headers: credential_headers(&new_tag),
+                    ..Source::default()
+                },
+                sound: None,
+                subtitles: Some(FromSite {
+                    language: "en".into(),
+                    url: server.url("/fresh.vtt"),
+                    headers: credential_headers(&new_tag),
+                }),
+            };
+            reopened.set_refresh(Arc::new(move |_| {
+                let fresh = fresh.clone();
+                Box::pin(async move { Some(fresh) })
+            }));
+
+            reopened.resume(task.id);
+            let done = wait_for_settled(&events, task.id).await;
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert!(done.path.with_file_name(format!("Restart{status}.en.srt")).exists());
+
+            let reqs = server.requests();
+            let old_req = reqs.iter().find(|r| r.contains("get /old.mp4")).expect("old request after restart");
+            assert!(!old_req.contains("cookie:"), "restarted request must not send persisted Cookie: {old_req}");
+            assert!(
+                !old_req.contains("authorization:"),
+                "restarted request must not send persisted Authorization: {old_req}"
+            );
+            assert!(
+                !old_req.contains("proxy-authorization:"),
+                "restarted request must not send persisted Proxy-Authorization: {old_req}"
+            );
+            let fresh_vid = reqs.iter().find(|r| r.contains("get /fresh.mp4")).expect("fresh video after restart");
+            let fresh_sub = reqs.iter().find(|r| r.contains("get /fresh.vtt")).expect("fresh subs after restart");
+            assert_request_has_credentials(fresh_vid, &new_tag, &format!("restarted {status} fresh video"));
+            assert_request_has_credentials(fresh_sub, &new_tag, &format!("restarted {status} fresh subtitles"));
+            assert_store_has_no_credentials(&store, &[&old_tag, &new_tag]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn legacy_downloads_json_with_credentials_on_source_sound_and_subtitles_is_scrubbed_on_load() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        let legacy_json = serde_json::json!([
+            {
+                "id": 1,
+                "title": "Legacy download",
+                "page_url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                "choice": "1080p",
+                "kind": "video",
+                "path": folder.path().join("Downloads").join("Legacy.mp4"),
+                "source": {
+                    "url": "https://media.example/video.mp4",
+                    "headers": {
+                        "Cookie": "sid=cookie-legacysrc",
+                        "AUTHORIZATION": "Bearer auth-legacysrc",
+                        "proxy-authorization": "Basic proxy-legacysrc",
+                        "User-Agent": "Chaya-test",
+                        "Referer": "https://site.example/watch"
+                    }
+                },
+                "thumbnail": null,
+                "group": null,
+                "state": "paused",
+                "done": 0,
+                "total": null,
+                "added": 1700000000,
+                "sound": {
+                    "url": "https://media.example/audio.m4a",
+                    "headers": {
+                        "cookie": "sid=cookie-legacysnd",
+                        "Authorization": "Bearer auth-legacysnd",
+                        "PROXY-AUTHORIZATION": "Basic proxy-legacysnd",
+                        "User-Agent": "Chaya-test",
+                        "Referer": "https://site.example/watch"
+                    }
+                },
+                "step": null,
+                "subtitles": {
+                    "language": "en",
+                    "url": "https://media.example/subs.vtt",
+                    "headers": {
+                        "COOKIE": "sid=cookie-legacysub",
+                        "aUtHoRiZaTiOn": "Bearer auth-legacysub",
+                        "Proxy-Authorization": "Basic proxy-legacysub",
+                        "User-Agent": "Chaya-test",
+                        "Referer": "https://site.example/watch"
+                    }
+                }
+            }
+        ]);
+        std::fs::write(&store, serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let manager = Manager::open(store.clone(), Client::new(), Handle::current(), Box::new(|_| {}));
+        let loaded = manager.get(1).expect("legacy task loaded");
+        let expected = kept_non_credential_headers();
+        assert_eq!(loaded.source.headers, expected, "source headers scrubbed in memory");
+        assert_eq!(loaded.sound.as_ref().unwrap().headers, expected, "sound headers scrubbed in memory");
+        assert_eq!(loaded.subtitles.as_ref().unwrap().headers, expected, "subtitles headers scrubbed in memory");
+
+        assert_store_has_no_credentials(&store, &["legacysrc", "legacysnd", "legacysub"]);
+        let persisted: Vec<Task> = serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        assert_eq!(persisted[0].source.headers, expected);
+        assert_eq!(persisted[0].sound.as_ref().unwrap().headers, expected);
+        assert_eq!(persisted[0].subtitles.as_ref().unwrap().headers, expected);
     }
 }

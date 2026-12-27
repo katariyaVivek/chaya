@@ -242,7 +242,7 @@ pub fn line_at(spans: &[Span], at: u64) -> Option<usize> {
 pub struct FromSite {
     pub language: String,
     pub url: String,
-    #[serde(default)]
+    #[serde(default, serialize_with = "crate::download::http::serialize_without_credentials")]
     pub headers: BTreeMap<String, String>,
 }
 
@@ -917,5 +917,36 @@ mod tests {
 
         let same = to_save(&media, "https://subs.example/file.mp4", &headers).unwrap();
         assert_eq!(same.headers, headers);
+    }
+
+    #[test]
+    fn from_site_serialization_strips_credential_headers_case_insensitively() {
+        let headers = header_map(&[
+            ("Cookie", "sid=secret-1"),
+            ("cookie", "sid=secret-2"),
+            ("COOKIE", "sid=secret-3"),
+            ("Authorization", "Bearer secret-a"),
+            ("aUtHoRiZaTiOn", "Bearer secret-b"),
+            ("Proxy-Authorization", "Basic secret-p1"),
+            ("PROXY-AUTHORIZATION", "Basic secret-p2"),
+            ("User-Agent", "Mozilla/5.0"),
+            ("Referer", "https://video.example/watch"),
+        ]);
+        let from_site =
+            FromSite { language: "en".into(), url: "https://video.example/subs.vtt".into(), headers: headers.clone() };
+
+        let json = serde_json::to_string(&from_site).unwrap();
+        let lower = json.to_ascii_lowercase();
+        for forbidden in ["secret-1", "secret-2", "secret-3", "secret-a", "secret-b", "secret-p1", "secret-p2"] {
+            assert!(!lower.contains(forbidden), "serialized FromSite leaked {forbidden}: {json}");
+        }
+
+        let decoded: FromSite = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.headers,
+            header_map(&[("User-Agent", "Mozilla/5.0"), ("Referer", "https://video.example/watch")])
+        );
+        // In-memory headers remain intact for the active session.
+        assert_eq!(from_site.headers, headers);
     }
 }
