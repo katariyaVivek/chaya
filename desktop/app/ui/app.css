@@ -532,7 +532,7 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   font-variant-numeric: tabular-nums;
   line-height: 1rem;
 }
-.card__meta { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
+.card__meta { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); overflow-wrap: anywhere; }
 .card__meta:empty { display: none; }
 .card__state { display: grid; gap: var(--space-1); justify-items: start; margin-top: var(--space-1); }
 .card__actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
@@ -1564,9 +1564,10 @@ body.browsing .urlbar__field .kbd { display: none; }
 .found__item--main { background: var(--surface); box-shadow: var(--shadow); }
 .found__icon { flex: none; display: grid; place-items: center; color: var(--muted); }
 .found__icon svg { width: 20px; height: 20px; }
-.found__body { display: grid; flex: 1; min-width: 0; }
+.found__body { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; }
 .found__name { margin: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .found__meta { margin: 0; overflow: hidden; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); text-overflow: ellipsis; white-space: nowrap; }
+.found__state { min-width: 0; }
 .found__state:empty { display: none; }
 .found__why, .found__state .card__error { margin: 0; color: var(--muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .found__action { flex: none; }
@@ -1610,6 +1611,8 @@ body.finding-files :is(.hero, .shelf) { display: none; }
 /* What a result can be saved as, in its row: the row itself says what it is */
 .files__found .found__state > .card { grid-template-columns: minmax(0, 1fr); padding: var(--space-1) 0 0; border: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .files__found .found__state > .card :is(.poster, .card__title) { display: none; }
+.files__found .found__state .card__meta { overflow-wrap: anywhere; }
+.files__found .found__state .choice { box-sizing: border-box; }
 .files__found .found__item:has(.found__state > .card) { align-items: flex-start; }
 .files__found .found__state .paste-subs { box-sizing: border-box; width: 100%; min-width: 0; }
 .files__found .found__name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }

@@ -281,12 +281,41 @@ function pageLink(url) {
   return { kind: 'media', platform: 'other', id: url, url, site: hostOf(url), lookingFor: 'video' };
 }
 
+const rowTokens = new WeakMap();
+
+function syncRowExpanded(place, expanded) {
+  const toggle = place?.id ? place.closest('.found__item')?.querySelector('.found__action button[aria-controls]') : null;
+  if (toggle && toggle.getAttribute('aria-controls') === place.id) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+  }
+}
+
+function cancelRowLookup(place = null) {
+  if (place) {
+    rowTokens.set(place, (rowTokens.get(place) ?? 0) + 1);
+    if (waitingRow === place) {
+      looking++;
+      waitingRow = null;
+    }
+  } else if (waitingRow) {
+    rowTokens.set(waitingRow, (rowTokens.get(waitingRow) ?? 0) + 1);
+    looking++;
+    waitingRow = null;
+  }
+}
+
 /** What a file search found at `url`, looked up inside `place`, its row: an ordinary page is read for what it has. */
 async function lookUpResult(url, place) {
+  const token = (rowTokens.get(place) ?? 0) + 1;
+  rowTokens.set(place, token);
   const link = await tauri.core.invoke('recognise_link', { text: url }).catch(() => null);
+  if (rowTokens.get(place) !== token || !place.isConnected) return;
   if (link?.kind === 'media' || link?.kind === 'web') {
     lookUp(link.kind === 'media' ? link : { ...pageLink(link.url), lookingFor: 'files' }, false, { place });
-  } else openPage(url, true);
+  } else {
+    syncRowExpanded(place, false);
+    openPage(url, true);
+  }
 }
 
 /** A video or post is looked up; other http(s) links are checked for media with automatic webpage fallback; words open in the page. */
@@ -364,7 +393,12 @@ let looking = 0;
 let waitingRow = null;
 
 function leaveRow(next = null) {
-  if (waitingRow !== next) waitingRow?.replaceChildren();
+  if (waitingRow && waitingRow !== next) {
+    const prev = waitingRow;
+    waitingRow = null;
+    prev.replaceChildren();
+    syncRowExpanded(prev, false);
+  }
   waitingRow = next;
 }
 
@@ -409,11 +443,16 @@ async function showLookup(lookup) {
   const ask = ++looking;
   leaveRow(lookup.place);
   if (!lookup.place) resultNoun = lookup.noun ?? '';
+  const container = lookup.place ?? result;
+  const shouldFocus = Boolean(lookup.place) || container.contains(document.activeElement);
   const card = lookupTemplate.content.firstElementChild.cloneNode(true);
   card.querySelector('.card__title').textContent = lookup.title;
   card.querySelector('.card__meta').textContent = lookup.meta;
   card.querySelector('.card__state').replaceChildren(finding(lookup.finding));
-  (lookup.place ?? result).replaceChildren(card);
+  if (shouldFocus) card.setAttribute('tabindex', '-1');
+  if (lookup.place) syncRowExpanded(lookup.place, true);
+  container.replaceChildren(card);
+  if (shouldFocus) card.focus();
 
   let answer;
   try {
@@ -4293,6 +4332,7 @@ const foundFiles = fileSearch({
   finding,
   openFolder: (url) => openPage(url, true),
   lookUp: lookUpResult,
+  cancelLookUp: cancelRowLookup,
   // Over a page the search goes to Home, where its tabs stay open behind it
   home: () => (browsing ? goHome() : forget()),
   size: fileSize,
@@ -4346,6 +4386,7 @@ document.addEventListener('keydown', (e) => {
     else if (document.body.classList.contains('showing-downloads')) showDownloads(false);
     // Find files is Home's: over a page it waits out of sight, and Escape leaves it as it was.
     else if (!browsing && foundFiles.isSitesOpen()) foundFiles.closeSites();
+    else if (!browsing && foundFiles.collapseInline()) ;
     else if (!browsing && foundFiles.isOpen()) foundFiles.close();
     else if (document.activeElement === address && browsing) {
       // Back to the page's own address.

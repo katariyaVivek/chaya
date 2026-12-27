@@ -2015,14 +2015,19 @@ test('Find files and Your sites render with zero horizontal overflow at 720px, 6
               };
             };
             const siteAdd = box.querySelector('.files__site-add');
-            const items = [...box.querySelectorAll('.files__found .found__item')].map((li) => ({
-              item: m(li),
-              icon: m(li.querySelector('.found__icon')),
-              body: m(li.querySelector('.found__body')),
-              name: m(li.querySelector('.found__name')),
-              meta: m(li.querySelector('.found__meta')),
-              action: m(li.querySelector('.found__action')),
-            }));
+            const items = [...box.querySelectorAll('.files__found .found__item')].map((li) => {
+              const cardMeta = li.querySelector('.found__state .card__meta');
+              return {
+                item: m(li),
+                icon: m(li.querySelector('.found__icon')),
+                body: m(li.querySelector('.found__body')),
+                state: m(li.querySelector('.found__state')),
+                name: m(li.querySelector('.found__name')),
+                meta: m(li.querySelector('.found__meta')),
+                action: m(li.querySelector('.found__action')),
+                cardMeta: cardMeta ? m(cardMeta) : null,
+              };
+            });
             const sites = [...box.querySelectorAll('.files__site')].map((li) => ({
               row: m(li),
               body: m(li.querySelector('.found__body')),
@@ -2062,6 +2067,7 @@ test('Find files and Your sites render with zero horizontal overflow at 720px, 6
     const standard = await measureWithFont(16, [
       { label: '720x520 @ 100%', width: 720, height: 520, narrow: true },
       { label: '640x520 @ 100%', width: 640, height: 520, narrow: true },
+      { label: '960x800 @ 100%', width: 960, height: 800, narrow: false },
       { label: '1100x760 @ 100%', width: 1100, height: 760, narrow: false },
     ]);
     const scaled = await measureWithFont(32, [
@@ -2096,10 +2102,24 @@ test('Find files and Your sites render with zero horizontal overflow at 720px, 6
           assert.equal(s.meta.overflowX, 0, `${r.label}: files__site[${i}] meta clipped by ${s.meta.overflowX}px`);
         }
       } else {
-        // Wide desktop layout above 56rem stays side-by-side
+        // Wide desktop layout above 56rem stays side-by-side and wraps inline lookup URLs inside .found__body
         assert.ok(r.siteAddBtn.left >= r.siteInput.right - 1, `${r.label}: wide Your sites Add button stays beside input`);
         for (const [i, it] of r.items.entries()) {
+          assert.equal(it.item.overflowX, 0, `${r.label}: wide found__item[${i}] overflowed by ${it.item.overflowX}px`);
+          assert.equal(it.body.overflowX, 0, `${r.label}: wide found__body[${i}] overflowed by ${it.body.overflowX}px`);
+          assert.equal(it.state.overflowX, 0, `${r.label}: wide found__state[${i}] overflowed by ${it.state.overflowX}px`);
           assert.ok(it.action.left >= it.body.right - 1, `${r.label}: wide found__action[${i}] stays beside .found__body`);
+          if (it.cardMeta) {
+            assert.equal(it.cardMeta.overflowX, 0, `${r.label}: wide card__meta[${i}] overflowed by ${it.cardMeta.overflowX}px`);
+            assert.ok(
+              it.cardMeta.right <= it.body.right + 1,
+              `${r.label}: wide card__meta[${i}] overflowed .found__body by ${it.cardMeta.right - it.body.right}px`,
+            );
+            assert.ok(
+              it.cardMeta.right <= it.action.left + 1,
+              `${r.label}: wide card__meta[${i}] overlapped .found__action by ${it.cardMeta.right - it.action.left}px`,
+            );
+          }
         }
       }
     }
