@@ -204,26 +204,25 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     use chaya_core::download::manager::Kind;
-    use chaya_core::files::FileKind;
     use chaya_core::library::Site;
 
     use super::*;
 
     fn file(name: &str) -> FoundFile {
         let answer = format!(r#"{{"results": [{{"name": "{name}", "url": "https://files.example/{name}"}}]}}"#);
-        files::parse(&answer).unwrap().remove(0)
+        files::parse(Place::Odcrawler, &answer).unwrap().remove(0)
     }
 
     fn torrent(name: &str, hash: &str) -> FoundFile {
         let answer = format!(
             r#"{{"results": [{{"name": "{name}", "url": "magnet:?xt=urn:btih:{hash}", "link": true, "seeds": 5}}]}}"#
         );
-        files::parse(&answer).unwrap().remove(0)
+        files::parse(Place::Torrents, &answer).unwrap().remove(0)
     }
 
     fn link_entry(name: &str, url: &str, page: bool) -> FoundFile {
         let answer = format!(r#"{{"results": [{{"name": "{name}", "url": "{url}", "link": true, "page": {page}}}]}}"#);
-        files::parse(&answer).unwrap().remove(0)
+        files::parse(Place::Mine, &answer).unwrap().remove(0)
     }
 
     fn query(words: &str) -> Query {
@@ -544,22 +543,12 @@ mod tests {
         let magnet = torrent("Ubuntu", "aa11");
         let regular = file("moon.mp4");
         let page = link_entry("Watch page", "https://video.example/watch", true);
-        let non_link_magnet = FoundFile {
-            name: "Fake magnet".into(),
-            url: "magnet:?xt=urn:btih:bb22".into(),
-            kind: FileKind::Other,
-            score: 0,
-            link: false,
-            page: false,
-            host: String::new(),
-            size: None,
-            duration: None,
-            title: None,
-            folder: None,
-            thumbnail: None,
-            date: None,
-            seeds: None,
-        };
+        let non_link_magnet = files::parse(
+            Place::Mine,
+            r#"{"results": [{"name": "Plugin magnet", "url": "magnet:?xt=urn:btih:bb22", "link": false}]}"#,
+        )
+        .unwrap()
+        .remove(0);
 
         {
             let mut inner = lock(&search.0);
@@ -567,10 +556,8 @@ mod tests {
             inner.keep(1, &[magnet.clone(), regular.clone(), page.clone(), non_link_magnet.clone()]);
         }
 
-        // Unlisted, non-torrent file, web link, and link:false magnet are all rejected without calling opener.
-        for bad_url in
-            ["magnet:?xt=urn:btih:unlisted", regular.url.as_str(), page.url.as_str(), non_link_magnet.url.as_str()]
-        {
+        // Unlisted, non-torrent file, and web link are all rejected without calling opener.
+        for bad_url in ["magnet:?xt=urn:btih:unlisted", regular.url.as_str(), page.url.as_str()] {
             let mut opened = false;
             let err = open_torrent_with(bad_url.into(), &search, |_| -> Result<(), ()> {
                 opened = true;
@@ -580,14 +567,16 @@ mod tests {
             assert!(!opened, "opener must never run for {bad_url}");
         }
 
-        // Listed torrent invokes opener with exact magnet URL.
-        let mut opened_url = None;
-        let ok = open_torrent_with(magnet.url.clone(), &search, |url| -> Result<(), ()> {
-            opened_url = Some(url);
-            Ok(())
-        });
-        assert_eq!(ok, Ok(()));
-        assert_eq!(opened_url.as_deref(), Some(magnet.url.as_str()));
+        // Listed torrent invokes opener with exact magnet URL, regardless of `link`.
+        for listed_magnet in [&magnet, &non_link_magnet] {
+            let mut opened_url = None;
+            let ok = open_torrent_with(listed_magnet.url.clone(), &search, |url| -> Result<(), ()> {
+                opened_url = Some(url);
+                Ok(())
+            });
+            assert_eq!(ok, Ok(()));
+            assert_eq!(opened_url.as_deref(), Some(listed_magnet.url.as_str()));
+        }
 
         // Opener failure maps to the user-facing torrent app message.
         let err = open_torrent_with(magnet.url.clone(), &search, |_| Err("missing handler"));
@@ -633,13 +622,35 @@ mod tests {
         let folder = PathBuf::from("/tmp/chaya-downloads");
         let video = file("moon.mp4");
         let page_link = link_entry("Found page", "https://pages.example/post", true);
+        let page_only = files::parse(
+            Place::Mine,
+            r#"{"results": [{"name": "Page only", "url": "https://pages.example/only", "link": false, "page": true}]}"#,
+        )
+        .unwrap()
+        .remove(0);
         let video_link = link_entry("Video link", "https://video.example/clip", false);
         let magnet = torrent("Ubuntu", "aa11");
+        let non_link_magnet = files::parse(
+            Place::Mine,
+            r#"{"results": [{"name": "Plugin torrent", "url": "magnet:?xt=urn:btih:cc33", "link": false}]}"#,
+        )
+        .unwrap()
+        .remove(0);
 
         {
             let mut inner = lock(&search.0);
             inner.take(1);
-            inner.keep(1, &[video.clone(), page_link.clone(), video_link.clone(), magnet.clone()]);
+            inner.keep(
+                1,
+                &[
+                    video.clone(),
+                    page_link.clone(),
+                    page_only.clone(),
+                    video_link.clone(),
+                    magnet.clone(),
+                    non_link_magnet.clone(),
+                ],
+            );
         }
 
         // Unlisted URL is rejected before queuing.
@@ -651,15 +662,15 @@ mod tests {
         assert_eq!(err, Err("This file isn't listed any more. Search again.".into()));
         assert!(!queued);
 
-        // Entries with `link: true` (pages, video links, torrents) are rejected by `files::download` before queuing.
-        for link in [&page_link, &video_link, &magnet] {
+        // Links, pages (even with `link: false`), and torrents (even with `link: false`) are rejected by `files::download`.
+        for entry in [&page_link, &page_only, &video_link, &magnet, &non_link_magnet] {
             let mut queued = false;
-            let err = save_found_file_with(link.url.clone(), &search, &folder, |new| {
+            let err = save_found_file_with(entry.url.clone(), &search, &folder, |new| {
                 queued = true;
                 view_for(&new)
             });
             assert_eq!(err, Err("Chaya can't save this yet.".into()));
-            assert!(!queued, "must not enqueue link entry {}", link.url);
+            assert!(!queued, "must not enqueue non-file entry {}", entry.url);
         }
 
         // Valid listed file is converted via `files::download` and queued.

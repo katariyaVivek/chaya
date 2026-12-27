@@ -314,7 +314,7 @@ impl Engine {
             FailureKind::Network => Problem::Network,
             _ => Problem::Unavailable,
         })?;
-        files::parse(&line)
+        files::parse(place, &line)
     }
 
     /// Reads the person's own sites for a while, forgetting any other, and says how much of each is known
@@ -593,6 +593,30 @@ print(json.dumps({"results": [{"name": "|".join(sys.argv[1:]), "url": "https://f
             asked(Place::Known),
             format!("search|known|--cache|{cache}|--newest|--site=https://a.example/|--site=-x|--|moon")
         );
+    }
+
+    #[test]
+    fn search_files_applies_place_rules_to_engine_answers() {
+        let Some((engine, _dir)) = fake_engine(
+            r#"
+import json
+print(json.dumps({"results": [
+    {"name": "Ubuntu", "url": "magnet:?xt=urn:btih:aa11", "link": False},
+    {"name": "Web", "url": "https://files.example/web.iso", "link": False},
+]}))
+"#,
+            LOOKUP_TIMEOUT,
+        ) else {
+            return;
+        };
+        let query = Query { words: "ubuntu".into(), ..Query::default() };
+        let names = |place| {
+            engine.search_files(place, &query, &cancel_flag()).unwrap().into_iter().map(|f| f.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Place::Torrents), ["Ubuntu"]);
+        assert_eq!(names(Place::Mine), ["Ubuntu", "Web"]);
+        assert_eq!(names(Place::Known), ["Ubuntu", "Web"]);
+        assert_eq!(names(Place::Odcrawler), ["Web"]);
     }
 
     #[test]

@@ -117,6 +117,14 @@ impl FileKind {
     }
 }
 
+fn deserialize_positive_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Number>::deserialize(deserializer)?;
+    Ok(value.and_then(|n| n.as_u64()).filter(|&n| n > 0))
+}
+
 /// One file, or (`link`) a video's page, to look up as a pasted link is, a `page` to read, or a torrent's magnet link.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FoundFile {
@@ -133,7 +141,7 @@ pub struct FoundFile {
     pub page: bool,
     #[serde(default)]
     pub host: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_positive_u64")]
     pub size: Option<u64>,
     /// In seconds.
     #[serde(default)]
@@ -158,7 +166,25 @@ pub struct FoundFile {
 impl FoundFile {
     /// A torrent, for the person's torrent app; Chaya downloads none.
     pub fn is_torrent(&self) -> bool {
-        self.link && self.url.starts_with("magnet:?")
+        self.url.starts_with("magnet:?")
+    }
+
+    fn normalize(mut self) -> Self {
+        self.size = self.size.filter(|&s| s > 0);
+        self.duration = self.duration.filter(|d| d.is_finite() && *d > 0.0);
+        self.date = self.date.filter(|&d| d > 0);
+        self.thumbnail = self.thumbnail.filter(|t| t.starts_with("https://"));
+        self
+    }
+}
+
+fn allowed_url(place: Place, url: &str) -> bool {
+    if url.starts_with("magnet:?") {
+        matches!(place, Place::Torrents | Place::Mine | Place::Known)
+    } else if place == Place::Torrents {
+        false
+    } else {
+        url.starts_with("https://") || url.starts_with("http://")
     }
 }
 
@@ -172,10 +198,11 @@ pub enum Problem {
     Unavailable,
 }
 
-/// Reads the engine's answer. An entry that cannot be read, or is not on the web, is left out.
-pub fn parse(line: &str) -> Result<Vec<FoundFile>, Problem> {
+/// Reads the engine's answer for `place`. An entry that cannot be read, or whose address is not allowed for `place`,
+/// is left out.
+pub fn parse(place: Place, line: &str) -> Result<Vec<FoundFile>, Problem> {
     let mut answer: Value = serde_json::from_str(line).map_err(|_| Problem::Unavailable)?;
-    if let Some(error) = answer.get("error") {
+    if let Some(error) = answer.get("error").and_then(Value::as_object) {
         return Err(match error.get("kind").and_then(Value::as_str) {
             Some("network") => Problem::Network,
             Some("rate_limited") => Problem::RateLimited,
@@ -188,14 +215,15 @@ pub fn parse(line: &str) -> Result<Vec<FoundFile>, Problem> {
     Ok(results
         .into_iter()
         .filter_map(|entry| serde_json::from_value::<FoundFile>(entry).ok())
-        .filter(|f| f.url.starts_with("https://") || f.url.starts_with("http://") || f.is_torrent())
+        .filter(|f| allowed_url(place, &f.url))
         .filter(|f| !f.name.trim().is_empty())
+        .map(FoundFile::normalize)
         .collect())
 }
 
-/// What saving `file` takes; `None` for a link, which is looked up instead.
+/// What saving `file` takes; `None` for a link, page, or torrent, which is not downloaded directly.
 pub fn download(file: &FoundFile, folder: &Path) -> Option<NewDownload> {
-    if file.link {
+    if file.link || file.page || file.is_torrent() {
         return None;
     }
     let (kind, choice) = match file.kind {
@@ -235,21 +263,26 @@ mod tests {
             "link": false, "host": "files.example", "size": 2048, "mime": null, "duration": null, "title": null,
             "thumbnail": null, "folder": "https://files.example/a/",
         }]});
-        parse(&line.to_string()).unwrap().remove(0)
+        parse(Place::Odcrawler, &line.to_string()).unwrap().remove(0)
     }
 
     #[test]
     fn a_torrent_is_taken_only_as_a_magnet_link_and_never_downloaded() {
         let line = r#"{"results": [
             {"name": "Ubuntu", "url": "magnet:?xt=urn:btih:aa", "link": true, "seeds": 4, "date": 1700000000},
-            {"name": "Not one", "url": "magnet:?xt=urn:btih:bb", "link": false},
+            {"name": "Debian", "url": "magnet:?xt=urn:btih:bb", "link": false},
+            {"name": "Web", "url": "https://example.org/ubuntu.torrent", "link": true},
             {"name": "Worse", "url": "file:///c:/x", "link": true}]}"#;
-        let files = parse(line).unwrap();
+        let files = parse(Place::Torrents, line).unwrap();
         assert_eq!(
             files.iter().map(|f| (f.name.as_str(), f.seeds, f.is_torrent())).collect::<Vec<_>>(),
-            [("Ubuntu", Some(4), true)]
+            [("Ubuntu", Some(4), true), ("Debian", None, true)]
         );
         assert!(download(&files[0], Path::new("/x")).is_none());
+        assert!(download(&files[1], Path::new("/x")).is_none());
+        assert!(parse(Place::Eyedex, line).unwrap().iter().all(|f| !f.is_torrent()));
+        assert_eq!(parse(Place::Mine, line).unwrap().len(), 3);
+        assert_eq!(parse(Place::Known, line).unwrap().len(), 3);
     }
 
     #[test]
@@ -298,7 +331,7 @@ mod tests {
             {"name": " ", "url": "https://files.example/x", "kind": "other", "score": 100},
             {"url": "https://files.example/nameless"}
         ]}"#;
-        let files = parse(line).unwrap();
+        let files = parse(Place::Archive, line).unwrap();
         let names: Vec<_> = files.iter().map(|f| (f.name.as_str(), f.kind, f.link)).collect();
         assert_eq!(
             names,
@@ -310,18 +343,20 @@ mod tests {
         );
         assert_eq!(files[0].size, Some(700_000_000));
         assert_eq!(files[1].duration, Some(7380.0));
-        assert_eq!(parse(r#"{"results": []}"#), Ok(vec![]));
+        assert_eq!(parse(Place::Archive, r#"{"results": []}"#), Ok(vec![]));
     }
 
     #[test]
     fn a_place_without_an_answer_says_why() {
-        let error = |kind: &str| parse(&format!(r#"{{"error": {{"kind": "{kind}", "detail": "x"}}}}"#)).unwrap_err();
+        let error = |kind: &str| {
+            parse(Place::Archive, &format!(r#"{{"error": {{"kind": "{kind}", "detail": "x"}}}}"#)).unwrap_err()
+        };
         assert_eq!(error("network"), Problem::Network);
         assert_eq!(error("rate_limited"), Problem::RateLimited);
         assert_eq!(error("unavailable"), Problem::Unavailable);
         assert_eq!(error("something new"), Problem::Unavailable);
-        assert_eq!(parse("Traceback"), Err(Problem::Unavailable));
-        assert_eq!(parse("{}"), Err(Problem::Unavailable));
+        assert_eq!(parse(Place::Archive, "Traceback"), Err(Problem::Unavailable));
+        assert_eq!(parse(Place::Archive, "{}"), Err(Problem::Unavailable));
     }
 
     #[test]
@@ -351,8 +386,83 @@ mod tests {
     }
 
     #[test]
-    fn a_videos_page_is_looked_up_not_saved() {
-        let page = FoundFile { link: true, ..found("Metropolis (1927)", "video") };
-        assert!(download(&page, Path::new("/d")).is_none());
+    fn a_videos_page_or_readable_page_or_torrent_is_not_saved() {
+        let video_page = FoundFile { link: true, ..found("Metropolis (1927)", "video") };
+        let readable_page = FoundFile { link: false, page: true, ..found("Article", "other") };
+        let magnet =
+            FoundFile { link: false, page: false, url: "magnet:?xt=urn:btih:aa11".into(), ..found("Ubuntu", "other") };
+        assert!(download(&video_page, Path::new("/d")).is_none());
+        assert!(download(&readable_page, Path::new("/d")).is_none());
+        assert!(download(&magnet, Path::new("/d")).is_none());
+    }
+
+    #[test]
+    fn non_finite_durations_normalize_to_none() {
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let file = FoundFile { duration: Some(bad), ..found("clip.mp4", "video") }.normalize();
+            assert_eq!(file.duration, None);
+        }
+    }
+
+    #[test]
+    fn shared_files_parity_fixture_matches() {
+        let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/files-parity.json")).unwrap();
+        let cases = fixture["cases"].as_array().expect("cases array");
+        assert!(!cases.is_empty());
+
+        for case in cases {
+            let name = case["name"].as_str().expect("case name");
+            let place: Place = serde_json::from_value(case["place"].clone()).expect("valid place");
+            let input = match case.get("raw_input") {
+                Some(raw) => raw.as_str().expect("raw_input string").to_string(),
+                None => serde_json::to_string(&case["input"]).unwrap(),
+            };
+
+            if let Some(expected_error) = case.get("expected_error").and_then(Value::as_str) {
+                let expected = match expected_error {
+                    "network" => Problem::Network,
+                    "rate_limited" => Problem::RateLimited,
+                    "unavailable" => Problem::Unavailable,
+                    other => panic!("{name}: unknown expected_error {other}"),
+                };
+                assert_eq!(parse(place, &input), Err(expected), "{name}: error");
+                continue;
+            }
+
+            let files = parse(place, &input).unwrap_or_else(|e| panic!("{name}: parse failed: {e:?}"));
+            let exp_files = case["expected_files"].as_array().expect("expected_files array");
+            assert_eq!(files.len(), exp_files.len(), "{name}: files len");
+
+            for (i, (actual, exp)) in files.iter().zip(exp_files).enumerate() {
+                assert_eq!(actual.name, exp["name"].as_str().unwrap(), "{name}[{i}]: name");
+                assert_eq!(actual.url, exp["url"].as_str().unwrap(), "{name}[{i}]: url");
+                let actual_kind = match actual.kind {
+                    FileKind::Other => None,
+                    other => Some(other.id()),
+                };
+                assert_eq!(actual_kind, exp["kind"].as_str(), "{name}[{i}]: kind");
+                assert_eq!(u64::from(actual.score), exp["score"].as_u64().unwrap(), "{name}[{i}]: score");
+                let actual_found_as = if actual.is_torrent() {
+                    "torrent"
+                } else if actual.page {
+                    "page"
+                } else if actual.link {
+                    "video_page"
+                } else {
+                    "file"
+                };
+                assert_eq!(actual_found_as, exp["found_as"].as_str().unwrap(), "{name}[{i}]: found_as");
+                assert_eq!(actual.size, exp["size"].as_u64(), "{name}[{i}]: size");
+                assert_eq!(actual.duration, exp["duration"].as_f64(), "{name}[{i}]: duration");
+                assert_eq!(actual.date, exp["date"].as_i64(), "{name}[{i}]: date");
+                assert_eq!(actual.thumbnail.as_deref(), exp["thumbnail"].as_str(), "{name}[{i}]: thumbnail");
+                assert_eq!(actual.seeds, exp["seeds"].as_u64(), "{name}[{i}]: seeds");
+                assert_eq!(
+                    download(actual, Path::new("/d")).is_some(),
+                    exp["downloadable"].as_bool().unwrap(),
+                    "{name}[{i}]: downloadable"
+                );
+            }
+        }
     }
 }

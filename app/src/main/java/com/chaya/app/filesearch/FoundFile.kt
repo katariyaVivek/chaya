@@ -127,7 +127,7 @@ data class FoundFile(
                 val answer = JSONObject(json)
                 answer.optJSONObject("error")?.let { throw FileSearchException(SearchProblem.of(it.optString("kind"))) }
                 val results = answer.getJSONArray("results")
-                return (0 until results.length()).mapNotNull { read(source, results.getJSONObject(it)) }
+                return (0 until results.length()).mapNotNull { results.optJSONObject(it)?.let { entry -> read(source, entry) } }
             } catch (e: JSONException) {
                 throw FileSearchException(SearchProblem.UNAVAILABLE, e)
             }
@@ -155,7 +155,7 @@ data class FoundFile(
                 host = text("host").orEmpty(),
                 mimeType = text("mime"),
                 sizeBytes = json.optLong("size").takeIf { it > 0 },
-                durationSeconds = json.optDouble("duration").takeIf { !it.isNaN() && it > 0 },
+                durationSeconds = json.optDouble("duration").takeIf { it.isFinite() && it > 0 },
                 title = text("title"),
                 folder = text("folder"),
                 thumbnailUrl = text("thumbnail")?.takeIf { it.startsWith("https://") },
