@@ -1069,4 +1069,153 @@ def test_non_tweet_x_urls_still_fail_fast_without_ytdlp_or_gallery_dl(tmp_path, 
 
 # endregion
 
+
+# region None yt-dlp info fallback (Instagram photo stories and non-post sites)
+
+
+def _instagram_story_photo_extractor(story_id='3570766765028588805'):
+    from gallery_dl.extractor.message import Message
+
+    meta = {
+        'category': 'instagram',
+        'media_id': story_id,
+        'username': 'alice',
+        'description': 'Morning coffee',
+    }
+    return _FakeGalleryExtractor('instagram', [
+        (Message.Directory, '', dict(meta)),
+        (Message.Url, 'https://scontent.cdninstagram.com/story_photo.jpg',
+         {**meta, 'extension': 'jpg', 'width': 1080, 'height': 1920}),
+    ])
+
+
+def _mock_instagram_photo_story_ytdlp(monkeypatch, story_id='3570766765028588805'):
+    from yt_dlp.extractor.instagram import InstagramStoryIE
+
+    monkeypatch.setattr(InstagramStoryIE, '_download_webpage', lambda self, *a, **k: '{"user": {"pk": "42"}}')
+    monkeypatch.setattr(InstagramStoryIE, '_download_json', lambda self, *a, **k: {
+        'reels': {
+            '42': {
+                'user': {'username': 'alice', 'full_name': 'Alice'},
+                'items': [{
+                    'pk': story_id,
+                    'code': 'story1',
+                    'media_type': 1,
+                    'image_versions2': {
+                        'candidates': [{'url': 'https://scontent.cdninstagram.com/story_photo.jpg', 'width': 1080, 'height': 1920}],
+                    },
+                }],
+            },
+        },
+    })
+
+
+@pytest.mark.parametrize('url', [
+    'https://www.instagram.com/stories/alice/3570766765028588805/',
+    'https://m.instagram.com/stories/alice/3570766765028588805/',
+])
+def test_instagram_photo_story_none_info_falls_back_to_gallery_dl(tmp_path, monkeypatch, url):
+    _block_network(monkeypatch)
+    _mock_instagram_photo_story_ytdlp(monkeypatch)
+    seen_urls = []
+
+    def fake_find(gdl_url):
+        seen_urls.append(gdl_url)
+        return _instagram_story_photo_extractor()
+
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', fake_find)
+
+    answer = json.loads(engine.extract(url, str(tmp_path)))
+
+    assert 'media' in answer, answer
+    media = answer['media']
+    assert [item['url'] for item in media['items']] == ['https://scontent.cdninstagram.com/story_photo.jpg']
+    assert media['items'][0]['kind'] == 'image'
+    assert media['formats'] == []
+    assert media['uploader'] == 'alice'
+    assert seen_urls == ['https://www.instagram.com/stories/alice/3570766765028588805/']
+
+
+def test_instagram_photo_story_none_info_works_through_cli(tmp_path, monkeypatch, capsys):
+    from chaya_engine import cli
+
+    _block_network(monkeypatch)
+    _mock_instagram_photo_story_ytdlp(monkeypatch)
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda url: _instagram_story_photo_extractor())
+
+    code = cli.main(['extract', 'https://www.instagram.com/stories/alice/3570766765028588805/', '--cache', str(tmp_path)])
+
+    assert code == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == ['https://scontent.cdninstagram.com/story_photo.jpg']
+
+
+@pytest.mark.parametrize('gdl_error, with_cookies, expected_kind', [
+    (gdl_exception.AuthRequired('cookies', 'login required'), False, 'needs_login'),
+    (gdl_exception.AuthenticationError('Invalid credentials'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), True, 'private'),
+    (RuntimeError("Sign in to confirm you're not a bot"), False, 'bot_check'),
+    (RuntimeError('HTTP Error 429: Too Many Requests'), False, 'rate_limited'),
+    (RuntimeError('Connection timed out'), False, 'network'),
+    (gdl_exception.HttpError('503 Service Unavailable'), False, 'network'),
+])
+def test_none_info_on_post_site_surfaces_actionable_gallery_dl_errors(tmp_path, monkeypatch, gdl_error, with_cookies, expected_kind):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    cookie_file = None
+    if with_cookies:
+        cookie_path = tmp_path / 'cookies.txt'
+        cookie_path.write_text('# Netscape HTTP Cookie File\n')
+        cookie_file = str(cookie_path)
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, url, download=True, **kwargs: None)
+
+    def fail_items(*args, **kwargs):
+        raise gdl_error
+
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(
+        engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path), cookie_file=cookie_file),
+    )
+
+    assert answer['error']['kind'] == expected_kind
+    assert 'media' not in answer
+
+
+@pytest.mark.parametrize('items_behavior', [
+    lambda *a, **k: None,
+    lambda *a, **k: ({}, []),
+    lambda *a, **k: (_ for _ in ()).throw(RuntimeError('something completely opaque')),
+])
+def test_none_info_on_post_site_returns_unavailable_when_fallback_empty_or_opaque(tmp_path, monkeypatch, items_behavior):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, url, download=True, **kwargs: None)
+    monkeypatch.setattr(engine.posts, 'items_of', items_behavior)
+
+    answer = json.loads(engine.extract('https://www.instagram.com/stories/alice/3570766765028588805/', str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unavailable'
+    assert 'media' not in answer
+
+
+def test_none_info_on_non_post_site_returns_unavailable_without_gallery_dl(tmp_path, monkeypatch):
+    from yt_dlp import YoutubeDL
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, url, download=True, **kwargs: None)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run on non-post site'))
+
+    answer = json.loads(engine.extract('https://www.youtube.com/watch?v=dQw4w9WgXcQ', str(tmp_path)))
+
+    assert answer['error']['kind'] == 'unavailable'
+    assert 'media' not in answer
+
+# endregion
+
 # endregion
