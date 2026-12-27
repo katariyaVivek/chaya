@@ -786,6 +786,7 @@ test('the ring never shows 100% before the download completes', () => {
  */
 function fakeButton() {
   const listeners = {};
+  const attrs = {};
   const button = {
     shown: true,
     isConnected: true,
@@ -793,7 +794,8 @@ function fakeButton() {
     style: { width: '', setProperty() {} },
     get offsetWidth() { return this.shown ? 120 : 0; },
     getClientRects() { return this.shown ? [{}] : []; },
-    setAttribute() {},
+    setAttribute(name, value) { attrs[name] = String(value); },
+    getAttribute(name) { return attrs[name] ?? null; },
     addEventListener(type, fn) { listeners[type] = fn; },
     append() {},
     querySelector(selector) { return selector === '.dl__label' ? label : null; },
@@ -830,6 +832,63 @@ test('a download cancelled while its button is hidden gets its whole pill back, 
   el.shown = true;
   button.send('start');
   assert.equal(el.style.width, '40px');
+});
+
+test('DownloadButton accessibleSubject names the file across every state without widening the pill or ring', () => {
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '16px' });
+  const el = fakeButton();
+  const labelEl = el.querySelector('.dl__label');
+  const button = new DownloadButton(el, { label: 'Save', accessibleSubject: 'Apollo 11 Documentary.mp4' });
+
+  // idle: aria-label includes subject, visible label and measured width stay short ("Save" = 4 * 8 + 32 = 64px)
+  assert.equal(el.getAttribute('aria-label'), 'Save Apollo 11 Documentary.mp4');
+  assert.equal(labelEl.textContent, 'Save');
+  assert.equal(button.widthFor('idle'), 64);
+  assert.equal(el.style.width, '64px');
+
+  // progress: ring stays 40px, aria-label names subject and percentage
+  button.send('start');
+  button.setProgress(0.42);
+  assert.equal(el.getAttribute('aria-label'), 'Downloading Apollo 11 Documentary.mp4, 42%. Press to pause.');
+  assert.equal(button.widthFor('progress'), 40);
+  assert.equal(el.style.width, '40px');
+
+  // paused: ring stays 40px, aria-label names subject and frozen percentage
+  button.send('pause');
+  assert.equal(el.getAttribute('aria-label'), 'Paused Apollo 11 Documentary.mp4 at 42%. Press to resume.');
+  assert.equal(button.widthFor('paused'), 40);
+  assert.equal(el.style.width, '40px');
+
+  // done: ring stays 40px, aria-label names subject
+  button.send('complete');
+  clearTimeout(button.settleTimer);
+  assert.equal(el.getAttribute('aria-label'), 'Downloaded Apollo 11 Documentary.mp4');
+  assert.equal(button.widthFor('done'), 40);
+  assert.equal(el.style.width, '40px');
+
+  // saved: aria-label includes subject, visible label and measured width stay short ("Saved" = 5 * 8 + 32 = 72px)
+  button.send('settle');
+  assert.equal(el.getAttribute('aria-label'), 'Saved Apollo 11 Documentary.mp4');
+  assert.equal(labelEl.textContent, 'Saved');
+  assert.equal(button.widthFor('saved'), 72);
+  assert.equal(el.style.width, '72px');
+
+  // Without accessibleSubject (or whitespace-only), existing generic labels remain unchanged
+  for (const opts of [{}, { accessibleSubject: '   ' }]) {
+    const plainEl = fakeButton();
+    const plain = new DownloadButton(plainEl, opts);
+    assert.equal(plainEl.getAttribute('aria-label'), 'Download');
+    plain.send('start');
+    plain.setProgress(0.42);
+    assert.equal(plainEl.getAttribute('aria-label'), 'Downloading, 42%. Press to pause.');
+    plain.send('pause');
+    assert.equal(plainEl.getAttribute('aria-label'), 'Paused at 42%. Press to resume.');
+    plain.send('complete');
+    clearTimeout(plain.settleTimer);
+    assert.equal(plainEl.getAttribute('aria-label'), 'Downloaded');
+    plain.send('settle');
+    assert.equal(plainEl.getAttribute('aria-label'), 'Saved');
+  }
 });
 
 // ── The drop-down ───────────────────────────────────────────────────────────────────────────

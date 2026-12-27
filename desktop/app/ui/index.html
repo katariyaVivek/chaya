@@ -221,11 +221,12 @@
       <svg class="urlbar__icon" aria-hidden="true"><use href="#i-link"/></svg>
       <input class="urlbar__input" id="address" type="text" spellcheck="false" placeholder="Paste a link, or search" aria-label="Address" aria-describedby="address-hint">
       <!-- Offered while the field holds words, not a link (files.js) -->
-      <button class="chip pressable urlbar__files" type="button" id="find-files" title="Find files on the internet with this name. ODCrawler, the Internet Archive, Eyedex and YouTube receive the words." hidden>Find files</button>
+      <button class="chip pressable urlbar__files" type="button" id="find-files" aria-describedby="find-files-hint" hidden>Find files</button>
       <span class="kbd" id="address-hint">Ctrl L</span>
       <!-- What the page did ("Blocked a redirect to …"), said at the field's end: the bar is one row, and nothing sits
            between it and the page -->
       <span class="notice" id="page-notice" role="status" hidden><span class="notice__text"></span><button class="notice__action" type="button" hidden></button></span>
+      <span class="sr-only" id="find-files-hint"></span>
     </div>
     <div class="page-nav" data-browsing hidden>
       <div class="media">
@@ -282,7 +283,7 @@
     <div class="files__kinds" role="group" aria-label="Order and kind"></div>
     <p class="files__says files__summary" role="status"></p>
     <ul class="files__list files__found" aria-labelledby="files-title"></ul>
-    <div class="files__looking"></div>
+    <div class="files__looking" role="status" aria-live="polite" aria-atomic="true"></div>
     <p class="files__failed" role="status" hidden><span></span></p>
   </section>
 
@@ -430,7 +431,7 @@
     <div class="found__body">
       <p class="found__name"></p>
       <p class="found__meta num"></p>
-      <div class="found__state"></div>
+      <div class="found__state" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
     <div class="found__action"></div>
   </li>

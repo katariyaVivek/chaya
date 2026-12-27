@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  again, answered, begin, dateLabel, detailOf, filesOf, knownAlready, lookingWords, looksLikeWords, placesFor, placesIn, problems, siteAddress,
-  isPlugin, SUGGESTED, siteName, siteRefused, siteWords, summary,
+  PLACES, again, answered, begin, dateLabel, detailOf, filesOf, knownAlready, lookingWords, looksLikeWords, offerDescription,
+  placesFor, placesIn, problems, siteAddress, isPlugin, SUGGESTED, siteName, siteRefused, siteWords, summary,
 } from '../ui/files.js';
 
 const file = (name, score, more = {}) => ({ name, url: `https://files.example/${name}`, score, link: false, host: 'files.example', kind: 'other', ...more });
@@ -144,4 +144,18 @@ test('a site is taken as it is typed, listed once, and said to be known or why n
   assert.equal(siteWords({ count: 1, whole: true, problem: null }), '1 file or page');
   assert.equal(siteWords({ count: 40, whole: false, problem: null }), '40 files and pages so far');
   assert.match(siteWords({ count: 0, whole: true, problem: 'empty' }), /signing in/);
+});
+
+test('offerDescription lists every built-in source in PLACES and includes user sites only when present', () => {
+  const withoutMine = offerDescription([]);
+  const withMine = offerDescription(['https://a.example/']);
+  for (const [place, name] of PLACES) {
+    if (place === 'mine') {
+      assert.ok(!withoutMine.includes(name), 'should not mention your sites when none are configured');
+      assert.ok(withMine.includes(name), 'should mention your sites when configured');
+    } else {
+      assert.ok(withoutMine.includes(name), `missing built-in source ${name} without user sites`);
+      assert.ok(withMine.includes(name), `missing built-in source ${name} with user sites`);
+    }
+  }
 });

@@ -713,11 +713,12 @@ let following = false;
  * and resumes them and follows them as they run: the pill becomes a ring with the percentage, then a check. A
  * failure to start is written into `state`.
  */
-function downloadButton(start, label, state) {
+function downloadButton(start, label, state, { accessibleSubject } = {}) {
   const el = dlTemplate.content.firstElementChild.cloneNode(true);
   const entry = { ids: [], button: null };
   entry.button = new DownloadButton(el, {
     label,
+    accessibleSubject,
     onEvent: async (event) => {
       if (following) return;
       if (event === 'start') {
@@ -4020,7 +4021,7 @@ function showPageMedia(list) {
       el.querySelector('.found__action').append(choose);
     } else if (item.savable) {
       el.querySelector('.found__action').append(
-        downloadButton(() => tauri.core.invoke('save_found', { url: item.url }), 'Download', state),
+        downloadButton(() => tauri.core.invoke('save_found', { url: item.url }), 'Download', state, { accessibleSubject: item.name }),
       );
     } else {
       state.append(paragraph(item.kind === 'dash' ? "Chaya can't save this kind of stream from a page yet." : "Saving streams needs Chaya's ffmpeg.", 'found__why'));

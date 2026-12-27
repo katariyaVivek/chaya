@@ -167,6 +167,14 @@ function named(places) {
   return names.length ? `${names.join(', ')} and ${last}` : last;
 }
 
+/** What #find-files does and who receives the words: its tooltip, and its description for a screen reader. */
+export function offerDescription(sites = []) {
+  const names = PLACES.filter(([place]) => place !== 'mine' || sites.length > 0).map(([, name]) => name);
+  const last = names.pop();
+  const list = names.length ? `${names.join(', ')} and ${last}` : last;
+  return `Find files on the internet with this name. ${list} receive the words.`;
+}
+
 /** A sentence for each reason places have no answer: "Eyedex and NASA could not be reached." */
 export function problems(run) {
   const byProblem = Map.groupBy(placesIn(run, 'failed'), (place) => run.answers[place].problem);
@@ -251,11 +259,18 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   const mineList = mine.querySelector('ul');
   const mineField = mine.querySelector('input');
   const mineWrong = mine.querySelector('.files__site-wrong');
+  const offerHint = offer.getAttribute('aria-describedby') ? document.getElementById(offer.getAttribute('aria-describedby')) : null;
   let run = null;
   let number = 0;
   /** What is searched for besides the words. */
   let choice = { kind: null, newest: false, onlyMine: false };
   let sites = readSites();
+  function updateOfferHint() {
+    const says = offerDescription(sites);
+    offer.title = says;
+    if (offerHint) offerHint.textContent = says;
+  }
+  updateOfferHint();
   /** What the engine says of each site, by address. */
   let known = new Map();
   let readings = 0;
@@ -306,6 +321,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     if (!mine.hidden) {
       pendingPlugin = null;
       mineWrong.textContent = '';
+      mineField.removeAttribute('aria-invalid');
       mine.hidden = true;
       manage.setAttribute('aria-expanded', 'false');
     }
@@ -314,6 +330,8 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     invoke('stop_finding_files', { run: number });
     items = new Map();
     list.replaceChildren();
+    looking.dataset.words = '';
+    looking.replaceChildren();
     address.focus();
     draw();
   }
@@ -330,7 +348,18 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     const words = lookingWords(run);
     if (looking.dataset.words !== (words ?? '')) {
       looking.dataset.words = words ?? '';
-      looking.replaceChildren(...(words ? [finding(words)] : []));
+      if (!words) {
+        looking.replaceChildren();
+      } else {
+        const text = looking.querySelector('.finding__text');
+        if (text) {
+          text.textContent = words;
+        } else {
+          const badge = finding(words);
+          badge.removeAttribute('role');
+          looking.replaceChildren(badge);
+        }
+      }
     }
     const wrong = problems(run);
     if (wrong.length === 0 && failed.contains(document.activeElement)) {
@@ -392,22 +421,31 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
         invoke('open_torrent', { url: file.url }).catch((why) => {
           const said = document.createElement('p');
           said.className = 'found__why';
-          said.setAttribute('role', 'status');
           said.textContent = why;
           state.replaceChildren(said);
         });
       };
-      action.append(pill('Open in torrent app', open));
+      // Each name keeps the words the button shows, so saying them to voice control presses it
+      const openBtn = pill('Open in torrent app', open);
+      openBtn.setAttribute('aria-label', `Open in torrent app: ${file.name}`);
+      action.append(openBtn);
       return el;
     }
     if (file.page || file.link) {
       const place = el.querySelector('.found__state');
-      place.setAttribute('aria-live', 'polite');
-      action.append(pill('Open page', () => openFolder(file.url)), pill('Save…', () => lookUp(file.url, place)));
+      const pageBtn = pill('Open page', () => openFolder(file.url));
+      pageBtn.setAttribute('aria-label', `Open page for ${file.name}`);
+      const saveBtn = pill('Save…', () => lookUp(file.url, place));
+      saveBtn.setAttribute('aria-label', `Save ${file.name}…`);
+      action.append(pageBtn, saveBtn);
       return el;
     }
-    if (file.folder) action.append(pill('Open folder', () => openFolder(file.folder)));
-    action.append(saveButton(() => invoke('save_found_file', { url: file.url }), 'Save', el.querySelector('.found__state')));
+    if (file.folder) {
+      const folderBtn = pill('Open folder', () => openFolder(file.folder));
+      folderBtn.setAttribute('aria-label', `Open folder for ${file.name}`);
+      action.append(folderBtn);
+    }
+    action.append(saveButton(() => invoke('save_found_file', { url: file.url }), 'Save', el.querySelector('.found__state'), { accessibleSubject: file.name }));
     return el;
   }
 
@@ -461,6 +499,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
             // The second half of a double-click is not an answer to a warning nobody has read yet
             if (event.detail > 1) return;
             if (pendingPlugin !== address) pendingPlugin = null;
+            mineField.removeAttribute('aria-invalid');
             mineField.value = address;
             adding.requestSubmit();
           });
@@ -515,6 +554,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     if (!sites.length) choice.onlyMine = false;
     remember(SITES_KEY, JSON.stringify(sites));
     onlyMine.hidden = sites.length === 0;
+    updateOfferHint();
     lookAtSites();
   }
 
@@ -538,6 +578,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     const returnFocus = mine.contains(document.activeElement) || !document.activeElement || document.activeElement === document.body;
     pendingPlugin = null;
     mineWrong.textContent = '';
+    mineField.removeAttribute('aria-invalid');
     if (returnFocus) manage.focus();
     mine.hidden = true;
     manage.setAttribute('aria-expanded', 'false');
@@ -558,6 +599,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   });
   mineField.addEventListener('input', () => {
     mineWrong.textContent = '';
+    mineField.removeAttribute('aria-invalid');
     pendingPlugin = null;
   });
   adding.addEventListener('submit', (event) => {
@@ -567,17 +609,20 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     const refused = siteRefused(address, sites);
     if (refused) {
       pendingPlugin = null;
+      mineField.setAttribute('aria-invalid', 'true');
       mineWrong.textContent = refused;
       return;
     }
     // Add pressed again under the warning is the answer to it
     if (isPlugin(address) && pendingPlugin !== address) {
       pendingPlugin = address;
+      mineField.removeAttribute('aria-invalid');
       mineWrong.textContent = PLUGIN_WARNING;
       mineAdd.focus();
       return;
     }
     pendingPlugin = null;
+    mineField.removeAttribute('aria-invalid');
     mineWrong.textContent = '';
     mineField.value = '';
     setSites([...sites, address]);
