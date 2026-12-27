@@ -258,8 +258,9 @@ impl From<&Task> for TaskView {
             group: task.group.clone(),
             state,
             error: error.map(DownloadError::message),
-            retryable: error
-                .is_some_and(|error| error.retryable() && (!error.refused() || task.lookup_from().is_some())),
+            retryable: error.is_some_and(|error| {
+                error.retryable() && (!error.refused() || task.lookup_from().is_some() || task.account.is_some())
+            }),
             done: task.done,
             total: task.total,
             step: task.step.filter(|_| task.state == State::Downloading),
@@ -335,6 +336,25 @@ enum RefreshOutcome {
     NotTried,
     Fresh,
     KeptOld,
+}
+
+/// Freshness of an archive's `list.jsonl` in the current run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveList {
+    /// The list from the start of the archive (freshly listed when none existed, or reused from disk).
+    Initial,
+    /// Re-listed once in this run after an expired-address refusal or on Try again.
+    Refreshed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EntryOutcome {
+    /// Fetched whole, or permanently gone (HTTP 404 or exhausted non-network/5xx error).
+    Done,
+    /// Paused or cancelled.
+    Stopped,
+    /// Refused with an expired-address status (HTTP 401, 403, or 410).
+    Expired(DownloadError),
 }
 
 /// The browser's own headers for an address (its cookies and user agent), for a source saved from a page. It may
@@ -858,8 +878,14 @@ impl Manager {
             let State::Failed(error) = task.state else {
                 return;
             };
-            if task.lookup_from().is_some() {
-                if error.address_expired() {
+            if task.lookup_from().is_some() || task.account.is_some() {
+                if error.address_expired()
+                    || (task.account.is_some()
+                        && matches!(
+                            error,
+                            DownloadError::CouldNotList | DownloadError::SignInAgain(_) | DownloadError::NothingToSave
+                        ))
+                {
                     lock(&self.inner.retries).insert(id);
                 }
             } else if error.refused() {
@@ -1206,7 +1232,7 @@ impl Manager {
     ) -> Result<Outcome, DownloadError> {
         prepare_folder(&task.path).await?;
         if task.account.is_some() {
-            return self.make_archive(task, stop).await;
+            return self.make_archive(task, retry, stop).await;
         }
         let mut lookup = if retry {
             let result = self.refresh(task, stop).await;
@@ -1491,9 +1517,15 @@ impl Manager {
         Ok(outcome)
     }
 
-    /// A ZIP of an account's posts: its list (made once, by the lister), each file not yet fetched, then the ZIP
-    /// packed into the `.part` file. What is done is read from the archive's folder, so it carries on from there.
-    async fn make_archive(&self, task: &Task, stop: &watch::Receiver<bool>) -> Result<Outcome, DownloadError> {
+    /// A ZIP of an account's posts: its list (made once, by the lister, and refreshed once per run on HTTP 401, 403,
+    /// or 410), each file not yet fetched, then the ZIP packed into the `.part` file. What is done is read from the
+    /// archive's folder, so it carries on from there.
+    async fn make_archive(
+        &self,
+        task: &Task,
+        retry: bool,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Outcome, DownloadError> {
         if *stop.borrow() {
             return Ok(Outcome::Stopped);
         }
@@ -1501,30 +1533,74 @@ impl Manager {
         let folder = archive::folder_of(&task.path);
         tokio::fs::create_dir_all(&folder).await.map_err(|e| DownloadError::from_io(&e))?;
         let list = folder.join(archive::LIST);
-        if !list.exists() && self.list_account(task, account, &folder, stop).await? == Listed::Stopped {
-            return Ok(Outcome::Stopped);
-        }
-        let entries = archive::read_entries(&list).map_err(|e| DownloadError::from_io(&e))?;
+        let had_list = list.exists();
+        let mut freshness = if !had_list || retry {
+            if self.list_again(task, account.clone(), &folder, stop).await? == Listed::Stopped || *stop.borrow() {
+                return Ok(Outcome::Stopped);
+            }
+            if retry {
+                lock(&self.inner.retries).remove(&task.id);
+            }
+            if had_list {
+                ArchiveList::Refreshed
+            } else {
+                ArchiveList::Initial
+            }
+        } else {
+            ArchiveList::Initial
+        };
+        let mut entries = archive::read_entries(&list).map_err(|e| DownloadError::from_io(&e))?;
         if entries.is_empty() {
             return Err(DownloadError::NothingToSave);
         }
-        let mut before: u64 = entries.iter().map(|e| file_size(&folder.join(&e.name))).sum();
-        for entry in &entries {
-            if *stop.borrow() {
-                return Ok(Outcome::Stopped);
+        let mut refused_after_refresh = Vec::new();
+        'fetch: loop {
+            let mut before: u64 = entries.iter().map(|e| file_size(&folder.join(&e.name))).sum();
+            for entry in &entries {
+                if *stop.borrow() {
+                    return Ok(Outcome::Stopped);
+                }
+                if archive::is_done(&folder, entry) {
+                    continue;
+                }
+                let saved = entries.iter().filter(|e| archive::is_done(&folder, e)).count();
+                self.set_archive(task.id, ArchiveProgress { found: entries.len(), saved, listing: false });
+                match self.fetch_entry(task, &folder, entry, before, stop).await? {
+                    EntryOutcome::Done => {}
+                    EntryOutcome::Stopped => return Ok(Outcome::Stopped),
+                    EntryOutcome::Expired(_) => match freshness {
+                        ArchiveList::Initial => {
+                            if self.list_again(task, account.clone(), &folder, stop).await? == Listed::Stopped
+                                || *stop.borrow()
+                            {
+                                return Ok(Outcome::Stopped);
+                            }
+                            freshness = ArchiveList::Refreshed;
+                            entries = archive::read_entries(&list).map_err(|e| DownloadError::from_io(&e))?;
+                            if entries.is_empty() {
+                                return Err(DownloadError::NothingToSave);
+                            }
+                            continue 'fetch;
+                        }
+                        ArchiveList::Refreshed => {
+                            let marker = folder.join(format!("{}{}", entry.name, archive::LEFT_OUT));
+                            std::fs::write(&marker, b"").map_err(|e| DownloadError::from_io(&e))?;
+                            refused_after_refresh.push(marker);
+                        }
+                    },
+                }
+                before += file_size(&folder.join(&entry.name));
             }
-            if archive::is_done(&folder, entry) {
-                continue;
-            }
-            let saved = entries.iter().filter(|e| archive::is_done(&folder, e)).count();
-            self.set_archive(task.id, ArchiveProgress { found: entries.len(), saved, listing: false });
-            if self.fetch_entry(task, &folder, entry, before, stop).await? == Outcome::Stopped {
-                return Ok(Outcome::Stopped);
-            }
-            before += file_size(&folder.join(&entry.name));
+            break;
         }
         if *stop.borrow() {
             return Ok(Outcome::Stopped);
+        }
+        if !refused_after_refresh.is_empty() && !entries.iter().any(|e| folder.join(&e.name).exists()) {
+            for marker in &refused_after_refresh {
+                let _ = std::fs::remove_file(marker);
+            }
+            return Err(DownloadError::RefusedAgain);
         }
         self.set_archive(task.id, ArchiveProgress { found: entries.len(), saved: entries.len(), listing: false });
         let (out, packed_from) = (task.part_path(), folder.clone());
@@ -1567,6 +1643,27 @@ impl Manager {
         }
     }
 
+    /// [`Self::list_account`], keeping in the new list what an earlier one named and is already done: a post may be
+    /// gone from the account by now, but its saved files still belong in the ZIP.
+    async fn list_again(
+        &self,
+        task: &Task,
+        account: Account,
+        folder: &Path,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Listed, DownloadError> {
+        let list = folder.join(archive::LIST);
+        let before = archive::read_entries(&list).unwrap_or_default();
+        let listed = self.list_account(task, account, folder, stop).await?;
+        // Before any stop is looked at: the old list is replaced by now, and a resume reads only the new one.
+        if listed == Listed::Whole
+            && archive::keep_done(folder, &list, &before).map_err(|e| DownloadError::from_io(&e))? == 0
+        {
+            return Err(DownloadError::NothingToSave);
+        }
+        Ok(listed)
+    }
+
     /// Lists `account` into the archive's folder, telling the window how many files it has found as it goes. A
     /// pause or cancel writes `folder/stop`, waits briefly for a graceful stop, and then flips `request.cancel` so
     /// a stalled engine process is killed promptly.
@@ -1588,6 +1685,7 @@ impl Manager {
         };
         let _ = std::fs::remove_file(&request.stop);
         let partial = archive::partial_of(&request.list);
+        let _ = std::fs::remove_file(&partial);
         let stop_file = request.stop.clone();
         self.set_archive(task.id, ArchiveProgress { found: 0, saved: 0, listing: true });
         let mut listing = self.inner.runtime.spawn_blocking(move || lister(&request));
@@ -1627,10 +1725,11 @@ impl Manager {
         Ok(listed)
     }
 
-    /// Fetches one file of an archive into "name.part", then renames it whole. A file the site no longer has (or
-    /// refuses) is left out at once. Anything else that may pass is asked for again after a wait, a few times; after
-    /// that, a connection or a site that is still failing stops the archive so the person can retry later, and a
-    /// file that keeps failing on its own is left out, so one bad file never holds up the rest.
+    /// Fetches one file of an archive into "name.part", then renames it whole. A file the site no longer has (HTTP
+    /// 404) is left out at once; an expired-address refusal (HTTP 401, 403, or 410) returns [`EntryOutcome::Expired`]
+    /// immediately so `make_archive` can re-list once. Anything else that may pass is asked for again after a wait, a
+    /// few times; after that, a connection or a site that is still failing stops the archive so the person can retry
+    /// later, and a file that keeps failing on its own is left out, so one bad file never holds up the rest.
     async fn fetch_entry(
         &self,
         task: &Task,
@@ -1638,7 +1737,7 @@ impl Manager {
         entry: &archive::Entry,
         before: u64,
         stop: &watch::Receiver<bool>,
-    ) -> Result<Outcome, DownloadError> {
+    ) -> Result<EntryOutcome, DownloadError> {
         let whole = folder.join(&entry.name);
         let part = folder.join(format!("{}.part", entry.name));
         // Never the browser's cookies: an archive uses the person's sign-in only to list, and only if chosen.
@@ -1654,17 +1753,21 @@ impl Manager {
             match self.fetch_into(task, &source, &part, (before, None), stop).await {
                 Ok(Outcome::Done) => {
                     std::fs::rename(&part, &whole).map_err(|e| DownloadError::from_io(&e))?;
-                    return Ok(Outcome::Done);
+                    return Ok(EntryOutcome::Done);
                 }
-                Ok(Outcome::Stopped) => return Ok(Outcome::Stopped),
+                Ok(Outcome::Stopped) => return Ok(EntryOutcome::Stopped),
                 Err(error @ (DownloadError::StorageFull | DownloadError::CantWrite)) => return Err(error),
-                Err(DownloadError::Http(403 | 404 | 410)) => break,
+                Err(error) if error.address_expired() => {
+                    let _ = std::fs::remove_file(&part);
+                    return Ok(EntryOutcome::Expired(error));
+                }
+                Err(DownloadError::Http(404)) => break,
                 Err(error) => match waits.next() {
                     Some(wait) => {
                         let mut stop = stop.clone();
                         tokio::select! {
                             _ = tokio::time::sleep(*wait) => {}
-                            _ = stop.wait_for(|stopped| *stopped) => return Ok(Outcome::Stopped),
+                            _ = stop.wait_for(|stopped| *stopped) => return Ok(EntryOutcome::Stopped),
                         }
                     }
                     None if matches!(error, DownloadError::Network | DownloadError::Http(429 | 500..=599)) => {
@@ -1677,7 +1780,7 @@ impl Manager {
         let _ = std::fs::remove_file(&part);
         std::fs::write(folder.join(format!("{}{}", entry.name, archive::LEFT_OUT)), b"")
             .map_err(|e| DownloadError::from_io(&e))?;
-        Ok(Outcome::Done)
+        Ok(EntryOutcome::Done)
     }
 
     fn set_archive(&self, id: u64, progress: ArchiveProgress) {
@@ -5959,7 +6062,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         let folder = zip_archive::folder_of(&task.path);
         let (_stop_tx, stop_rx) = watch::channel(true);
 
-        let outcome = s.manager.make_archive(&task, &stop_rx).await.unwrap();
+        let outcome = s.manager.make_archive(&task, false, &stop_rx).await.unwrap();
         assert_eq!(outcome, Outcome::Stopped);
         assert!(!folder.exists(), "make_archive must not create archive folder when already stopped");
         assert!(!lister_called.load(Ordering::SeqCst), "make_archive must not start listing when already stopped");
@@ -11053,6 +11156,765 @@ exec sleep 60
             release.open();
 
             assert!(drain_handle.await.unwrap(), "RunGuard must clear running and notify idle on panic");
+            assert!(lock(&s.manager.inner.running).is_empty());
+        }
+    }
+
+    fn write_list_atomically(list: &Path, lines: &[String]) {
+        let partial = zip_archive::partial_of(list);
+        std::fs::write(&partial, lines.join("\n")).unwrap();
+        std::fs::rename(&partial, list).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_refreshes_list_once_on_401_403_410_across_all_entry_paths() {
+        use crate::download::testserver::PathHook;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        for status in [401u16, 403, 410] {
+            // 1. First start: mid-run expiry after first entry is saved.
+            {
+                let a_bytes = b"first entry".to_vec();
+                let b_bytes = b"second entry after refresh".to_vec();
+                let behaviour = Behaviour {
+                    path_status: HashMap::from([("/old-b.jpg".into(), (status, None))]),
+                    ..Behaviour::default()
+                };
+                let server = TestServer::with_files(
+                    vec![
+                        ("/a.jpg".into(), a_bytes.clone()),
+                        ("/old-b.jpg".into(), b"expired".to_vec()),
+                        ("/fresh-b.jpg".into(), b_bytes.clone()),
+                    ],
+                    behaviour,
+                );
+                let s = setup(AT_ONCE);
+                // Long retry wait proves HTTP 401 does not sleep through archive::RETRY_WAITS.
+                s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+                let calls = Arc::new(Mutex::new(Vec::new()));
+                let calls_bg = calls.clone();
+                let (url_a, url_old_b, url_fresh_b) =
+                    (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+                s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                    let call = {
+                        let mut guard = calls_bg.lock().unwrap();
+                        guard.push(request.account.clone());
+                        guard.len()
+                    };
+                    let b_url = if call == 1 { &url_old_b } else { &url_fresh_b };
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": url_a, "http_headers": {"Referer": "https://www.instagram.com/"}}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": b_url, "http_headers": {"Referer": "https://www.instagram.com/"}}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    Ok(Listed::Whole)
+                })));
+
+                let mut archive = new_archive(&s);
+                archive.account.sign_in = true;
+                let started = Instant::now();
+                let task = s.manager.add_archive(archive);
+                let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+
+                assert_eq!(done.state, State::Completed, "status {status} first start must recover");
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "status {status} must not sleep through RETRY_WAITS"
+                );
+                assert_eq!(calls.lock().unwrap().len(), 2, "status {status}: must re-list once");
+                assert!(calls.lock().unwrap().iter().all(|a| a.sign_in), "sign_in choice must stay unchanged");
+                assert_eq!(path_request_count(&server, "/a.jpg"), 1, "already-saved entry must not be fetched twice");
+                assert_eq!(path_request_count(&server, "/old-b.jpg"), 1);
+                assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 1);
+                assert!(server.requests().iter().all(|r| !r.contains("cookie")), "media fetches never send cookies");
+                assert_eq!(zip_names(&done.path), ["a.jpg", "b.jpg"]);
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+                let mut got_b = Vec::new();
+                zip.by_name("b.jpg").unwrap().read_to_end(&mut got_b).unwrap();
+                assert_eq!(got_b, b_bytes);
+                assert!(!zip_archive::folder_of(&done.path).exists());
+            }
+
+            // 2. Resume after pause: list.jsonl on disk has expired URL for remaining entry.
+            {
+                let a_bytes = b"saved before pause".to_vec();
+                let b_bytes = b"fresh after resume".to_vec();
+                let (entered_b_tx, entered_b_rx) = std::sync::mpsc::channel();
+                let gate = TestGate::default();
+                let _open = gate.open_on_drop();
+                let gate_bg = gate.clone();
+                let paused_once = Arc::new(AtomicBool::new(false));
+                let behaviour = Behaviour {
+                    // First hit on /b.jpg is gated so we can pause; second hit (after resume) returns expired status.
+                    on_path: HashMap::from([(
+                        "/b.jpg".into(),
+                        PathHook::new(move |_| {
+                            if !paused_once.swap(true, Ordering::SeqCst) {
+                                let _ = entered_b_tx.send(());
+                                gate_bg.wait();
+                            }
+                        }),
+                    )]),
+                    path_status: HashMap::from([("/b.jpg".into(), (status, None))]),
+                    ..Behaviour::default()
+                };
+                let server = TestServer::with_files(
+                    vec![
+                        ("/a.jpg".into(), a_bytes.clone()),
+                        ("/b.jpg".into(), b"expired".to_vec()),
+                        ("/fresh-b.jpg".into(), b_bytes.clone()),
+                    ],
+                    behaviour,
+                );
+                let s = setup(AT_ONCE);
+                s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+                let calls = Arc::new(AtomicUsize::new(0));
+                let calls_bg = calls.clone();
+                let (url_a, url_b, url_fresh_b) =
+                    (server.url("/a.jpg"), server.url("/b.jpg"), server.url("/fresh-b.jpg"));
+                s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                    let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                    let b_url = if call == 1 { &url_b } else { &url_fresh_b };
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": url_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": b_url}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    Ok(Listed::Whole)
+                })));
+
+                let task = s.manager.add_archive(new_archive(&s));
+                entered_b_rx.recv_timeout(Duration::from_secs(5)).expect("reached /b.jpg");
+                s.manager.pause(task.id);
+                gate.open();
+                wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+                wait_not_running(&s.manager, task.id).await;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+                s.manager.resume(task.id);
+                let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+                assert_eq!(done.state, State::Completed, "status {status} resume must recover");
+                assert_eq!(calls.load(Ordering::SeqCst), 2, "resume must re-list once on expiry");
+                assert_eq!(path_request_count(&server, "/a.jpg"), 1, "saved file must not be re-fetched");
+                assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 1);
+                assert_eq!(zip_names(&done.path), ["a.jpg", "b.jpg"]);
+            }
+
+            // 3. Restored after restart: persisted Downloading archive reloads as Paused with expired list.jsonl.
+            {
+                let a_bytes = b"already on disk".to_vec();
+                let b_bytes = b"recovered after restart".to_vec();
+                let behaviour = Behaviour {
+                    path_status: HashMap::from([("/old-b.jpg".into(), (status, None))]),
+                    ..Behaviour::default()
+                };
+                let server = TestServer::with_files(
+                    vec![
+                        ("/a.jpg".into(), a_bytes.clone()),
+                        ("/old-b.jpg".into(), b"expired".to_vec()),
+                        ("/fresh-b.jpg".into(), b_bytes.clone()),
+                    ],
+                    behaviour,
+                );
+                let dir = tempfile::tempdir().unwrap();
+                let store = dir.path().join("data").join("downloads.json");
+                std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+                let zip_path = dir.path().join("Downloads").join("someone (Instagram).zip");
+                let folder = zip_archive::folder_of(&zip_path);
+                std::fs::create_dir_all(&folder).unwrap();
+                let initial_lines = [
+                    serde_json::json!({"name": "a.jpg", "url": server.url("/a.jpg")}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": server.url("/old-b.jpg")}).to_string(),
+                ];
+                std::fs::write(folder.join(zip_archive::LIST), initial_lines.join("\n")).unwrap();
+                std::fs::write(folder.join("a.jpg"), &a_bytes).unwrap();
+
+                let persisted = Task {
+                    id: 77,
+                    title: "@someone · Instagram posts".into(),
+                    page_url: "https://www.instagram.com/someone/".into(),
+                    lookup_from: None,
+                    choice: "All posts".into(),
+                    kind: Kind::Archive,
+                    path: zip_path.clone(),
+                    source: Source { url: "https://www.instagram.com/someone/".into(), ..Source::default() },
+                    thumbnail: None,
+                    group: None,
+                    state: State::Downloading,
+                    done: a_bytes.len() as u64,
+                    total: None,
+                    added: 1,
+                    ended: None,
+                    sound: None,
+                    step: None,
+                    account: Some(Account { platform: Platform::Instagram, username: "someone".into(), sign_in: true }),
+                    archive: None,
+                    subtitles: None,
+                };
+                std::fs::write(&store, serde_json::to_vec_pretty(&[persisted]).unwrap()).unwrap();
+
+                let manager = Manager::open(store, Client::new(), Handle::current(), Box::new(|_| {}));
+                manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+                let calls = Arc::new(Mutex::new(Vec::new()));
+                let calls_bg = calls.clone();
+                let (url_a, url_fresh_b) = (server.url("/a.jpg"), server.url("/fresh-b.jpg"));
+                manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                    calls_bg.lock().unwrap().push(request.account.clone());
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": url_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": url_fresh_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    Ok(Listed::Whole)
+                })));
+
+                assert_eq!(manager.get(77).unwrap().state, State::Paused);
+                manager.resume(77);
+                let done = wait_for(&manager, 77, |st| matches!(st, State::Completed | State::Failed(_))).await;
+                assert_eq!(done.state, State::Completed, "status {status} restart recovery must complete");
+                assert_eq!(calls.lock().unwrap().len(), 1);
+                assert!(calls.lock().unwrap()[0].sign_in);
+                assert_eq!(path_request_count(&server, "/a.jpg"), 0, "saved file must not be re-fetched");
+                assert_eq!(path_request_count(&server, "/old-b.jpg"), 1);
+                assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 1);
+                assert_eq!(zip_names(&done.path), ["a.jpg", "b.jpg"]);
+                assert!(!folder.exists());
+            }
+
+            // 4. Try again after failure: all entries refused even after refresh -> RefusedAgain -> Try again lists afresh.
+            {
+                let a_bytes = b"fresh a".to_vec();
+                let b_bytes = b"fresh b".to_vec();
+                let behaviour = Behaviour {
+                    path_status: HashMap::from([
+                        ("/old-a.jpg".into(), (status, None)),
+                        ("/old-b.jpg".into(), (status, None)),
+                        ("/still-a.jpg".into(), (status, None)),
+                        ("/still-b.jpg".into(), (status, None)),
+                    ]),
+                    ..Behaviour::default()
+                };
+                let server = TestServer::with_files(
+                    vec![("/fresh-a.jpg".into(), a_bytes.clone()), ("/fresh-b.jpg".into(), b_bytes.clone())],
+                    behaviour,
+                );
+                let s = setup(AT_ONCE);
+                s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
+                let calls = Arc::new(AtomicUsize::new(0));
+                let calls_bg = calls.clone();
+                let urls = [
+                    (server.url("/old-a.jpg"), server.url("/old-b.jpg")),
+                    (server.url("/still-a.jpg"), server.url("/still-b.jpg")),
+                    (server.url("/fresh-a.jpg"), server.url("/fresh-b.jpg")),
+                ];
+                s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                    let call = calls_bg.fetch_add(1, Ordering::SeqCst);
+                    let (a_url, b_url) = &urls[call.min(2)];
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": a_url}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": b_url}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    Ok(Listed::Whole)
+                })));
+
+                let task = s.manager.add_archive(new_archive(&s));
+                let folder = zip_archive::folder_of(&task.path);
+                let failed =
+                    wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+                wait_not_running(&s.manager, task.id).await;
+
+                assert_eq!(failed.state, State::Failed(DownloadError::RefusedAgain), "status {status}");
+                assert!(TaskView::from(&failed).retryable, "RefusedAgain archive must offer Try again");
+                assert_eq!(calls.load(Ordering::SeqCst), 2, "initial list + one refresh before RefusedAgain");
+                assert!(folder.exists(), "working folder must be kept on RefusedAgain");
+                assert!(!folder.join(format!("a.jpg{}", zip_archive::LEFT_OUT)).exists());
+                assert!(!folder.join(format!("b.jpg{}", zip_archive::LEFT_OUT)).exists());
+
+                let still_a_before = path_request_count(&server, "/still-a.jpg");
+                s.manager.retry(task.id);
+                let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+                assert_eq!(done.state, State::Completed, "status {status} Try again must recover");
+                assert_eq!(calls.load(Ordering::SeqCst), 3, "Try again must refresh list.jsonl before fetching");
+                assert_eq!(
+                    path_request_count(&server, "/still-a.jpg"),
+                    still_a_before,
+                    "Try again must not hit stale URL before refreshing list.jsonl"
+                );
+                assert_eq!(zip_names(&done.path), ["a.jpg", "b.jpg"]);
+                assert!(!folder.exists());
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_marks_persistently_refused_entry_gone_after_one_refresh_and_keeps_404_gone() {
+        use std::sync::atomic::AtomicUsize;
+
+        let ok_bytes = b"already good".to_vec();
+        let rec_bytes = b"recovered after refresh".to_vec();
+        let behaviour = Behaviour {
+            path_status: HashMap::from([
+                ("/missing.jpg".into(), (404, None)),
+                ("/refused-old.jpg".into(), (403, None)),
+                ("/refused-new.jpg".into(), (403, None)),
+                ("/rec-old.jpg".into(), (410, None)),
+            ]),
+            ..Behaviour::default()
+        };
+        let server = TestServer::with_files(
+            vec![("/ok.jpg".into(), ok_bytes.clone()), ("/rec-new.jpg".into(), rec_bytes.clone())],
+            behaviour,
+        );
+        let s = setup(AT_ONCE);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let (u_ok, u_miss, u_ref_old, u_ref_new, u_rec_old, u_rec_new) = (
+            server.url("/ok.jpg"),
+            server.url("/missing.jpg"),
+            server.url("/refused-old.jpg"),
+            server.url("/refused-new.jpg"),
+            server.url("/rec-old.jpg"),
+            server.url("/rec-new.jpg"),
+        );
+        s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+            let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+            let lines = if call == 1 {
+                [
+                    serde_json::json!({"name": "ok.jpg", "url": u_ok}).to_string(),
+                    serde_json::json!({"name": "missing.jpg", "url": u_miss}).to_string(),
+                    serde_json::json!({"name": "refused.jpg", "url": u_ref_old}).to_string(),
+                    serde_json::json!({"name": "recovered.jpg", "url": u_rec_old}).to_string(),
+                ]
+            } else {
+                [
+                    serde_json::json!({"name": "ok.jpg", "url": u_ok}).to_string(),
+                    serde_json::json!({"name": "missing.jpg", "url": u_miss}).to_string(),
+                    serde_json::json!({"name": "refused.jpg", "url": u_ref_new}).to_string(),
+                    serde_json::json!({"name": "recovered.jpg", "url": u_rec_new}).to_string(),
+                ]
+            };
+            write_list_atomically(&request.list, &lines);
+            Ok(Listed::Whole)
+        })));
+
+        let task = s.manager.add_archive(new_archive(&s));
+        let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+
+        assert_eq!(done.state, State::Completed);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "must re-list at most once per run");
+        assert_eq!(path_request_count(&server, "/ok.jpg"), 1, "saved file must not be re-fetched");
+        assert_eq!(path_request_count(&server, "/missing.jpg"), 1, "404 must be marked .gone immediately");
+        assert_eq!(path_request_count(&server, "/refused-old.jpg"), 1);
+        assert_eq!(path_request_count(&server, "/refused-new.jpg"), 1);
+        assert_eq!(path_request_count(&server, "/rec-new.jpg"), 1);
+        assert_eq!(zip_names(&done.path), ["ok.jpg", "recovered.jpg", zip_archive::NOT_SAVED_NOTE]);
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&done.path).unwrap()).unwrap();
+        let mut note = String::new();
+        zip.by_name(zip_archive::NOT_SAVED_NOTE).unwrap().read_to_string(&mut note).unwrap();
+        assert!(note.contains("missing.jpg") && note.contains("refused.jpg"), "{note}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_failed_relisting_keeps_working_folder_and_try_again_lists_afresh() {
+        use std::sync::atomic::AtomicUsize;
+
+        for relist_error in
+            [DownloadError::CouldNotList, DownloadError::SignInAgain(Platform::Instagram), DownloadError::Network]
+        {
+            let a_bytes = b"saved before failure".to_vec();
+            let b_bytes = b"recovered on retry".to_vec();
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), a_bytes.clone()), ("/fresh-b.jpg".into(), b_bytes.clone())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 2 {
+                    return Err(relist_error);
+                }
+                let b_url = if call == 1 { &u_old_b } else { &u_fresh_b };
+                let lines = [
+                    serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": b_url}).to_string(),
+                ];
+                write_list_atomically(&request.list, &lines);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let folder = zip_archive::folder_of(&task.path);
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(relist_error));
+            assert!(TaskView::from(&failed).retryable, "{relist_error:?} must be retryable");
+            assert!(folder.exists() && folder.join("a.jpg").exists(), "working folder and saved file must stay");
+
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            assert_eq!(done.state, State::Completed, "Try again after {relist_error:?} must succeed");
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert_eq!(path_request_count(&server, "/a.jpg"), 1, "saved file must not be re-fetched");
+            assert_eq!(zip_names(&done.path), ["a.jpg", "b.jpg"]);
+            assert!(!folder.exists());
+        }
+
+        // Empty list on second listing fails with NothingToSave and keeps working folder intact.
+        {
+            let a_bytes = b"saved before empty relist".to_vec();
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(vec![("/a.jpg".into(), a_bytes.clone())], behaviour);
+            let s = setup(AT_ONCE);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b) = (server.url("/a.jpg"), server.url("/old-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                } else {
+                    write_list_atomically(&request.list, &[]);
+                }
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let folder = zip_archive::folder_of(&task.path);
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::NothingToSave));
+            assert!(folder.exists() && folder.join("a.jpg").exists(), "working folder must remain on empty relist");
+            assert!(!task.path.exists(), "must not produce an incomplete ZIP");
+        }
+
+        // TaskView and Manager::retry allow retrying refused archive errors (HTTP 401/403).
+        {
+            let server = TestServer::with_files(vec![("/a.jpg".into(), b"ok".to_vec())], Behaviour::default());
+            let s = setup(AT_ONCE);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let u_a = server.url("/a.jpg");
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    return Err(DownloadError::Http(403));
+                }
+                write_list_atomically(&request.list, &[serde_json::json!({"name": "a.jpg", "url": u_a}).to_string()]);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
+            assert!(TaskView::from(&failed).retryable, "archive failed with 403 must be retryable");
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_keeps_a_saved_file_whose_post_is_gone_from_the_new_list() {
+        use std::sync::atomic::AtomicUsize;
+
+        // `fail_second`: the second listing fails, so Try again makes the new list. `pause`: a pause lands as the
+        // second listing ends, so the resume reads only what is on disk.
+        for (fail_second, pause) in [(false, false), (true, false), (false, true)] {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"saved, then deleted there".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relisting_tx, relisting_rx) = std::sync::mpsc::channel();
+            let gate = TestGate::default();
+            let _open = gate.open_on_drop();
+            let gate_bg = gate.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                if call == 2 && fail_second {
+                    return Err(DownloadError::CouldNotList);
+                }
+                if call == 2 && pause {
+                    let _ = relisting_tx.send(());
+                    gate_bg.wait();
+                }
+                let line = serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string();
+                write_list_atomically(&request.list, &[line]);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            if pause {
+                relisting_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+                s.manager.pause(task.id);
+                gate.open();
+                wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+                wait_not_running(&s.manager, task.id).await;
+                s.manager.resume(task.id);
+            } else if fail_second {
+                wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+                wait_not_running(&s.manager, task.id).await;
+                s.manager.retry(task.id);
+            }
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+
+            assert_eq!(done.state, State::Completed, "fail_second {fail_second}, pause {pause}");
+            let mut names = zip_names(&done.path);
+            names.sort();
+            assert_eq!(names, ["a.jpg", "b.jpg"], "fail_second {fail_second}, pause {pause}");
+            assert_eq!(path_request_count(&server, "/a.jpg"), 1, "a saved file is not fetched again");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_pause_cancel_and_close_during_second_listing_stop_cleanly() {
+        use std::sync::atomic::AtomicUsize;
+
+        // 1. Pause during second listing when lister returns Listed::Stopped, then resume.
+        {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"a".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relist_started_tx, relist_started_rx) = std::sync::mpsc::channel();
+            let release_relist = TestGate::default();
+            let _open = release_relist.open_on_drop();
+            let release_bg = release_relist.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                if call == 2 {
+                    let _ = relist_started_tx.send(());
+                    release_bg.wait();
+                    return Ok(Listed::Stopped);
+                }
+                let lines = [
+                    serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string(),
+                ];
+                write_list_atomically(&request.list, &lines);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let folder = zip_archive::folder_of(&task.path);
+            relist_started_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+            s.manager.pause(task.id);
+            release_relist.open();
+            wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 0, "pause must prevent fetching after relist");
+            assert!(folder.exists() && folder.join("a.jpg").exists());
+
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(path_request_count(&server, "/a.jpg"), 1);
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 1);
+        }
+
+        // 2. Pause racing with second listing returning Listed::Whole: stop signal still stands.
+        {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"a".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relist_started_tx, relist_started_rx) = std::sync::mpsc::channel();
+            let release_relist = TestGate::default();
+            let _open = release_relist.open_on_drop();
+            let release_bg = release_relist.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                let _ = relist_started_tx.send(());
+                release_bg.wait();
+                // Even if lister finishes and writes list.jsonl right as pause lands, stop must win.
+                let lines = [
+                    serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string(),
+                ];
+                write_list_atomically(&request.list, &lines);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            relist_started_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+            s.manager.pause(task.id);
+            release_relist.open();
+            wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+            wait_not_running(&s.manager, task.id).await;
+
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Paused);
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 0, "stop check after relist must prevent fetch");
+
+            s.manager.resume(task.id);
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+            assert_eq!(done.state, State::Completed);
+            assert_eq!(path_request_count(&server, "/a.jpg"), 1);
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 1);
+        }
+
+        // 3. Cancel during second listing deletes working folder and frees slot.
+        {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"a".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relist_started_tx, relist_started_rx) = std::sync::mpsc::channel();
+            let release_relist = TestGate::default();
+            let _open = release_relist.open_on_drop();
+            let release_bg = release_relist.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                let _ = relist_started_tx.send(());
+                release_bg.wait();
+                let lines = [
+                    serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string(),
+                ];
+                write_list_atomically(&request.list, &lines);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let folder = zip_archive::folder_of(&task.path);
+            relist_started_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+            s.manager.cancel(task.id);
+            release_relist.open();
+            wait_not_running(&s.manager, task.id).await;
+
+            assert!(s.manager.get(task.id).is_none());
+            assert!(!folder.exists(), "cancel during second listing must delete working folder");
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 0);
+        }
+
+        // 4. Closing Chaya (pause_all_and_wait) during second listing stops cleanly and starts no new work.
+        {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"a".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relist_started_tx, relist_started_rx) = std::sync::mpsc::channel();
+            let release_relist = TestGate::default();
+            let _open = release_relist.open_on_drop();
+            let release_bg = release_relist.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                let _ = relist_started_tx.send(());
+                release_bg.wait();
+                let lines = [
+                    serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                    serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string(),
+                ];
+                write_list_atomically(&request.list, &lines);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            relist_started_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+            let manager = s.manager.clone();
+            let drain = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_secs(3)));
+            for _ in 0..400 {
+                if s.manager.inner.closing.load(Ordering::Acquire) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            release_relist.open();
+
+            assert!(drain.await.unwrap(), "pause_all_and_wait must drain cleanly during second listing");
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Paused);
+            assert_eq!(path_request_count(&server, "/fresh-b.jpg"), 0);
             assert!(lock(&s.manager.inner.running).is_empty());
         }
     }
