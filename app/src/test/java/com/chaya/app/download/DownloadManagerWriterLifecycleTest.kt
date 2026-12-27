@@ -681,4 +681,483 @@ class DownloadManagerWriterLifecycleTest {
         assertTrue(manager.downloads.value.isEmpty())
         assertEquals("stale resume must not start a new transfer after delete", 1, downloader.starts.size)
     }
+
+    /**
+     * Wraps a real [HttpDownloader] while tracking [awaitIdle] vs [awaitStopped] separately and letting tests
+     * pause deterministically inside [holdsSameBytes] or the wait entered by `savedBytesAreSame`.
+     */
+    private class StaleRefreshTrackingDownloader(private val real: HttpDownloader) : MediaDownloader by real {
+        val awaitIdleCount = AtomicInteger(0)
+        val awaitStoppedCount = AtomicInteger(0)
+        val holdsSameBytesUrls = CopyOnWriteArrayList<String>()
+
+        val holdFirstProbe = AtomicBoolean(false)
+        val firstProbeEntered = CountDownLatch(1)
+        val releaseFirstProbe = CountDownLatch(1)
+        val firstProbeLeft = CountDownLatch(1)
+
+        val armHoldAfterNextAwaitStopped = AtomicBoolean(false)
+        val holdNextAwait = AtomicBoolean(false)
+        val heldAwaitEntered = CountDownLatch(1)
+        val releaseHeldAwait = CountDownLatch(1)
+        val heldAwaitLeft = CountDownLatch(1)
+        val heldAwaitWasIdle = AtomicReference<Boolean?>(null)
+
+        override fun awaitIdle(taskId: Long) {
+            awaitIdleCount.incrementAndGet()
+            if (holdNextAwait.compareAndSet(true, false)) {
+                heldAwaitWasIdle.set(true)
+                heldAwaitEntered.countDown()
+                releaseHeldAwait.await(10, TimeUnit.SECONDS)
+                try {
+                    real.awaitIdle(taskId)
+                } finally {
+                    heldAwaitLeft.countDown()
+                }
+                return
+            }
+            real.awaitIdle(taskId)
+        }
+
+        override fun awaitStopped(taskId: Long) {
+            awaitStoppedCount.incrementAndGet()
+            if (holdNextAwait.compareAndSet(true, false)) {
+                heldAwaitWasIdle.set(false)
+                heldAwaitEntered.countDown()
+                releaseHeldAwait.await(10, TimeUnit.SECONDS)
+                try {
+                    real.awaitStopped(taskId)
+                } finally {
+                    heldAwaitLeft.countDown()
+                }
+                return
+            }
+            real.awaitStopped(taskId)
+            if (armHoldAfterNextAwaitStopped.compareAndSet(true, false)) {
+                holdNextAwait.set(true)
+            }
+        }
+
+        override fun holdsSameBytes(
+            url: String,
+            saveFile: File,
+            userAgent: String?,
+            cookies: String?,
+            referer: String?,
+            expectedTotal: Long?,
+        ): Boolean {
+            holdsSameBytesUrls += url
+            if (holdFirstProbe.compareAndSet(true, false)) {
+                firstProbeEntered.countDown()
+                releaseFirstProbe.await(10, TimeUnit.SECONDS)
+                return try {
+                    real.holdsSameBytes(url, saveFile, userAgent, cookies, referer, expectedTotal)
+                } finally {
+                    firstProbeLeft.countDown()
+                }
+            }
+            return real.holdsSameBytes(url, saveFile, userAgent, cookies, referer, expectedTotal)
+        }
+    }
+
+    private fun rangeResponse(data: ByteArray, rangeHeader: String?): MockResponse {
+        val match = rangeHeader?.let { Regex("""bytes=(\d+)-(\d*)""").find(it) }
+        if (match != null) {
+            val from = match.groupValues[1].toInt()
+            val to = match.groupValues[2].toIntOrNull()?.coerceAtMost(data.size - 1) ?: (data.size - 1)
+            return MockResponse()
+                .setResponseCode(206)
+                .setHeader("Content-Range", "bytes $from-$to/${data.size}")
+                .setBody(Buffer().write(data.copyOfRange(from, to + 1)))
+        }
+        return MockResponse()
+            .setResponseCode(200)
+            .setHeader("Content-Length", data.size)
+            .setBody(Buffer().write(data))
+    }
+
+    @Test
+    fun `stale automatic refresh on fresh two-track download does not probe track 2 or stop resumed transfer`() = runBlocking {
+        val picData = ByteArray(1024) { (it * 7 % 251).toByte() }
+        val sndData = ByteArray(1024) { (it * 13 % 251).toByte() }
+        val picIdentity = TrackIdentity(formatId = "137", exactSize = picData.size.toLong(), version = "v1")
+        val sndIdentity = TrackIdentity(formatId = "140", exactSize = sndData.size.toLong(), version = "v1")
+
+        val denySoundOnce = AtomicBoolean(true)
+        val resumedAudioAsked = CountDownLatch(1)
+        val answerResumedAudio = CountDownLatch(1)
+        val filePathRef = AtomicReference<String?>(null)
+
+        val server = MockWebServer().also { servers += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/old-video.mp4" -> {
+                    // Seed partial sound bytes once filePath is assigned so track 2 would be probed by a stale refresh.
+                    filePathRef.get()?.let { path ->
+                        val soundPart = File("$path.sound.part")
+                        if (!soundPart.exists()) {
+                            soundPart.parentFile?.mkdirs()
+                            soundPart.writeBytes(sndData.copyOfRange(0, 128))
+                        }
+                    }
+                    rangeResponse(picData, request.getHeader("Range"))
+                }
+                "/fresh-video.mp4" -> rangeResponse(picData, request.getHeader("Range"))
+                "/old-audio.m4a" -> {
+                    if (denySoundOnce.compareAndSet(true, false)) {
+                        MockResponse().setResponseCode(401)
+                    } else {
+                        resumedAudioAsked.countDown()
+                        answerResumedAudio.await(10, TimeUnit.SECONDS)
+                        rangeResponse(sndData, request.getHeader("Range"))
+                    }
+                }
+                "/fresh-audio.m4a" -> rangeResponse(sndData, request.getHeader("Range"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val downloader = StaleRefreshTrackingDownloader(HttpDownloader(chunkBytesFor = { null }))
+        downloader.holdFirstProbe.set(true)
+        val relookup = Relookup { _, _ ->
+            FreshTracks(
+                picture = FreshTrack(server.url("/fresh-video.mp4").toString(), emptyMap(), picIdentity),
+                sound = FreshTrack(server.url("/fresh-audio.m4a").toString(), emptyMap(), sndIdentity),
+            )
+        }
+        val manager = newManager(downloader, relookup = relookup)
+        manager.restore()
+
+        manager.startDownload(
+            DownloadRequest(
+                url = server.url("/old-video.mp4").toString(),
+                audioUrl = server.url("/old-audio.m4a").toString(),
+                fileName = "fresh-two-track.mp4",
+                mimeType = "video/mp4",
+                title = "Fresh Two Track",
+                pageUrl = "https://example.com/watch",
+                lookup = LookupSource(
+                    url = "https://example.com/watch",
+                    picture = picIdentity,
+                    sound = sndIdentity,
+                ),
+            ),
+        )
+        val task = withTimeout(5_000) { manager.downloads.first { it.size == 1 }.single() }
+        filePathRef.set(task.filePath)
+
+        assertTrue("track 1 holdsSameBytes never entered", downloader.firstProbeEntered.await(10, TimeUnit.SECONDS))
+
+        // Pause and resume while track 1 is blocked inside holdsSameBytes.
+        manager.pauseDownload(task.id)
+        manager.resumeDownload(task.id)
+        assertTrue("resumed audio transfer never asked the server", resumedAudioAsked.await(10, TimeUnit.SECONDS))
+
+        val idleBeforeRelease = downloader.awaitIdleCount.get()
+        downloader.releaseFirstProbe.countDown()
+        assertTrue("track 1 holdsSameBytes never exited", downloader.firstProbeLeft.await(10, TimeUnit.SECONDS))
+        answerResumedAudio.countDown()
+
+        val completed = withTimeout(10_000) {
+            manager.downloads.first { it.singleOrNull()?.state == DownloadState.COMPLETED }.single()
+        }
+        manager.drainBackgroundWork()
+
+        assertArrayEquals(picData + sndData, File(completed.filePath!!).readBytes())
+        assertFalse(
+            "stale refresh must not probe track 2: ${downloader.holdsSameBytesUrls}",
+            downloader.holdsSameBytesUrls.any { it.endsWith("/fresh-audio.m4a") },
+        )
+        assertEquals(
+            "stale refresh must not call awaitIdle while resumed transfer is live",
+            idleBeforeRelease,
+            downloader.awaitIdleCount.get(),
+        )
+    }
+
+    @Test
+    fun `stale automatic refresh after restore and resume does not probe track 2 or stop resumed transfer`() = runBlocking {
+        val picData = ByteArray(1024) { (it * 11 % 251).toByte() }
+        val sndData = ByteArray(1024) { (it * 17 % 251).toByte() }
+        val picIdentity = TrackIdentity(formatId = "137", exactSize = picData.size.toLong(), version = "v1")
+        val sndIdentity = TrackIdentity(formatId = "140", exactSize = sndData.size.toLong(), version = "v1")
+
+        val denySoundOnce = AtomicBoolean(true)
+        val firstAudioAsked = CountDownLatch(1)
+        val releaseFirstAudio = CountDownLatch(1)
+        val resumedAudioAsked = CountDownLatch(1)
+        val answerResumedAudio = CountDownLatch(1)
+        val audioRequests = AtomicInteger(0)
+
+        val server = MockWebServer().also { servers += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/old-video.mp4" -> rangeResponse(picData, request.getHeader("Range"))
+                "/fresh-video.mp4" -> rangeResponse(picData, request.getHeader("Range"))
+                "/old-audio.m4a" -> {
+                    when (audioRequests.getAndIncrement()) {
+                        0 -> {
+                            firstAudioAsked.countDown()
+                            releaseFirstAudio.await(10, TimeUnit.SECONDS)
+                            MockResponse().setResponseCode(500)
+                        }
+                        else -> {
+                            if (denySoundOnce.compareAndSet(true, false)) {
+                                MockResponse().setResponseCode(403)
+                            } else {
+                                resumedAudioAsked.countDown()
+                                answerResumedAudio.await(10, TimeUnit.SECONDS)
+                                rangeResponse(sndData, request.getHeader("Range"))
+                            }
+                        }
+                    }
+                }
+                "/fresh-audio.m4a" -> rangeResponse(sndData, request.getHeader("Range"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        // Session 1: finish picture, pause while audio starts, persist to Room, and shut down.
+        val firstManager = newManager(HttpDownloader(chunkBytesFor = { null }))
+        firstManager.restore()
+        firstManager.startDownload(
+            DownloadRequest(
+                url = server.url("/old-video.mp4").toString(),
+                audioUrl = server.url("/old-audio.m4a").toString(),
+                fileName = "restored-two-track.mp4",
+                mimeType = "video/mp4",
+                title = "Restored Two Track",
+                pageUrl = "https://example.com/watch",
+                lookup = LookupSource(
+                    url = "https://example.com/watch",
+                    picture = picIdentity,
+                    sound = sndIdentity,
+                ),
+            ),
+        )
+        assertTrue("first session never reached audio track", firstAudioAsked.await(10, TimeUnit.SECONDS))
+        val task = firstManager.downloads.value.single()
+        firstManager.pauseDownload(task.id)
+        releaseFirstAudio.countDown()
+        firstManager.drainBackgroundWork()
+
+        // Seed partial sound bytes on disk before restoring so track 2 has bytes to probe.
+        File("${task.filePath!!}.sound.part").writeBytes(sndData.copyOfRange(0, 128))
+
+        // Session 2: restore from Room, resume, hit 403 -> automatic refresh, pause + resume while track 1 probes.
+        val downloader = StaleRefreshTrackingDownloader(HttpDownloader(chunkBytesFor = { null }))
+        downloader.holdFirstProbe.set(true)
+        val relookup = Relookup { _, _ ->
+            FreshTracks(
+                picture = FreshTrack(server.url("/fresh-video.mp4").toString(), emptyMap(), picIdentity),
+                sound = FreshTrack(server.url("/fresh-audio.m4a").toString(), emptyMap(), sndIdentity),
+            )
+        }
+        val restoredManager = newManager(downloader, relookup = relookup)
+        restoredManager.restore()
+        assertEquals(DownloadState.PAUSED, restoredManager.downloads.value.single().state)
+
+        restoredManager.resumeDownload(task.id)
+        assertTrue("track 1 holdsSameBytes never entered after restore", downloader.firstProbeEntered.await(10, TimeUnit.SECONDS))
+
+        restoredManager.pauseDownload(task.id)
+        restoredManager.resumeDownload(task.id)
+        assertTrue("resumed audio transfer never asked the server", resumedAudioAsked.await(10, TimeUnit.SECONDS))
+
+        val idleBeforeRelease = downloader.awaitIdleCount.get()
+        downloader.releaseFirstProbe.countDown()
+        assertTrue("track 1 holdsSameBytes never exited", downloader.firstProbeLeft.await(10, TimeUnit.SECONDS))
+        answerResumedAudio.countDown()
+
+        val completed = withTimeout(10_000) {
+            restoredManager.downloads.first { it.singleOrNull()?.state == DownloadState.COMPLETED }.single()
+        }
+        restoredManager.drainBackgroundWork()
+
+        assertArrayEquals(picData + sndData, File(completed.filePath!!).readBytes())
+        assertFalse(
+            "stale refresh must not probe track 2: ${downloader.holdsSameBytesUrls}",
+            downloader.holdsSameBytesUrls.any { it.endsWith("/fresh-audio.m4a") },
+        )
+        assertEquals(
+            "stale refresh must not call awaitIdle while resumed transfer is live",
+            idleBeforeRelease,
+            downloader.awaitIdleCount.get(),
+        )
+    }
+
+    @Test
+    fun `stale eager Try again refresh on denied two-track download does not probe track 2 or stop resumed transfer`() = runBlocking {
+        val picData = ByteArray(1024) { (it * 19 % 251).toByte() }
+        val sndData = ByteArray(1024) { (it * 29 % 251).toByte() }
+        val picIdentity = TrackIdentity(formatId = "137", exactSize = picData.size.toLong(), version = "v1")
+        val sndIdentity = TrackIdentity(formatId = "140", exactSize = sndData.size.toLong(), version = "v1")
+
+        val denyFreshAudioOnce = AtomicBoolean(true)
+        val resumedAudioAsked = CountDownLatch(1)
+        val answerResumedAudio = CountDownLatch(1)
+        val lookupCount = AtomicInteger(0)
+
+        val server = MockWebServer().also { servers += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/old-video.mp4", "/fresh-video-1.mp4", "/fresh-video-2.mp4" ->
+                    rangeResponse(picData, request.getHeader("Range"))
+                "/old-audio.m4a" -> MockResponse().setResponseCode(403)
+                "/fresh-audio-1.m4a" -> {
+                    if (denyFreshAudioOnce.compareAndSet(true, false)) {
+                        MockResponse().setResponseCode(403)
+                    } else {
+                        resumedAudioAsked.countDown()
+                        answerResumedAudio.await(10, TimeUnit.SECONDS)
+                        rangeResponse(sndData, request.getHeader("Range"))
+                    }
+                }
+                "/fresh-audio-2.m4a" -> rangeResponse(sndData, request.getHeader("Range"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val downloader = StaleRefreshTrackingDownloader(HttpDownloader(chunkBytesFor = { null }))
+        val relookup = Relookup { _, _ ->
+            val n = lookupCount.incrementAndGet()
+            FreshTracks(
+                picture = FreshTrack(server.url("/fresh-video-$n.mp4").toString(), emptyMap(), picIdentity),
+                sound = FreshTrack(server.url("/fresh-audio-$n.m4a").toString(), emptyMap(), sndIdentity),
+            )
+        }
+        val manager = newManager(downloader, relookup = relookup)
+        manager.restore()
+
+        manager.startDownload(
+            DownloadRequest(
+                url = server.url("/old-video.mp4").toString(),
+                audioUrl = server.url("/old-audio.m4a").toString(),
+                fileName = "try-again-two-track.mp4",
+                mimeType = "video/mp4",
+                title = "Try Again Two Track",
+                pageUrl = "https://example.com/watch",
+                lookup = LookupSource(
+                    url = "https://example.com/watch",
+                    picture = picIdentity,
+                    sound = sndIdentity,
+                ),
+            ),
+        )
+
+        // Wait until first 403 triggers automatic refresh (#1) and second 403 fails with RefusedAgain.
+        val failed = withTimeout(10_000) {
+            manager.downloads.first { it.singleOrNull()?.state == DownloadState.FAILED }.single()
+        }
+        assertEquals(1, lookupCount.get())
+        // Seed partial sound bytes on disk so track 2 would be probed on Try again (#2).
+        File("${failed.filePath!!}.sound.part").writeBytes(sndData.copyOfRange(0, 128))
+        downloader.holdsSameBytesUrls.clear()
+        downloader.holdFirstProbe.set(true)
+
+        // Tap Try again -> resumeEngineTask enters refreshAddresses eagerly.
+        manager.resumeDownload(failed.id)
+        assertTrue("track 1 holdsSameBytes never entered on Try again", downloader.firstProbeEntered.await(10, TimeUnit.SECONDS))
+
+        // Pause and resume while track 1 is blocked inside holdsSameBytes.
+        manager.pauseDownload(failed.id)
+        manager.resumeDownload(failed.id)
+        assertTrue("resumed audio transfer never asked the server", resumedAudioAsked.await(10, TimeUnit.SECONDS))
+
+        val idleBeforeRelease = downloader.awaitIdleCount.get()
+        downloader.releaseFirstProbe.countDown()
+        assertTrue("track 1 holdsSameBytes never exited", downloader.firstProbeLeft.await(10, TimeUnit.SECONDS))
+        answerResumedAudio.countDown()
+
+        val completed = withTimeout(10_000) {
+            manager.downloads.first { it.singleOrNull()?.state == DownloadState.COMPLETED }.single()
+        }
+        manager.drainBackgroundWork()
+
+        assertArrayEquals(picData + sndData, File(completed.filePath!!).readBytes())
+        assertFalse(
+            "stale Try again refresh must not probe track 2: ${downloader.holdsSameBytesUrls}",
+            downloader.holdsSameBytesUrls.any { it.endsWith("/fresh-audio-2.m4a") },
+        )
+        assertEquals(
+            "stale Try again refresh must not call awaitIdle while resumed transfer is live",
+            idleBeforeRelease,
+            downloader.awaitIdleCount.get(),
+        )
+    }
+
+    @Test
+    fun `savedBytesAreSame uses awaitStopped so a pause and resume before probing never kills the resumed transfer`() = runBlocking {
+        val data = ByteArray(1024) { (it * 31 % 251).toByte() }
+        val identity = TrackIdentity(formatId = "22", exactSize = data.size.toLong(), version = "v1")
+        val denyOnce = AtomicBoolean(true)
+        val resumedAsked = CountDownLatch(1)
+        val answerResumed = CountDownLatch(1)
+
+        val server = MockWebServer().also { servers += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/old.mp4" -> {
+                    if (denyOnce.compareAndSet(true, false)) {
+                        MockResponse().setResponseCode(401)
+                    } else {
+                        resumedAsked.countDown()
+                        answerResumed.await(10, TimeUnit.SECONDS)
+                        rangeResponse(data, request.getHeader("Range"))
+                    }
+                }
+                "/fresh.mp4" -> rangeResponse(data, request.getHeader("Range"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+
+        val downloader = StaleRefreshTrackingDownloader(HttpDownloader(chunkBytesFor = { null }))
+        val relookup = Relookup { _, _ ->
+            // Arm the hold so the wait inside savedBytesAreSame (immediately after refreshAddresses's own awaitStopped)
+            // pauses right before calling the real downloader wait.
+            downloader.armHoldAfterNextAwaitStopped.set(true)
+            FreshTracks(
+                picture = FreshTrack(server.url("/fresh.mp4").toString(), emptyMap(), identity),
+                sound = null,
+            )
+        }
+        val manager = newManager(downloader, relookup = relookup)
+        manager.restore()
+
+        manager.startDownload(
+            DownloadRequest(
+                url = server.url("/old.mp4").toString(),
+                fileName = "saved-bytes-await-stopped.mp4",
+                mimeType = "video/mp4",
+                title = "Saved Bytes Await Stopped",
+                pageUrl = "https://example.com/watch",
+                lookup = LookupSource(url = "https://example.com/watch", picture = identity),
+            ),
+        )
+
+        assertTrue("savedBytesAreSame wait never entered", downloader.heldAwaitEntered.await(10, TimeUnit.SECONDS))
+        val taskId = manager.downloads.value.single().id
+
+        // Pause and resume while savedBytesAreSame is about to wait, so a new live transfer is active.
+        manager.pauseDownload(taskId)
+        manager.resumeDownload(taskId)
+        assertTrue("resumed transfer never asked the server", resumedAsked.await(10, TimeUnit.SECONDS))
+
+        // Release savedBytesAreSame's wait; awaitStopped must leave the resumed transfer alive.
+        downloader.releaseHeldAwait.countDown()
+        assertTrue("savedBytesAreSame wait never exited", downloader.heldAwaitLeft.await(10, TimeUnit.SECONDS))
+        answerResumed.countDown()
+
+        val completed = withTimeout(10_000) {
+            manager.downloads.first { it.singleOrNull()?.state == DownloadState.COMPLETED }.single()
+        }
+        manager.drainBackgroundWork()
+
+        assertEquals("savedBytesAreSame must call awaitStopped, not awaitIdle", false, downloader.heldAwaitWasIdle.get())
+        assertArrayEquals(data, File(completed.filePath!!).readBytes())
+    }
 }
