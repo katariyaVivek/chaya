@@ -482,3 +482,307 @@ test('#find-files says who receives the words, in its tooltip and its descriptio
   bothSay();
   assert.ok(SUGGESTED['Internet Archive torrents'], 'SUGGESTED remains available');
 });
+
+test('inline Save… sets disclosure attributes, hands focus to the card, routes Tab/Shift+Tab, toggles collapse, and resets aria-expanded on leaveRow', async (t) => {
+  let pendingResolve;
+  const { app, rows: [pageRow, linkRow, fileRow] } = await searchFor(
+    t,
+    [
+      found('first-page', { page: true }),
+      found('second-link', { link: true }),
+      found('third-file.mp4'),
+    ],
+    {
+      look_up: ({ url }) => {
+        if (url.endsWith('/first-page')) {
+          return {
+            kind: 'found',
+            title: 'First Page Video',
+            author: 'Channel',
+            duration: null,
+            thumbnail: null,
+            live: false,
+            signIn: null,
+            choices: [
+              { label: '720p', detail: 'MP4', audioOnly: false },
+              { label: 'Audio only', detail: 'M4A', audioOnly: true },
+            ],
+          };
+        }
+        return new Promise((resolve) => (pendingResolve = resolve));
+      },
+    },
+  );
+
+  const { doc } = app;
+  const pageState = pageRow.querySelector('.found__state');
+  const linkState = linkRow.querySelector('.found__state');
+  const pageButtons = [...pageRow.querySelectorAll('.found__action button')];
+  const [pageOpenBtn, pageSaveBtn] = pageButtons;
+  const linkSaveBtn = [...linkRow.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+  const fileSaveBtn = fileRow.querySelector('.found__action button');
+
+  // Unique IDs and initial disclosure attributes on both page and link rows
+  assert.ok(pageState.id, 'page row .found__state must have an id');
+  assert.ok(linkState.id, 'link row .found__state must have an id');
+  assert.notEqual(pageState.id, linkState.id, 'each inline row .found__state must have a unique id');
+  assert.equal(pageSaveBtn.getAttribute('aria-controls'), pageState.id);
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(linkSaveBtn.getAttribute('aria-controls'), linkState.id);
+  assert.equal(linkSaveBtn.getAttribute('aria-expanded'), 'false');
+
+  // Activating Save… expands the card, sets aria-expanded="true", and focuses the mounted card (tabindex="-1")
+  pageSaveBtn.focus();
+  pageSaveBtn.click();
+  await tick();
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'true');
+  const card = pageState.querySelector('.card');
+  assert.ok(card, 'expected inline lookup card');
+  assert.equal(card.getAttribute('tabindex'), '-1');
+  assertSameEl(doc.activeElement, card, 'opening inline lookup must move focus to mounted card');
+
+  // Shift+Tab from mounted card returns focus to Save…
+  const shiftFromCard = app.makeEvent('keydown', { key: 'Tab', shiftKey: true });
+  card.dispatchEvent(shiftFromCard);
+  assert.equal(shiftFromCard.defaultPrevented, true);
+  assertSameEl(doc.activeElement, pageSaveBtn, 'Shift+Tab from inline card must return to Save…');
+
+  // Tab from expanded Save… moves into the first tabbable control inside .found__state
+  const tabFromSave = app.makeEvent('keydown', { key: 'Tab' });
+  pageSaveBtn.dispatchEvent(tabFromSave);
+  assert.equal(tabFromSave.defaultPrevented, true);
+  const firstRadio = pageState.querySelector('[role="radio"][aria-checked="true"]');
+  assert.ok(firstRadio);
+  assertSameEl(doc.activeElement, firstRadio, 'Tab from expanded Save… must enter .found__state');
+
+  // Shift+Tab from first focusable control inside .found__state returns to Save…
+  const shiftFromFirst = app.makeEvent('keydown', { key: 'Tab', shiftKey: true });
+  firstRadio.dispatchEvent(shiftFromFirst);
+  assert.equal(shiftFromFirst.defaultPrevented, true);
+  assertSameEl(doc.activeElement, pageSaveBtn, 'Shift+Tab from first control in .found__state must return to Save…');
+
+  // Tab from last focusable control inside .found__state exits to next row (not looping back to Open page / Save…)
+  const inlineSaveBtn = [...pageState.querySelectorAll('.card__save .dl')].find((b) => !b.hidden);
+  assert.ok(inlineSaveBtn, 'expected visible Save button in inline card');
+  inlineSaveBtn.focus();
+  const tabFromLast = app.makeEvent('keydown', { key: 'Tab' });
+  inlineSaveBtn.dispatchEvent(tabFromLast);
+  assert.equal(tabFromLast.defaultPrevented, true);
+  const linkOpenBtn = [...linkRow.querySelectorAll('.found__action button')][0];
+  assertSameEl(doc.activeElement, linkOpenBtn, 'Tab past last inline card control must move to next row');
+  assert.notEqual(doc.activeElement, pageOpenBtn, 'Tab must not loop back to Open page');
+  assert.notEqual(doc.activeElement, pageSaveBtn, 'Tab must not loop back to Save…');
+
+  // Shift+Tab from Open page of an expanded row must leave the row instead of entering its own .found__state
+  pageOpenBtn.focus();
+  const shiftFromOpenPage = app.makeEvent('keydown', { key: 'Tab', shiftKey: true });
+  pageOpenBtn.dispatchEvent(shiftFromOpenPage);
+  assert.equal(shiftFromOpenPage.defaultPrevented, true);
+  assert.ok(!pageRow.contains(doc.activeElement), 'Shift+Tab from Open page must not jump into its own .found__state');
+
+  // Activating Save… again while open collapses the card and resets aria-expanded="false"
+  pageSaveBtn.focus();
+  pageSaveBtn.click();
+  await tick();
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(pageState.children.length, 0, 'toggling Save… while open must collapse inline card');
+  assertSameEl(doc.activeElement, pageSaveBtn, 'collapsing via Save… must keep focus on Save…');
+
+  // Opening a waiting lookup on linkRow, then starting a lookup on pageRow triggers leaveRow() and resets linkRow aria-expanded="false"
+  linkSaveBtn.focus();
+  linkSaveBtn.click();
+  await tick();
+  assert.equal(linkSaveBtn.getAttribute('aria-expanded'), 'true');
+  const linkCard = linkState.querySelector('.card');
+  assert.ok(linkCard);
+  assertSameEl(doc.activeElement, linkCard, 'link row inline lookup must also focus mounted card');
+
+  // While loading (no focusable children in card), Tab from card exits to fileRow instead of looping back to row actions
+  const tabFromLoadingCard = app.makeEvent('keydown', { key: 'Tab' });
+  linkCard.dispatchEvent(tabFromLoadingCard);
+  assert.equal(tabFromLoadingCard.defaultPrevented, true);
+  assertSameEl(doc.activeElement, fileSaveBtn, 'Tab from empty/loading inline card must move to next row');
+
+  // Now open pageRow while linkRow is still waiting -> leaveRow clears linkRow and resets its aria-expanded
+  pageSaveBtn.click();
+  await tick();
+  assert.equal(linkState.children.length, 0, 'leaveRow must clear waiting linkRow');
+  assert.equal(linkSaveBtn.getAttribute('aria-expanded'), 'false', 'leaveRow must reset aria-expanded="false" on cleared waiting row');
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'true');
+  pendingResolve?.({ kind: 'failed', reason: 'nothing_here', message: 'Late answer', signIn: null });
+  await tick();
+  assert.equal(linkState.children.length, 0, 'late answer for cleared waiting row must not remount');
+});
+
+test('Escape collapses an open inline lookup card and restores focus to Save… before a second Escape closes #files', async (t) => {
+  let pendingResolve;
+  const { app, rows: [pageRow, waitingRow] } = await searchFor(
+    t,
+    [found('story', { page: true }), found('slow', { link: true })],
+    {
+      look_up: ({ url }) => {
+        if (url.endsWith('/slow')) return new Promise((resolve) => (pendingResolve = resolve));
+        return {
+          kind: 'found',
+          title: 'Moon walk',
+          author: null,
+          duration: null,
+          thumbnail: null,
+          live: false,
+          signIn: null,
+          choices: [{ label: '720p', detail: 'MP4', audioOnly: false }],
+        };
+      },
+      read_sites: () => [],
+      stop_finding_files: () => null,
+    },
+  );
+
+  const { doc } = app;
+  const filesBox = doc.getElementById('files');
+  const address = doc.getElementById('address');
+  const pageState = pageRow.querySelector('.found__state');
+  const pageSaveBtn = [...pageRow.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+  const waitingState = waitingRow.querySelector('.found__state');
+  const waitingSaveBtn = [...waitingRow.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+
+  // Open inline card on pageRow, then also open Your sites (#files-sites)
+  pageSaveBtn.focus();
+  pageSaveBtn.click();
+  await tick();
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'true');
+  assert.ok(pageState.querySelector('.card'));
+
+  const manageBtn = filesBox.querySelector('.files__manage');
+  const sitesPanel = doc.getElementById('files-sites');
+  manageBtn.click();
+  await tick();
+  assert.equal(sitesPanel.hidden, false, '#files-sites should open');
+
+  // Escape #1 closes #files-sites first (preserving #417 order) while leaving inline card open
+  doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(sitesPanel.hidden, true, 'Escape must close #files-sites before inline card');
+  assertSameEl(doc.activeElement, manageBtn, 'closing #files-sites must restore focus to .files__manage');
+  assert.ok(pageState.querySelector('.card'), 'inline card must remain open after closing #files-sites');
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'true');
+
+  // Escape #2 collapses the inline card, restores focus to Save…, and keeps #files visible
+  doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(pageState.children.length, 0, 'Escape must collapse open inline card');
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'false', 'Escape collapse must set aria-expanded="false"');
+  assert.equal(filesBox.hidden, false, '#files must stay visible when collapsing inline card');
+  assertSameEl(doc.activeElement, pageSaveBtn, 'Escape collapse must restore focus to Save…');
+
+  // Also test Escape collapsing an in-flight inline lookup before it resolves
+  waitingSaveBtn.focus();
+  waitingSaveBtn.click();
+  await tick();
+  assert.equal(waitingSaveBtn.getAttribute('aria-expanded'), 'true');
+  doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(waitingState.children.length, 0);
+  assert.equal(waitingSaveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(filesBox.hidden, false);
+  assertSameEl(doc.activeElement, waitingSaveBtn, 'Escape on in-flight inline card must restore focus to Save…');
+  pendingResolve?.({ kind: 'found', title: 'Late', choices: [{ label: '720p', detail: 'MP4' }] });
+  await tick();
+  assert.equal(waitingState.children.length, 0, 'cancelled in-flight lookup must not reappear');
+
+  // Next Escape closes #files and restores focus to #address
+  doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(filesBox.hidden, true, 'second Escape must close #files');
+  assertSameEl(doc.activeElement, address, 'closing #files must return focus to #address');
+});
+
+test('Try again and Use my sign-in keep focus inside the lookup container in both inline rows and #result', async (t) => {
+  let inlineAttempts = 0;
+  const { app, rows: [row] } = await searchFor(t, [found('protected', { page: true })], {
+    recognise_link: ({ text }) => ({
+      kind: 'media',
+      platform: 'youtube',
+      id: 'abc',
+      url: text,
+      site: 'YouTube',
+      lookingFor: 'video',
+    }),
+    look_up: ({ useSignIn }) => {
+      inlineAttempts += 1;
+      if (useSignIn) {
+        return {
+          kind: 'found',
+          title: 'Signed-in Video',
+          author: 'Creator',
+          choices: [{ label: '720p', detail: 'MP4', audioOnly: false }],
+        };
+      }
+      return {
+        kind: 'failed',
+        reason: 'network',
+        signIn: 'use',
+        message: 'Temporary failure, try again or use sign-in.',
+      };
+    },
+  });
+
+  const { doc } = app;
+  const place = row.querySelector('.found__state');
+  const saveBtn = [...row.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+
+  // 1. Inline row: Try again keeps focus on the replacement card inside .found__state (never document.body)
+  saveBtn.focus();
+  saveBtn.click();
+  await tick();
+  const inlineTryAgain = [...place.querySelectorAll('.card__actions button')].find((b) => b.textContent === 'Try again');
+  assert.ok(inlineTryAgain, 'expected Try again button in inline row');
+  inlineTryAgain.focus();
+  assertSameEl(doc.activeElement, inlineTryAgain);
+  inlineTryAgain.click();
+  assert.notEqual(doc.activeElement, doc.body, 'inline Try again must never drop focus to document.body');
+  assert.ok(place.contains(doc.activeElement), 'inline Try again must keep focus inside .found__state');
+  assertSameEl(doc.activeElement, place.querySelector('.card'), 'inline Try again must focus replacement card');
+  await tick();
+  assert.ok(place.contains(doc.activeElement), 'focus stays inside .found__state after retry settles');
+
+  // 2. Inline row: Use my sign-in keeps focus on the replacement card inside .found__state
+  const inlineSignIn = [...place.querySelectorAll('.card__actions button')].find((b) => b.textContent === 'Use my sign-in');
+  assert.ok(inlineSignIn, 'expected Use my sign-in button in inline row');
+  inlineSignIn.focus();
+  inlineSignIn.click();
+  assert.notEqual(doc.activeElement, doc.body, 'inline Use my sign-in must never drop focus to document.body');
+  assert.ok(place.contains(doc.activeElement), 'inline Use my sign-in must keep focus inside .found__state');
+  assertSameEl(doc.activeElement, place.querySelector('.card'), 'inline Use my sign-in must focus replacement card');
+  await tick();
+  assert.equal(place.querySelector('.card__title').textContent, 'Signed-in Video');
+  assert.ok(place.contains(doc.activeElement));
+
+  // 3. Top-level #result: Try again and Use my sign-in keep focus inside #result (never document.body)
+  doc.querySelector('.files__close').click();
+  await tick();
+  const result = doc.getElementById('result');
+  const address = doc.getElementById('address');
+  address.value = 'https://www.youtube.com/watch?v=abc';
+  doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+  await until(() => result.querySelector('.card--failed') !== null, 'top-level failed lookup card');
+
+  const topTryAgain = [...result.querySelectorAll('.card__actions button')].find((b) => b.textContent === 'Try again');
+  assert.ok(topTryAgain, 'expected Try again button in #result');
+  topTryAgain.focus();
+  assertSameEl(doc.activeElement, topTryAgain);
+  topTryAgain.click();
+  assert.notEqual(doc.activeElement, doc.body, '#result Try again must never drop focus to document.body');
+  assert.ok(result.contains(doc.activeElement), '#result Try again must keep focus inside #result');
+  assertSameEl(doc.activeElement, result.querySelector('.card'), '#result Try again must focus replacement card');
+  await tick();
+
+  const topSignIn = [...result.querySelectorAll('.card__actions button')].find((b) => b.textContent === 'Use my sign-in');
+  assert.ok(topSignIn, 'expected Use my sign-in button in #result');
+  topSignIn.focus();
+  topSignIn.click();
+  assert.notEqual(doc.activeElement, doc.body, '#result Use my sign-in must never drop focus to document.body');
+  assert.ok(result.contains(doc.activeElement), '#result Use my sign-in must keep focus inside #result');
+  assertSameEl(doc.activeElement, result.querySelector('.card'), '#result Use my sign-in must focus replacement card');
+  await tick();
+  assert.equal(result.querySelector('.card__title').textContent, 'Signed-in Video');
+  assert.ok(result.contains(doc.activeElement));
+  assert.ok(inlineAttempts >= 4);
+});
+

@@ -248,7 +248,7 @@ export function siteName(address) {
  * `clock` write a size and a length; `shown(on)` hears whether the search is on Home; `remembered(key, fallback)` and
  * `remember(key, value)` keep the person's sites in the window's storage.
  */
-export function fileSearch({ box, offer, address, invoke, saveButton, pill, finding, openFolder, lookUp, home, size, clock, shown, remembered, remember }) {
+export function fileSearch({ box, offer, address, invoke, saveButton, pill, finding, openFolder, lookUp, cancelLookUp, home, size, clock, shown, remembered, remember }) {
   const list = box.querySelector('.files__found');
   const kinds = box.querySelector('.files__kinds');
   const says = box.querySelector('.files__summary');
@@ -276,6 +276,157 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   let readings = 0;
   /** The files on show, by address, so an answer that comes later keeps each button as it is. */
   let items = new Map();
+  let inlineStates = 0;
+
+  const TABBABLE = 'a[href], button, input, select, textarea, [tabindex]';
+
+  function isVisibleFocusable(el) {
+    if (!el || !el.isConnected || el.disabled) return false;
+    if (el.tabIndex < 0) return false;
+    const ti = el.getAttribute('tabindex');
+    if (ti !== null && Number(ti) < 0) return false;
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hidden || cur.inert) return false;
+      if (document.body.classList.contains('finding-files') && (cur.classList.contains('hero') || cur.classList.contains('shelf'))) {
+        return false;
+      }
+    }
+    if (typeof el.getClientRects === 'function') return el.getClientRects().length > 0;
+    return el.offsetParent !== null;
+  }
+
+  function tabbablesIn(root) {
+    return root ? [...root.querySelectorAll(TABBABLE)].filter(isVisibleFocusable) : [];
+  }
+
+  function inlineToggleOf(row) {
+    const place = row?.querySelector('.found__state');
+    if (!place?.id) return null;
+    const toggle = row.querySelector('.found__action button[aria-controls]');
+    return toggle && toggle.getAttribute('aria-controls') === place.id ? toggle : null;
+  }
+
+  function isInlineOpen(row) {
+    const place = row?.querySelector('.found__state');
+    const toggle = inlineToggleOf(row);
+    return Boolean(toggle && (place?.querySelector('.card') || toggle.getAttribute('aria-expanded') === 'true'));
+  }
+
+  function collapseRow(row, { restoreFocus = true } = {}) {
+    const place = row?.querySelector('.found__state');
+    const toggle = inlineToggleOf(row);
+    if (!place || !toggle) return false;
+    if (!place.querySelector('.card') && toggle.getAttribute('aria-expanded') !== 'true') return false;
+    cancelLookUp?.(place);
+    if (restoreFocus || place.contains(document.activeElement)) toggle.focus();
+    place.replaceChildren();
+    toggle.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+
+  function collapseInline() {
+    if (!run) return false;
+    const activeRow = document.activeElement?.closest?.('.found__item');
+    if (activeRow && list.contains(activeRow) && isInlineOpen(activeRow)) {
+      return collapseRow(activeRow, { restoreFocus: true });
+    }
+    for (const row of list.children) {
+      if (isInlineOpen(row)) return collapseRow(row, { restoreFocus: true });
+    }
+    return false;
+  }
+
+  function findNextFocusableAfter(row) {
+    const rows = [...list.children];
+    const idx = rows.indexOf(row);
+    for (let i = idx + 1; i < rows.length; i++) {
+      const next = tabbablesIn(rows[i].querySelector('.found__action'))[0] ?? tabbablesIn(rows[i])[0];
+      if (next) return next;
+    }
+    if (!failed.hidden) {
+      const retry = tabbablesIn(failed)[0];
+      if (retry) return retry;
+    }
+    const all = tabbablesIn(document.body);
+    let lastInBox = -1;
+    for (let i = 0; i < all.length; i++) {
+      if (box.contains(all[i])) lastInBox = i;
+    }
+    if (lastInBox >= 0 && lastInBox + 1 < all.length) return all[lastInBox + 1];
+    return all.find((el) => !row.contains(el)) ?? address;
+  }
+
+  function findPrevFocusableBefore(row) {
+    const rows = [...list.children];
+    const idx = rows.indexOf(row);
+    for (let i = idx - 1; i >= 0; i--) {
+      const prevRow = rows[i];
+      if (isInlineOpen(prevRow)) {
+        const prevPlace = prevRow.querySelector('.found__state');
+        const inside = tabbablesIn(prevPlace);
+        const target = inside.at(-1) ?? prevPlace.querySelector('.card');
+        if (target) return target;
+      }
+      const prevActions = tabbablesIn(prevRow.querySelector('.found__action'));
+      if (prevActions.length) return prevActions.at(-1);
+    }
+    const inBox = tabbablesIn(box);
+    let beforeList = null;
+    for (const el of inBox) {
+      if (list.contains(el)) break;
+      beforeList = el;
+    }
+    return beforeList ?? address;
+  }
+
+  list.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const active = document.activeElement;
+    const row = active?.closest?.('.found__item');
+    if (!row || !list.contains(row)) return;
+    const place = row.querySelector('.found__state');
+    const action = row.querySelector('.found__action');
+    const toggle = inlineToggleOf(row);
+    const card = place?.querySelector('.card') ?? null;
+
+    if (place?.contains(active)) {
+      const inside = tabbablesIn(place);
+      if (event.shiftKey) {
+        if (toggle && (active === card || inside.length === 0 || active === inside[0])) {
+          event.preventDefault();
+          toggle.focus();
+        }
+      } else if (inside.length === 0 || active === inside.at(-1)) {
+        event.preventDefault();
+        findNextFocusableAfter(row)?.focus();
+      }
+      return;
+    }
+
+    if (action?.contains(active)) {
+      const actions = tabbablesIn(action);
+      if (!event.shiftKey) {
+        if (toggle && active === toggle && card) {
+          event.preventDefault();
+          (tabbablesIn(place)[0] ?? card).focus();
+          return;
+        }
+        const rows = [...list.children];
+        const nextRow = rows[rows.indexOf(row) + 1];
+        if (active === actions.at(-1) && nextRow && isInlineOpen(nextRow)) {
+          event.preventDefault();
+          findNextFocusableAfter(row)?.focus();
+        }
+      } else if (active === actions[0]) {
+        const rows = [...list.children];
+        const prevRow = rows[rows.indexOf(row) - 1];
+        if (card || (prevRow && isInlineOpen(prevRow))) {
+          event.preventDefault();
+          findPrevFocusableBefore(row)?.focus();
+        }
+      }
+    }
+  });
 
   function readSites() {
     try {
@@ -327,6 +478,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     }
     run = null;
     number += 1;
+    cancelLookUp?.();
     invoke('stop_finding_files', { run: number });
     items = new Map();
     list.replaceChildren();
@@ -433,10 +585,21 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     }
     if (file.page || file.link) {
       const place = el.querySelector('.found__state');
+      const stateId = `found-state-${++inlineStates}`;
+      place.id = stateId;
       const pageBtn = pill('Open page', () => openFolder(file.url));
       pageBtn.setAttribute('aria-label', `Open page for ${file.name}`);
-      const saveBtn = pill('Save…', () => lookUp(file.url, place));
+      const saveBtn = pill('Save…', () => {
+        if (saveBtn.getAttribute('aria-expanded') === 'true' || place.querySelector('.card')) {
+          collapseRow(el, { restoreFocus: true });
+          return;
+        }
+        saveBtn.setAttribute('aria-expanded', 'true');
+        lookUp(file.url, place);
+      });
       saveBtn.setAttribute('aria-label', `Save ${file.name}…`);
+      saveBtn.setAttribute('aria-controls', stateId);
+      saveBtn.setAttribute('aria-expanded', 'false');
       action.append(pageBtn, saveBtn);
       return el;
     }
@@ -667,5 +830,6 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     close,
     isSitesOpen: () => Boolean(run) && !mine.hidden,
     closeSites,
+    collapseInline,
   };
 }
