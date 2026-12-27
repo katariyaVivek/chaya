@@ -2795,6 +2795,37 @@ mod tests {
         );
     }
 
+    /// Seeds a paused task at `new.folder.join(&new.file_name)` so tests of resuming from existing
+    /// sidecars (e.g. `.picture` or `.sound.part` from before a restart) exercise `resume` rather
+    /// than `add` (which intentionally picks a fresh name when sidecars already exist on disk).
+    fn seed_paused(manager: &Manager, new: NewDownload) -> Task {
+        let task = Task {
+            id: manager.next_id(),
+            title: new.title,
+            page_url: new.page_url,
+            lookup_from: new.lookup_from,
+            choice: new.choice,
+            kind: new.kind,
+            path: new.folder.join(&new.file_name),
+            source: new.source,
+            thumbnail: new.thumbnail,
+            group: new.group,
+            state: State::Paused,
+            done: 0,
+            total: None,
+            added: now(),
+            ended: None,
+            sound: new.sound,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: new.subtitles,
+        };
+        lock(&manager.inner.tasks).push(task.clone());
+        manager.save();
+        task
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_joined_download_carries_on_from_the_halves_already_whole() {
         let Some(joiner) = joiner() else { return };
@@ -2809,7 +2840,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("Me at the zoo (240p).mp4.picture"), PICTURE).unwrap();
 
-        let task = s.manager.add(joined_download(&s, &picture, &sound));
+        let task = seed_paused(&s.manager, joined_download(&s, &picture, &sound));
+        s.manager.resume(task.id);
         wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
 
         assert!(picture.requests().is_empty(), "the whole picture is not fetched again");
@@ -2832,7 +2864,8 @@ mod tests {
         let sound_part = new.folder.join("Me at the zoo (240p).mp4.sound.part");
         std::fs::create_dir_all(&new.folder).unwrap();
         std::fs::write(&sound_part, vec![0; 1_000]).unwrap();
-        let task = s.manager.add(new.clone());
+        let task = seed_paused(&s.manager, new.clone());
+        s.manager.resume(task.id);
         let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
         assert_eq!(failed.state, State::Failed(DownloadError::Http(403)));
 
@@ -3092,7 +3125,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("Me at the zoo (240p).mp4.picture"), PICTURE).unwrap();
 
-        let task = s.manager.add(joined_download(&s, &server, &server));
+        let task = seed_paused(&s.manager, joined_download(&s, &server, &server));
+        s.manager.resume(task.id);
         wait_for(&s.manager, task.id, |_| s.manager.get(task.id).is_some_and(|t| t.step == Some(Step::Sound))).await;
         s.manager.cancel(task.id);
         tokio::time::sleep(Duration::from_millis(300)).await;
