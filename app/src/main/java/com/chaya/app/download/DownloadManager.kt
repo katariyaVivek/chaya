@@ -297,7 +297,12 @@ class DownloadManager(
     @androidx.annotation.OptIn(UnstableApi::class)
     suspend fun restore() {
         if (ready.isCompleted) return
-        withContext(Dispatchers.IO) { sweepOrphanedSavingFiles() }
+        val itemsAtStart = withContext(Dispatchers.IO) {
+            sweepOrphanedSavingFiles()
+            saveDir.listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.endsWith(ITEMS_SUFFIX) }
+                .mapTo(HashSet()) { it.absolutePath }
+        }
         val entities = dao.getAllOnce()
         val tasks = entities.map { e ->
             if (e.state.isActive) {
@@ -306,6 +311,9 @@ class DownloadManager(
             } else {
                 e.toTask()
             }
+        }
+        if (itemsAtStart.isNotEmpty()) {
+            withContext(Dispatchers.IO) { sweepOrphanedItemsFolders(itemsAtStart, tasks) }
         }
         val maxId = dao.getMaxId()
         val tasksById = tasks.associateBy { it.id }
@@ -387,6 +395,27 @@ class DownloadManager(
         saveDir.listFiles().orEmpty()
             .filter { it.isFile && it.name.endsWith(SAVING_SUFFIX) }
             .forEach { runCatching { it.delete() } }
+    }
+
+    /** Deletes any `*.items` folders present at startup that are not claimed by any restored download. */
+    private fun sweepOrphanedItemsFolders(candidates: Set<String>, tasks: List<DownloadTask>) {
+        val claimed = HashSet<String>()
+        tasks.forEach { t ->
+            t.filePath?.let { p -> claimed.add(File("$p$ITEMS_SUFFIX").absolutePath) }
+            if (t.isTorrent) claimed.add(torrentFolder(t).absolutePath)
+        }
+        _downloads.value.forEach { t ->
+            t.filePath?.let { p -> claimed.add(File("$p$ITEMS_SUFFIX").absolutePath) }
+            if (t.isTorrent) claimed.add(torrentFolder(t).absolutePath)
+        }
+        synchronized(fileNameLock) {
+            reservedPaths.forEach { p -> claimed.add(File("$p$ITEMS_SUFFIX").absolutePath) }
+        }
+        for (path in candidates) {
+            if (path !in claimed) {
+                runCatching { File(path).deleteRecursively() }
+            }
+        }
     }
 
     private fun startNetworkObserver() {
@@ -1043,6 +1072,7 @@ class DownloadManager(
         }
         // One step, so a join, MP4 finalization, or gallery export ending in between cannot commit or see its files
         // gone while its run still goes on.
+        var activeListing: Listing? = null
         val current = synchronized(lockOf(id)) {
             savingAsFile.remove(id)?.cancel()
             trackSets.merge(id, 1L, Long::plus)
@@ -1055,6 +1085,15 @@ class DownloadManager(
             // Its name stays taken until its files are gone: a new download given the name would lose its file to them.
             latest?.filePath?.takeUnless { latest.isTorrent }?.let(::keepNameReserved)
             _downloads.update { list -> list.filterNot { it.id == id } }
+            if (latest != null && latest.isArchive) {
+                listing[id]?.let { active ->
+                    activeListing = active
+                    archiveRetries.remove(id)?.cancel()
+                    active.deleteFolder = true
+                    active.deleteInProgress = true
+                    archiveFolder(latest)?.let { runCatching { File(it, ARCHIVE_STOP).createNewFile() } }
+                }
+            }
             latest
         }
         if (current != null && current.isTorrent) {
@@ -1062,7 +1101,7 @@ class DownloadManager(
             return
         }
         if (current != null && current.isArchive) {
-            stopArchive(current)
+            if (activeListing == null) stopArchive(current) else downloader.cancel(id)
         } else {
             downloader.cancel(id)
         }
@@ -1074,26 +1113,37 @@ class DownloadManager(
             streamDownloader?.deleteStream(id)
             engineStreamDownloader?.deleteStream(id)
         }
+        val keepArchiveFolder = activeListing != null
         scope.launch {
             // Before the wait: an app closed during it must not bring the deleted download back, or keep its files.
             rowWrites.withLock { dao.delete(id) }
             try {
-                if (current != null) deleteFilesOf(current)
+                if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
                 current?.exportedUri?.let { u -> galleryExporter.delete(u) }
                 // A writer still closing can put a file back; once it has gone, nothing does.
                 downloader.awaitIdle(id)
-                if (current != null) deleteFilesOf(current)
+                if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
             } finally {
-                current?.filePath?.let { releaseReservedPath(File(it)) }
+                val releaseNow = if (activeListing != null) {
+                    synchronized(lockOf(id)) {
+                        activeListing.deleteInProgress = false
+                        activeListing.folderDeleted
+                    }
+                } else {
+                    true
+                }
+                if (releaseNow) {
+                    current?.filePath?.let { releaseReservedPath(File(it)) }
+                }
             }
         }
     }
 
     /** Deletes the file [t] was saved to and everything it was working on beside it. */
-    private fun deleteFilesOf(t: DownloadTask) {
+    private fun deleteFilesOf(t: DownloadTask, keepArchiveFolder: Boolean = false) {
         t.filePath?.let { p ->
             runCatching { File(p).delete() }
-            cleanWorkFiles(p, isArchive = t.isArchive)
+            cleanWorkFiles(p, isArchive = t.isArchive && !keepArchiveFolder)
         }
         deleteSavingFilesFor(t)
     }
@@ -2040,25 +2090,47 @@ class DownloadManager(
         val stop = File(folder, ARCHIVE_STOP).apply { delete() }
         // Resumed while a listing it had asked to stop is still winding down: removing the stop file above lets
         // that listing carry on for this run, rather than starting a second one beside it.
-        if (listing.containsKey(t.id)) {
-            listing[t.id] = run
+        listing[t.id]?.let { existing ->
+            existing.askedBy = run
             setStep(t.id, DownloadStep.FindingPosts(found = 0))
             return
         }
-        listing[t.id] = run
+        val entry = Listing(askedBy = run)
+        listing[t.id] = entry
         setStep(t.id, DownloadStep.FindingPosts(found = 0))
         scope.launch {
+            val (proceed, deleteBeforeStart) = synchronized(lockOf(t.id)) {
+                if (stillRunning(t.id, entry.askedBy)) {
+                    true to false
+                } else {
+                    listing.remove(t.id, entry)
+                    false to entry.deleteFolder
+                }
+            }
+            if (!proceed) {
+                if (deleteBeforeStart) finishDeferredListingDelete(t, entry, folder)
+                return@launch
+            }
             try {
                 lister.list(t.url, list, stop) { found ->
                     setStep(t.id, DownloadStep.FindingPosts(found))
                 }
             } catch (e: CancellationException) {
-                synchronized(lockOf(t.id)) { listing.remove(t.id) }
+                val shouldDelete = synchronized(lockOf(t.id)) {
+                    listing.remove(t.id, entry)
+                    entry.deleteFolder
+                }
+                if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
                 throw e
             } catch (e: Exception) {
-                val activeRun = synchronized(lockOf(t.id)) {
-                    val askedBy = listing.remove(t.id) ?: return@synchronized null
-                    if (coroutineContext.isActive && stillRunning(t.id, askedBy)) askedBy else null
+                val (activeRun, shouldDelete) = synchronized(lockOf(t.id)) {
+                    listing.remove(t.id, entry)
+                    val active = if (coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) entry.askedBy else null
+                    active to entry.deleteFolder
+                }
+                if (shouldDelete) {
+                    finishDeferredListingDelete(t, entry, folder)
+                    return@launch
                 }
                 if (activeRun != null) {
                     if (networkMonitor != null && DownloadError.from(e) is DownloadError.Network) {
@@ -2070,12 +2142,25 @@ class DownloadManager(
                 return@launch
             }
             // No list means a pause or cancel stopped the listing. If it was resumed in the meantime, list again.
-            synchronized(lockOf(t.id)) {
-                val askedBy = listing.remove(t.id) ?: return@synchronized
-                if (coroutineContext.isActive && stillRunning(t.id, askedBy)) {
-                    runArchive(t.id, askedBy)
+            val shouldDelete = synchronized(lockOf(t.id)) {
+                listing.remove(t.id, entry)
+                if (!entry.deleteFolder && coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) {
+                    runArchive(t.id, entry.askedBy)
                 }
+                entry.deleteFolder
             }
+            if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
+        }
+    }
+
+    private fun finishDeferredListingDelete(t: DownloadTask, entry: Listing, folder: File) {
+        runCatching { folder.deleteRecursively() }
+        val releaseNow = synchronized(lockOf(t.id)) {
+            entry.folderDeleted = true
+            !entry.deleteInProgress
+        }
+        if (releaseNow) {
+            t.filePath?.let { releaseReservedPath(File(it)) }
         }
     }
 
@@ -2302,8 +2387,20 @@ class DownloadManager(
     /** Per archive: a wait before asking for a failed file again, which a pause, cancel or delete stops. */
     private val archiveRetries = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
-    /** Archives whose contents are being listed right now, mapped to the run that last asked for the listing. */
-    private val listing = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    /**
+     * A profile listing under way for an archive: the run that last asked for it ([askedBy]), and whether
+     * [deleteTaskNow] deferred deleting its `.items/` folder until the listing exits so the stop file stays on disk.
+     * Read, updated, and its place in [listing] changed only under [lockOf] for that archive.
+     */
+    private class Listing(
+        var askedBy: Long,
+        var deleteFolder: Boolean = false,
+        var deleteInProgress: Boolean = false,
+        var folderDeleted: Boolean = false,
+    )
+
+    /** Archives whose contents are being listed right now, guarded by [lockOf] for each archive id. */
+    private val listing = ConcurrentHashMap<Long, Listing>()
 
     private fun archiveFolder(t: DownloadTask): File? =
         t.filePath?.let { File("$it$ITEMS_SUFFIX").apply { mkdirs() } }

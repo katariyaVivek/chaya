@@ -743,6 +743,192 @@ class DownloadManagerArchiveTest {
         assertEquals(mapOf("a.jpg" to "https://cdn/a"), contents(File(done.filePath!!)))
     }
 
+    @Test
+    fun `deleteTask during listing keeps stop file until listing exits, picks a distinct folder for a new archive, then deletes folder and releases name across every way in`() = runBlocking {
+        // 1. First start
+        verifyDeleteDuringListing(entryPath = "first start") { target, _, _ ->
+            target.startArchive(request)
+        }
+
+        // 2. Resume after pause
+        verifyDeleteDuringListing(entryPath = "resume after pause") { target, firstLister, _ ->
+            firstLister.hold = CompletableDeferred()
+            target.startArchive(request)
+            awaitTask(target) { it.step is DownloadStep.FindingPosts }
+            firstLister.awaitStarted()
+            target.pauseDownload(1)
+            awaitTask(target) { it.state == DownloadState.PAUSED }
+            firstLister.awaitReturned(1)
+            firstLister.hold = null
+            target.resumeDownload(1)
+        }
+
+        // 3. Try again after listing failure
+        verifyDeleteDuringListing(entryPath = "Try again") { target, firstLister, _ ->
+            firstLister.failWith = ArchiveListingException("temporary network error", retryable = true)
+            target.startArchive(request)
+            awaitTask(target) { it.state == DownloadState.FAILED }
+            firstLister.failWith = null
+            target.resumeDownload(1)
+        }
+
+        // 4. Restored after restart (killed while listing, restored as PAUSED, resumed into listing)
+        verifyDeleteDuringListing(entryPath = "restored after restart") { target, _, beforeKillLister ->
+            beforeKillLister.hold = CompletableDeferred()
+            val beforeKill = newManager(archiveLister = beforeKillLister)
+            beforeKill.restore()
+            beforeKill.startArchive(request)
+            awaitTask(beforeKill) { it.step is DownloadStep.FindingPosts }
+            beforeKillLister.awaitStarted()
+            beforeKill.drainBackgroundWork(settleMillis = 0)
+            beforeKillLister.hold?.complete(Unit)
+
+            target.restore()
+            assertEquals(DownloadState.PAUSED, target.downloads.value.single().state)
+            target.resumeDownload(1)
+        }
+    }
+
+    private suspend fun verifyDeleteDuringListing(
+        entryPath: String,
+        startIntoListing: suspend (target: DownloadManager, lister: FakeLister, beforeKillLister: FakeLister) -> Unit,
+    ) {
+        dao.release()
+        managers.forEach { it.drainBackgroundWork() }
+        managers.clear()
+        db.close()
+        File(context.filesDir, "downloads").deleteRecursively()
+        db = Room.inMemoryDatabaseBuilder(context, ChayaDatabase::class.java).allowMainThreadQueries().build()
+        rows = db.downloadDao()
+        dao = HoldingArchiveDao(rows)
+        server.asked.clear()
+        server.cookies.clear()
+        server.answer = { Result.success(it.toByteArray()) }
+
+        val targetLister = FakeLister().apply {
+            entries = listOf("a.jpg" to "https://cdn/a")
+        }
+        val beforeKillLister = FakeLister().apply {
+            entries = listOf("a.jpg" to "https://cdn/a")
+        }
+        val target = newManager(archiveLister = targetLister)
+        if (entryPath != "restored after restart") {
+            target.restore()
+        }
+
+        val listingEntered = CompletableDeferred<File>()
+        val allowCheckStop = CompletableDeferred<Unit>()
+        val stopObserved = CompletableDeferred<Boolean>()
+        val allowExit = CompletableDeferred<Unit>()
+        val activeCalls = AtomicInteger(0)
+
+        targetLister.onList = { _, _, stop, _ ->
+            if (activeCalls.incrementAndGet() == 1) {
+                listingEntered.complete(stop)
+                allowCheckStop.await()
+                stopObserved.complete(stop.exists())
+                allowExit.await()
+                true
+            } else {
+                false
+            }
+        }
+
+        // For resume-after-pause and Try-again, the first listing call is the setup call; arm the hook right before
+        // the listing we intend to delete mid-flight.
+        val setupCalls = when (entryPath) {
+            "resume after pause", "Try again" -> 1
+            else -> 0
+        }
+        if (setupCalls > 0) {
+            val seen = AtomicInteger(0)
+            targetLister.onList = { _, _, stop, _ ->
+                if (seen.incrementAndGet() <= setupCalls) {
+                    false
+                } else if (activeCalls.incrementAndGet() == 1) {
+                    listingEntered.complete(stop)
+                    allowCheckStop.await()
+                    stopObserved.complete(stop.exists())
+                    allowExit.await()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        startIntoListing(target, targetLister, beforeKillLister)
+        val stopFile = withTimeout(10_000L) { listingEntered.await() }
+        val deletedTask = target.downloads.value.single()
+        val deletedPath = deletedTask.filePath!!
+        val deletedFolder = File("$deletedPath.items")
+        assertEquals(deletedFolder, stopFile.parentFile)
+
+        // Delete mid-listing and wait until deleteTaskNow's coroutine has deleted the Room row and run its file cleanup.
+        target.deleteTask(deletedTask.id)
+        withTimeout(10_000L) {
+            while (target.downloads.value.isNotEmpty() || rows.getById(deletedTask.id) != null) {
+                delay(10)
+            }
+        }
+
+        // Now let the active lister poll stop.exists() while still running.
+        allowCheckStop.complete(Unit)
+        assertTrue(
+            "[$entryPath] <path>.items/stop must stay intact while active listing polls it",
+            withTimeout(10_000L) { stopObserved.await() },
+        )
+        assertTrue("[$entryPath] .items/ folder must stay intact until listing exits", deletedFolder.isDirectory)
+
+        // Starting the same account while the old listing is still winding down must pick a distinct "(2)" file/folder.
+        target.startArchive(request)
+        val second = awaitTask(target) { it.state == DownloadState.COMPLETED }
+        assertEquals("[$entryPath] concurrent re-start must pick (2) name", "someone (Instagram) (2).zip", second.fileName)
+        assertTrue("[$entryPath] old .items/ folder must still exist while old listing is active", deletedFolder.isDirectory)
+
+        // Let the old listing exit; it must delete its deferred .items/ folder and release the reserved original name.
+        allowExit.complete(Unit)
+        withTimeout(10_000L) {
+            while (deletedFolder.exists()) delay(10)
+        }
+        assertFalse("[$entryPath] deferred .items/ folder must be deleted once listing exits", deletedFolder.exists())
+
+        // With the original name released and folder gone, starting the same account again can reuse the original name.
+        target.startArchive(request)
+        val third = awaitTask(target) { it.id != second.id && it.state == DownloadState.COMPLETED }
+        assertEquals("[$entryPath] original name must be released once listing exits and folder is gone", "someone (Instagram).zip", third.fileName)
+    }
+
+    @Test
+    fun `restore sweeps orphaned items folders left by a crash after delete while keeping live tasks folders`() = runBlocking {
+        lister.entries = listOf("a.jpg" to "https://cdn/a")
+        val gated = GatedDownloader()
+        val beforeKill = newManager(downloader = gated)
+        beforeKill.restore()
+
+        beforeKill.startArchive(request)
+        gated.awaitStarts(1)
+        val liveTask = beforeKill.downloads.value.single()
+        val liveFolder = File("${liveTask.filePath!!}.items")
+        assertTrue(liveFolder.isDirectory)
+
+        // Simulate an orphaned .items/ folder left behind by a process kill between deleteTask and listing exit.
+        val orphanFolder = File(liveFolder.parentFile, "deleted-account (Instagram).zip.items").apply {
+            mkdirs()
+            File(this, "stop").createNewFile()
+            File(this, "list.jsonl.partial").writeText("partial")
+        }
+        assertTrue(orphanFolder.isDirectory)
+
+        beforeKill.drainBackgroundWork(settleMillis = 0)
+
+        val restarted = newManager(downloader = gated)
+        restarted.restore()
+
+        assertFalse("orphaned .items/ folder must be swept during restore()", orphanFolder.exists())
+        assertTrue("live task's .items/ folder must be preserved during restore()", liveFolder.isDirectory)
+    }
+
     // ---- helpers ---- //
 
     private fun contents(zip: File): Map<String, String> = ZipFile(zip).use { file ->
@@ -805,12 +991,14 @@ private class FakeLister : ArchiveLister {
     var entries: List<Pair<String, String>> = emptyList()
     var failWith: Exception? = null
     var hold: CompletableDeferred<Unit>? = null
+    var onList: (suspend (source: String, list: File, stop: File, onFound: (Int) -> Unit) -> Boolean)? = null
     val sources = CopyOnWriteArrayList<String>()
     private val returned = CopyOnWriteArrayList<Unit>()
 
     override suspend fun list(source: String, list: File, stop: File, onFound: (Int) -> Unit) {
         sources += source
         try {
+            if (onList?.invoke(source, list, stop, onFound) == true) return
             failWith?.let { throw it }
             hold?.let { gate ->
                 while (!gate.isCompleted && !stop.exists()) delay(10)

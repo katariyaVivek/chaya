@@ -93,6 +93,19 @@ def test_a_stop_ends_the_listing_and_leaves_no_finished_list(tmp_path):
     assert not out.exists(), 'a stopped list must not look finished'
 
 
+def test_a_stop_already_present_returns_immediately_without_starting_extractor(tmp_path):
+    stop = tmp_path / 'stop'
+    stop.write_text('')
+    seen = []
+
+    result, out = _list(tmp_path, FakeExtractor(FILES), seen=seen)
+
+    assert result == {'stopped': True, 'count': 0}
+    assert seen == [], 'extractor must not be looked up when stop file already exists'
+    assert not out.exists()
+    assert not (tmp_path / 'list.jsonl.partial').exists()
+
+
 def test_a_failure_part_way_leaves_no_finished_list_and_is_explained(tmp_path):
     result, out = _list(tmp_path, FakeExtractor(FILES, fail=gdl_exception.AuthRequired('cookies')))
 
