@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -135,7 +136,13 @@ fun PlatformSheet(
 
 @Composable
 private fun Looking(state: LinkState.Looking) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = PageMargin, vertical = 24.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
             Spacer(Modifier.width(16.dp))
@@ -672,7 +679,7 @@ private fun PostTile(item: PostItem, description: String, onClick: () -> Unit, m
             .aspectRatio(1f)
             .pressScale(0.97f)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -734,7 +741,13 @@ private fun Failed(
     onRetryWithSignIn: () -> Unit,
     onOpenWebpage: (String) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = PageMargin, vertical = 24.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = PageMargin, vertical = 24.dp),
+    ) {
         Row(verticalAlignment = Alignment.Top) {
             Icon(
                 imageVector = ChayaIcons.Error,

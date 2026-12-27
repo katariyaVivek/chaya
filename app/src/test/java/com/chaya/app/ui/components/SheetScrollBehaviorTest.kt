@@ -9,10 +9,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import com.chaya.app.platform.LinkState
+import com.chaya.app.platform.PlatformException
+import com.chaya.app.platform.PlatformMatcher
 import com.chaya.app.platform.ProfileMatcher
+import com.chaya.app.streaming.StreamTrack
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -194,5 +199,171 @@ class SheetScrollBehaviorTest {
 
         assertEquals(listOf(lastMode), chosen)
         assertEquals(1, dismissed)
+    }
+
+    private val youtubeMatch = PlatformMatcher.match("https://www.youtube.com/watch?v=dQw4w9WgXcQ")!!
+
+    @Test
+    fun `PlatformSheet Failed with signInMayHelp scrolls to buttons and sign-in note at 200 percent font scale`() {
+        var retried = 0
+        var signedIn = 0
+        val opened = mutableListOf<String>()
+        setAtLargeFontScale {
+            PlatformSheet(
+                state = LinkState.Failed(
+                    match = youtubeMatch,
+                    problem = PlatformException(PlatformException.Kind.BOT_CHECK),
+                    signInMayHelp = true,
+                ),
+                onDismiss = {},
+                onRetry = { retried++ },
+                onRetryWithSignIn = { signedIn++ },
+                onOpenWebpage = { opened += it },
+            )
+        }
+
+        composeRule.onNodeWithText("Try again")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("Use my sign-in")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("Open webpage")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("This uses the account you're signed in to here.", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        assertEquals(1, retried)
+        assertEquals(1, signedIn)
+        assertEquals(listOf(youtubeMatch.url), opened)
+    }
+
+    @Test
+    fun `PlatformSheet Failed without signInMayHelp scrolls to recovery buttons at 200 percent font scale`() {
+        var retried = 0
+        val opened = mutableListOf<String>()
+        setAtLargeFontScale {
+            PlatformSheet(
+                state = LinkState.Failed(
+                    match = youtubeMatch,
+                    problem = PlatformException(
+                        PlatformException.Kind.ENGINE,
+                        "The video could not be retrieved because the site returned an unexpected response after several redirects.",
+                    ),
+                    signInMayHelp = false,
+                ),
+                onDismiss = {},
+                onRetry = { retried++ },
+                onRetryWithSignIn = {},
+                onOpenWebpage = { opened += it },
+            )
+        }
+
+        composeRule.onNodeWithText("Try again")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("Open webpage")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+
+        assertEquals(1, retried)
+        assertEquals(listOf(youtubeMatch.url), opened)
+    }
+
+    @Test
+    fun `PlatformSheet Looking scrolls to status message at 200 percent font scale`() {
+        setAtLargeFontScale {
+            PlatformSheet(
+                state = LinkState.Looking(match = youtubeMatch),
+                onDismiss = {},
+                onRetry = {},
+                onRetryWithSignIn = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Finding the video…")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("From YouTube. This takes a few seconds.")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `LinkSheet Failed entry path scrolls to sign-in note at 200 percent font scale`() {
+        val opened = mutableListOf<String>()
+        setAtLargeFontScale {
+            LinkSheet(
+                state = LinkState.Failed(
+                    match = youtubeMatch,
+                    problem = PlatformException(PlatformException.Kind.BOT_CHECK),
+                    signInMayHelp = true,
+                ),
+                onDismiss = {},
+                onChoose = { _, _ -> },
+                onSavePost = {},
+                onRetry = {},
+                onRetryWithSignIn = {},
+                onOpenWebpage = { opened += it },
+                onOpenAiModel = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Open webpage")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("This uses the account you're signed in to here.", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        assertEquals(listOf(youtubeMatch.url), opened)
+    }
+
+    @Test
+    fun `QualitySelectorSheet Error scrolls to Save anyway button at 200 percent font scale`() {
+        val downloads = mutableListOf<List<StreamTrack>>()
+        val longError = "Could not inspect stream qualities because the playlist server returned an unreadable manifest " +
+            "after multiple attempts. You can still try saving the stream directly."
+        setAtLargeFontScale {
+            QualitySelectorSheet(
+                state = QualityPickerState.Error(message = longError),
+                onDismiss = {},
+                onDownload = { downloads += it },
+            )
+        }
+
+        composeRule.onNodeWithText(longError)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Save anyway")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+
+        assertEquals(1, downloads.size)
+        assertTrue(downloads.single().isEmpty())
+    }
+
+    @Test
+    fun `QualitySelectorSheet Loading scrolls to status message at 200 percent font scale`() {
+        setAtLargeFontScale {
+            QualitySelectorSheet(
+                state = QualityPickerState.Loading,
+                onDismiss = {},
+                onDownload = {},
+            )
+        }
+
+        composeRule.onNodeWithText("Analyzing stream…")
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 }
