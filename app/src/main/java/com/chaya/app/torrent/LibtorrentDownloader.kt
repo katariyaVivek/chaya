@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.Address
 import org.libtorrent4j.AlertListener
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
@@ -29,6 +30,7 @@ import org.libtorrent4j.alerts.AlertType
 import org.libtorrent4j.alerts.SaveResumeDataAlert
 import org.libtorrent4j.alerts.TorrentAlert
 import org.libtorrent4j.swig.error_code
+import org.libtorrent4j.swig.ip_filter
 import org.libtorrent4j.swig.libtorrent
 import org.libtorrent4j.swig.settings_pack
 import java.io.File
@@ -137,22 +139,40 @@ class LibtorrentDownloader(
     }
 
     private fun add(session: SessionManager, magnet: String, folder: File): TorrentHandle {
+        val params = prepare(magnet, folder)
+        val error = error_code()
+        val handle = TorrentHandle(session.swig().add_torrent(params.swig(), error))
+        if (error.value() != 0) throw TorrentException("The torrent couldn't be started: ${error.message()}")
+        // A resumed info dict can still carry web seeds of its own; drop them too
+        handle.urlSeeds().forEach(handle::removeUrlSeed)
+        return handle
+    }
+
+    /** Builds sanitized torrent parameters from [magnet] and any saved resume file in [folder]. */
+    internal fun prepare(magnet: String, folder: File): AddTorrentParams {
         val files = TorrentDownloader.filesIn(folder).apply { mkdirs() }
         val linked = try {
             AddTorrentParams.parseMagnetUri(magnet)
         } catch (e: IllegalArgumentException) {
             throw TorrentException("This torrent link can't be read", e)
         }
+        // Torrents come from peers, never third-party HTTP web seeds embedded via ws=
+        linked.urlSeeds = emptyList()
         // Those the link names are asked again: what was kept leaves out who was not connected at that moment
-        val params = resumed(TorrentDownloader.resumeFileIn(folder))?.also { it.peers(it.peers() + linked.peers()) } ?: linked
+        val params = resumed(TorrentDownloader.resumeFileIn(folder))?.also { saved ->
+            saved.urlSeeds = emptyList()
+            saved.peers(saved.peers() + linked.peers())
+        } ?: linked
+        if (openInternet) {
+            val filter = localIpFilter()
+            val blocked = ip_filter.access_flags.blocked.swigValue().toLong()
+            params.peers(params.peers().filter { (filter.access(it.address().swig()) and blocked) == 0L })
+        }
         params.savePath = files.absolutePath
         // Not queued behind others, and going
         params.flags = params.flags.and_(TorrentFlags.PAUSED.inv()).and_(TorrentFlags.AUTO_MANAGED.inv())
             .or_(TorrentFlags.DUPLICATE_IS_ERROR)
-        val error = error_code()
-        val handle = TorrentHandle(session.swig().add_torrent(params.swig(), error))
-        if (error.value() != 0) throw TorrentException("The torrent couldn't be started: ${error.message()}")
-        return handle
+        return params
     }
 
     /** What an earlier run kept; null to start from the link, which finds and checks the files that are here. */
@@ -191,9 +211,16 @@ class LibtorrentDownloader(
         using++
         session?.let { return it }
         return try {
+            val params = SessionParams(settings()).apply {
+                // Keep the phone from contacting loopback, LAN, or link-local peers in production
+                if (openInternet) swig().setIp_filter(localIpFilter())
+            }
             SessionManager().also {
                 it.addListener(answers)
-                it.start(SessionParams(settings()))
+                it.start(params)
+                // libtorrent 2.x exempts local peers from upload_rate_limit via the default peer_class_filter;
+                // assign every address to global_peer_class_id so the 100 KB/s upload cap applies to all peers
+                it.swig().set_peer_class_filter(globalPeerClassFilter())
                 session = it
             }
         } catch (e: Throwable) {
@@ -201,6 +228,9 @@ class LibtorrentDownloader(
             throw e
         }
     }
+
+    /** Current session, only while a torrent is running (exposed for tests to inspect filters and settings). */
+    internal val activeSession: SessionManager? get() = session
 
     private fun close() {
         if (--using > 0) return
@@ -217,10 +247,13 @@ class LibtorrentDownloader(
         set(settings_pack.bool_types.enable_natpmp, false)
         set(settings_pack.bool_types.enable_lsd, false)
         set(settings_pack.bool_types.enable_dht, openInternet)
+        set(settings_pack.bool_types.apply_ip_filter_to_trackers, true)
         // Neither the app nor its version is told to anyone
         anonymousMode(true)
         // A Google server otherwise asked for the phone's address, for sharing with web pages
         webtorrentStunServer = ""
+        // Never contact HTTP web seeds even if torrent metadata lists one
+        set(settings_pack.int_types.max_web_seed_connections, 0)
         // Enough to be given pieces in return, not enough to use up a data plan
         set(settings_pack.int_types.upload_rate_limit, UPLOAD_BYTES_A_SECOND)
         set(settings_pack.int_types.connections_limit, MOST_CONNECTIONS)
@@ -244,5 +277,41 @@ class LibtorrentDownloader(
 
         /** `ENOSPC`. */
         const val NO_SPACE = 28
+
+        /** libtorrent's `session::global_peer_class_id` bitmask (`1 << 0`), subject to `upload_rate_limit`. */
+        const val GLOBAL_PEER_CLASS_MASK = 1L
+
+        val NON_PUBLIC_IPV4_RANGES = listOf(
+            "0.0.0.0" to "0.255.255.255", // 0.0.0.0/8 unspecified
+            "10.0.0.0" to "10.255.255.255", // 10.0.0.0/8 RFC 1918
+            "100.64.0.0" to "100.127.255.255", // 100.64.0.0/10 CGNAT
+            "127.0.0.0" to "127.255.255.255", // 127.0.0.0/8 loopback
+            "169.254.0.0" to "169.254.255.255", // 169.254.0.0/16 link-local
+            "172.16.0.0" to "172.31.255.255", // 172.16.0.0/12 RFC 1918
+            "192.168.0.0" to "192.168.255.255", // 192.168.0.0/16 RFC 1918
+        )
+
+        val NON_PUBLIC_IPV6_RANGES = listOf(
+            "::" to "::", // ::/128 unspecified
+            "::1" to "::1", // ::1/128 loopback
+            "fc00::" to "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // fc00::/7 unique-local
+            "fe80::" to "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", // fe80::/10 link-local
+        ) + NON_PUBLIC_IPV4_RANGES.map { (first, last) -> "::ffff:$first" to "::ffff:$last" }
+
+        fun localIpFilter(): ip_filter = ip_filter().apply {
+            val blocked = ip_filter.access_flags.blocked.swigValue().toLong()
+            for ((first, last) in NON_PUBLIC_IPV4_RANGES + NON_PUBLIC_IPV6_RANGES) {
+                add_rule(Address.parseIp(first).swig(), Address.parseIp(last).swig(), blocked)
+            }
+        }
+
+        fun globalPeerClassFilter(): ip_filter = ip_filter().apply {
+            add_rule(Address.parseIp("0.0.0.0").swig(), Address.parseIp("255.255.255.255").swig(), GLOBAL_PEER_CLASS_MASK)
+            add_rule(
+                Address.parseIp("::").swig(),
+                Address.parseIp("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff").swig(),
+                GLOBAL_PEER_CLASS_MASK,
+            )
+        }
     }
 }

@@ -3,17 +3,30 @@ package com.chaya.app.torrent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.Address
+import org.libtorrent4j.TcpEndpoint
+import org.libtorrent4j.Vectors
+import org.libtorrent4j.swig.error_code
+import org.libtorrent4j.swig.ip_filter
+import org.libtorrent4j.swig.libtorrent
+import org.libtorrent4j.swig.settings_pack
 import java.io.File
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 
@@ -215,5 +228,231 @@ class LibtorrentDownloaderTest {
         downloader.stop(2).join()
         assertFalse(alone.ended.isCompleted)
         assertFalse(downloader.isOnline)
+    }
+
+    @Test
+    fun `openInternet blocks loopback sharer and strips private x pe peers from fresh magnet`() = runBlocking {
+        val film = file("Film.mp4", 200_000)
+        val sharer = share(film)
+        val production = LibtorrentDownloader(openInternet = true, lookEveryMillis = 20)
+
+        // Parameter-level filtering drops every non-public range while preserving public peers
+        val mixedMagnet = sharer.magnet +
+            "&x.pe=0.0.0.1:6881" +
+            "&x.pe=10.0.0.1:6881" +
+            "&x.pe=100.64.0.1:6881" +
+            "&x.pe=169.254.1.1:6881" +
+            "&x.pe=172.16.0.1:6881" +
+            "&x.pe=192.168.1.1:6881" +
+            "&x.pe=[::]:6881" +
+            "&x.pe=[::1]:6881" +
+            "&x.pe=[fc00::1]:6881" +
+            "&x.pe=[fe80::1]:6881" +
+            "&x.pe=[::ffff:127.0.0.1]:6881" +
+            "&x.pe=[::ffff:192.168.1.1]:6881" +
+            "&x.pe=198.51.100.10:6881" +
+            "&x.pe=[2001:db8::1]:6881"
+        val publicOnly = production.prepare(mixedMagnet, temp.newFolder()).peers().map { it.address().toString() }
+        assertEquals(listOf("198.51.100.10", "2001:db8::1"), publicOnly)
+
+        // Local test mode keeps 127.0.0.1 so Sharer tests work
+        val localPeers = downloader.prepare(sharer.magnet, temp.newFolder()).peers().map { it.address().toString() }
+        assertEquals(listOf("127.0.0.1"), localPeers)
+
+        // End-to-end: openInternet = true never connects to a loopback Sharer
+        val heard = Heard()
+        production.start(1, sharer.magnet, temp.newFolder(), heard)
+        until("production session is polling") { heard.bytes.size > 3 }
+        assertTrue("should not discover metadata from loopback sharer", heard.found.isEmpty())
+        assertEquals("loopback sharer should have no connected peers", 0, sharer.peers)
+        production.stop(1).join()
+        assertFalse(production.isOnline)
+    }
+
+    @Test
+    fun `fresh magnet strips ws web seeds and never contacts an HTTP web server`() = runBlocking {
+        val film = file("Film.mp4", 300_000)
+        val sharer = share(film, bytesASecond = 200_000)
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(film.readBytes())))
+            server.start()
+            val webSeed = server.url("/Film.mp4").toString()
+            val magnetWithSeed = sharer.magnet + "&ws=" + URLEncoder.encode(webSeed, "UTF-8")
+
+            val prepared = downloader.prepare(magnetWithSeed, temp.newFolder())
+            assertTrue("ws= web seeds should be stripped", prepared.urlSeeds.isEmpty())
+
+            val folder = temp.newFolder()
+            val heard = Heard()
+            downloader.start(1, magnetWithSeed, folder, heard)
+            assertEquals(null, heard.end())
+            assertArrayEquals(film.readBytes(), File(TorrentDownloader.filesIn(folder), "Film.mp4").readBytes())
+            assertEquals("web seed HTTP server must never be contacted", 0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `resumed torrent strips saved web seeds and blocks saved local peers when openInternet is true`() = runBlocking {
+        val film = file("Film.mp4", 1_000_000)
+        val sharer = share(film, bytesASecond = 400_000)
+        val folder = temp.newFolder()
+
+        // First run with openInternet = false saves a real resume file containing metadata and partial progress
+        val first = Heard()
+        downloader.start(1, sharer.magnet, folder, first)
+        until("some of it is here") { (first.bytes.lastOrNull() ?: 0) > 100_000 }
+        downloader.stop(1).join()
+        until("the sharer is alone again") { sharer.peers == 0 }
+
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(film.readBytes())))
+            server.start()
+            val webSeed = server.url("/Film.mp4").toString()
+
+            // Inject a saved local peer and a saved ws= web seed into the resume file (as an older app version could)
+            val resumeFile = TorrentDownloader.resumeFileIn(folder)
+            assertTrue("resume file should exist", resumeFile.isFile)
+            val error = error_code()
+            val tampered = AddTorrentParams(libtorrent.read_resume_data_ex(Vectors.bytes2byte_vector(resumeFile.readBytes()), error))
+            assertEquals("reading resume file should succeed", 0, error.value())
+            val sharerPort = sharer.magnet.substringAfter("x.pe=127.0.0.1:").toInt()
+            tampered.urlSeeds = listOf(webSeed)
+            tampered.peers(
+                listOf(
+                    TcpEndpoint("127.0.0.1", sharerPort),
+                    TcpEndpoint("192.168.1.50", 6881),
+                    TcpEndpoint("10.0.0.5", 6881),
+                    TcpEndpoint("198.51.100.20", 6881),
+                ),
+            )
+            resumeFile.writeBytes(AddTorrentParams.writeResumeDataBuf(tampered))
+
+            val magnetWithSeed = sharer.magnet + "&ws=" + URLEncoder.encode(webSeed, "UTF-8")
+            val production = LibtorrentDownloader(openInternet = true, lookEveryMillis = 20)
+
+            // prepare() must strip both saved and magnet web seeds and non-public peers
+            val prepared = production.prepare(magnetWithSeed, folder)
+            assertTrue("resumed urlSeeds should be empty", prepared.urlSeeds.isEmpty())
+            assertEquals(listOf("198.51.100.20"), prepared.peers().map { it.address().toString() })
+
+            // End-to-end: resuming with openInternet = true contacts neither the loopback Sharer nor the HTTP server
+            val resumed = Heard()
+            production.start(2, magnetWithSeed, folder, resumed)
+            until("resumed production session is polling") { resumed.bytes.size > 3 }
+            assertEquals("resumed download must not reconnect to loopback sharer", 0, sharer.peers)
+            assertEquals("resumed download must not contact saved web seed", 0, server.requestCount)
+            production.stop(2).join()
+            assertFalse(production.isOnline)
+
+            // Meanwhile, resuming with openInternet = false still finishes via Sharer without touching the web seed
+            val localResumed = Heard()
+            downloader.start(3, magnetWithSeed, folder, localResumed)
+            assertEquals(null, localResumed.end())
+            assertArrayEquals(film.readBytes(), File(TorrentDownloader.filesIn(folder), "Film.mp4").readBytes())
+            assertEquals("local resumed download must not contact web seed", 0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `session applies local ip filter in openInternet mode and enforces upload cap on local peers`() = runBlocking {
+        val blockedFlag = ip_filter.access_flags.blocked.swigValue().toLong()
+        val magnet = "magnet:?xt=urn:btih:${"cd".repeat(20)}"
+
+        // openInternet = true: local IP filter blocks non-public IPv4, IPv6, and IPv4-mapped IPv6 ranges
+        val production = LibtorrentDownloader(openInternet = true, lookEveryMillis = 20)
+        val prodHeard = Heard()
+        production.start(1, magnet, temp.newFolder(), prodHeard)
+        try {
+            until("production session is online") { production.activeSession != null }
+            val session = production.activeSession!!
+            val filter = session.swig().get_ip_filter()
+            val shouldBlock = listOf(
+                "0.0.0.0",
+                "0.255.255.255",
+                "10.0.0.1",
+                "100.64.0.1",
+                "100.127.255.254",
+                "127.0.0.1",
+                "169.254.1.1",
+                "172.16.0.1",
+                "172.31.255.254",
+                "192.168.1.1",
+                "::",
+                "::1",
+                "fc00::1",
+                "fd12:3456::1",
+                "fe80::1",
+                "::ffff:0.0.0.1",
+                "::ffff:10.0.0.1",
+                "::ffff:100.64.0.1",
+                "::ffff:127.0.0.1",
+                "::ffff:169.254.1.1",
+                "::ffff:172.16.0.1",
+                "::ffff:192.168.1.1",
+            )
+            for (ip in shouldBlock) {
+                assertTrue(
+                    "$ip should be blocked by ip_filter",
+                    (filter.access(Address.parseIp(ip).swig()) and blockedFlag) != 0L,
+                )
+            }
+            val shouldAllow = listOf(
+                "1.1.1.1",
+                "8.8.8.8",
+                "100.63.255.255",
+                "100.128.0.0",
+                "172.15.255.255",
+                "172.32.0.0",
+                "192.167.255.255",
+                "192.169.0.0",
+                "2001:4860:4860::8888",
+                "::ffff:8.8.8.8",
+            )
+            for (ip in shouldAllow) {
+                assertEquals(
+                    "$ip should be allowed by ip_filter",
+                    0L,
+                    filter.access(Address.parseIp(ip).swig()) and blockedFlag,
+                )
+            }
+
+            // Local peers are assigned to global_peer_class_id (1L), so upload_rate_limit applies to every peer
+            val peerClasses = session.swig().get_peer_class_filter()
+            val globalClass = peerClasses.access(Address.parseIp("8.8.8.8").swig())
+            assertEquals("global peer class mask should be 1", 1L, globalClass)
+            for (ip in listOf("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "::1", "fc00::1", "fe80::1")) {
+                assertEquals(
+                    "$ip must share global peer class so upload_rate_limit is not bypassed",
+                    globalClass,
+                    peerClasses.access(Address.parseIp(ip).swig()),
+                )
+            }
+
+            val pack = session.swig().get_settings()
+            assertEquals(100 * 1024, pack.get_int(settings_pack.int_types.upload_rate_limit.swigValue()))
+            assertEquals(0, pack.get_int(settings_pack.int_types.max_web_seed_connections.swigValue()))
+            assertTrue(pack.get_bool(settings_pack.bool_types.apply_ip_filter_to_trackers.swigValue()))
+        } finally {
+            production.stop(1).join()
+        }
+
+        // openInternet = false: ip_filter is left empty so loopback Sharer tests work, while upload cap still holds
+        val localHeard = Heard()
+        downloader.start(2, magnet, temp.newFolder(), localHeard)
+        try {
+            until("local session is online") { downloader.activeSession != null }
+            val localSession = downloader.activeSession
+            assertNotNull(localSession)
+            assertTrue(
+                "local test mode should not apply an ip_filter",
+                localSession!!.swig().get_ip_filter().empty(),
+            )
+            assertEquals(
+                1L,
+                localSession.swig().get_peer_class_filter().access(Address.parseIp("127.0.0.1").swig()),
+            )
+        } finally {
+            downloader.stop(2).join()
+        }
     }
 }
