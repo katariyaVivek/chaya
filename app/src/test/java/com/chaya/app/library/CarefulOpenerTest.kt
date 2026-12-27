@@ -46,6 +46,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w411dp-h891dp")
@@ -399,6 +400,49 @@ class CarefulOpenerTest {
 
         compose.onNodeWithText("Open anyway").performClick()
         compose.waitUntil(5_000) { opened == 1 }
+    }
+
+    @Test
+    fun `uppercase I installer still shows RiskExplained sheet under Turkish locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            tapOn("SETUP.MSI")
+            assertRiskSheet(FileRisk.APP, "SETUP.MSI")
+            assertEquals(0, opened)
+            compose.onNodeWithText("Don't open").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText(FileRisk.APP.title).assertDoesNotExist()
+            assertEquals(0, opened)
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `disguised uppercase I decoy still shows DISGUISED sheet under Turkish locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            tapOn("FILM.AVI.EXE")
+            assertRiskSheet(FileRisk.DISGUISED, "FILM.AVI.EXE")
+            assertEquals(0, opened)
+            compose.onNodeWithText("Open anyway").performClick()
+            compose.waitUntil(5_000) { opened == 1 }
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun `newly aligned Windows extension shows RiskExplained sheet`() {
+        tapOn("Installer.appinstaller")
+        assertRiskSheet(FileRisk.APP, "Installer.appinstaller")
+        assertEquals(0, opened)
+        compose.onNodeWithText("Don't open").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(FileRisk.APP.title).assertDoesNotExist()
+        assertEquals(0, opened)
     }
 }
 

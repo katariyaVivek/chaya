@@ -1,17 +1,40 @@
 package com.chaya.app.library
 
+import com.chaya.app.SharedFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class FileRiskTest {
     @get:Rule
     val folder = TemporaryFolder()
+
+    private val parityFixture = SharedFixtures.load("risk-parity.json")
+
+    private fun expectedRisk(label: String): FileRisk? = when (label) {
+        "none" -> null
+        "program" -> FileRisk.APP
+        "disguised" -> FileRisk.DISGUISED
+        else -> error("Unknown expected risk '$label'")
+    }
+
+    private fun assertParityFixture() {
+        for (ext in parityFixture.strList("programs")) {
+            assertEquals("File.$ext", FileRisk.APP, FileRisk.of("File.$ext", null, null))
+            assertNull("extensionless $ext", FileRisk.of(ext, null, null))
+            assertEquals("Film.mp4.$ext", FileRisk.DISGUISED, FileRisk.of("Film.mp4.$ext", null, null))
+        }
+        for (case in parityFixture.objList("cases")) {
+            val name = case.str("name")
+            assertEquals(name, expectedRisk(case.str("expected")), FileRisk.of(name, null, null))
+        }
+    }
 
     private fun file(bytes: ByteArray): File = folder.newFile().apply { writeBytes(bytes) }
 
@@ -52,5 +75,21 @@ class FileRiskTest {
         }
         // What the server called it is what Android would open it as
         assertEquals(FileRisk.DISGUISED, FileRisk.of("Film.mp4", "application/vnd.android.package-archive", null))
+    }
+
+    @Test
+    fun `shared parity fixture matches`() {
+        assertParityFixture()
+    }
+
+    @Test
+    fun `shared parity fixture matches under Turkish locale`() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+        try {
+            assertParityFixture()
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

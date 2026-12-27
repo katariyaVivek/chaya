@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.zip.ZipFile
 
 /**
@@ -51,8 +52,9 @@ enum class FileRisk(val title: String, private val about: String) {
         /** What Android installs, and what a PC the file is passed on to would run. */
         private val PROGRAMS = setOf(
             "apk", "apks", "apkm", "xapk", "aab", "dex", "exe", "com", "scr", "pif", "cpl", "dll", "msi", "msp", "msix", "msixbundle", "appx",
-            "appxbundle", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "hta", "lnk", "url", "scf", "inf", "reg", "chm", "jar", "iso", "img",
-            "vhd", "vhdx", "sh", "py",
+            "appxbundle", "appinstaller", "application", "appref-ms", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
+            "sct", "lnk", "url", "scf", "inf", "reg", "msc", "gadget", "chm", "xll", "jar", "jnlp", "iso", "img", "vhd", "vhdx", "library-ms",
+            "search-ms", "settingcontent-ms", "diagcab", "sh", "py",
         )
 
         /** What people look for, which a program's name puts before its own ending: "Film.mp4.apk". */
@@ -65,7 +67,7 @@ enum class FileRisk(val title: String, private val about: String) {
 
         /** Reads the start of [file] when there is one; not for the main thread. */
         fun of(name: String, mimeType: String?, file: File?): FileRisk? {
-            val parts = name.trimEnd('.', ' ').split('.').map { it.trim().lowercase() }
+            val parts = name.trimEnd('.', ' ').split('.').map { it.trim().lowercase(Locale.ROOT) }
             if (parts.size > 1 && parts.last() in PROGRAMS) {
                 val turnsAround = name.any { it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
                 return if (parts[parts.size - 2] in DECOYS || turnsAround) DISGUISED else APP
