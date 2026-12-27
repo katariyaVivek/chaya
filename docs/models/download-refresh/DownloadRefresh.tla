@@ -317,7 +317,7 @@ Store(f) ==     \* persist(id), waited for, then the marker is completed
                  refreshedRun, writes, starting, removed, crashes, completing, exporting, gallery, exported, meta,
                  metaSet, retries, retiring, pendingDelete>>
 
-StartFresh(f) == \* awaitIdle(id), then withRun { transfer(find(id)) }
+StartFresh(f) == \* awaitStopped(id), then withRun { transfer(find(id)) }
   /\ f \in refreshes /\ f.phase = "stored"
   /\ (~StillRunning(f.run) \/ retiring = {})
   /\ refreshes' = refreshes \ {f}
@@ -410,7 +410,7 @@ StorageFullFail(x) == \* checkStorageForResume on low disk: fails only if run = 
                  refreshes, handover, refreshedRun, starting, removed, crashes, completing, exporting, gallery,
                  exported, meta, dbMeta, metaSet, retries, retiring, pendingDelete>>
 
-DirectResume(x) == \* non-engine resume: awaitIdle(id) off-lock, then under lockOf(id) require startRun & Resumable, start transfer
+DirectResume(x) == \* non-engine resume: awaitStopped(id) off-lock, then under lockOf(id) require startRun & Resumable, start transfer
   /\ x \in resumers /\ x.phase = "direct" /\ ~handover /\ retiring = {}
   /\ resumers' = resumers \ {x}
   /\ IF run # x.startRun \/ state \notin Resumable
@@ -422,7 +422,7 @@ DirectResume(x) == \* non-engine resume: awaitIdle(id) off-lock, then under lock
                  handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet,
                  retries, retiring, pendingDelete>>
 
-ResumeAwait(x) == \* takeForResume: handovers[id]?.await() and downloader.awaitIdle(id), outside the lock
+ResumeAwait(x) == \* takeForResume: handovers[id]?.await() and downloader.awaitStopped(id), outside the lock
   /\ x \in resumers /\ x.phase = "await" /\ ~handover /\ retiring = {}
   /\ resumers' = (resumers \ {x}) \cup {[x EXCEPT !.phase = "take"]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, disk, full, whole, xfers, cbs, done, joining, gen,
@@ -445,7 +445,7 @@ ResumeTake(x) == \* under lockOf(id): require run = x.startRun and Resumable; co
                  handover, starting, removed, crashes, completing, exporting, gallery, exported, meta, dbMeta, metaSet,
                  retries, retiring, pendingDelete>>
 
-ResumeGo(x) ==   \* Gated Try again looks up first; otherwise awaitIdle(id) and transfer (or join) within its run using live mem
+ResumeGo(x) ==   \* Gated Try again looks up first; otherwise awaitStopped(id) and transfer (or join) within its run using live mem
   /\ x \in resumers /\ x.phase = "ran"
   /\ (x.retry \/ ~StillRunning(x.myRun) \/ retiring = {})
   /\ resumers' = resumers \ {x}

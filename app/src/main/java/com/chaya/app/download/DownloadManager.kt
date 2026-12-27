@@ -1743,11 +1743,13 @@ class DownloadManager(
             val picture = listOf(File("$path$PICTURE_SUFFIX"), File("$path$PICTURE_SUFFIX$PART_SUFFIX"))
             val soundFiles = listOf(File("$path$SOUND_SUFFIX"), File("$path$SOUND_SUFFIX$PART_SUFFIX"))
             decisions += picture to !savedBytesAreSame(t, source.picture, fresh.picture, picture)
+            if (!stillRunning(t.id, run)) return Refresh.Stale
             decisions += soundFiles to !savedBytesAreSame(t, source.sound ?: TrackIdentity(), sound, soundFiles)
         } else {
             val files = listOf(File(path))
             decisions += files to !savedBytesAreSame(t, source.picture, fresh.picture, files)
         }
+        if (!stillRunning(t.id, run)) return Refresh.Stale
         var outcome: Refresh = Refresh.Stale
         var updated: DownloadTask? = null
         // This refresh's own marker: completed by this refresh whatever else is handed over meanwhile, so whoever waits
@@ -1800,7 +1802,7 @@ class DownloadManager(
      * only when it passes. Whole files are never hashed. Nothing saved means nothing to reject.
      */
     private fun savedBytesAreSame(t: DownloadTask, saved: TrackIdentity, fresh: FreshTrack, files: List<File>): Boolean {
-        downloader.awaitIdle(t.id)
+        downloader.awaitStopped(t.id)
         val held = files.filter { it.exists() }
         if (held.isEmpty()) return true
         val headers = headersFor(fresh.headers, t.pageUrl)
