@@ -321,8 +321,13 @@ faster than APKs ship, so the app fetches newer releases itself.
 
 - HLS/DASH go through Media3's `DownloadManager`, wrapped by `StreamDownloader`. Content IDs derive
   from task IDs (`chaya_task_<id>`), so pause/resume/delete still work after the process dies.
-  Pausing is per download (`setStopReason`); the manager itself is resumed at start-up, because
-  without a `DownloadService` it starts paused.
+  Each start or resume tags Media3's `DownloadRequest.data` with the task's current run token (while
+  preserving chosen `streamKeys`), so late asynchronous `STATE_FAILED` and `STATE_STOPPED` callbacks
+  are guarded under `lockOf(id)` and dropped if a newer run, pause, or cancellation owns the task.
+  Pausing is per download (`setStopReason`); the manager itself is resumed at start-up only after
+  `restore()` reconciles persisted entries—removing orphans and pausing active Media3 entries whose
+  Room row is `PAUSED`, `CANCELLED`, or `FAILED`—because without a `DownloadService` Media3 starts
+  paused.
 - A stream's requests (playlists, pieces, keys, and the manifest the quality picker reads) go through
   `BrowserCookieHttpDataSource`, which follows redirects itself and asks the WebView's cookie store at every
   hop for that address's own cookies, as the page would send them: a redirect or a piece on another site

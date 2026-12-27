@@ -33,9 +33,18 @@ Run it after changing the run, refresh, pause, resume or completion code, and ch
 ```sh
 curl -fsSLO https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
 echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools.jar" | sha256sum -c -
-java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -config DownloadRefresh.cfg DownloadRefresh.tla
-java -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-states -config DownloadRefresh.cfg DownloadRefresh.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-tracks -config DownloadRefreshTracks.cfg DownloadRefresh.tla
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -deadlock -workers 4 -metadir /tmp/tlc-stream -config DownloadRefreshStream.cfg DownloadRefreshStream.tla
 ```
+
+`DownloadRefreshStream.tla` (`DownloadRefreshStream.cfg`) models Android HLS/DASH streams across `DownloadManager` and
+Media3's `StreamDownloader`: run-tagged `DownloadRequest.data`, async Media3 `STATE_STOPPED` and `STATE_FAILED`
+callbacks, atomic `pauseDownload` and `cancelDownload` before signaling Media3, `retryDeniedStream` (with `startRun`,
+both `fresh != null` and `fresh == null`, unconditional `persist(id)` before starting Media3, and silent return when
+superseded), and `restore()` reconciliation pausing active Media3 entries whose Room row is `PAUSED`, `CANCELLED`, or
+`FAILED`. It checks `PauseStands`, `CancelStands`, `NoFailedActiveStream`, `NoHiddenTransfer`, `NeverStuck`,
+`ResumeMatchesStartRun`, `RemovedStaysGone`, and `StreamDbNotFailedWhileMedia3Active`.
 
 Each ends with "No error has been found" (about 9,550,000 and 12,375,000 distinct states, ~3.5 min and ~5 min). A rule that
 breaks prints the shortest sequence of steps that breaks it; replay that against the code before trusting either.
