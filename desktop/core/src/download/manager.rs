@@ -48,6 +48,9 @@ const SUBTITLES_AT_MOST: u64 = 20 * 1024 * 1024;
 /// How long a paused or cancelled archive listing gets to notice `folder/stop` gracefully before its cancel flag
 /// kills Python (`Engine::list_profile`).
 const LISTING_STOP_GRACE: Duration = Duration::from_secs(2);
+/// Waits between bounded retries when renaming `downloads.json.saving` over `downloads.json` hits a transient lock.
+const SAVE_RENAME_RETRY_WAITS: [Duration; 4] =
+    [Duration::from_millis(20), Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -383,6 +386,8 @@ struct Inner {
     #[cfg(test)]
     fail_finish_once: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    fail_rollback_once: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     on_pack_check: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     on_pack_sync: Mutex<Option<PackSyncHook>>,
@@ -392,6 +397,10 @@ struct Inner {
     on_before_finish: Mutex<Option<TaskHook>>,
     #[cfg(test)]
     on_before_commit: Mutex<Option<TaskHook>>,
+    #[cfg(test)]
+    on_save_rename: Mutex<Option<SaveRenameHook>>,
+    #[cfg(test)]
+    save_rename_retry_waits: Mutex<Vec<Duration>>,
     #[cfg(test)]
     archive_retry_waits: Mutex<Vec<Duration>>,
     #[cfg(test)]
@@ -404,6 +413,8 @@ type PackSyncHook = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + S
 type DeleteLeftoversHook = Arc<dyn Fn(&Task) + Send + Sync>;
 #[cfg(test)]
 type TaskHook = Arc<dyn Fn(&Task) + Send + Sync>;
+#[cfg(test)]
+type SaveRenameHook = Arc<dyn Fn(&Path, &Path, &[Task]) -> std::io::Result<()> + Send + Sync>;
 
 #[derive(Debug, PartialEq, Eq)]
 enum FinishOutcome {
@@ -411,6 +422,16 @@ enum FinishOutcome {
     Finished(PathBuf),
     /// The task was cancelled or is no longer finishable before finalizing.
     Cancelled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CommitOutcome {
+    /// Persisted `State::Completed`, deleted leftovers, and updated memory.
+    Committed,
+    /// The task was cancelled before completion was committed.
+    Cancelled,
+    /// Persisting `State::Completed` failed; memory and intermediates were left untouched.
+    SaveFailed(DownloadError),
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -431,6 +452,7 @@ impl Manager {
                 task.state = State::Paused;
             }
         }
+        sweep_completed_leftovers(&tasks);
         let max_task_id = tasks.iter().map(|t| t.id).max().unwrap_or(0);
         let next_id = max_task_id.max(max_video_id(&store)).saturating_add(1);
         let manager = Manager {
@@ -455,6 +477,8 @@ impl Manager {
                 #[cfg(test)]
                 fail_finish_once: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
+                fail_rollback_once: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
                 on_pack_check: Mutex::new(None),
                 #[cfg(test)]
                 on_pack_sync: Mutex::new(None),
@@ -464,6 +488,10 @@ impl Manager {
                 on_before_finish: Mutex::new(None),
                 #[cfg(test)]
                 on_before_commit: Mutex::new(None),
+                #[cfg(test)]
+                on_save_rename: Mutex::new(None),
+                #[cfg(test)]
+                save_rename_retry_waits: Mutex::new(SAVE_RENAME_RETRY_WAITS.to_vec()),
                 #[cfg(test)]
                 archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
                 #[cfg(test)]
@@ -518,6 +546,16 @@ impl Manager {
     #[cfg(test)]
     fn set_on_before_commit(&self, hook: Option<TaskHook>) {
         *lock(&self.inner.on_before_commit) = hook;
+    }
+
+    #[cfg(test)]
+    fn set_on_save_rename(&self, hook: Option<SaveRenameHook>) {
+        *lock(&self.inner.on_save_rename) = hook;
+    }
+
+    #[cfg(test)]
+    fn set_save_rename_retry_waits(&self, waits: Vec<Duration>) {
+        *lock(&self.inner.save_rename_retry_waits) = waits;
     }
 
     fn cleanup_leftovers(&self, task: &Task) {
@@ -879,21 +917,37 @@ impl Manager {
                                 hook(&task);
                             }
                         }
-                        if self.commit_completed(&task, &path).await {
-                            if let Some(from) = task.subtitles.clone() {
-                                let manager = self.clone();
-                                let id = task.id;
-                                let source_url = task.source.url.clone();
-                                self.inner.runtime.spawn(async move {
-                                    manager.save_subtitles(&from, &source_url, &path).await;
-                                    manager.notify_subtitles_settled(id);
-                                });
-                            } else {
-                                self.notify_subtitles_settled(task.id);
+                        match self.commit_completed(&task, &path).await {
+                            CommitOutcome::Committed => {
+                                if let Some(from) = task.subtitles.clone() {
+                                    let manager = self.clone();
+                                    let id = task.id;
+                                    let source_url = task.source.url.clone();
+                                    self.inner.runtime.spawn(async move {
+                                        manager.save_subtitles(&from, &source_url, &path).await;
+                                        manager.notify_subtitles_settled(id);
+                                    });
+                                } else {
+                                    self.notify_subtitles_settled(task.id);
+                                }
                             }
-                        } else {
-                            let _ = std::fs::remove_file(&path);
-                            delete_leftovers(&task);
+                            CommitOutcome::Cancelled => {
+                                let _ = std::fs::remove_file(&path);
+                                delete_leftovers(&task);
+                            }
+                            CommitOutcome::SaveFailed(error) => {
+                                if self.rollback_finish(task.id, &path, &part, &task.path) {
+                                    self.set_state_async(
+                                        task.id,
+                                        |s| matches!(s, State::Downloading | State::Paused | State::Queued),
+                                        State::Failed(error),
+                                    )
+                                    .await;
+                                } else {
+                                    let _ = std::fs::remove_file(&path);
+                                    delete_leftovers(&task);
+                                }
+                            }
                         }
                     }
                     Ok(FinishOutcome::Cancelled) => {}
@@ -953,16 +1007,42 @@ impl Manager {
         Ok(FinishOutcome::Finished(target))
     }
 
+    /// Undoes `finish_file` after `commit_completed` fails to persist `State::Completed`: moves the finished file
+    /// back to its original `.part` without overwriting any existing file and restores `task.path` to its original
+    /// value. Returns `false` if the task was cancelled meanwhile so the caller can remove its exclusive finished
+    /// file and leftovers.
+    fn rollback_finish(&self, id: u64, finished_path: &Path, part: &Path, original_path: &Path) -> bool {
+        let _running = lock(&self.inner.running);
+        let mut tasks = lock(&self.inner.tasks);
+        let Some(task) = tasks
+            .iter_mut()
+            .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
+        else {
+            return false;
+        };
+        #[cfg(test)]
+        let rollback_result = if self.inner.fail_rollback_once.swap(false, Ordering::SeqCst) {
+            Err(std::io::Error::new(ErrorKind::PermissionDenied, "injected rollback failure"))
+        } else {
+            move_without_clobber(finished_path, part)
+        };
+        #[cfg(not(test))]
+        let rollback_result = move_without_clobber(finished_path, part);
+        let _ = rollback_result;
+        task.path = original_path.to_path_buf();
+        true
+    }
+
     /// Persists `State::Completed` and final metadata to `downloads.json`, deletes intermediates only after
-    /// persistence succeeds, then updates the in-memory list; returns false if the task was cancelled meanwhile.
-    async fn commit_completed(&self, task: &Task, path: &Path) -> bool {
+    /// persistence succeeds, then updates the in-memory list.
+    async fn commit_completed(&self, task: &Task, path: &Path) -> CommitOutcome {
         let manager = self.clone();
         let id = task.id;
         let task = task.clone();
         let path = path.to_path_buf();
         let size = file_size(&path);
         let ended = now();
-        let committed = self
+        let outcome = self
             .inner
             .runtime
             .spawn_blocking(move || {
@@ -981,28 +1061,29 @@ impl Manager {
                     .iter_mut()
                     .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
                 else {
-                    return false;
+                    return CommitOutcome::Cancelled;
                 };
                 apply(saved);
-                if manager.save_tasks(&snapshot).is_ok() {
-                    delete_leftovers(&task);
+                if let Err(err) = manager.save_tasks(&snapshot) {
+                    return CommitOutcome::SaveFailed(DownloadError::from_io(&err));
                 }
+                delete_leftovers(&task);
                 let mut tasks = lock(&manager.inner.tasks);
                 let Some(current) = tasks
                     .iter_mut()
                     .find(|t| t.id == id && matches!(t.state, State::Downloading | State::Paused | State::Queued))
                 else {
-                    return false;
+                    return CommitOutcome::Cancelled;
                 };
                 apply(current);
-                true
+                CommitOutcome::Committed
             })
             .await
-            .unwrap_or(false);
-        if committed {
+            .unwrap_or(CommitOutcome::SaveFailed(DownloadError::CantWrite));
+        if outcome == CommitOutcome::Committed {
             self.notify_changed(id);
         }
-        committed
+        outcome
     }
 
     async fn transfer(
@@ -1602,13 +1683,49 @@ impl Manager {
             file.write_all(&json)?;
             file.sync_all()?;
             drop(file);
-            std::fs::rename(&temporary, &self.inner.store)?;
-            Ok(())
+            self.rename_store(&temporary, tasks)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
         result
+    }
+
+    /// Renames `temporary` over `self.inner.store`, retrying boundedly on transient file-lock errors.
+    /// Called only while holding `save_lock` (never `tasks` or `running`).
+    fn rename_store(&self, temporary: &Path, tasks: &[Task]) -> std::io::Result<()> {
+        #[cfg(test)]
+        let waits = lock(&self.inner.save_rename_retry_waits).clone();
+        #[cfg(not(test))]
+        let waits = SAVE_RENAME_RETRY_WAITS;
+        #[cfg(test)]
+        let hook = lock(&self.inner.on_save_rename).clone();
+
+        let mut waits = waits.iter();
+        loop {
+            #[cfg(test)]
+            let attempt = match &hook {
+                Some(hook) => hook(temporary, &self.inner.store, tasks),
+                None => std::fs::rename(temporary, &self.inner.store),
+            };
+            #[cfg(not(test))]
+            let attempt = {
+                let _ = tasks;
+                std::fs::rename(temporary, &self.inner.store)
+            };
+            match attempt {
+                Ok(()) => return Ok(()),
+                Err(error) if is_transient_rename_error(&error) => match waits.next() {
+                    Some(wait) => {
+                        if !wait.is_zero() {
+                            std::thread::sleep(*wait);
+                        }
+                    }
+                    None => return Err(error),
+                },
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -1707,6 +1824,60 @@ fn delete_leftovers(task: &Task) {
     }
 }
 
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Deletes leftover work files for persisted completed downloads on startup (e.g. after a crash between
+/// `save_tasks` and `delete_leftovers`), never touching a person's own files or any work file or folder
+/// belonging to an unfinished download.
+fn sweep_completed_leftovers(tasks: &[Task]) {
+    let mut protected_files = HashSet::new();
+    let mut protected_dirs = HashSet::new();
+    for task in tasks {
+        protected_files.insert(path_key(&task.path));
+        if task.state != State::Completed {
+            for file in task.leftovers() {
+                protected_files.insert(path_key(&file));
+            }
+            if task.account.is_some() {
+                protected_dirs.insert(path_key(&archive::folder_of(&task.path)));
+            }
+        }
+    }
+    for task in tasks {
+        if task.state != State::Completed || task.is_own() {
+            continue;
+        }
+        for file in task.leftovers() {
+            if !protected_files.contains(&path_key(&file)) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        if task.account.is_some() {
+            let folder = archive::folder_of(&task.path);
+            if !protected_dirs.contains(&path_key(&folder)) {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
+    }
+}
+
+fn is_transient_rename_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ResourceBusy
+    ) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+        // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+        return true;
+    }
+    false
+}
+
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |m| m.len())
 }
@@ -1750,6 +1921,33 @@ fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
         return true;
     }
     false
+}
+
+/// Moves `src` to `dst` without overwriting an existing file at `dst`.
+fn move_without_clobber(src: &Path, dst: &Path) -> std::io::Result<()> {
+    move_without_clobber_with(src, dst, |s, d| std::fs::hard_link(s, d), |s, d| std::fs::rename(s, d))
+}
+
+fn move_without_clobber_with(
+    src: &Path,
+    dst: &Path,
+    mut link: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match link(src, dst) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(error),
+        Err(error) if is_hard_link_unsupported(&error) => {
+            if dst.exists() {
+                return Err(std::io::Error::new(ErrorKind::AlreadyExists, "destination already exists"));
+            }
+            rename(src, dst)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Moves the whole `.part` file to its name, or the next free one if a file of that name appeared meanwhile.
@@ -9458,5 +9656,783 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             assert!(!exclusive.exists(), "late cancel must remove only the cancelled task's own exclusive file");
             assert!(!task.part_path().exists(), "cancelled task .part must be gone");
         }
+    }
+
+    #[test]
+    fn move_without_clobber_refuses_to_overwrite_existing_file_and_keeps_source() {
+        // Hard-link path: moves when destination is free.
+        let folder = tempfile::tempdir().unwrap();
+        let src = folder.path().join("Clip.mp4");
+        let dst = folder.path().join("Clip.mp4.part");
+        std::fs::write(&src, b"finished bytes").unwrap();
+        move_without_clobber(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"finished bytes");
+
+        // Hard-link path: refuses to overwrite when destination exists, keeping both intact.
+        let src2 = folder.path().join("Clip2.mp4");
+        let dst2 = folder.path().join("Clip2.mp4.part");
+        std::fs::write(&src2, b"finished bytes 2").unwrap();
+        std::fs::write(&dst2, b"existing part").unwrap();
+        let err = move_without_clobber(&src2, &dst2).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&src2).unwrap(), b"finished bytes 2");
+        assert_eq!(std::fs::read(&dst2).unwrap(), b"existing part");
+
+        // Fallback rename path (FAT32/exFAT): refuses to overwrite when destination exists.
+        let src3 = folder.path().join("Clip3.mp4");
+        let dst3 = folder.path().join("Clip3.mp4.part");
+        std::fs::write(&src3, b"fat32 finished").unwrap();
+        std::fs::write(&dst3, b"fat32 existing").unwrap();
+        let mut rename_called = false;
+        let err = move_without_clobber_with(
+            &src3,
+            &dst3,
+            |_, _| Err(std::io::Error::new(ErrorKind::Unsupported, "no hard links")),
+            |s, d| {
+                rename_called = true;
+                std::fs::rename(s, d)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert!(!rename_called, "fallback must not rename over an existing destination");
+        assert_eq!(std::fs::read(&src3).unwrap(), b"fat32 finished");
+        assert_eq!(std::fs::read(&dst3).unwrap(), b"fat32 existing");
+
+        // Fallback rename path: moves when destination is free.
+        std::fs::remove_file(&dst3).unwrap();
+        move_without_clobber_with(
+            &src3,
+            &dst3,
+            |_, _| Err(std::io::Error::new(ErrorKind::Unsupported, "no hard links")),
+            |s, d| std::fs::rename(s, d),
+        )
+        .unwrap();
+        assert!(!src3.exists());
+        assert_eq!(std::fs::read(&dst3).unwrap(), b"fat32 finished");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transient_save_rename_lock_retries_and_completes_all_download_kinds() {
+        // 1. Single-file: transient PermissionDenied twice, plus verify tasks & running stay unlocked during wait.
+        {
+            let content = b"single file transient retry payload".to_vec();
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 4]);
+
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let attempts_bg = attempts.clone();
+            let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+            let gate = TestGate::default();
+            let _open_gate = gate.open_on_drop();
+            let gate_bg = gate.clone();
+
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    let n = attempts_bg.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let _ = paused_tx.send(());
+                        gate_bg.wait();
+                        return Err(std::io::Error::new(ErrorKind::PermissionDenied, "transient lock 1"));
+                    }
+                    if n == 1 {
+                        return Err(std::io::Error::new(ErrorKind::ResourceBusy, "transient lock 2"));
+                    }
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "Transient.mp4"));
+            paused_rx.recv_timeout(Duration::from_secs(3)).expect("hit completion rename");
+
+            // While save_tasks is blocked in rename_store, neither `running` nor `tasks` is held.
+            assert!(lock(&s.manager.inner.running).contains_key(&task.id));
+            assert_eq!(s.manager.get(task.id).unwrap().state, State::Downloading);
+            gate.open();
+
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+            assert_eq!(attempts.load(Ordering::SeqCst), 3, "two transient errors followed by success");
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert!(!done.part_path().exists());
+            assert!(!saving_path_for(&s.folder.path().join("data").join("downloads.json")).exists());
+            let persisted = load_tasks_from(&s.folder.path().join("data").join("downloads.json")).unwrap();
+            assert_eq!(persisted[0].state, State::Completed);
+        }
+
+        // 2. Joined download: transient rename failure recovers and removes .picture / .sound.
+        {
+            let s = setup(AT_ONCE);
+            let Some(j) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(j));
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 4]);
+
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let attempts_bg = attempts.clone();
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) && attempts_bg.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "transient lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let picture = TestServer::with_files(vec![("/133".into(), PICTURE.to_vec())], Behaviour::default());
+            let sound = TestServer::with_files(vec![("/140".into(), SOUND.to_vec())], Behaviour::default());
+            let task = s.manager.add(joined_download(&s, &picture, &sound));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!done.half("picture").exists());
+            assert!(!done.half("sound").exists());
+        }
+
+        // 3. Stream download: transient rename failure recovers and removes .stream.
+        {
+            let s = setup(AT_ONCE);
+            let Some(j) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(j));
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 4]);
+
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let attempts_bg = attempts.clone();
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) && attempts_bg.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "transient lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let server = stream_server();
+            let task = s.manager.add(stream_download(&s, &server));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!done.half("stream").exists());
+        }
+
+        // 4. Archive download: transient rename failure recovers and removes .zip.files/.
+        {
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 4]);
+            let entry_bytes = b"archive photo bytes".to_vec();
+            let server = TestServer::with_files(vec![("/photo.jpg".into(), entry_bytes.clone())], Behaviour::default());
+            let photo_url = server.url("/photo.jpg");
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let line = serde_json::json!({"name": "photo.jpg", "url": photo_url}).to_string();
+                std::fs::write(&request.list, line).unwrap();
+                Ok(Listed::Whole)
+            })));
+
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let attempts_bg = attempts.clone();
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) && attempts_bg.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "transient lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!zip_archive::folder_of(&done.path).exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn persistent_save_failure_rolls_back_and_fails_without_duplicates_across_all_download_kinds() {
+        // 1. Single-file (PermissionDenied -> CantWrite, then StorageFull -> StorageFull without retries).
+        {
+            let content = b"persistent save failure payload".to_vec();
+            let server = TestServer::start(content.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 3]);
+
+            let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let attempts_bg = attempts.clone();
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    attempts_bg.fetch_add(1, Ordering::SeqCst);
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "Persist.mp4"));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert_eq!(attempts.load(Ordering::SeqCst), 4, "1 initial + 3 retries");
+            assert_eq!(failed.path, task.path);
+            assert!(!task.path.exists(), "finished file must be rolled back to .part");
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), content);
+            assert!(!saving_path_for(&s.folder.path().join("data").join("downloads.json")).exists());
+            assert!(
+                !s.events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, Event::Changed(t) if t.id == task.id && t.state == State::Completed)),
+                "must never emit Completed when save_tasks fails",
+            );
+
+            // Non-transient StorageFull fails immediately (1 attempt) and maps to DownloadError::StorageFull.
+            let full_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let full_attempts_bg = full_attempts.clone();
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    full_attempts_bg.fetch_add(1, Ordering::SeqCst);
+                    return Err(std::io::Error::from(ErrorKind::StorageFull));
+                }
+                std::fs::rename(src, dst)
+            })));
+            s.manager.retry(task.id);
+            let full_failed =
+                wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::StorageFull)).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+            assert_eq!(full_attempts.load(Ordering::SeqCst), 1, "StorageFull is not retried");
+            assert_eq!(full_failed.path, task.path);
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), content);
+
+            // Clearing the save failure lets Try again finish at the original path with no duplicate.
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, task.path);
+            assert_eq!(std::fs::read(&done.path).unwrap(), content);
+            assert!(!done.part_path().exists());
+            assert!(!s.folder.path().join("Downloads").join("Persist (2).mp4").exists());
+        }
+
+        // 2. Joined download: intermediates (.picture & .sound) stay intact, retry completes without duplicate.
+        {
+            let s = setup(AT_ONCE);
+            let Some(j) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(j));
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 2]);
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let picture = TestServer::with_files(vec![("/133".into(), PICTURE.to_vec())], Behaviour::default());
+            let sound = TestServer::with_files(vec![("/140".into(), SOUND.to_vec())], Behaviour::default());
+            let task = s.manager.add(joined_download(&s, &picture, &sound));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(!task.path.exists());
+            assert!(task.part_path().exists());
+            assert!(task.half("picture").exists(), "picture half must stay intact on save failure");
+            assert!(task.half("sound").exists(), "sound half must stay intact on save failure");
+
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, task.path);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!done.half("picture").exists());
+            assert!(!done.half("sound").exists());
+        }
+
+        // 3. Stream download: .stream intermediate stays intact, retry completes without duplicate.
+        {
+            let s = setup(AT_ONCE);
+            let Some(j) = test_joiner(s.folder.path()) else { return };
+            s.manager.set_joiner(Some(j));
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 2]);
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let server = stream_server();
+            let task = s.manager.add(stream_download(&s, &server));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(!task.path.exists());
+            assert!(task.part_path().exists());
+            assert!(task.half("stream").exists(), "stream half must stay intact on save failure");
+
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, task.path);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!done.half("stream").exists());
+        }
+
+        // 4. Archive download: .zip.files/ stays intact, retry completes without duplicate.
+        {
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO; 2]);
+            let entry_bytes = b"archive retry bytes".to_vec();
+            let server = TestServer::with_files(vec![("/photo.jpg".into(), entry_bytes.clone())], Behaviour::default());
+            let photo_url = server.url("/photo.jpg");
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let line = serde_json::json!({"name": "photo.jpg", "url": photo_url}).to_string();
+                std::fs::write(&request.list, line).unwrap();
+                Ok(Listed::Whole)
+            })));
+            s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+                if tasks.iter().any(|t| t.state == State::Completed) {
+                    return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+                }
+                std::fs::rename(src, dst)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert!(!task.path.exists());
+            assert!(task.part_path().exists());
+            assert!(zip_archive::folder_of(&task.path).exists(), "archive .files folder must stay intact");
+
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, task.path);
+            assert!(done.path.exists());
+            assert!(!done.part_path().exists());
+            assert!(!zip_archive::folder_of(&done.path).exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn persistent_save_failure_with_fallback_name_restores_original_path_and_part_for_all_entry_paths() {
+        let payload = b"fallback rollback payload bytes".to_vec();
+        let fail_completed_save: SaveRenameHook = Arc::new(|src, dst, tasks| {
+            if tasks.iter().any(|t| t.state == State::Completed) {
+                return Err(std::io::Error::new(ErrorKind::PermissionDenied, "locked"));
+            }
+            std::fs::rename(src, dst)
+        });
+
+        // 1. First start + Try again + restart: Clip.mp4 is occupied before finish, so finish_file claims Clip (2).mp4;
+        //    save failure must roll Clip (2).mp4 back to Clip.mp4.part and restore task.path to Clip.mp4.
+        {
+            let server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+            s.manager.set_on_save_rename(Some(fail_completed_save.clone()));
+
+            let (hit_tx, hit_rx) = std::sync::mpsc::channel();
+            let release = TestGate::default();
+            let _open = release.open_on_drop();
+            let release_bg = release.clone();
+            s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+                let _ = hit_tx.send(());
+                release_bg.wait();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+            hit_rx.recv_timeout(Duration::from_secs(3)).expect("first start hit before_finish");
+            std::fs::write(&task.path, b"preexisting clip").unwrap();
+            s.manager.set_on_before_finish(None);
+            release.open();
+
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+            let fallback = s.folder.path().join("Downloads").join("Clip (2).mp4");
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert_eq!(failed.path, task.path, "task.path must be restored to original path");
+            assert!(!fallback.exists(), "fallback file must be rolled back");
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), payload);
+            assert_eq!(std::fs::read(&task.path).unwrap(), b"preexisting clip");
+
+            // Try again completes into Clip (2).mp4 with no Clip (3).mp4 duplicate.
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, fallback);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!s.folder.path().join("Downloads").join("Clip (3).mp4").exists());
+        }
+
+        // 2. Resume -> persistent save failure -> restart -> retry: no duplicate file created.
+        {
+            let full = body(64 * 1024);
+            let gate = TestGate::default();
+            let _open_gate = gate.open_on_drop();
+            let (retry_tx, retry_rx) = std::sync::mpsc::channel();
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gate_bg = gate.clone();
+            let hits_bg = hits.clone();
+            let on_file = crate::download::testserver::PathHook::new(move |_| {
+                if hits_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let _ = retry_tx.send(());
+                    gate_bg.wait();
+                }
+            });
+            let server = TestServer::with_files(
+                vec![("/file".into(), full.clone())],
+                Behaviour {
+                    cut_first_after: Some(16 * 1024),
+                    on_path: [("/file".to_string(), on_file)].into(),
+                    ..Behaviour::default()
+                },
+            );
+            let s = setup(AT_ONCE);
+            s.manager.set_http_retry_waits(vec![Duration::ZERO]);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+
+            let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+            retry_rx.recv_timeout(Duration::from_secs(3)).expect("partial bytes written");
+            s.manager.pause(task.id);
+            gate.open();
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            std::fs::write(&task.path, b"occupied before resume").unwrap();
+            s.manager.set_on_save_rename(Some(fail_completed_save.clone()));
+            s.manager.resume(task.id);
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+            let fallback = s.folder.path().join("Downloads").join("Clip (2).mp4");
+            assert_eq!(failed.path, task.path);
+            assert!(!fallback.exists());
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), full);
+
+            // Simulate app restart: reopen store and retry/resume from the rolled-back .part.
+            let reopened = Manager::with_limit(
+                s.folder.path().join("data").join("downloads.json"),
+                Client::new(),
+                Handle::current(),
+                Box::new(|_| {}),
+                AT_ONCE,
+            );
+            let restored = reopened.get(task.id).unwrap();
+            assert_eq!(restored.path, task.path);
+            assert_eq!(std::fs::read(restored.part_path()).unwrap(), full);
+            match restored.state {
+                State::Failed(_) => reopened.retry(task.id),
+                State::Paused => reopened.resume(task.id),
+                other => panic!("unexpected state after restart: {other:?}"),
+            }
+            let done = wait_for(&reopened, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, fallback);
+            assert_eq!(std::fs::read(&done.path).unwrap(), full);
+            assert!(!s.folder.path().join("Downloads").join("Clip (3).mp4").exists());
+        }
+
+        // 3. Try again (after 403 refresh) -> persistent save failure -> Try again succeeds without duplicate.
+        {
+            let refusing = TestServer::start(Vec::new(), Behaviour { status: Some(403), ..Behaviour::default() });
+            let fresh_server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+
+            let task = s.manager.add(new_download(&s, &refusing, "Clip.mp4"));
+            wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::Http(403))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            std::fs::create_dir_all(task.path.parent().unwrap()).unwrap();
+            std::fs::write(&task.path, b"occupied before retry").unwrap();
+            fresh_on_retry(
+                &s,
+                Fresh {
+                    source: Source { url: fresh_server.url("/file"), ..Source::default() },
+                    sound: None,
+                    subtitles: None,
+                },
+            );
+            s.manager.set_on_save_rename(Some(fail_completed_save));
+            s.manager.retry(task.id);
+            let failed = wait_for(&s.manager, task.id, |st| *st == State::Failed(DownloadError::CantWrite)).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            let fallback = s.folder.path().join("Downloads").join("Clip (2).mp4");
+            assert_eq!(failed.path, task.path);
+            assert!(!fallback.exists());
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), payload);
+
+            s.manager.set_on_save_rename(None);
+            s.manager.retry(task.id);
+            let done = wait_for(&s.manager, task.id, |st| *st == State::Completed).await;
+            assert_eq!(done.path, fallback);
+            assert_eq!(std::fs::read(&done.path).unwrap(), payload);
+            assert!(!s.folder.path().join("Downloads").join("Clip (3).mp4").exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rollback_failure_and_existing_part_keep_finished_bytes_intact() {
+        let payload = b"finished bytes that must never be deleted on rollback failure".to_vec();
+        let fail_completed_save: SaveRenameHook = Arc::new(|src, dst, tasks| {
+            if tasks.iter().any(|t| t.state == State::Completed) {
+                return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+            }
+            std::fs::rename(src, dst)
+        });
+
+        // Case A: injected rollback I/O failure keeps finished bytes at target and still transitions to Failed.
+        {
+            let server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+            s.manager.set_on_save_rename(Some(fail_completed_save.clone()));
+            s.manager.inner.fail_rollback_once.store(true, Ordering::SeqCst);
+
+            let task = s.manager.add(new_download(&s, &server, "KeepBytes.mp4"));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert_eq!(failed.path, task.path);
+            assert_eq!(std::fs::read(&task.path).unwrap(), payload, "finished bytes must stay intact");
+        }
+
+        // Case B: if another file appears at .part before rollback, rollback never overwrites it and keeps finished bytes.
+        {
+            let server = TestServer::start(payload.clone(), Behaviour::default());
+            let s = setup(AT_ONCE);
+            s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+            s.manager.set_on_save_rename(Some(fail_completed_save));
+            s.manager.set_on_before_commit(Some(Arc::new(|task| {
+                // External file appears at .part after finish_file moved the original .part away.
+                std::fs::write(task.part_path(), b"do not clobber").unwrap();
+            })));
+
+            let task = s.manager.add(new_download(&s, &server, "NoClobber.mp4"));
+            let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+            wait_for_running_clear(&s.manager, task.id).await;
+
+            assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
+            assert_eq!(failed.path, task.path);
+            assert_eq!(std::fs::read(task.part_path()).unwrap(), b"do not clobber");
+            assert_eq!(std::fs::read(&task.path).unwrap(), payload, "finished bytes must stay intact");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_during_failing_completion_save_still_stands() {
+        let server = TestServer::start(b"cancelled while save failing".to_vec(), Behaviour::default());
+        let s = setup(AT_ONCE);
+        s.manager.set_save_rename_retry_waits(vec![Duration::ZERO]);
+
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let release_finish = TestGate::default();
+        let _open_finish = release_finish.open_on_drop();
+        let release_finish_bg = release_finish.clone();
+        s.manager.set_on_before_finish(Some(Arc::new(move |_| {
+            let _ = finish_tx.send(());
+            release_finish_bg.wait();
+        })));
+
+        let (save_tx, save_rx) = std::sync::mpsc::channel();
+        let release_save = TestGate::default();
+        let _open_save = release_save.open_on_drop();
+        let release_save_bg = release_save.clone();
+        let signaled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signaled_bg = signaled.clone();
+        s.manager.set_on_save_rename(Some(Arc::new(move |src, dst, tasks| {
+            if tasks.iter().any(|t| t.state == State::Completed) {
+                if !signaled_bg.swap(true, Ordering::SeqCst) {
+                    let _ = save_tx.send(());
+                    release_save_bg.wait();
+                }
+                return Err(std::io::Error::new(ErrorKind::PermissionDenied, "persistent lock"));
+            }
+            std::fs::rename(src, dst)
+        })));
+
+        let task = s.manager.add(new_download(&s, &server, "Clip.mp4"));
+        finish_rx.recv_timeout(Duration::from_secs(3)).expect("reached before_finish");
+        // Another completed download owns Clip.mp4, so finish_file claims exclusive Clip (2).mp4.
+        std::fs::write(&task.path, b"other download's file").unwrap();
+        release_finish.open();
+
+        save_rx.recv_timeout(Duration::from_secs(3)).expect("entered completion save_tasks");
+        let exclusive = s.folder.path().join("Downloads").join("Clip (2).mp4");
+        assert!(exclusive.exists());
+
+        // Cancel lands while completion save is in flight and about to fail.
+        let manager_for_cancel = s.manager.clone();
+        let cancel_handle = tokio::task::spawn_blocking(move || manager_for_cancel.cancel(task.id));
+        // Wait until take() has removed the task from `tasks` (take() blocks on save_lock only AFTER removing it).
+        for _ in 0..400 {
+            if s.manager.get(task.id).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(s.manager.get(task.id).is_none());
+
+        release_save.open();
+        cancel_handle.await.unwrap();
+        wait_for_running_clear(&s.manager, task.id).await;
+
+        assert!(s.manager.get(task.id).is_none(), "cancel must still stand");
+        assert_eq!(std::fs::read(&task.path).unwrap(), b"other download's file");
+        assert!(!exclusive.exists(), "cancelled task's exclusive finished file must be removed");
+        assert!(!task.part_path().exists(), "cancelled task's .part must be gone");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn startup_sweeps_completed_leftovers_without_touching_own_or_unfinished_downloads() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("data").join("downloads.json");
+        let downloads = folder.path().join("Downloads");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let done_single = downloads.join("Done.mp4");
+        let done_joined = downloads.join("Joined.mp4");
+        let done_stream = downloads.join("Stream.mp4");
+        let done_archive = downloads.join("acct (Instagram).zip");
+        let own_file = downloads.join("Own.mp4");
+        let shared_completed = downloads.join("Shared.mp4");
+        let shared_unfinished = downloads.join("shared.mp4");
+        let shared_archive = downloads.join("shared (Instagram).zip");
+
+        // Final files
+        for f in [&done_single, &done_joined, &done_stream, &done_archive, &own_file] {
+            std::fs::write(f, b"final bytes").unwrap();
+        }
+
+        // Leftovers for completed non-own tasks (MUST be swept on startup)
+        let single_part = with_suffix(&done_single, ".part");
+        let single_log = pieces::log_path(&single_part);
+        std::fs::write(&single_part, b"stale part").unwrap();
+        std::fs::write(&single_log, b"0\n").unwrap();
+
+        let joined_pic = with_suffix(&done_joined, ".picture");
+        let joined_snd = with_suffix(&done_joined, ".sound");
+        let joined_pic_part = with_suffix(&joined_pic, ".part");
+        std::fs::write(&joined_pic, b"pic").unwrap();
+        std::fs::write(&joined_snd, b"snd").unwrap();
+        std::fs::write(&joined_pic_part, b"pic part").unwrap();
+
+        let stream_half = with_suffix(&done_stream, ".stream");
+        let stream_part = with_suffix(&stream_half, ".part");
+        let stream_log = stream::log_path(&stream_part);
+        std::fs::write(&stream_half, b"ts").unwrap();
+        std::fs::write(&stream_part, b"ts part").unwrap();
+        std::fs::write(&stream_log, b"0\n").unwrap();
+
+        let archive_dir = zip_archive::folder_of(&done_archive);
+        let archive_part = with_suffix(&done_archive, ".part");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        std::fs::write(archive_dir.join("photo.jpg"), b"img").unwrap();
+        std::fs::write(&archive_part, b"zip part").unwrap();
+
+        // Sibling files beside person's own file (MUST NOT be touched)
+        let own_part = with_suffix(&own_file, ".part");
+        let own_pic = with_suffix(&own_file, ".picture");
+        std::fs::write(&own_part, b"user's own sibling part").unwrap();
+        std::fs::write(&own_pic, b"user's own sibling pic").unwrap();
+
+        // Work files belonging to unfinished downloads that share a path with a completed entry (MUST NOT be touched)
+        let shared_part = with_suffix(&shared_completed, ".part");
+        let shared_pic = with_suffix(&shared_completed, ".picture");
+        std::fs::write(&shared_part, b"in-progress download bytes").unwrap();
+        std::fs::write(&shared_pic, b"in-progress picture").unwrap();
+
+        let shared_archive_dir = zip_archive::folder_of(&shared_archive);
+        let shared_archive_part = with_suffix(&shared_archive, ".part");
+        std::fs::create_dir_all(&shared_archive_dir).unwrap();
+        std::fs::write(shared_archive_dir.join("1.jpg"), b"in-progress archive item").unwrap();
+        std::fs::write(&shared_archive_part, b"in-progress archive part").unwrap();
+
+        let own_url = url::Url::from_file_path(&own_file).unwrap().to_string();
+        let seeded = serde_json::json!([
+            {
+                "id": 1, "title": "Done", "page_url": "https://example.com/1", "choice": "Audio only",
+                "kind": "audio", "path": done_single, "source": { "url": "https://example.com/1.mp4" },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 1
+            },
+            {
+                "id": 2, "title": "Joined", "page_url": "https://example.com/2", "choice": "720p",
+                "kind": "video", "path": done_joined, "source": { "url": "https://example.com/2.mp4" },
+                "sound": { "url": "https://example.com/2.m4a" },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 2
+            },
+            {
+                "id": 3, "title": "Stream", "page_url": "https://example.com/3", "choice": "720p",
+                "kind": "video", "path": done_stream, "source": { "url": "https://example.com/3.m3u8", "stream": true },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 3
+            },
+            {
+                "id": 4, "title": "Archive", "page_url": "https://instagram.com/acct", "choice": "All posts",
+                "kind": "archive", "path": done_archive, "source": { "url": "https://instagram.com/acct" },
+                "account": { "platform": "instagram", "username": "acct", "sign_in": false },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 4
+            },
+            {
+                "id": 5, "title": "Own", "page_url": "", "choice": "Video",
+                "kind": "video", "path": own_file, "source": { "url": own_url },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 5
+            },
+            {
+                "id": 6, "title": "Shared Completed", "page_url": "https://example.com/6", "choice": "Video",
+                "kind": "video", "path": shared_completed, "source": { "url": "https://example.com/6.mp4" },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 6
+            },
+            {
+                "id": 7, "title": "Shared Unfinished", "page_url": "https://example.com/7", "choice": "Video",
+                "kind": "video", "path": shared_unfinished, "source": { "url": "https://example.com/7.mp4" },
+                "thumbnail": null, "group": null, "state": "paused", "done": 5, "total": 10, "added": 7
+            },
+            {
+                "id": 8, "title": "Shared Archive Completed", "page_url": "https://instagram.com/shared",
+                "choice": "All posts", "kind": "archive", "path": shared_archive,
+                "source": { "url": "https://instagram.com/shared" },
+                "account": { "platform": "instagram", "username": "shared", "sign_in": false },
+                "thumbnail": null, "group": null, "state": "completed", "done": 11, "total": 11, "added": 8
+            },
+            {
+                "id": 9, "title": "Shared Archive Failed", "page_url": "https://instagram.com/shared",
+                "choice": "All posts", "kind": "archive", "path": shared_archive,
+                "source": { "url": "https://instagram.com/shared" },
+                "account": { "platform": "instagram", "username": "shared", "sign_in": false },
+                "thumbnail": null, "group": null, "state": "failed", "error": { "kind": "network" },
+                "done": 0, "total": null, "added": 9
+            }
+        ]);
+        std::fs::write(&store, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
+
+        let _manager = Manager::with_limit(store, Client::new(), Handle::current(), Box::new(|_| {}), AT_ONCE);
+
+        // Completed non-own leftovers are swept, while finished files remain intact.
+        for f in [&done_single, &done_joined, &done_stream, &done_archive, &own_file] {
+            assert_eq!(std::fs::read(f).unwrap(), b"final bytes");
+        }
+        assert!(!single_part.exists() && !single_log.exists());
+        assert!(!joined_pic.exists() && !joined_snd.exists() && !joined_pic_part.exists());
+        assert!(!stream_half.exists() && !stream_part.exists() && !stream_log.exists());
+        assert!(!archive_dir.exists() && !archive_part.exists());
+
+        // Own file's sibling files are never touched.
+        assert_eq!(std::fs::read(&own_part).unwrap(), b"user's own sibling part");
+        assert_eq!(std::fs::read(&own_pic).unwrap(), b"user's own sibling pic");
+
+        // Unfinished downloads' work files and archive folders are never touched.
+        assert_eq!(std::fs::read(&shared_part).unwrap(), b"in-progress download bytes");
+        assert_eq!(std::fs::read(&shared_pic).unwrap(), b"in-progress picture");
+        assert_eq!(std::fs::read(&shared_archive_part).unwrap(), b"in-progress archive part");
+        assert_eq!(std::fs::read(shared_archive_dir.join("1.jpg")).unwrap(), b"in-progress archive item");
     }
 }
