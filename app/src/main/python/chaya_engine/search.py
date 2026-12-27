@@ -519,13 +519,17 @@ def _get_public(session, url, headers, timeout):
 def _is_public(url):
     """Whether [url] is on the internet, not on this device or its network: an index anyone can add to must not be able
     to make Chaya call the person's router."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     if parts.scheme not in ('http', 'https') or not parts.hostname:
         return False
     try:
-        return all(_on_the_internet(address) for address in _addresses(parts.hostname))
-    except (OSError, UnicodeError):
-        return True  # the request will say that there is no such server
+        addresses = _addresses(parts.hostname)
+        return bool(addresses) and all(_on_the_internet(address) for address in addresses)
+    except (OSError, UnicodeError, ValueError):
+        return False
 
 
 def _on_the_internet(address):

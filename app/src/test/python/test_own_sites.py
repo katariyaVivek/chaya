@@ -1,5 +1,6 @@
 """The person's own sites, read from a local server: what is found on them, what is remembered, and what is left alone."""
 import importlib
+import ipaddress
 import json
 import threading
 import time
@@ -18,6 +19,11 @@ def web(monkeypatch, tmp_path):
     web.own = importlib.import_module('chaya_engine.own_sites')
     web.cache = str(tmp_path)
     monkeypatch.setattr(web.search, '_on_the_internet', lambda address: True)
+    real_addresses = web.search._addresses
+    monkeypatch.setattr(
+        web.search, '_addresses',
+        lambda host: [ipaddress.ip_address('93.184.216.34')] if host.endswith('.example') else real_addresses(host),
+    )
     for name in ('NO_PROXY', 'no_proxy'):
         monkeypatch.setenv(name, '127.0.0.1,films.example')
     yield web

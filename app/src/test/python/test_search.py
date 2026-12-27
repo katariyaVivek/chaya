@@ -254,11 +254,109 @@ def test_a_file_that_moved_is_followed_but_never_onto_the_persons_own_network(we
 
 @pytest.mark.parametrize('url, public', [
     ('http://192.168.1.1/a.mp4', False), ('http://127.0.0.1/a.mp4', False), ('http://localhost/a.mp4', False),
-    ('http://[::1]/a.mp4', False), ('http://169.254.169.254/a', False), ('ftp://1.1.1.1/a.mp4', False),
+    ('http://[::1]/a.mp4', False), ('http://169.254.169.254/a', False), ('http://100.64.0.1/a.mp4', False),
+    ('http://[fd00::1]/a.mp4', False), ('ftp://1.1.1.1/a.mp4', False), ('https://[::1/a.jpg', False),
     ('http://1.1.1.1/a.mp4', True),
 ])
 def test_only_addresses_on_the_internet_are_called(url, public):
     assert search._is_public(url) is public
+
+
+def test_is_public_fails_closed_on_dns_and_encoding_errors(monkeypatch):
+    def fail_oserror(host, *args, **kwargs):
+        raise socket.gaierror('name or service not known')
+
+    def fail_unicode(host, *args, **kwargs):
+        raise UnicodeError('label too long')
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fail_oserror)
+    assert search._is_public('https://missing.example/thumb.jpg') is False
+
+    monkeypatch.setattr(socket, 'getaddrinfo', fail_unicode)
+    assert search._is_public('https://bad.example/thumb.jpg') is False
+
+    # Empty DNS result or mixed public + private addresses also fail closed.
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *args, **kwargs: [])
+    assert search._is_public('https://empty.example/thumb.jpg') is False
+
+    monkeypatch.setattr(
+        socket, 'getaddrinfo',
+        lambda host, port, *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port or 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.168.1.1', port or 0)),
+        ],
+    )
+    assert search._is_public('https://mixed.example/thumb.jpg') is False
+
+
+def test_with_public_pictures_strips_unresolved_malformed_and_local_thumbnails(monkeypatch):
+    really = socket.getaddrinfo
+
+    def look_up(host, port, *args, **kwargs):
+        if host == 'public.example':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port or 0))]
+        if host == 'loopback.example':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', port or 0))]
+        if host == 'private.example':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.0.0.5', port or 0))]
+        if host == 'missing.example':
+            raise socket.gaierror('not found')
+        if host == 'bad-idna.example':
+            raise UnicodeError('invalid label')
+        return really(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', look_up)
+    items = [
+        search._result('ok', 'https://public.example/v', 'sites', 90, thumbnail='https://public.example/ok.jpg'),
+        search._result('loopback', 'https://public.example/v', 'sites', 90, thumbnail='https://loopback.example/a.jpg'),
+        search._result('private', 'https://public.example/v', 'sites', 90, thumbnail='https://private.example/a.jpg'),
+        search._result('missing', 'https://public.example/v', 'sites', 90, thumbnail='https://missing.example/a.jpg'),
+        search._result('unicode', 'https://public.example/v', 'sites', 90, thumbnail='https://bad-idna.example/a.jpg'),
+    ]
+
+    filtered = search._with_public_pictures(items)
+    assert {item['name']: item['thumbnail'] for item in filtered} == {
+        'ok': 'https://public.example/ok.jpg',
+        'loopback': None,
+        'private': None,
+        'missing': None,
+        'unicode': None,
+    }
+
+
+def test_search_strips_thumbnails_that_fail_dns_or_resolve_locally(monkeypatch):
+    really = socket.getaddrinfo
+
+    def look_up(host, port, *args, **kwargs):
+        if host == 'cdn.example':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port or 0))]
+        if host == 'router.example':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.168.1.1', port or 0))]
+        if host == 'gone.example':
+            raise socket.gaierror('nxdomain')
+        if host == 'bad.example':
+            raise UnicodeError('label too long')
+        return really(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, 'getaddrinfo', look_up)
+    fake_yt_dlp(monkeypatch, {'ytsearch20': [
+        {'url': 'https://www.youtube.com/watch?v=1', 'title': 'Big Buck Bunny Public',
+         'thumbnail': 'https://cdn.example/1.jpg'},
+        {'url': 'https://www.youtube.com/watch?v=2', 'title': 'Big Buck Bunny Router',
+         'thumbnail': 'https://router.example/2.jpg'},
+        {'url': 'https://www.youtube.com/watch?v=3', 'title': 'Big Buck Bunny Missing',
+         'thumbnail': 'https://gone.example/3.jpg'},
+        {'url': 'https://www.youtube.com/watch?v=4', 'title': 'Big Buck Bunny Bad',
+         'thumbnail': 'https://bad.example/4.jpg'},
+    ]})
+
+    results = found('sites', 'big buck bunny', 'video')
+    assert {r['name']: r['thumbnail'] for r in results} == {
+        'Big Buck Bunny Public': 'https://cdn.example/1.jpg',
+        'Big Buck Bunny Router': None,
+        'Big Buck Bunny Missing': None,
+        'Big Buck Bunny Bad': None,
+    }
 
 
 def names_lead_to(monkeypatch, *answers):
@@ -378,6 +476,13 @@ def fake_yt_dlp(monkeypatch, answers):
 
 
 def test_videos_are_offered_as_links_to_look_up_and_live_ones_left_out(monkeypatch):
+    really = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, 'getaddrinfo',
+        lambda host, port, *args, **kwargs:
+            [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('93.184.216.34', port or 0))]
+            if host == 'i.example' else really(host, port, *args, **kwargs),
+    )
     fake_yt_dlp(monkeypatch, {'ytsearch20': [
         {'url': 'https://www.youtube.com/watch?v=1', 'title': 'Big Buck Bunny', 'channel': 'Blender', 'duration': 634.0,
          'thumbnails': [{'url': 'https://i.example/small'}, {'url': 'https://i.example/large'}], 'timestamp': 1212537600},

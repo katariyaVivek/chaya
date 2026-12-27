@@ -50,10 +50,20 @@ import com.chaya.app.platform.PostItem
 import com.chaya.app.ui.theme.ChayaTheme
 import com.chaya.app.ui.theme.PageMargin
 import androidx.lifecycle.SavedStateHandle
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.NullRequestDataException
+import com.chaya.app.download.LocalHttpsTestHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -686,5 +696,122 @@ class FileSearchScreenTest {
                 midTop > settledTop + 5f,
             )
         }
+    }
+
+    // --------------------------------------------------------------------- //
+    // Isolated Find files thumbnail loader in Picture
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `Picture uses its own dedicated ImageLoader rather than default Coil SingletonImageLoader`() {
+        val app = RuntimeEnvironment.getApplication()
+        assertNotSame(
+            "Find files thumbnails must not share Coil's default SingletonImageLoader",
+            SingletonImageLoader.get(app),
+            SearchThumbnailLoader.forContext(app),
+        )
+    }
+
+    @Test
+    fun `Picture blocks local HTTPS and cleartext HTTP thumbnails and keeps the row visible`() {
+        val app = RuntimeEnvironment.getApplication()
+        val httpsServer = MockWebServer().apply {
+            useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+            start()
+        }
+        val httpServer = MockWebServer().apply { start() }
+        try {
+            httpsServer.enqueue(MockResponse().setResponseCode(200).setBody("local-https-thumb"))
+            httpServer.enqueue(MockResponse().setResponseCode(200).setBody("local-http-thumb"))
+
+            val localHttpsUrl = httpsServer.url("/thumb.png").toString()
+            val cleartextUrl = httpServer.url("/thumb.png").toString()
+
+            // Deterministic end-to-end Coil ImageLoader check: both URLs must fail closed before reaching MockWebServer.
+            val loader = SearchThumbnailLoader.forContext(app)
+            val httpsResult = runBlocking {
+                loader.execute(ImageRequest.Builder(app).data(localHttpsUrl).build())
+            }
+            val httpResult = runBlocking {
+                loader.execute(ImageRequest.Builder(app).data(cleartextUrl).build())
+            }
+            assertTrue("Loopback HTTPS thumbnail must fail closed", httpsResult is ErrorResult)
+            assertTrue("Cleartext HTTP thumbnail must fail closed", httpResult is ErrorResult)
+
+            val localHttpsFile = film.copy(
+                name = "LocalHttps.mp4",
+                url = "https://example.org/local-https.mp4",
+                thumbnailUrl = localHttpsUrl,
+            )
+            val cleartextFile = film.copy(
+                name = "Cleartext.mp4",
+                url = "https://example.org/cleartext.mp4",
+                thumbnailUrl = cleartextUrl,
+            )
+
+            show(run(FileSource.ODCRAWLER to SourceAnswer.Found(listOf(localHttpsFile, cleartextFile))))
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("LocalHttps.mp4").assertIsDisplayed()
+            composeRule.onNodeWithText("Cleartext.mp4").assertIsDisplayed()
+            assertEquals("Loopback HTTPS thumbnail must not reach server", 0, httpsServer.requestCount)
+            assertEquals("Cleartext HTTP thumbnail must not reach server", 0, httpServer.requestCount)
+        } finally {
+            httpsServer.shutdown()
+            httpServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `Picture routes HTTPS thumbnails through LocalSearchThumbnailImageLoader when provided`() {
+        val app = RuntimeEnvironment.getApplication()
+        val seenModels = mutableListOf<Any?>()
+        val spyLoader = ImageLoader.Builder(app)
+            .components {
+                add(
+                    coil3.intercept.Interceptor { chain ->
+                        seenModels += chain.request.data
+                        ErrorResult(null, chain.request, NullRequestDataException())
+                    },
+                )
+            }
+            .build()
+
+        val withThumb = film.copy(
+            name = "PublicThumb.mp4",
+            url = "https://example.org/public.mp4",
+            thumbnailUrl = "https://cdn.example/poster.jpg",
+        )
+        val withHttpThumb = film.copy(
+            name = "HttpThumb.mp4",
+            url = "https://example.org/http.mp4",
+            thumbnailUrl = "http://cdn.example/poster.jpg",
+        )
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalSearchThumbnailImageLoader provides spyLoader) {
+                ChayaTheme {
+                    FileSearchContent(
+                        initial = FileQuery("thumb"),
+                        run = run(FileSource.ODCRAWLER to SourceAnswer.Found(listOf(withThumb, withHttpThumb))),
+                        hasSites = false,
+                        saved = emptySet(),
+                        onSearch = {},
+                        onTryAgain = {},
+                        onSave = {},
+                        onOpenPage = {},
+                        onLookUp = {},
+                        onTorrent = {},
+                        onManageSites = {},
+                        onNavigateBack = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitUntil(5_000) { "https://cdn.example/poster.jpg" in seenModels }
+        assertTrue(seenModels.contains("https://cdn.example/poster.jpg"))
+        assertFalse("Non-HTTPS thumbnail URL must not even be handed to Coil", seenModels.contains("http://cdn.example/poster.jpg"))
+        composeRule.onNodeWithText("PublicThumb.mp4").assertIsDisplayed()
+        composeRule.onNodeWithText("HttpThumb.mp4").assertIsDisplayed()
     }
 }
