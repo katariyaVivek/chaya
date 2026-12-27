@@ -401,13 +401,16 @@ def test_gallery_dls_own_pinterest_extractor_lists_a_story_pin_the_way_the_engin
                 'image': {'images': {'originals': {'url': f'https://i.pinimg.com/originals/{name}.jpg',
                                                    'width': 1000, 'height': 1500}}}}
 
-    story_pin = {**PIN, 'story_pin_data': {'id': 's', 'pages': [
-        {'id': 'p1', 'blocks': [image('one')]},
-        {'id': 'p2', 'blocks': [{'type': 'story_pin_video_block', 'video': {'id': 'v', **STORY_VIDEO}}]},
-        {'id': 'p3', 'blocks': [{'type': 'story_pin_paragraph_block', 'text': 'Step three', 'id': 't'}]},
-        {'id': 'p4', 'blocks': [image('four'), {'type': 'story_pin_music_block',
-                                                'audio': {'id': 'm', 'audio_url': 'https://v1.pinimg.com/a.m4a'}}]},
-    ]}}
+    story_pin = {
+        **{k: v for k, v in PIN.items() if k != 'category'},
+        'story_pin_data': {'id': 's', 'pages': [
+            {'id': 'p1', 'blocks': [image('one')]},
+            {'id': 'p2', 'blocks': [{'type': 'story_pin_video_block', 'video': {'id': 'v', **STORY_VIDEO}}]},
+            {'id': 'p3', 'blocks': [{'type': 'story_pin_paragraph_block', 'text': 'Step three', 'id': 't'}]},
+            {'id': 'p4', 'blocks': [image('four'), {'type': 'story_pin_music_block',
+                                                    'audio': {'id': 'm', 'audio_url': 'https://v1.pinimg.com/a.m4a'}}]},
+        ]},
+    }
 
     def find(url):
         found = gdl_extractor.find(url)
@@ -415,10 +418,15 @@ def test_gallery_dls_own_pinterest_extractor_lists_a_story_pin_the_way_the_engin
         found.api.pin = lambda pin_id: story_pin
         return found
 
-    _, items = posts.items_of('https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path), find=find)
+    meta, items = posts.items_of('https://www.pinterest.com/pin/1084663891475263837/', str(tmp_path), find=find)
 
     assert [item['url'].rsplit('/', 1)[1] for item in items] == ['one.jpg', 'ab_t7.mp4', 'four.jpg']
     assert [item['kind'] for item in items] == ['image', 'video', 'image']
+    described = posts.describe(meta, items)
+    assert described['title'] == 'Kitchen gadgets'
+    assert described['id'] == '1084663891475263837'
+    assert described['webpage_url'] == 'https://www.pinterest.com/pin/1084663891475263837/'
+    assert described['extractor_key'] == 'Pinterest'
 
 
 @pytest.mark.parametrize('url', [
@@ -1061,6 +1069,198 @@ def test_tco_sign_in_wall_skips_gallery_dl(tmp_path, monkeypatch, ytdlp_fails):
 
     assert result['error']['kind'] == 'needs_login'
     assert asked == []
+
+
+# region extractor category propagation
+
+
+def test_gallery_dls_own_pinterest_pin_extractor_populates_category_and_metadata(tmp_path, monkeypatch, ytdlp_fails):
+    """Real PinterestPinExtractor yields kwdicts without 'category'; _list must populate it."""
+    from gallery_dl import extractor as gdl_extractor
+
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    ytdlp_fails.message = 'ERROR: [Pinterest] 1084663891475263837: No video formats found!'
+
+    def saved_pin_payload():
+        return {
+            'id': '1084663891475263837',
+            'title': 'Sourdough bread recipe',
+            'grid_title': 'Sourdough',
+            'description': '',
+            'pinner': {'username': 'chef'},
+            'images': {
+                'orig': {
+                    'url': 'https://i.pinimg.com/originals/aa/bb/cc/bread.jpg',
+                    'width': 1200,
+                    'height': 1600,
+                },
+            },
+        }
+
+    real_find = gdl_extractor.find
+
+    def find(url):
+        found = real_find(url)
+        found.initialize()
+        found.api.pin = lambda pin_id: saved_pin_payload()
+        return found
+
+    meta, items = posts.items_of(pin_url, str(tmp_path), find=find)
+    described = posts.describe(meta, items)
+
+    assert meta['category'] == 'pinterest'
+    assert described['title'] == 'Sourdough bread recipe'
+    assert described['id'] == '1084663891475263837'
+    assert described['webpage_url'] == pin_url
+    assert described['extractor_key'] == 'Pinterest'
+    assert described['uploader'] == 'chef'
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', find)
+    media = json.loads(engine.extract(pin_url, str(tmp_path)))['media']
+    assert media['title'] == 'Sourdough bread recipe'
+    assert media['id'] == '1084663891475263837'
+    assert media['webpage_url'] == pin_url
+    assert media['extractor_key'] == 'Pinterest'
+
+
+def test_gallery_dls_own_twitter_tweet_extractor_populates_category_and_extractor_key(
+    tmp_path, monkeypatch, ytdlp_fails
+):
+    """Real TwitterTweetExtractor yields kwdicts without 'category'; _list must populate it."""
+    from gallery_dl import extractor as gdl_extractor
+
+    tweet_url = 'https://x.com/traveler/status/1800000000000000042'
+    ytdlp_fails.message = 'ERROR: [twitter] 1800000000000000042: No video could be found in this tweet'
+
+    def saved_tweet_payload():
+        return {
+            'rest_id': '1800000000000000042',
+            'core': {
+                'user_results': {
+                    'result': {
+                        'rest_id': '99',
+                        'screen_name': 'traveler',
+                        'name': 'Traveler',
+                        'created_at': 'Mon Jan 01 00:00:00 +0000 2020',
+                        'description': '',
+                    },
+                },
+            },
+            'legacy': {
+                'id_str': '1800000000000000042',
+                'created_at': 'Mon Jan 01 00:00:00 +0000 2024',
+                'full_text': 'Views from the summit https://t.co/abc123',
+                'lang': 'en',
+                'entities': {'urls': []},
+            },
+            'media_entities2': [
+                {
+                    'type': 'photo',
+                    'media_url_https': 'https://pbs.twimg.com/media/summit.jpg',
+                    'original_info': {'width': 1200, 'height': 900},
+                },
+            ],
+        }
+
+    real_find = gdl_extractor.find
+
+    def find(url):
+        found = real_find(url)
+        found.initialize()
+        found.api.tweet_result_by_rest_id = lambda tweet_id: saved_tweet_payload()
+        return found
+
+    meta, items = posts.items_of(tweet_url, str(tmp_path), find=find)
+    described = posts.describe(meta, items)
+
+    assert meta['category'] == 'twitter'
+    assert len(items) == 1
+    assert described['title'] == 'Views from the summit'
+    assert described['id'] == '1800000000000000042'
+    assert described['uploader'] == 'traveler'
+    assert described['extractor_key'] == 'Twitter'
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', find)
+    media = json.loads(engine.extract(tweet_url, str(tmp_path)))['media']
+    assert media['title'] == 'Views from the summit'
+    assert media['id'] == '1800000000000000042'
+    assert media['extractor_key'] == 'Twitter'
+
+
+@pytest.mark.parametrize('initial_meta', [
+    {'post_shortcode': 'Cabc123', 'username': 'someone', 'description': 'Lake'},
+    {'category': '', 'post_shortcode': 'Cabc123', 'username': 'someone', 'description': 'Lake'},
+])
+def test_posts_list_populates_missing_or_empty_category_without_mutating_extractor_meta(tmp_path, initial_meta):
+    yielded_meta = dict(initial_meta, extension='jpg')
+
+    class SharedMetaExtractor:
+        category = 'instagram'
+
+        def __iter__(self):
+            yield Message.Url, 'https://scontent.cdninstagram.com/one.jpg', yielded_meta
+
+    meta, items = posts.items_of(
+        'https://www.instagram.com/p/Cabc123/', str(tmp_path), find=lambda url: SharedMetaExtractor()
+    )
+
+    assert len(items) == 1
+    assert meta['category'] == 'instagram'
+    assert posts.describe(meta, items)['extractor_key'] == 'Instagram'
+    assert yielded_meta.get('category') == initial_meta.get('category')
+
+
+def test_posts_list_keeps_empty_meta_when_no_items_are_collected(tmp_path):
+    empty = FakeExtractor('pinterest', [('text:Only a note', {'extension': 'txt'})], meta={'id': '1'})
+
+    assert posts.items_of('https://www.pinterest.com/pin/1/', str(tmp_path), find=lambda url: empty) == ({}, [])
+
+
+def test_tco_short_link_hop_populates_category_from_final_twitter_extractor(tmp_path, monkeypatch, ytdlp_fails):
+    ytdlp_fails.message = 'ERROR: [twitter] 42: No video could be found in this tweet'
+    target = 'https://x.com/traveler/status/42'
+    tweet_without_category = FakeExtractor(
+        'twitter',
+        [('https://pbs.twimg.com/media/a.jpg?name=orig', {'extension': 'jpg', 'width': 1200, 'height': 900})],
+        meta={'tweet_id': 42, 'content': 'No category in payload', 'author': {'name': 'traveler'}},
+    )
+    links = {'https://t.co/hop123': FakeTcoShortLink(target), target: tweet_without_category}
+
+    meta, items = posts.items_of('https://t.co/hop123', str(tmp_path), find=links.get)
+
+    assert meta['category'] == 'twitter'
+    assert posts.describe(meta, items)['extractor_key'] == 'Twitter'
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+    media = json.loads(engine.extract('https://t.co/hop123', str(tmp_path)))['media']
+    assert media['extractor_key'] == 'Twitter'
+    assert media['title'] == 'No category in payload'
+
+
+def test_pin_it_short_link_hop_populates_category_from_final_pinterest_extractor(tmp_path, monkeypatch, ytdlp_fails):
+    ytdlp_fails.message = 'ERROR: [Pinterest] 1084663891475263837: No video formats found!'
+    pin_url = 'https://www.pinterest.com/pin/1084663891475263837/'
+    pin_without_category = FakePinExtractor(
+        [('https://i.pinimg.com/originals/a.jpg', {'extension': 'jpg'})],
+        meta={k: v for k, v in PIN.items() if k != 'category'},
+    )
+    links = {'https://pin.it/hop123': FakeShortLink(pin_url), pin_url: pin_without_category}
+
+    meta, items = posts.items_of('https://pin.it/hop123', str(tmp_path), find=links.get)
+    described = posts.describe(meta, items)
+
+    assert meta['category'] == 'pinterest'
+    assert described['title'] == 'Kitchen gadgets'
+    assert described['id'] == '1084663891475263837'
+    assert described['webpage_url'] == pin_url
+    assert described['extractor_key'] == 'Pinterest'
+
+    monkeypatch.setattr(posts.gdl_extractor, 'find', links.get)
+    media = json.loads(engine.extract('https://pin.it/hop123', str(tmp_path)))['media']
+    assert media['title'] == 'Kitchen gadgets'
+    assert media['id'] == '1084663891475263837'
+    assert media['webpage_url'] == pin_url
+    assert media['extractor_key'] == 'Pinterest'
 
 # endregion
 
