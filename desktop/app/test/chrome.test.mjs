@@ -198,14 +198,18 @@ test('main.js handles IPC rejections for file actions, recognise_link, update re
   assert.match(updateBlock, /updateInstall\.disabled\s*=\s*false/);
   assert.match(updateBlock, /updateInstall\.textContent\s*=\s*'Try again'/);
 
-  // Every open_download and show_download invoke in main.js has a catch handler
-  const fileInvokes = [...main.matchAll(/tauri\.core\.invoke\('(?:open_download|show_download)',\s*\{[^}]*\}\)[^\n;]*/g)].map((m) => m[0]);
-  assert.equal(fileInvokes.length, 4, 'expected viewer-folder, openSaved, player-open/player-problem-open, and player-folder');
-  for (const call of fileInvokes) {
-    assert.match(call, /\.catch\(fileActionFailed\)/, `missing catch handler on: ${call}`);
+  // Every open_download and show_download invoke in main.js goes through openDownloadFile/showDownloadFile
+  // which dismiss the keyed notice on success and call fileActionFailed(id, message) on rejection
+  const fileInvokes = [...main.matchAll(/tauri\.core\.invoke\('(?:open_download|show_download)',\s*\{[^}]*\}\)/g)].map((m) => m[0]);
+  assert.equal(fileInvokes.length, 2, 'expected only openDownloadFile and showDownloadFile to invoke open_download/show_download');
+  const openHelper = main.slice(main.indexOf('function openDownloadFile(id)'), main.indexOf('function showDownloadFile(id)'));
+  const showHelper = main.slice(main.indexOf('function showDownloadFile(id)'), main.indexOf('function mainAction(id)'));
+  for (const helper of [openHelper, showHelper]) {
+    assert.match(helper, /fileActionNotices\.clear\(id\)/, 'file-action helper must clear keyed notice on success');
+    assert.match(helper, /fileActionFailed\(id,\s*message\)/, 'file-action helper must report rejection with download id');
   }
   const mainActionBlock = main.slice(main.indexOf('function mainAction(id)'), main.indexOf('function metaOf(task)'));
-  assert.match(mainActionBlock, /if \(command === 'show_download'\) tauri\.core\.invoke\(command, \{ id \}\)\.catch\(fileActionFailed\)/);
+  assert.match(mainActionBlock, /if \(command === 'show_download'\) showDownloadFile\(id\)/);
 
   // showNarrowing hides #downloads-none when lineSearch failed
   assert.match(main, /downloadsNone\.hidden\s*=[^;\n]*\|\|\s*said\.failed/);

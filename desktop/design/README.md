@@ -317,8 +317,10 @@ shadow, and in the story Chhaya was made from the sun-wife's shadow; a download 
   first.
 - **Notices answer one thing once.** A press of the copied-link key takes the place of the last press's notice, so
   "Nothing to save" doesn't stay beside "Saving “Origami”". Exports saved one after another share one notice, naming
-  the newest ("Saved “Under the trees” and 3 more"), instead of four stacking over the transcript. What a page did
-  ("Blocked a redirect to …") stays with the page: the Library doesn't show it.
+  the newest ("Saved “Under the trees” and 3 more"), instead of four stacking over the transcript. File-action alerts
+  (opening a risky saved file or showing it in its folder) keep one notice per download naming the file, and clear it
+  once the file opens or is removed. What a page did ("Blocked a redirect to …") stays with the page: the Library
+  doesn't show it.
 - **A link that couldn't be looked up has no poster box.** The empty box only made sense while
   waiting for a picture.
 - **Nothing sits between the bar and the page, and the bar is one 56px row.** What a page holds is

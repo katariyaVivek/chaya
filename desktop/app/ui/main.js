@@ -37,7 +37,7 @@ import { secondsLeft, listeningWords } from './pace.js';
 import { onePanel, restorePopoverFocus } from './panels.js';
 import { deleteWords } from './subtitle-files.js';
 import { modalStack, focusableIn } from './modals.js';
-import { noticeSlot, afterUndo } from './notices.js';
+import { noticeSlot, keyedNoticeSlot, afterUndo } from './notices.js';
 import { markMarkup, mountMark, easeOut } from './design/chaya-mark.js';
 import { markState, nextRun, shareOf } from './mark-state.js';
 import { placeOf, railed, tabToBrowse, libraryTotals, sourcesOf, underWay, heroOf, clockOf, shelfColumns, backLabel, playerFacts, linesIn, clipSpan, glideAt, samePlace, stripShown, stripFocus, runningBadgeSuffix } from './shell.js';
@@ -794,6 +794,7 @@ function taskProgress({ id, done, total, bytesPerSecond }) {
 }
 
 function taskRemoved(id) {
+  fileActionNotices.clear(id);
   tasks.delete(id);
   downloadList.querySelector(`[data-id="${id}"]`)?.remove();
   findAgain();
@@ -901,6 +902,7 @@ const UNDO_MS = 6000;
 function removeLater(id) {
   const task = tasks.get(id);
   if (!task || leaving.has(id)) return;
+  fileActionNotices.clear(id);
   const completed = task.state === 'completed';
   let toast = null;
   const pending = afterUndo(() => {
@@ -996,8 +998,34 @@ function renderRow(id) {
   showEmpty();
 }
 
-function fileActionFailed(message) {
-  noticeFor(null, { text: String(message), detail: '', failed: true });
+const fileActionNotices = keyedNoticeSlot(dismiss);
+
+function fileActionDetail(id) {
+  const task = tasks.get(id);
+  return task?.fileName || task?.title || '';
+}
+
+function fileActionFailed(id, message) {
+  const prev = fileActionNotices.get(id);
+  const refocus = Boolean(prev?.isConnected && !prev.classList.contains('is-leaving') && prev.contains(document.activeElement));
+  fileActionNotices.clear(id);
+  const toast = noticeFor(null, { text: String(message), detail: fileActionDetail(id), failed: true });
+  fileActionNotices.put(id, toast);
+  if (refocus) toast.querySelector('button')?.focus();
+}
+
+function openDownloadFile(id) {
+  return tauri.core.invoke('open_download', { id }).then(
+    () => fileActionNotices.clear(id),
+    (message) => fileActionFailed(id, message),
+  );
+}
+
+function showDownloadFile(id) {
+  return tauri.core.invoke('show_download', { id }).then(
+    () => fileActionNotices.clear(id),
+    (message) => fileActionFailed(id, message),
+  );
 }
 
 function mainAction(id) {
@@ -1022,7 +1050,7 @@ function mainAction(id) {
     completed: 'show_download',
     failed: 'retry_download',
   }[task?.state];
-  if (command === 'show_download') tauri.core.invoke(command, { id }).catch(fileActionFailed);
+  if (command === 'show_download') showDownloadFile(id);
   else if (command) tauri.core.invoke(command, { id });
 }
 
@@ -1760,7 +1788,8 @@ viewerPrev.addEventListener('click', () => stepViewer(-1));
 viewerNext.addEventListener('click', () => stepViewer(1));
 document.getElementById('viewer-close').addEventListener('click', () => closeViewer());
 document.getElementById('viewer-folder').addEventListener('click', () => {
-  tauri.core.invoke('show_download', { id: viewing.ids[viewing.at] }).catch(fileActionFailed);
+  const id = viewing?.ids[viewing.at];
+  if (id !== undefined) showDownloadFile(id);
 });
 viewer.addEventListener('keydown', (e) => {
   // The viewer's own keys; the window's (Ctrl+L, the tab keys) wait until it is closed.
@@ -1844,7 +1873,7 @@ let captionsOn = remembered('chaya.player.captions', 'on') === 'on';
 function openSaved(id) {
   const task = tasks.get(id);
   if (task?.kind === 'video' || task?.kind === 'audio') openPlayer(id);
-  else tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
+  else openDownloadFile(id);
 }
 
 /** "1:05", or "1:02:05" past an hour. */
@@ -2887,11 +2916,11 @@ for (const open of ['player-open', 'player-problem-open']) {
   document.getElementById(open).addEventListener('click', () => {
     const id = playing?.id;
     playerVideo.pause();
-    if (id !== undefined) tauri.core.invoke('open_download', { id }).catch(fileActionFailed);
+    if (id !== undefined) openDownloadFile(id);
   });
 }
 document.getElementById('player-folder').addEventListener('click', () => {
-  if (playing) tauri.core.invoke('show_download', { id: playing.id }).catch(fileActionFailed);
+  if (playing) showDownloadFile(playing.id);
 });
 // The player's own keys, wherever the focus is while it is open; the window's (Ctrl+L, the tab keys) wait until it is
 // closed. Taken before anything else hears them.
