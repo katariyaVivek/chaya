@@ -117,6 +117,27 @@ pub fn read_entries(list: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// After an account is listed again: adds to `list` those of `before` that are already done in `folder` but that the
+/// new list no longer names (a post deleted since), so what was saved still reaches the ZIP. They are written to the
+/// list itself, so a pause or restart keeps them too. Returns how many files the new list named by itself.
+pub fn keep_done(folder: &Path, list: &Path, before: &[Entry]) -> io::Result<usize> {
+    let fresh = read_entries(list)?;
+    let names: std::collections::HashSet<String> = fresh.iter().map(|e| e.name.to_lowercase()).collect();
+    let mut lines = String::new();
+    for entry in before.iter().filter(|e| !names.contains(&e.name.to_lowercase()) && is_done(folder, e)) {
+        let headers: serde_json::Map<String, Value> =
+            entry.headers.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect();
+        let line = serde_json::json!({ "name": entry.name, "url": entry.url, "http_headers": headers });
+        lines.push_str(&format!("\n{line}"));
+    }
+    if !lines.is_empty() {
+        lines.push('\n');
+        let mut file = std::fs::OpenOptions::new().append(true).open(list)?;
+        file.write_all(lines.as_bytes())?;
+    }
+    Ok(fresh.len())
+}
+
 fn parse(json: &Value) -> Option<Entry> {
     let url = json.get("url")?.as_str().filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
     // A name is a plain file name: nothing that could reach outside the archive's folder, nor a hidden file.

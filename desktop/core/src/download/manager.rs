@@ -1535,7 +1535,7 @@ impl Manager {
         let list = folder.join(archive::LIST);
         let had_list = list.exists();
         let mut freshness = if !had_list || retry {
-            if self.list_account(task, account.clone(), &folder, stop).await? == Listed::Stopped || *stop.borrow() {
+            if self.list_again(task, account.clone(), &folder, stop).await? == Listed::Stopped || *stop.borrow() {
                 return Ok(Outcome::Stopped);
             }
             if retry {
@@ -1570,7 +1570,7 @@ impl Manager {
                     EntryOutcome::Stopped => return Ok(Outcome::Stopped),
                     EntryOutcome::Expired(_) => match freshness {
                         ArchiveList::Initial => {
-                            if self.list_account(task, account.clone(), &folder, stop).await? == Listed::Stopped
+                            if self.list_again(task, account.clone(), &folder, stop).await? == Listed::Stopped
                                 || *stop.borrow()
                             {
                                 return Ok(Outcome::Stopped);
@@ -1641,6 +1641,27 @@ impl Manager {
                 Err(error)
             }
         }
+    }
+
+    /// [`Self::list_account`], keeping in the new list what an earlier one named and is already done: a post may be
+    /// gone from the account by now, but its saved files still belong in the ZIP.
+    async fn list_again(
+        &self,
+        task: &Task,
+        account: Account,
+        folder: &Path,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<Listed, DownloadError> {
+        let list = folder.join(archive::LIST);
+        let before = archive::read_entries(&list).unwrap_or_default();
+        let listed = self.list_account(task, account, folder, stop).await?;
+        // Before any stop is looked at: the old list is replaced by now, and a resume reads only the new one.
+        if listed == Listed::Whole
+            && archive::keep_done(folder, &list, &before).map_err(|e| DownloadError::from_io(&e))? == 0
+        {
+            return Err(DownloadError::NothingToSave);
+        }
+        Ok(listed)
     }
 
     /// Lists `account` into the archive's folder, telling the window how many files it has found as it goes. A
@@ -11606,6 +11627,73 @@ exec sleep 60
             let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
             assert_eq!(done.state, State::Completed);
             assert_eq!(calls.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn archive_keeps_a_saved_file_whose_post_is_gone_from_the_new_list() {
+        use std::sync::atomic::AtomicUsize;
+
+        // `fail_second`: the second listing fails, so Try again makes the new list. `pause`: a pause lands as the
+        // second listing ends, so the resume reads only what is on disk.
+        for (fail_second, pause) in [(false, false), (true, false), (false, true)] {
+            let behaviour =
+                Behaviour { path_status: HashMap::from([("/old-b.jpg".into(), (403, None))]), ..Behaviour::default() };
+            let server = TestServer::with_files(
+                vec![("/a.jpg".into(), b"saved, then deleted there".to_vec()), ("/fresh-b.jpg".into(), b"b".to_vec())],
+                behaviour,
+            );
+            let s = setup(AT_ONCE);
+            let (relisting_tx, relisting_rx) = std::sync::mpsc::channel();
+            let gate = TestGate::default();
+            let _open = gate.open_on_drop();
+            let gate_bg = gate.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_bg = calls.clone();
+            let (u_a, u_old_b, u_fresh_b) =
+                (server.url("/a.jpg"), server.url("/old-b.jpg"), server.url("/fresh-b.jpg"));
+            s.manager.set_lister(Some(Arc::new(move |request: &ListRequest| {
+                let call = calls_bg.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    let lines = [
+                        serde_json::json!({"name": "a.jpg", "url": u_a}).to_string(),
+                        serde_json::json!({"name": "b.jpg", "url": u_old_b}).to_string(),
+                    ];
+                    write_list_atomically(&request.list, &lines);
+                    return Ok(Listed::Whole);
+                }
+                if call == 2 && fail_second {
+                    return Err(DownloadError::CouldNotList);
+                }
+                if call == 2 && pause {
+                    let _ = relisting_tx.send(());
+                    gate_bg.wait();
+                }
+                let line = serde_json::json!({"name": "b.jpg", "url": u_fresh_b}).to_string();
+                write_list_atomically(&request.list, &[line]);
+                Ok(Listed::Whole)
+            })));
+
+            let task = s.manager.add_archive(new_archive(&s));
+            if pause {
+                relisting_rx.recv_timeout(Duration::from_secs(5)).expect("entered second listing");
+                s.manager.pause(task.id);
+                gate.open();
+                wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
+                wait_not_running(&s.manager, task.id).await;
+                s.manager.resume(task.id);
+            } else if fail_second {
+                wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
+                wait_not_running(&s.manager, task.id).await;
+                s.manager.retry(task.id);
+            }
+            let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
+
+            assert_eq!(done.state, State::Completed, "fail_second {fail_second}, pause {pause}");
+            let mut names = zip_names(&done.path);
+            names.sort();
+            assert_eq!(names, ["a.jpg", "b.jpg"], "fail_second {fail_second}, pause {pause}");
+            assert_eq!(path_request_count(&server, "/a.jpg"), 1, "a saved file is not fetched again");
         }
     }
 
