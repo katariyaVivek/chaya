@@ -1193,6 +1193,82 @@ mod guard_tests {
     }
 
     #[test]
+    fn a_download_buttons_script_may_go_to_a_video_or_sound_file_on_another_site() {
+        let mut tab = Tab::new();
+        for ext in
+            ["mp4", "m4v", "webm", "mkv", "mov", "avi", "3gp", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac"]
+        {
+            tab.click("");
+            let url = format!("https://cdn-files.example/media/file.{ext}");
+            assert_eq!(tab.clicked_to(&url), Verdict::Allow, "navigation for .{ext}");
+            tab.click("");
+            assert_eq!(tab.window(&url, true, false), Verdict::Allow, "window for .{ext}");
+        }
+        tab.click("");
+        assert_eq!(
+            tab.clicked_to("https://cdn-files.example/v/Clip.MP4?token=1"),
+            Verdict::Allow,
+            "uppercase extension with query"
+        );
+        tab.click("");
+        assert_eq!(
+            tab.window("https://cdn-files.example/v/Clip.MP4?token=1", true, false),
+            Verdict::Allow,
+            "window uppercase extension with query"
+        );
+        tab.click("");
+        assert_eq!(
+            tab.clicked_to("https://cdn-files.example/audio/song.mp3#t=10"),
+            Verdict::Allow,
+            "extension before fragment"
+        );
+        tab.click("");
+        assert_eq!(
+            tab.window("https://cdn-files.example/audio/song.mp3#t=10", true, false),
+            Verdict::Allow,
+            "window extension before fragment"
+        );
+    }
+
+    #[test]
+    fn a_media_extension_never_lets_through_a_page_without_a_click_a_listed_host_or_a_non_media_path() {
+        // Without a click: navigation is offered, window is quietly stopped.
+        let mut tab = Tab::new();
+        assert_eq!(tab.sent_to("https://other-files.example/clip.mp4"), Verdict::BlockAndOffer, "no click navigation");
+        assert_eq!(
+            tab.window("https://other-files.example/clip.mp4", false, false),
+            Verdict::BlockQuietly,
+            "no click window"
+        );
+
+        // Listed address: blocked even on a click for a media file.
+        let mut tab = Tab::new();
+        tab.click("");
+        assert_eq!(tab.go("https://ads.example/clip.mp4", true, false, true), Verdict::BlockAndOffer, "listed nav");
+        let mut tab = Tab::new();
+        tab.click("");
+        assert_eq!(tab.window("https://ads.example/clip.mp4", true, true), Verdict::BlockQuietly, "listed window");
+
+        // Non-media extension, query-only extension, fragment-only extension, trailing slash, and host-only URL.
+        for (label, url) in [
+            ("non-media extension", "https://win-a-prize.example/get.apk"),
+            ("extension only in query", "https://query-ad.example/go?file=clip.mp4"),
+            ("extension only in query without path", "https://query-host.example?next=https://cdn.example/clip.mp4"),
+            ("extension only in fragment", "https://frag-ad.example/page#clip.mp4"),
+            ("trailing slash directory", "https://dir-ad.example/clip.mp4/"),
+            ("host-only url", "https://cdn.mp4"),
+        ] {
+            let mut nav_tab = Tab::new();
+            nav_tab.click("");
+            assert_eq!(nav_tab.clicked_to(url), Verdict::BlockAndOffer, "navigation: {label}");
+
+            let mut win_tab = Tab::new();
+            win_tab.click("");
+            assert_eq!(win_tab.window(url, true, false), Verdict::BlockAndOffer, "window: {label}");
+        }
+    }
+
+    #[test]
     fn a_page_sending_itself_to_another_site_long_after_anything_was_asked_for_is_stopped() {
         let mut tab = Tab::new();
         assert_eq!(tab.sent_to("https://redirect-ad.example/"), Verdict::BlockAndOffer);
