@@ -293,7 +293,9 @@ class PlatformSheetTest {
         show(post(*songs.toTypedArray()), onSavePost = { saved += it })
 
         composeRule.onNodeWithText("someone · 2 sounds · Instagram").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Save sound 1 of 2").performClick()
+        composeRule.onNodeWithContentDescription("Save sound 1 of 2")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
         assertEquals(listOf(listOf(0)), saved)
         assertEquals("audio/flac", songs[0].mimeType)
     }
@@ -305,7 +307,11 @@ class PlatformSheetTest {
         show(post(picture(1), clip), onSavePost = { saved += it })
 
         composeRule.onNodeWithText("someone · 2 items · Instagram").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Save video 2 of 2").performClick()
+        composeRule.onNodeWithContentDescription("Save picture 1 of 2")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        composeRule.onNodeWithContentDescription("Save video 2 of 2")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
 
         assertEquals(listOf(listOf(1)), saved)
     }
