@@ -154,7 +154,7 @@ test('index.html exposes persistent polite atomic live regions on .files__lookin
 
   const findFilesTag = htmlSource.match(/<button[^>]*\bid="find-files"[^>]*>/);
   assert.ok(findFilesTag, 'expected #find-files in index.html');
-  assert.doesNotMatch(findFilesTag[0], /\btitle="/, '#find-files must not carry stale mouse-only title');
+  assert.doesNotMatch(findFilesTag[0], /\btitle="/, '#find-files must not carry a fixed list of places: files.js writes it');
   assert.match(findFilesTag[0], /\baria-describedby="find-files-hint"/);
   assert.match(htmlSource, /<span[^>]*\bclass="sr-only"[^>]*\bid="find-files-hint"[^>]*>/);
 });
@@ -262,7 +262,7 @@ test('every row button in .files__found names the file in aria-label, DownloadBu
   // 1. Torrent row button aria-label + error inside persistent .found__state without redundant role="status"
   const torrentBtn = torrentRow.querySelector('.found__action button');
   assert.equal(torrentBtn.textContent, 'Open in torrent app');
-  assert.equal(torrentBtn.getAttribute('aria-label'), 'Open ubuntu.iso in torrent app');
+  assert.equal(torrentBtn.getAttribute('aria-label'), 'Open in torrent app: ubuntu.iso');
   const torrentState = torrentRow.querySelector('.found__state');
   assert.equal(torrentState.getAttribute('role'), 'status');
   assert.equal(torrentState.getAttribute('aria-live'), 'polite');
@@ -279,7 +279,7 @@ test('every row button in .files__found names the file in aria-label, DownloadBu
   assert.equal(pageButtons[0].textContent, 'Open page');
   assert.equal(pageButtons[0].getAttribute('aria-label'), 'Open page for moon-page');
   assert.equal(pageButtons[1].textContent, 'Save…');
-  assert.equal(pageButtons[1].getAttribute('aria-label'), 'Look up moon-page');
+  assert.equal(pageButtons[1].getAttribute('aria-label'), 'Save moon-page…');
 
   // 3. Direct file row: folder pill + DownloadButton across idle, error, progress, paused, done, saved
   const fileButtons = [...fileRow.querySelectorAll('.found__action button')];
@@ -433,7 +433,7 @@ test('mineField sets aria-invalid="true" only on refused addresses and clears it
   assert.equal(mineField.getAttribute('aria-invalid'), null, 'closing Your sites clears aria-invalid');
 });
 
-test('#find-files has no stale title and updates its aria-describedby hint as user sites change', async (t) => {
+test('#find-files says who receives the words, in its tooltip and its description, as user sites change', async (t) => {
   const app = await bootApp({
     invokeOverrides: {
       find_files: () => [],
@@ -444,11 +444,15 @@ test('#find-files has no stale title and updates its aria-describedby hint as us
 
   const { doc } = app;
   const offer = doc.getElementById('find-files');
-  assert.equal(offer.getAttribute('title'), null, '#find-files must not have a stale title');
   const hintId = offer.getAttribute('aria-describedby');
   assert.equal(hintId, 'find-files-hint');
   const hint = doc.getElementById(hintId);
   assert.ok(hint);
+  const bothSay = () => {
+    assert.match(hint.textContent, /receive the words\.$/);
+    assert.equal(offer.title, hint.textContent, 'the tooltip must say what the description says');
+  };
+  bothSay();
 
   // Initially lists all 11 built-in sources in PLACES, not "your sites"
   for (const [place, name] of PLACES) {
@@ -469,10 +473,12 @@ test('#find-files has no stale title and updates its aria-describedby hint as us
   form.dispatchEvent(app.makeEvent('submit'));
   await tick();
   assert.ok(hint.textContent.includes('your sites'), 'hint must include your sites after adding one');
+  bothSay();
 
   // Removing the last user site removes "your sites" from #find-files-hint
   doc.querySelector('.files__sites button[data-remove-site]').click();
   await tick();
   assert.ok(!hint.textContent.includes('your sites'), 'hint must omit your sites after removing the last one');
+  bothSay();
   assert.ok(SUGGESTED['Internet Archive torrents'], 'SUGGESTED remains available');
 });

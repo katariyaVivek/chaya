@@ -167,12 +167,12 @@ function named(places) {
   return names.length ? `${names.join(', ')} and ${last}` : last;
 }
 
-/** Accessible description for #find-files, listing every source in PLACES that receives the words. */
+/** What #find-files does and who receives the words: its tooltip, and its description for a screen reader. */
 export function offerDescription(sites = []) {
   const names = PLACES.filter(([place]) => place !== 'mine' || sites.length > 0).map(([, name]) => name);
   const last = names.pop();
   const list = names.length ? `${names.join(', ')} and ${last}` : last;
-  return `Find files on the internet with this name. Searches ${list}.`;
+  return `Find files on the internet with this name. ${list} receive the words.`;
 }
 
 /** A sentence for each reason places have no answer: "Eyedex and NASA could not be reached." */
@@ -266,7 +266,9 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
   let choice = { kind: null, newest: false, onlyMine: false };
   let sites = readSites();
   function updateOfferHint() {
-    if (offerHint) offerHint.textContent = offerDescription(sites);
+    const says = offerDescription(sites);
+    offer.title = says;
+    if (offerHint) offerHint.textContent = says;
   }
   updateOfferHint();
   /** What the engine says of each site, by address. */
@@ -423,8 +425,9 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
           state.replaceChildren(said);
         });
       };
+      // Each name keeps the words the button shows, so saying them to voice control presses it
       const openBtn = pill('Open in torrent app', open);
-      openBtn.setAttribute('aria-label', `Open ${file.name} in torrent app`);
+      openBtn.setAttribute('aria-label', `Open in torrent app: ${file.name}`);
       action.append(openBtn);
       return el;
     }
@@ -433,7 +436,7 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
       const pageBtn = pill('Open page', () => openFolder(file.url));
       pageBtn.setAttribute('aria-label', `Open page for ${file.name}`);
       const saveBtn = pill('Save…', () => lookUp(file.url, place));
-      saveBtn.setAttribute('aria-label', `Look up ${file.name}`);
+      saveBtn.setAttribute('aria-label', `Save ${file.name}…`);
       action.append(pageBtn, saveBtn);
       return el;
     }
