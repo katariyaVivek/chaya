@@ -59,4 +59,33 @@ class DiagnosticLogTest {
             formatted,
         )
     }
+
+    @Test
+    fun `w scrubs magnet URIs in any case from warning message and nested causes`() {
+        ShadowLog.clear()
+        val root = IllegalArgumentException(
+            "parseMagnetUri failed for magnet:?xt=urn:btih:deadbeef01&dn=Root+Show&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Drootkey#r",
+        )
+        val outer = IllegalStateException(
+            "wrapping MAGNET:?xt=urn:btih:cafebabe02&dn=Outer+Show&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Douterkey",
+            root,
+        )
+
+        DiagnosticLog.w(
+            "DiagnosticLogTest",
+            "Torrent failed for Magnet:?xt=urn:btih:0123456789&dn=Msg+Show&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Dmsgkey#m",
+            outer,
+        )
+
+        val logs = ShadowLog.getLogsForTag("DiagnosticLogTest")
+        assertEquals(1, logs.size)
+        val entry = logs.single()
+        assertNull("raw throwable must not be passed to android.util.Log.w", entry.throwable)
+        assertTrue(entry.msg.contains("Torrent failed for Magnet:"))
+        assertTrue(entry.msg.contains("wrapping MAGNET:"))
+        assertTrue(entry.msg.contains("parseMagnetUri failed for magnet:"))
+        for (secret in listOf("deadbeef01", "Root+Show", "rootkey", "#r", "cafebabe02", "Outer+Show", "outerkey", "0123456789", "Msg+Show", "msgkey", "#m")) {
+            assertTrue("logcat entry leaked [$secret]: ${entry.msg}", !entry.msg.contains(secret))
+        }
+    }
 }

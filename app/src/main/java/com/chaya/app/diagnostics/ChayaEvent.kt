@@ -46,7 +46,10 @@ sealed class ChayaEvent {
     ) : ChayaEvent()
 
     companion object {
-        private val urlInText = Regex("[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s'\"<>]+")
+        private val urlInText = Regex(
+            "[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s'\"<>]+|\\bmagnet:[?#][^\\s'\"<>]*",
+            RegexOption.IGNORE_CASE,
+        )
 
         /** [text] with every address in it cut to scheme, host, port and path, as [scrubbed] does for one address. */
         fun scrubbedText(text: String): String =

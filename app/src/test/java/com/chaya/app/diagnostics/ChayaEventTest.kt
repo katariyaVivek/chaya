@@ -100,4 +100,41 @@ class ChayaEventTest {
             ),
         )
     }
+
+    @Test
+    fun `scrubbed strips query and fragment from magnet URIs in any letter case`() {
+        assertEquals(
+            "magnet:",
+            ChayaEvent.scrubbed(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" +
+                    "&dn=Secret+Show&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Dtopsecret#frag",
+            ),
+        )
+        assertEquals(
+            "MAGNET:",
+            ChayaEvent.scrubbed("MAGNET:?xt=urn:btih:abcdef&tr=udp%3A%2F%2Ftracker.example%3A6969"),
+        )
+        assertEquals(
+            "Magnet:",
+            ChayaEvent.scrubbed("Magnet:#section"),
+        )
+    }
+
+    @Test
+    fun `scrubbedText strips magnet URIs in any case while preserving plain prose and web URLs`() {
+        val raw = "parse failed for 'magnet:?xt=urn:btih:deadbeef0123456789&dn=My+Private+Video" +
+            "&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Ds3cr3t#frag' and " +
+            "\"MAGNET:?xt=urn:btih:cafebabe&tr=https://tracker.example/announce?key=abc\" and " +
+            "<Magnet:#tail> see https://user:pw@site.example/help?ref=1#top or magnet: invalid"
+
+        val scrubbed = ChayaEvent.scrubbedText(raw)
+
+        assertEquals(
+            "parse failed for 'magnet:' and \"MAGNET:\" and <Magnet:> see https://site.example/help or magnet: invalid",
+            scrubbed,
+        )
+        for (secret in listOf("deadbeef0123456789", "My+Private+Video", "passkey", "s3cr3t", "cafebabe", "key=abc", "#frag", "#tail", "user:pw", "ref=1", "#top")) {
+            assertTrue("scrubbedText leaked [$secret]: $scrubbed", !scrubbed.contains(secret))
+        }
+    }
 }

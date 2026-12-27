@@ -185,4 +185,69 @@ class CrashReporterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `writeReport scrubs magnet URIs in any case from exception cause chains and recent events`() {
+        val log = EventLog(context())
+        kotlinx.coroutines.runBlocking {
+            log.recordSync(
+                ChayaEvent.CaughtException(
+                    tag = "Torrent",
+                    message = "queued Magnet:?xt=urn:btih:1122334455&dn=Private+File&tr=https%3A%2F%2Ft.example%2Fa%3Fpasskey%3Deventkey#ev",
+                ),
+            )
+        }
+        val cause = IllegalArgumentException(
+            "invalid magnet uri: magnet:?xt=urn:btih:deadbeef99&dn=Secret+Clip&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Dcausekey#frag",
+        )
+        val error = RuntimeException(
+            "failed to add MAGNET:?xt=urn:btih:cafebabe88&dn=Outer+Name&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Douterkey",
+            cause,
+        )
+
+        val file = CrashReporter.writeReport(
+            context(), log, Thread.currentThread(), error,
+            fileName = "crash-test-magnet.log",
+        ) ?: throw AssertionError("writeReport returned null")
+
+        val content = file.readText()
+        assertTrue(content.contains("MAGNET:"))
+        assertTrue(content.contains("magnet:"))
+        assertTrue(content.contains("Magnet:"))
+        for (secret in listOf("1122334455", "Private+File", "eventkey", "#ev", "deadbeef99", "Secret+Clip", "causekey", "#frag", "cafebabe88", "Outer+Name", "outerkey")) {
+            assertTrue("persisted crash file leaked [$secret]:\n$content", !content.contains(secret))
+        }
+    }
+
+    @Test
+    fun `CrashReport toText scrubs magnet URIs in legacy crash files on disk`() {
+        val dir = createTempDirectory("crash-legacy-magnet").toFile()
+        try {
+            val legacyFile = File(dir, "crash-legacy-magnet.log")
+            legacyFile.writeText(
+                """
+                ${CrashReport.HEADER_PREFIX}${CrashReport.HEADER_SEPARATOR}crash-legacy-magnet.log
+                App:${CrashReport.FIELD_SEPARATOR}0.4.0${CrashReport.FIELD_SEPARATOR}35${CrashReport.FIELD_SEPARATOR}Pixel
+                Thread:${CrashReport.FIELD_SEPARATOR}main${CrashReport.FIELD_SEPARATOR}java.lang.IllegalArgumentException
+
+                ${CrashReport.TRACE_MARKER}
+                java.lang.IllegalArgumentException: bad link magnet:?xt=urn:btih:abcdef1234&dn=Legacy+Torrent&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Dlegacy1#frag
+                	at com.chaya.app.torrent.LibtorrentDownloader.start(LibtorrentDownloader.kt:142)
+                ${CrashReport.EVENTS_MARKER}
+                Torrent: open MAGNET:?xt=urn:btih:fedcba4321&dn=Legacy+Event&tr=https%3A%2F%2Ftracker.example%2Fannounce%3Fpasskey%3Dlegacy2
+                """.trimIndent(),
+            )
+
+            val parsed = CrashReport.read(legacyFile)
+            val shared = parsed.toText()
+
+            assertTrue(shared.contains("bad link magnet:"))
+            assertTrue(shared.contains("open MAGNET:"))
+            for (secret in listOf("abcdef1234", "Legacy+Torrent", "legacy1", "#frag", "fedcba4321", "Legacy+Event", "legacy2")) {
+                assertTrue("shared legacy crash report leaked [$secret]:\n$shared", !shared.contains(secret))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
