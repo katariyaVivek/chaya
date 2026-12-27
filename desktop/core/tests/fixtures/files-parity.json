@@ -1,0 +1,320 @@
+{
+  "cases": [
+    {
+      "name": "null_error_is_ignored",
+      "place": "odcrawler",
+      "input": {
+        "error": null,
+        "results": [
+          {
+            "name": "Metropolis.mp4",
+            "url": "https://files.example/Metropolis.mp4",
+            "kind": "video",
+            "score": 95,
+            "link": false,
+            "page": false,
+            "host": "files.example",
+            "size": 700000000,
+            "duration": 7380.5,
+            "date": 1700000000,
+            "thumbnail": "https://img.example/metropolis.jpg"
+          }
+        ]
+      },
+      "expected_files": [
+        {
+          "name": "Metropolis.mp4",
+          "url": "https://files.example/Metropolis.mp4",
+          "kind": "video",
+          "score": 95,
+          "found_as": "file",
+          "size": 700000000,
+          "duration": 7380.5,
+          "date": 1700000000,
+          "thumbnail": "https://img.example/metropolis.jpg",
+          "seeds": null,
+          "downloadable": true
+        }
+      ]
+    },
+    {
+      "name": "non_object_error_is_ignored",
+      "place": "archive",
+      "input": {
+        "error": "ignored string",
+        "results": [
+          {
+            "name": "readme.txt",
+            "url": "https://archive.org/download/a/readme.txt",
+            "kind": "document",
+            "score": 80
+          }
+        ]
+      },
+      "expected_files": [
+        {
+          "name": "readme.txt",
+          "url": "https://archive.org/download/a/readme.txt",
+          "kind": "document",
+          "score": 80,
+          "found_as": "file",
+          "size": null,
+          "duration": null,
+          "date": null,
+          "thumbnail": null,
+          "seeds": null,
+          "downloadable": true
+        }
+      ]
+    },
+    {
+      "name": "error_network",
+      "place": "archive",
+      "input": {
+        "error": { "kind": "network", "detail": "timed out" }
+      },
+      "expected_error": "network"
+    },
+    {
+      "name": "error_rate_limited",
+      "place": "archive",
+      "input": {
+        "error": { "kind": "rate_limited", "detail": "429" }
+      },
+      "expected_error": "rate_limited"
+    },
+    {
+      "name": "error_unknown_kind",
+      "place": "archive",
+      "input": {
+        "error": { "kind": "something_new" }
+      },
+      "expected_error": "unavailable"
+    },
+    {
+      "name": "missing_results",
+      "place": "archive",
+      "input": {},
+      "expected_error": "unavailable"
+    },
+    {
+      "name": "invalid_json",
+      "place": "archive",
+      "raw_input": "Traceback (most recent call last):",
+      "expected_error": "unavailable"
+    },
+    {
+      "name": "mixed_valid_and_malformed_results",
+      "place": "odcrawler",
+      "input": {
+        "results": [
+          null,
+          "not an object",
+          42,
+          ["nested"],
+          {},
+          { "name": "   ", "url": "https://files.example/blank" },
+          { "name": "passwd", "url": "file:///etc/passwd" },
+          { "name": "script", "url": "javascript:alert(1)" },
+          { "name": "valid.mkv", "url": "http://files.example/valid.mkv", "kind": "video", "score": 88 },
+          { "name": "mystery.bin", "url": "https://files.example/mystery.bin", "kind": "unknown_kind", "score": 50 }
+        ]
+      },
+      "expected_files": [
+        {
+          "name": "valid.mkv",
+          "url": "http://files.example/valid.mkv",
+          "kind": "video",
+          "score": 88,
+          "found_as": "file",
+          "size": null,
+          "duration": null,
+          "date": null,
+          "thumbnail": null,
+          "seeds": null,
+          "downloadable": true
+        },
+        {
+          "name": "mystery.bin",
+          "url": "https://files.example/mystery.bin",
+          "kind": null,
+          "score": 50,
+          "found_as": "file",
+          "size": null,
+          "duration": null,
+          "date": null,
+          "thumbnail": null,
+          "seeds": null,
+          "downloadable": true
+        }
+      ]
+    },
+    {
+      "name": "thumbnails_require_https",
+      "place": "sites",
+      "input": {
+        "results": [
+          { "name": "HTTPS thumb", "url": "https://video.example/1", "link": true, "kind": "video", "thumbnail": "https://img.example/ok.jpg" },
+          { "name": "HTTP thumb", "url": "https://video.example/2", "link": true, "kind": "video", "thumbnail": "http://img.example/no.jpg" },
+          { "name": "File thumb", "url": "https://video.example/3", "link": true, "kind": "video", "thumbnail": "file:///tmp/no.jpg" },
+          { "name": "Empty thumb", "url": "https://video.example/4", "link": true, "kind": "video", "thumbnail": "" },
+          { "name": "Null thumb", "url": "https://video.example/5", "link": true, "kind": "video", "thumbnail": null }
+        ]
+      },
+      "expected_files": [
+        { "name": "HTTPS thumb", "url": "https://video.example/1", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": "https://img.example/ok.jpg", "seeds": null, "downloadable": false },
+        { "name": "HTTP thumb", "url": "https://video.example/2", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "File thumb", "url": "https://video.example/3", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "Empty thumb", "url": "https://video.example/4", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "Null thumb", "url": "https://video.example/5", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false }
+      ]
+    },
+    {
+      "name": "non_positive_numeric_metadata_normalized",
+      "place": "archive",
+      "input": {
+        "results": [
+          {
+            "name": "zeros.mp3",
+            "url": "https://archive.org/download/z/zeros.mp3",
+            "kind": "audio",
+            "score": 70,
+            "size": 0,
+            "duration": 0.0,
+            "date": 0,
+            "seeds": 0
+          },
+          {
+            "name": "negatives.mp3",
+            "url": "https://archive.org/download/n/negatives.mp3",
+            "kind": "audio",
+            "score": 60,
+            "size": -512,
+            "duration": -12.5,
+            "date": -100
+          },
+          {
+            "name": "positives.mp3",
+            "url": "https://archive.org/download/p/positives.mp3",
+            "kind": "audio",
+            "score": 90,
+            "size": 4096,
+            "duration": 95.5,
+            "date": 1700000000
+          }
+        ]
+      },
+      "expected_files": [
+        {
+          "name": "zeros.mp3",
+          "url": "https://archive.org/download/z/zeros.mp3",
+          "kind": "audio",
+          "score": 70,
+          "found_as": "file",
+          "size": null,
+          "duration": null,
+          "date": null,
+          "thumbnail": null,
+          "seeds": 0,
+          "downloadable": true
+        },
+        {
+          "name": "negatives.mp3",
+          "url": "https://archive.org/download/n/negatives.mp3",
+          "kind": "audio",
+          "score": 60,
+          "found_as": "file",
+          "size": null,
+          "duration": null,
+          "date": null,
+          "thumbnail": null,
+          "seeds": null,
+          "downloadable": true
+        },
+        {
+          "name": "positives.mp3",
+          "url": "https://archive.org/download/p/positives.mp3",
+          "kind": "audio",
+          "score": 90,
+          "found_as": "file",
+          "size": 4096,
+          "duration": 95.5,
+          "date": 1700000000,
+          "thumbnail": null,
+          "seeds": null,
+          "downloadable": true
+        }
+      ]
+    },
+    {
+      "name": "torrents_place_accepts_only_magnet_regardless_of_link",
+      "place": "torrents",
+      "input": {
+        "results": [
+          { "name": "Ubuntu", "url": "magnet:?xt=urn:btih:aa11", "link": true, "seeds": 12, "size": 2048 },
+          { "name": "Debian", "url": "magnet:?xt=urn:btih:bb22", "link": false, "seeds": 4 },
+          { "name": "Fedora", "url": "magnet:?xt=urn:btih:cc33" },
+          { "name": "Web HTTPS", "url": "https://example.org/ubuntu.torrent", "link": true },
+          { "name": "Web HTTP", "url": "http://example.org/debian.torrent", "link": false }
+        ]
+      },
+      "expected_files": [
+        { "name": "Ubuntu", "url": "magnet:?xt=urn:btih:aa11", "kind": null, "score": 0, "found_as": "torrent", "size": 2048, "duration": null, "date": null, "thumbnail": null, "seeds": 12, "downloadable": false },
+        { "name": "Debian", "url": "magnet:?xt=urn:btih:bb22", "kind": null, "score": 0, "found_as": "torrent", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": 4, "downloadable": false },
+        { "name": "Fedora", "url": "magnet:?xt=urn:btih:cc33", "kind": null, "score": 0, "found_as": "torrent", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false }
+      ]
+    },
+    {
+      "name": "mine_place_accepts_magnet_pages_links_and_files",
+      "place": "mine",
+      "input": {
+        "results": [
+          { "name": "Plugin Torrent", "url": "magnet:?xt=urn:btih:dd44", "link": false, "seeds": 7 },
+          { "name": "Plugin Torrent Link", "url": "magnet:?xt=urn:btih:ee55", "link": true, "seeds": 2 },
+          { "name": "Article", "url": "https://mine.example/article", "link": false, "page": true, "thumbnail": "https://mine.example/thumb.png" },
+          { "name": "Article Link", "url": "https://mine.example/article2", "link": true, "page": true },
+          { "name": "Video Page", "url": "https://mine.example/watch", "link": true, "page": false, "kind": "video" },
+          { "name": "Direct File", "url": "https://mine.example/book.pdf", "link": false, "page": false, "kind": "document" }
+        ]
+      },
+      "expected_files": [
+        { "name": "Plugin Torrent", "url": "magnet:?xt=urn:btih:dd44", "kind": null, "score": 0, "found_as": "torrent", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": 7, "downloadable": false },
+        { "name": "Plugin Torrent Link", "url": "magnet:?xt=urn:btih:ee55", "kind": null, "score": 0, "found_as": "torrent", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": 2, "downloadable": false },
+        { "name": "Article", "url": "https://mine.example/article", "kind": null, "score": 0, "found_as": "page", "size": null, "duration": null, "date": null, "thumbnail": "https://mine.example/thumb.png", "seeds": null, "downloadable": false },
+        { "name": "Article Link", "url": "https://mine.example/article2", "kind": null, "score": 0, "found_as": "page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "Video Page", "url": "https://mine.example/watch", "kind": "video", "score": 0, "found_as": "video_page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "Direct File", "url": "https://mine.example/book.pdf", "kind": "document", "score": 0, "found_as": "file", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": true }
+      ]
+    },
+    {
+      "name": "known_place_accepts_magnet_and_pages_like_mine",
+      "place": "known",
+      "input": {
+        "results": [
+          { "name": "Remembered Torrent", "url": "magnet:?xt=urn:btih:ff66", "link": false, "seeds": 3 },
+          { "name": "Remembered Page", "url": "https://mine.example/post", "page": true },
+          { "name": "Remembered File", "url": "https://mine.example/song.flac", "kind": "audio" }
+        ]
+      },
+      "expected_files": [
+        { "name": "Remembered Torrent", "url": "magnet:?xt=urn:btih:ff66", "kind": null, "score": 0, "found_as": "torrent", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": 3, "downloadable": false },
+        { "name": "Remembered Page", "url": "https://mine.example/post", "kind": null, "score": 0, "found_as": "page", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": false },
+        { "name": "Remembered File", "url": "https://mine.example/song.flac", "kind": "audio", "score": 0, "found_as": "file", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": true }
+      ]
+    },
+    {
+      "name": "non_torrent_places_reject_magnet_even_with_link_true",
+      "place": "eyedex",
+      "input": {
+        "results": [
+          { "name": "Magnet Link True", "url": "magnet:?xt=urn:btih:1122", "link": true },
+          { "name": "Magnet Link False", "url": "magnet:?xt=urn:btih:3344", "link": false },
+          { "name": "Real File", "url": "https://files.example/archive.zip", "kind": "archive" }
+        ]
+      },
+      "expected_files": [
+        { "name": "Real File", "url": "https://files.example/archive.zip", "kind": "archive", "score": 0, "found_as": "file", "size": null, "duration": null, "date": null, "thumbnail": null, "seeds": null, "downloadable": true }
+      ]
+    }
+  ]
+}
