@@ -762,6 +762,8 @@ class DownloadManager(
                 return@synchronized null
             }
             val stopRun = newRun(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val paused = current.copy(
                 state = DownloadState.PAUSED,
                 bytesPerSecond = 0L,
@@ -864,10 +866,14 @@ class DownloadManager(
                 val resumed = synchronized(lockOf(id)) {
                     if (runOf(id) != startRun) return@synchronized false
                     val current = find(id)?.takeIf(canTake) ?: return@synchronized false
+                    val forceRelist = current.state == DownloadState.FAILED &&
+                        (current.error?.isDenied == true || current.error is DownloadError.Listing)
                     archiveFailures.remove(id) // asked again by the person: every file gets its full set of tries
+                    archiveListFreshness.remove(id)
+                    archiveDeferredRefusals.remove(id)
                     val run = newRun(id)
                     apply(current.copy(state = DownloadState.DOWNLOADING, error = null))
-                    runArchive(id, run)
+                    runArchive(id, run, forceRelist = forceRelist)
                     true
                 }
                 if (resumed) {
@@ -969,6 +975,8 @@ class DownloadManager(
             val current = find(id) ?: return@synchronized null
             if (!current.state.isUnderway) return@synchronized null
             newRun(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val cancelled = current.copy(
                 state = DownloadState.CANCELLED,
                 bytesPerSecond = 0L,
@@ -1097,6 +1105,8 @@ class DownloadManager(
             newRun(id)
             refreshedRuns.remove(id)
             archiveFailures.remove(id)
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             galleryExports.remove(id)?.cancel()
             val latest = find(id)
             speedSamples.remove(id)
@@ -1654,6 +1664,8 @@ class DownloadManager(
     /** Fails the download for [error], unless the person has paused, cancelled or restarted it meanwhile. */
     private fun failRun(id: Long, run: Long, error: Throwable) {
         withRun(id, run) {
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             val failed = find(id)?.copy(state = DownloadState.FAILED, error = DownloadError.from(error), updatedAt = System.currentTimeMillis())
                 ?: return@withRun
             apply(failed)
@@ -2079,13 +2091,14 @@ class DownloadManager(
      * What is left of an archive: its list, then each file not yet fetched, then the ZIP. It works out where it
      * is from the files in its folder, so it is safe to call again after any interruption.
      */
-    private fun runArchive(id: Long, run: Long) {
+    private fun runArchive(id: Long, run: Long, forceRelist: Boolean = false) {
         withRun(id, run) {
             val t = find(id) ?: return@withRun
             val folder = archiveFolder(t) ?: return@withRun
             val list = File(folder, ARCHIVE_LIST)
-            if (!list.exists()) {
-                listArchive(t, run, folder, list)
+            val activeListing = listing[id]
+            if (!list.exists() || forceRelist || activeListing != null) {
+                listArchive(t, run, folder, list, refresh = activeListing?.refresh ?: list.exists())
                 return@withRun
             }
             val entries = ArchiveEntry.readAll(list)
@@ -2093,14 +2106,36 @@ class DownloadManager(
                 failRun(id, run, ArchiveListingException("There was nothing to save", retryable = false))
                 return@withRun
             }
-            val done = entries.count { File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() }
-            val next = entries.firstOrNull { !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() }
+            val deferred = archiveDeferredRefusals[id]?.takeIf { it.run == run }?.names.orEmpty()
+            val done = entries.count {
+                File(folder, it.name).exists() || File(folder, it.name + SKIPPED_SUFFIX).exists() || it.name in deferred
+            }
+            val next = entries.firstOrNull {
+                !File(folder, it.name).exists() && !File(folder, it.name + SKIPPED_SUFFIX).exists() && it.name !in deferred
+            }
             setStep(id, DownloadStep.FetchingFiles(saved = done, found = entries.size))
-            if (next == null) packArchive(id, run, folder, entries.map { it.name }) else fetchArchiveEntry(t, run, folder, next)
+            if (next != null) {
+                fetchArchiveEntry(t, run, folder, next)
+                return@withRun
+            }
+            if (deferred.isNotEmpty()) {
+                val anySaved = entries.any { File(folder, it.name).exists() }
+                if (!anySaved) {
+                    archiveDeferredRefusals.remove(id)
+                    archiveListFreshness.remove(id)
+                    failRun(id, run, RefusedAgainException())
+                    return@withRun
+                }
+                for (name in deferred) {
+                    File(folder, name + SKIPPED_SUFFIX).createNewFile()
+                }
+                archiveDeferredRefusals.remove(id)
+            }
+            packArchive(id, run, folder, entries.map { it.name })
         }
     }
 
-    private fun listArchive(t: DownloadTask, run: Long, folder: File, list: File) {
+    private fun listArchive(t: DownloadTask, run: Long, folder: File, list: File, refresh: Boolean = false) {
         val lister = archiveLister ?: run {
             failRun(t.id, run, ArchiveListingException("Saving a whole account isn't available here", retryable = false))
             return
@@ -2113,7 +2148,12 @@ class DownloadManager(
             setStep(t.id, DownloadStep.FindingPosts(found = 0))
             return
         }
-        val entry = Listing(askedBy = run)
+        val target = if (refresh) {
+            File(folder, ARCHIVE_LIST_REFRESH).also { staged -> cleanStagedList(staged) }
+        } else {
+            list
+        }
+        val entry = Listing(askedBy = run, refresh = refresh)
         listing[t.id] = entry
         setStep(t.id, DownloadStep.FindingPosts(found = 0))
         scope.launch {
@@ -2126,14 +2166,16 @@ class DownloadManager(
                 }
             }
             if (!proceed) {
+                if (refresh) cleanStagedList(target)
                 if (deleteBeforeStart) finishDeferredListingDelete(t, entry, folder)
                 return@launch
             }
             try {
-                lister.list(t.url, list, stop) { found ->
+                lister.list(t.url, target, stop) { found ->
                     setStep(t.id, DownloadStep.FindingPosts(found))
                 }
             } catch (e: CancellationException) {
+                if (refresh) cleanStagedList(target)
                 val shouldDelete = synchronized(lockOf(t.id)) {
                     listing.remove(t.id, entry)
                     entry.deleteFolder
@@ -2141,6 +2183,7 @@ class DownloadManager(
                 if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
                 throw e
             } catch (e: Exception) {
+                if (refresh) cleanStagedList(target)
                 val (activeRun, shouldDelete) = synchronized(lockOf(t.id)) {
                     listing.remove(t.id, entry)
                     val active = if (coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) entry.askedBy else null
@@ -2162,13 +2205,36 @@ class DownloadManager(
             // No list means a pause or cancel stopped the listing. If it was resumed in the meantime, list again.
             val shouldDelete = synchronized(lockOf(t.id)) {
                 listing.remove(t.id, entry)
-                if (!entry.deleteFolder && coroutineContext.isActive && stillRunning(t.id, entry.askedBy)) {
+                val active = !entry.deleteFolder && coroutineContext.isActive && stillRunning(t.id, entry.askedBy)
+                if (!active) {
+                    if (refresh) cleanStagedList(target)
+                } else if (refresh) {
+                    if (target.exists()) {
+                        try {
+                            ArchiveEntry.mergeRefresh(folder, list, target, SKIPPED_SUFFIX)
+                            archiveListFreshness[t.id] = ArchiveRunList(entry.askedBy, ArchiveListFreshness.Refreshed)
+                            archiveDeferredRefusals.remove(t.id)
+                            runArchive(t.id, entry.askedBy)
+                        } catch (e: Exception) {
+                            cleanStagedList(target)
+                            failRun(t.id, entry.askedBy, e)
+                        }
+                    } else {
+                        cleanStagedList(target)
+                        listArchive(t, entry.askedBy, folder, list, refresh = true)
+                    }
+                } else {
                     runArchive(t.id, entry.askedBy)
                 }
                 entry.deleteFolder
             }
             if (shouldDelete) finishDeferredListingDelete(t, entry, folder)
         }
+    }
+
+    private fun cleanStagedList(staged: File) {
+        staged.delete()
+        File(staged.path + ".partial").delete()
     }
 
     private fun finishDeferredListingDelete(t: DownloadTask, entry: Listing, folder: File) {
@@ -2226,6 +2292,23 @@ class DownloadManager(
             if (kind is DownloadError.StorageFull) {
                 archiveFailures.remove(id)
                 failRun(id, run, error)
+                return@withRun
+            }
+            if (kind.isDenied) {
+                archiveFailures.remove(id)
+                File(folder, entry.name + PART_SUFFIX).delete()
+                when (archiveFreshnessOf(id, run)) {
+                    ArchiveListFreshness.Initial -> {
+                        val task = find(id) ?: return@withRun
+                        listArchive(task, run, folder, File(folder, ARCHIVE_LIST), refresh = true)
+                    }
+                    ArchiveListFreshness.Refreshed -> {
+                        val bucket = archiveDeferredRefusals[id]?.takeIf { it.run == run }
+                            ?: DeferredRefusals(run).also { archiveDeferredRefusals[id] = it }
+                        bucket.names += entry.name
+                        runArchive(id, run)
+                    }
+                }
                 return@withRun
             }
             // Offline, the files wait for the connection; a network error while online is retried as before.
@@ -2405,13 +2488,39 @@ class DownloadManager(
     /** Per archive: a wait before asking for a failed file again, which a pause, cancel or delete stops. */
     private val archiveRetries = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
+    /** Freshness of an archive's `list.jsonl` in the current run. */
+    private enum class ArchiveListFreshness {
+        /** The list from the start of the run (freshly listed when none existed, or reused from disk). */
+        Initial,
+        /** Re-listed once in this run after an expired-address refusal or on Try again. */
+        Refreshed,
+    }
+
+    private data class ArchiveRunList(val run: Long, val freshness: ArchiveListFreshness)
+
+    /** Per-run archive list freshness, read and mutated only under [lockOf] for that archive. */
+    private val archiveListFreshness = ConcurrentHashMap<Long, ArchiveRunList>()
+
+    private fun archiveFreshnessOf(id: Long, run: Long): ArchiveListFreshness =
+        archiveListFreshness[id]?.takeIf { it.run == run }?.freshness ?: ArchiveListFreshness.Initial
+
+    private data class DeferredRefusals(val run: Long, val names: MutableSet<String> = LinkedHashSet())
+
     /**
-     * A profile listing under way for an archive: the run that last asked for it ([askedBy]), and whether
-     * [deleteTaskNow] deferred deleting its `.items/` folder until the listing exits so the stop file stays on disk.
-     * Read, updated, and its place in [listing] changed only under [lockOf] for that archive.
+     * Post-refresh HTTP 401/403 refusals deferred until the fetch pass finishes, so an interruption (pause, cancel,
+     * delete, or transient network error) never leaks permanent `.gone` markers onto disk. Guarded by [lockOf].
+     */
+    private val archiveDeferredRefusals = ConcurrentHashMap<Long, DeferredRefusals>()
+
+    /**
+     * A profile listing under way for an archive: the run that last asked for it ([askedBy]), whether it is a
+     * staged relist ([refresh]), and whether [deleteTaskNow] deferred deleting its `.items/` folder until the listing
+     * exits so the stop file stays on disk. Read, updated, and its place in [listing] changed only under [lockOf]
+     * for that archive.
      */
     private class Listing(
         var askedBy: Long,
+        val refresh: Boolean = false,
         var deleteFolder: Boolean = false,
         var deleteInProgress: Boolean = false,
         var folderDeleted: Boolean = false,
@@ -2424,8 +2533,14 @@ class DownloadManager(
         t.filePath?.let { File("$it$ITEMS_SUFFIX").apply { mkdirs() } }
 
     private fun folderBytes(folder: File): Long =
-        folder.listFiles()?.filter { it.isFile && it.name != ARCHIVE_LIST && it.name != ARCHIVE_STOP }
-            ?.sumOf { it.length() } ?: 0L
+        folder.listFiles()?.filter {
+            it.isFile &&
+                it.name != ARCHIVE_LIST &&
+                it.name != ARCHIVE_LIST_REFRESH &&
+                it.name != ARCHIVE_STOP &&
+                !it.name.endsWith(".partial") &&
+                !it.name.endsWith(".merged")
+        }?.sumOf { it.length() } ?: 0L
 
     /**
      * Shows [step] on a task that is still downloading. Atomic, so a report racing a pause cannot write a step back
@@ -2673,6 +2788,8 @@ class DownloadManager(
             updatedAt = System.currentTimeMillis(),
         )
         refreshedRuns.remove(id)
+        archiveListFreshness.remove(id)
+        archiveDeferredRefusals.remove(id)
         apply(finished)
         return true
     }
@@ -2772,6 +2889,8 @@ class DownloadManager(
             } else {
                 partialBytes(current).coerceAtLeast(current.downloadedBytes)
             }
+            archiveListFreshness.remove(id)
+            archiveDeferredRefusals.remove(id)
             apply(
                 current.copy(
                     state = DownloadState.WAITING_FOR_NETWORK,
@@ -3371,6 +3490,7 @@ class DownloadManager(
         /** An archive keeps its list and fetched files in `<saved file>.items/` until they are packed. */
         private const val ITEMS_SUFFIX = ".items"
         private const val ARCHIVE_LIST = "list.jsonl"
+        private const val ARCHIVE_LIST_REFRESH = "list.jsonl.refresh"
         private const val ARCHIVE_STOP = "stop"
         private const val SKIPPED_SUFFIX = ".gone"
         private const val ZIPPING_SUFFIX = ".zipping"
@@ -3378,7 +3498,7 @@ class DownloadManager(
         const val ARCHIVE_MIME = "application/zip"
 
         /** Answers that mean a file is no longer there, as opposed to a failure worth retrying. */
-        private val GONE_CODES = setOf(403, 404, 410)
+        private val GONE_CODES = setOf(404, 410)
 
         /** An archive asks for a failed file again after 3 s, 15 s and a minute before giving up on it. */
         private val ARCHIVE_RETRY_DELAYS_MILLIS = listOf(3_000L, 15_000L, 60_000L)

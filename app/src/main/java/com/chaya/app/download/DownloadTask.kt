@@ -66,12 +66,12 @@ data class DownloadTask(
 
     /**
      * A failed download offers "Try again" when the error says it could help, and also after a denied address when it was
-     * looked up from a link: a fresh lookup gives a new address. A plain file saved from a page has nothing to look up,
-     * so a denial there is final.
+     * looked up from a link or is an archive: a fresh lookup or relist gives new addresses. A plain file saved from a page
+     * has nothing to look up, so a denial there is final.
      */
     val canTryAgain: Boolean
         get() {
             val failure = error ?: return true
-            return failure.retryable || (failure.isDenied && lookup != null)
+            return failure.retryable || (failure.isDenied && (lookup != null || isArchive))
         }
 }

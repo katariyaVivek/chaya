@@ -42,6 +42,38 @@ internal data class ArchiveEntry(val name: String, val url: String, val headers:
                 .mapNotNull { line -> runCatching { parse(JSONObject(line)) }.getOrNull() }
                 .distinctBy { it.name }
 
+        /**
+         * Replaces [list] with the refreshed [staged] list, keeping any entry from [list] whose file is already
+         * saved or marked [skippedSuffix] in [folder] even if that post disappeared from the refreshed list.
+         * Writes via a temporary file before replacing [list] and deletes [staged]. Returns the merged entry count.
+         */
+        fun mergeRefresh(folder: File, list: File, staged: File, skippedSuffix: String): Int {
+            val seen = HashSet<String>()
+            val merged = ArrayList<String>()
+            for (line in staged.readLines()) {
+                val entry = runCatching { parse(JSONObject(line)) }.getOrNull() ?: continue
+                if (seen.add(entry.name)) merged += line
+            }
+            if (list.exists()) {
+                for (line in list.readLines()) {
+                    val entry = runCatching { parse(JSONObject(line)) }.getOrNull() ?: continue
+                    val alreadyDone = File(folder, entry.name).exists() || File(folder, entry.name + skippedSuffix).exists()
+                    if (alreadyDone && seen.add(entry.name)) merged += line
+                }
+            }
+            val mergedFile = File(list.path + ".merged")
+            mergedFile.writeText(if (merged.isEmpty()) "" else merged.joinToString("\n", postfix = "\n"))
+            if (!mergedFile.renameTo(list)) {
+                list.delete()
+                if (!mergedFile.renameTo(list)) {
+                    mergedFile.delete()
+                    throw java.io.IOException("Couldn't replace the archive list")
+                }
+            }
+            staged.delete()
+            return merged.size
+        }
+
         private fun parse(json: JSONObject): ArchiveEntry? {
             val url = json.optString("url").takeIf { it.startsWith("http") } ?: return null
             // A name is a plain file name: nothing that could reach outside the archive's folder.
