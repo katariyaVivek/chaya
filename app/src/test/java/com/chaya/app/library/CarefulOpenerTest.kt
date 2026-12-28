@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -31,6 +32,7 @@ import com.chaya.app.downloads.DownloadsContent
 import com.chaya.app.home.HomeContent
 import com.chaya.app.ui.player.PlayerFailureOverlay
 import com.chaya.app.ui.theme.ChayaTheme
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -49,9 +51,12 @@ import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w411dp-h891dp")
+@OptIn(ExperimentalTestApi::class)
 class CarefulOpenerTest {
+    // The opener reads the file on Dispatchers.IO. The rule's own dispatcher carries on in whichever thread finished the
+    // read, so the sheet could be drawn off the main thread; this one waits for the test's thread, as Main does in the app.
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createComposeRule(StandardTestDispatcher())
 
     private var opened = 0
 
