@@ -235,6 +235,13 @@ impl<P, S, V> QueuedJobs<P, S, V> {
         StopOutcome::Idle
     }
 
+    /// Stops `id` synchronously like [`stop`](Self::stop) and forgets its `latest_token` so an unwinding cancelled run
+    /// cannot persist partial progress via [`can_persist_on_cancel`](Self::can_persist_on_cancel).
+    pub fn stop_and_forget(&mut self, id: u64) -> StopOutcome<P, S> {
+        self.latest_token.remove(&id);
+        self.stop(id)
+    }
+
     /// Whether `(id, token)` is still the actively `Running` job on the worker.
     pub fn is_current(&self, id: u64, token: RunToken) -> bool {
         matches!(self.worker, WorkerState::Running { id: run_id, token: run_token, .. } if run_id == id && run_token == token)
@@ -536,6 +543,44 @@ mod tests {
         let _ = jobs.start_next(|| ("stop-2", ())).unwrap();
         let _ = jobs.stop(10);
         assert!(jobs.can_persist_on_cancel(10, t2));
+    }
+
+    #[test]
+    fn stop_and_forget_blocks_persist_on_cancel_for_running_queued_and_already_stopping_jobs() {
+        let mut jobs: QueuedJobs<&str, &str, &str> = QueuedJobs::default();
+
+        // Running job: stop_and_forget cancels it and clears latest_token so can_persist_on_cancel is false.
+        let EnqueueResult::Enqueued(t1) = jobs.enqueue(11, "tr-1", "waiting") else {
+            panic!("expected Enqueued");
+        };
+        let _ = jobs.start_next(|| ("stop-1", ())).unwrap();
+        assert_eq!(
+            jobs.stop_and_forget(11),
+            StopOutcome::StoppedRunning { token: t1, payload: "tr-1", stop: "stop-1" }
+        );
+        assert!(!jobs.is_current(11, t1));
+        assert!(!jobs.can_persist_on_cancel(11, t1));
+        assert_eq!(jobs.finish(11, t1, None), None);
+
+        // Queued job: stop_and_forget removes it from the queue and clears latest_token.
+        let EnqueueResult::Enqueued(t2) = jobs.enqueue(12, "tr-2", "waiting") else {
+            panic!("expected Enqueued");
+        };
+        assert_eq!(jobs.stop_and_forget(12), StopOutcome::RemovedQueued { token: t2, payload: "tr-2" });
+        assert!(!jobs.can_persist_on_cancel(12, t2));
+        assert!(jobs.start_next(|| ("unused", ())).is_none());
+
+        // Already-stopping job (manual stop followed by download removal before unwind):
+        // stop_and_forget still clears latest_token so the unwinding job cannot recreate metadata.
+        let EnqueueResult::Enqueued(t3) = jobs.enqueue(13, "tr-3", "waiting") else {
+            panic!("expected Enqueued");
+        };
+        let _ = jobs.start_next(|| ("stop-3", ())).unwrap();
+        assert_eq!(jobs.stop(13), StopOutcome::StoppedRunning { token: t3, payload: "tr-3", stop: "stop-3" });
+        assert!(jobs.can_persist_on_cancel(13, t3), "manual stop keeps partial persistence");
+        assert_eq!(jobs.stop_and_forget(13), StopOutcome::Idle);
+        assert!(!jobs.can_persist_on_cancel(13, t3), "removal clears partial persistence even while unwinding");
+        assert_eq!(jobs.finish(13, t3, None), None);
     }
 
     #[test]

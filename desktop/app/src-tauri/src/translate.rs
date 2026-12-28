@@ -55,7 +55,7 @@ pub struct TranslateView {
 }
 
 /// Event and pipeline-callback seam decoupling `Translating` queue transitions from `tauri::AppHandle`.
-trait TranslateSink: Sync {
+pub(crate) trait TranslateSink: Sync {
     fn emit_translate(&self, view: TranslateView);
     fn on_translate_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>);
 }
@@ -125,10 +125,23 @@ impl Translating {
         into: String,
         pipeline_token: Option<RunToken>,
     ) -> Result<(), String> {
-        self.ask_for_pipeline_with(app, id, from, to, into, pipeline_token)
+        self.ask_for_pipeline_inner(app, id, from, to, into, pipeline_token)
     }
 
-    fn ask_for_pipeline_with(
+    #[cfg(test)]
+    pub(crate) fn ask_for_pipeline_with(
+        &self,
+        sink: &impl TranslateSink,
+        id: u64,
+        from: Option<String>,
+        to: String,
+        into: String,
+        pipeline_token: Option<RunToken>,
+    ) -> Result<(), String> {
+        self.ask_for_pipeline_inner(sink, id, from, to, into, pipeline_token)
+    }
+
+    fn ask_for_pipeline_inner(
         &self,
         sink: &impl TranslateSink,
         id: u64,
@@ -162,14 +175,34 @@ impl Translating {
         Ok(())
     }
 
-    /// Stops translating download `id`, or removes it from the queue. Returns the stopped job's pipeline stage token,
-    /// if any.
+    /// Stops translating download `id`, or removes it from the queue. Keeps `latest_token` so partial progress is
+    /// persisted on manual stop. Returns the stopped job's pipeline stage token, if any.
     pub(crate) fn stop_for(&self, app: &AppHandle, id: u64) -> Option<RunToken> {
         self.stop_for_with(app, id)
     }
 
-    fn stop_for_with(&self, sink: &impl TranslateSink, id: u64) -> Option<RunToken> {
+    pub(crate) fn stop_for_with(&self, sink: &impl TranslateSink, id: u64) -> Option<RunToken> {
         let outcome = lock(&self.jobs).stop(id);
+        self.apply_stop(sink, id, outcome)
+    }
+
+    /// Stops translating download `id` and forgets its `latest_token` so an unwinding run cannot recreate
+    /// `videos/{id}.translations.json` or write `.srt` files after download removal.
+    pub(crate) fn forget_for(&self, app: &AppHandle, id: u64) -> Option<RunToken> {
+        self.forget_for_with(app, id)
+    }
+
+    pub(crate) fn forget_for_with(&self, sink: &impl TranslateSink, id: u64) -> Option<RunToken> {
+        let outcome = lock(&self.jobs).stop_and_forget(id);
+        self.apply_stop(sink, id, outcome)
+    }
+
+    fn apply_stop(
+        &self,
+        sink: &impl TranslateSink,
+        id: u64,
+        outcome: StopOutcome<Wanted, watch::Sender<bool>>,
+    ) -> Option<RunToken> {
         match outcome {
             StopOutcome::StoppedRunning { payload, stop, .. } => {
                 let _ = stop.send(true);
@@ -338,6 +371,21 @@ impl Translating {
         save(work.videos, wanted.id, &work.task.path, work.task.is_own(), &work.source.lines, &translation)
             .map_err(|message| failed(&message))?;
         Ok(view(&translation.lines))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_next_for_test(&self) -> Option<(u64, RunToken, watch::Receiver<bool>)> {
+        lock(&self.jobs).start_next(|| watch::channel(false)).map(|(queued, rx)| (queued.id, queued.token, rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_view_for_test(&self, id: u64) -> bool {
+        lock(&self.jobs).view(id).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn can_persist_on_cancel_for_test(&self, id: u64, token: RunToken) -> bool {
+        lock(&self.jobs).can_persist_on_cancel(id, token)
     }
 }
 
@@ -781,6 +829,106 @@ mod tests {
             assert!(srt.contains("Hola"));
             assert!(srt.contains("Mundo"));
             assert!(videos.load_translations(7)[0].in_file);
+        });
+    }
+
+    #[test]
+    fn forget_for_stops_active_translation_without_recreating_metadata_after_videos_forget() {
+        tauri::async_runtime::block_on(async {
+            let dir = TestDir::new("forget-active");
+            let videos_dir = dir.0.join("videos");
+            let videos = Videos::in_folder(videos_dir.clone());
+            let video_path = dir.0.join("clip.mp4");
+            let task = make_task(14, video_path.clone(), false);
+            let source = Track { language: Some("en".into()), lines: sample_lines(), spans: Vec::new() };
+            let service = ai::find("ollama").unwrap();
+            let ctx = TranslateWork {
+                videos: &videos,
+                task: &task,
+                source: &source,
+                service,
+                named: "Ollama",
+                model: "llama3",
+            };
+
+            let translating = Translating::default();
+            let sink = FakeSink::default();
+
+            translating
+                .ask_for_pipeline_with(&sink, 14, Some("en".into()), "es".into(), "Spanish".into(), None)
+                .unwrap();
+            let (q1, stop1) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+            let started = Notify::new();
+
+            let worker = async {
+                let res = translating
+                    .translate_with(&sink, &ctx, &q1.payload, q1.token, &stop1, &PartialThenStop { started: &started })
+                    .await;
+                assert!(matches!(res, Err((TranslateError::Stopped, _))));
+                translating.finish_job_with(&sink, &q1.payload, q1.token, res);
+            };
+            let remover = async {
+                started.notified().await;
+                // Simulate download removal: forget translation job, then forget video metadata.
+                translating.forget_for_with(&sink, 14);
+                videos.forget(14);
+            };
+            tokio::join!(worker, remover);
+
+            assert!(videos.load_translations(14).is_empty(), "unwinding run must not recreate translations");
+            assert!(!videos_dir.join("14.translations.json").exists());
+            assert!(!videos_dir.join("14.json").exists());
+            assert!(!subtitles::file_for(&video_path, "es").exists());
+        });
+    }
+
+    #[test]
+    fn forget_for_after_manual_stop_before_unwind_blocks_metadata_resurrection() {
+        tauri::async_runtime::block_on(async {
+            let dir = TestDir::new("forget-after-stop");
+            let videos_dir = dir.0.join("videos");
+            let videos = Videos::in_folder(videos_dir.clone());
+            let video_path = dir.0.join("clip.mp4");
+            let task = make_task(15, video_path.clone(), false);
+            let source = Track { language: Some("en".into()), lines: sample_lines(), spans: Vec::new() };
+            let service = ai::find("ollama").unwrap();
+            let ctx = TranslateWork {
+                videos: &videos,
+                task: &task,
+                source: &source,
+                service,
+                named: "Ollama",
+                model: "llama3",
+            };
+
+            let translating = Translating::default();
+            let sink = FakeSink::default();
+
+            translating
+                .ask_for_pipeline_with(&sink, 15, Some("en".into()), "es".into(), "Spanish".into(), None)
+                .unwrap();
+            let (q1, stop1) = lock(&translating.jobs).start_next(|| watch::channel(false)).unwrap();
+            let started = Notify::new();
+
+            let worker = async {
+                let res = translating
+                    .translate_with(&sink, &ctx, &q1.payload, q1.token, &stop1, &PartialThenStop { started: &started })
+                    .await;
+                assert!(matches!(res, Err((TranslateError::Stopped, _))));
+                translating.finish_job_with(&sink, &q1.payload, q1.token, res);
+            };
+            let controller = async {
+                started.notified().await;
+                // First a manual stop, then download removal before the worker unwinds.
+                translating.stop_for_with(&sink, 15);
+                translating.forget_for_with(&sink, 15);
+                videos.forget(15);
+            };
+            tokio::join!(worker, controller);
+
+            assert!(videos.load_translations(15).is_empty());
+            assert!(!videos_dir.join("15.translations.json").exists());
+            assert!(!subtitles::file_for(&video_path, "es").exists());
         });
     }
 

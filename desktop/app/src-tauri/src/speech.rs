@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use chaya_core::ai::Endpoint;
 use chaya_core::download::join::Joiner;
-use chaya_core::download::manager::{Kind, State as TaskState, Task};
+use chaya_core::download::manager::{Kind, Manager as DownloadManager, State as TaskState, Task};
 use chaya_core::jobs::{EnqueueResult, QueuedJobs, RunToken, StopOutcome};
 use chaya_core::reqwest::Client;
 use chaya_core::speech::cloud::{self, Ask, Cloud};
 use chaya_core::speech::models::{self, Model};
 use chaya_core::speech::whisper::{Device, Whisper};
-use chaya_core::speech::{Settings, Speech, SpeechError, Step, Tools};
+use chaya_core::speech::{Made, Settings, Speech, SpeechError, Step, Tools};
 use chaya_core::subtitles;
 use chaya_core::video::{VideoData, Videos};
 use serde::Serialize;
@@ -67,7 +67,7 @@ pub struct JobView {
 }
 
 /// Event and pipeline-callback seam decoupling `Speaking` queue transitions from `tauri::AppHandle`.
-trait SpeechSink {
+pub(crate) trait SpeechSink {
     fn emit_speech(&self, view: JobView);
     fn on_speech_finished(&self, id: u64, token: Option<RunToken>, state: &str, message: Option<String>);
 }
@@ -92,8 +92,11 @@ impl Speaking {
         Speaking { speech: Speech::in_folder(folder), tools, client, jobs: Mutex::default(), wake: Notify::new() }
     }
 
-    /// Removes any saved speech work folder for download `id`.
+    /// Stops any active or queued speech job for download `id` and removes its saved speech work folder.
     pub fn forget(&self, id: u64) {
+        if let StopOutcome::StoppedRunning { stop, .. } = lock(&self.jobs).stop_and_forget(id) {
+            let _ = stop.send(true);
+        }
         self.speech.forget(id);
     }
 
@@ -103,7 +106,7 @@ impl Speaking {
         self.ask_for_with(app, id, pipeline_token);
     }
 
-    fn ask_for_with(&self, sink: &impl SpeechSink, id: u64, pipeline_token: Option<RunToken>) {
+    pub(crate) fn ask_for_with(&self, sink: &impl SpeechSink, id: u64, pipeline_token: Option<RunToken>) {
         if self.tools.is_none() {
             return;
         }
@@ -132,7 +135,7 @@ impl Speaking {
         self.stop_for_with(app, id)
     }
 
-    fn stop_for_with(&self, sink: &impl SpeechSink, id: u64) -> Option<RunToken> {
+    pub(crate) fn stop_for_with(&self, sink: &impl SpeechSink, id: u64) -> Option<RunToken> {
         let outcome = lock(&self.jobs).stop(id);
         match outcome {
             StopOutcome::StoppedRunning { payload, stop, .. } => {
@@ -282,17 +285,63 @@ impl Speaking {
                 self.show_if_current(app, token, view);
             })
             .await?;
-        if !lock(&self.jobs).is_current(id, token) {
+        let heard_with = if ask.is_some() { service_model.clone() } else { model.id.clone() };
+        let (language, on) =
+            self.persist_made(&app.state::<Downloads>().manager, videos.inner(), &task, token, made, &heard_with)?;
+        let seconds = began.map(|began| began.elapsed().as_secs());
+        let model = heard_by.or_else(|| Some(model.name.clone()));
+        Ok(JobView { id, language, model, on, seconds, ..JobView::default() })
+    }
+
+    /// Persists transcription metadata for `task` only if `(task.id, token)` is still the current speech job and
+    /// `task` is still a completed entry in `downloads` at the same path (guarding against removal or ID reuse).
+    fn persist_made(
+        &self,
+        downloads: &DownloadManager,
+        videos: &Videos,
+        task: &Task,
+        token: RunToken,
+        made: Made,
+        heard_with: &str,
+    ) -> Result<(Option<String>, Device), SpeechError> {
+        if !lock(&self.jobs).is_current(task.id, token) {
+            return Err(SpeechError::Stopped);
+        }
+        let still_present =
+            downloads.get(task.id).is_some_and(|t| t.state == TaskState::Completed && t.path == task.path);
+        if !still_present {
             return Err(SpeechError::Stopped);
         }
         let language = made.path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('.')).map(|(_, l)| l);
         let language = language.map(str::to_string);
-        let seconds = began.map(|began| began.elapsed().as_secs());
-        let _ = videos.wrote(id, &made.path);
-        let heard_with = if ask.is_some() { service_model.clone() } else { model.id.clone() };
-        let _ = videos.heard(id, made.transcript, &heard_with, made.on);
-        let model = heard_by.or_else(|| Some(model.name.clone()));
-        Ok(JobView { id, language, model, on: made.on, seconds, ..JobView::default() })
+        let _ = videos.wrote(task.id, &made.path);
+        let _ = videos.heard(task.id, made.transcript, heard_with, made.on);
+        Ok((language, made.on))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(dir: &Path, has_tools: bool) -> Speaking {
+        let tools = has_tools.then(|| Tools {
+            ffmpeg: std::path::PathBuf::from("ffmpeg"),
+            whisper: Whisper { program: std::path::PathBuf::from("whisper-cli"), vulkan: None },
+        });
+        Speaking {
+            speech: Speech::in_folder(dir.join("speech")),
+            tools,
+            client: Client::new(),
+            jobs: Mutex::default(),
+            wake: Notify::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_next_for_test(&self) -> Option<(u64, RunToken, watch::Receiver<bool>)> {
+        lock(&self.jobs).start_next(|| watch::channel(false)).map(|(queued, rx)| (queued.id, queued.token, rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_view_for_test(&self, id: u64) -> bool {
+        lock(&self.jobs).view(id).is_some()
     }
 }
 
@@ -540,17 +589,7 @@ mod tests {
     }
 
     fn speaking_for_test(dir: &Path, has_tools: bool) -> Speaking {
-        let tools = has_tools.then(|| Tools {
-            ffmpeg: PathBuf::from("ffmpeg"),
-            whisper: Whisper { program: PathBuf::from("whisper-cli"), vulkan: None },
-        });
-        Speaking {
-            speech: Speech::in_folder(dir.join("speech")),
-            tools,
-            client: Client::new(),
-            jobs: Mutex::default(),
-            wake: Notify::new(),
-        }
+        Speaking::for_test(dir, has_tools)
     }
 
     fn sample_pipeline_token(id: u64) -> RunToken {
@@ -772,12 +811,112 @@ mod tests {
     fn forget_removes_saved_work_folder() {
         let dir = TestDir::new("forget");
         let speaking = speaking_for_test(&dir.0, true);
+        let sink = FakeSink::default();
         let work_dir = dir.0.join("speech").join("work").join("42");
         std::fs::create_dir_all(&work_dir).unwrap();
         std::fs::write(work_dir.join("sound.wav"), b"wav").unwrap();
         assert!(work_dir.exists());
 
+        // Active and queued jobs for 42/43 are stopped before work folders are deleted.
+        speaking.ask_for_with(&sink, 42, None);
+        speaking.ask_for_with(&sink, 43, None);
+        let (running, stop_rx) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        assert_eq!(running.id, 42);
+
         speaking.forget(42);
+        assert!(*stop_rx.borrow(), "forget must signal active speech worker to stop");
+        assert!(!lock(&speaking.jobs).is_current(42, running.token));
         assert!(!work_dir.exists());
+
+        speaking.forget(43);
+        speaking.finish_job_with(&sink, 42, running.token, Err(SpeechError::Stopped));
+        assert!(lock(&speaking.jobs).start_next(|| watch::channel(false)).is_none(), "queued job must be removed");
+    }
+
+    #[test]
+    fn persist_made_writes_metadata_only_when_job_is_current_and_download_still_matches() {
+        use chaya_core::speech::whisper::Transcript;
+
+        let dir = TestDir::new("persist-made");
+        let speaking = speaking_for_test(&dir.0, true);
+        let sink = FakeSink::default();
+        let videos_dir = dir.0.join("videos");
+        let videos = Videos::in_folder(videos_dir.clone());
+
+        let v1 = dir.0.join("one.mp4");
+        let v2 = dir.0.join("two.mp4");
+        let v3 = dir.0.join("three.mp4");
+        let v3_reused = dir.0.join("reused.mp4");
+        let t1 = make_task(1, v1.clone(), Kind::Video, TaskState::Completed, false);
+        let t2 = make_task(2, v2.clone(), Kind::Video, TaskState::Completed, false);
+        let t3 = make_task(3, v3.clone(), Kind::Video, TaskState::Completed, false);
+
+        let store_path = dir.0.join("downloads.json");
+        std::fs::write(&store_path, serde_json::to_string(&[&t1, &t2, &t3]).unwrap()).unwrap();
+        let manager = DownloadManager::with_limit(
+            store_path,
+            Client::new(),
+            tauri::async_runtime::handle().inner().clone(),
+            Box::new(|_| {}),
+            0,
+        );
+
+        let sample_made = |video_path: &Path| Made {
+            path: subtitles::file_for(video_path, "en"),
+            transcript: Transcript { language: "en".into(), segments: Vec::new() },
+            on: Device::Processor,
+        };
+
+        // 1. Current job + matching completed download -> persists wrote + heard metadata.
+        speaking.ask_for_with(&sink, 1, None);
+        let (q1, _s1) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        let (lang, on) = speaking.persist_made(&manager, &videos, &t1, q1.token, sample_made(&v1), "tiny").unwrap();
+        assert_eq!(lang.as_deref(), Some("en"));
+        assert_eq!(on, Device::Processor);
+        let meta1 = videos.load_metadata(1);
+        assert!(meta1.written.contains(&"one.en.srt".to_string()));
+        assert_eq!(meta1.transcript_model.as_deref(), Some("tiny"));
+        speaking.finish_job_with(&sink, 1, q1.token, Ok(JobView::default()));
+
+        // 2. Removed download while speech job is still current -> refuses to write videos/2.*.
+        speaking.ask_for_with(&sink, 2, None);
+        let (q2, _s2) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        manager.remove(2);
+        videos.forget(2);
+        let err2 = speaking.persist_made(&manager, &videos, &t2, q2.token, sample_made(&v2), "tiny").unwrap_err();
+        assert!(matches!(err2, SpeechError::Stopped));
+        assert!(!videos_dir.join("2.json").exists());
+        assert!(!videos_dir.join("2.transcript.json").exists());
+        speaking.finish_job_with(&sink, 2, q2.token, Err(SpeechError::Stopped));
+
+        // 3. Stopped job even while download still exists -> refuses to write videos/3.*.
+        speaking.ask_for_with(&sink, 3, None);
+        let (q3, _s3) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        speaking.stop_for_with(&sink, 3);
+        let err3 = speaking.persist_made(&manager, &videos, &t3, q3.token, sample_made(&v3), "tiny").unwrap_err();
+        assert!(matches!(err3, SpeechError::Stopped));
+        assert!(!videos_dir.join("3.json").exists());
+        speaking.finish_job_with(&sink, 3, q3.token, Err(SpeechError::Stopped));
+
+        // 4. Download ID reused for a different path -> refuses to write metadata for the old task.
+        let store2_path = dir.0.join("downloads-reused.json");
+        std::fs::write(
+            &store2_path,
+            serde_json::to_string(&[make_task(3, v3_reused, Kind::Video, TaskState::Completed, false)]).unwrap(),
+        )
+        .unwrap();
+        let manager_reused = DownloadManager::with_limit(
+            store2_path,
+            Client::new(),
+            tauri::async_runtime::handle().inner().clone(),
+            Box::new(|_| {}),
+            0,
+        );
+        speaking.ask_for_with(&sink, 3, None);
+        let (q4, _s4) = lock(&speaking.jobs).start_next(|| watch::channel(false)).unwrap();
+        let err4 =
+            speaking.persist_made(&manager_reused, &videos, &t3, q4.token, sample_made(&v3), "tiny").unwrap_err();
+        assert!(matches!(err4, SpeechError::Stopped));
+        assert!(!videos_dir.join("3.json").exists());
     }
 }

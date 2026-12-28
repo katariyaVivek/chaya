@@ -55,7 +55,7 @@ impl PipelineView {
 }
 
 /// Host seam decoupling `Pipeline` orchestration from `tauri::AppHandle` so lifecycle tests run without a window.
-trait PipelineHost {
+pub(crate) trait PipelineHost {
     fn videos(&self) -> &Videos;
     fn task(&self, id: u64) -> Option<Task>;
     fn tasks(&self) -> Vec<Task>;
@@ -72,6 +72,7 @@ trait PipelineHost {
     ) -> Result<(), String>;
     fn stop_speech(&self, id: u64);
     fn stop_translate(&self, id: u64);
+    fn forget_translate(&self, id: u64);
 }
 
 impl PipelineHost for AppHandle {
@@ -116,6 +117,10 @@ impl PipelineHost for AppHandle {
 
     fn stop_translate(&self, id: u64) {
         self.state::<Translating>().stop_for(self, id);
+    }
+
+    fn forget_translate(&self, id: u64) {
+        self.state::<Translating>().forget_for(self, id);
     }
 }
 
@@ -184,11 +189,20 @@ impl Pipeline {
         self.set_stage(host, id, PipelineStage::Done, None);
     }
 
-    /// Stops any active subtitle pipeline stage and signals both workers to cancel `id`.
-    fn stop_all(&self, host: &impl PipelineHost, id: u64) {
+    /// Stops any active subtitle pipeline stage and signals both workers to cancel `id`, keeping partial translation
+    /// progress for manual stops.
+    pub(crate) fn stop_all(&self, host: &impl PipelineHost, id: u64) {
         self.stop(host, id);
         host.stop_speech(id);
         host.stop_translate(id);
+    }
+
+    /// Stops any active subtitle pipeline stage and both workers for download teardown, forgetting translation
+    /// `latest_token` so unwinding jobs cannot recreate `videos/{id}.*` metadata after `videos.forget(id)`.
+    pub(crate) fn forget_all(&self, host: &impl PipelineHost, id: u64) {
+        self.stop(host, id);
+        host.stop_speech(id);
+        host.forget_translate(id);
     }
 
     /// Retries a failed subtitle pipeline for download `id` from the next unfinished stage.
@@ -495,6 +509,7 @@ mod tests {
         translate_error: Mutex<Option<String>>,
         speech_stopped: Mutex<Vec<u64>>,
         translate_stopped: Mutex<Vec<u64>>,
+        translate_forgotten: Mutex<Vec<u64>>,
     }
 
     impl FakeHost {
@@ -509,6 +524,7 @@ mod tests {
                 translate_error: Mutex::default(),
                 speech_stopped: Mutex::default(),
                 translate_stopped: Mutex::default(),
+                translate_forgotten: Mutex::default(),
             }
         }
 
@@ -569,6 +585,10 @@ mod tests {
 
         fn stop_translate(&self, id: u64) {
             lock(&self.translate_stopped).push(id);
+        }
+
+        fn forget_translate(&self, id: u64) {
+            lock(&self.translate_forgotten).push(id);
         }
     }
 
@@ -725,6 +745,7 @@ mod tests {
         assert_eq!(host.videos.load_metadata(4).pipeline.unwrap().stage, PipelineStage::Done);
         assert_eq!(*lock(&host.speech_stopped), vec![4]);
         assert_eq!(*lock(&host.translate_stopped), vec![4]);
+        assert!(lock(&host.translate_forgotten).is_empty(), "manual stop_all keeps partial translation progress");
 
         // Even if subtitles appear and the old speech worker unwinds, it must not advance or fail the stopped pipeline.
         write_srt(&video_path, "en");
@@ -732,6 +753,34 @@ mod tests {
         pipeline.on_speech_finished_with(&host, 4, stale_token, "failed", Some("late error".into()));
         assert!(lock(&host.translate_queued).is_empty());
         assert_eq!(host.videos.load_metadata(4).pipeline.unwrap().stage, PipelineStage::Done);
+    }
+
+    #[test]
+    fn forget_all_stops_speech_forgets_translation_and_ignores_stale_completions() {
+        let dir = TestDir::new("forget-all");
+        let host = FakeHost::new(&dir.0);
+        let video_path = dir.0.join("clip.mp4");
+        write_srt(&video_path, "en");
+        let task = make_task(6, video_path, Kind::Video, TaskState::Completed, false);
+        host.insert_task(task.clone());
+        host.set_plan(6, SubtitlePipeline::new(false, Some("es".into())));
+
+        let pipeline = Pipeline::default();
+        pipeline.on_subtitles_settled_with(&host, &task);
+        let stale_token = lock(&host.translate_queued)[0].token;
+        assert!(stale_token.is_some());
+
+        pipeline.forget_all(&host, 6);
+        assert_eq!(host.videos.load_metadata(6).pipeline.unwrap().stage, PipelineStage::Done);
+        assert_eq!(*lock(&host.speech_stopped), vec![6]);
+        assert!(lock(&host.translate_stopped).is_empty());
+        assert_eq!(*lock(&host.translate_forgotten), vec![6]);
+
+        // After videos.forget(6), stale callbacks must be ignored and must not recreate metadata.
+        host.videos.forget(6);
+        pipeline.on_translate_finished_with(&host, 6, stale_token, "done", None);
+        pipeline.on_translate_finished_with(&host, 6, stale_token, "failed", Some("late error".into()));
+        assert!(!dir.0.join("videos").join("6.json").exists());
     }
 
     #[test]

@@ -605,19 +605,23 @@ enum DropDownload {
     Remove,
 }
 
-/// Tauri-free core of [`cancel_download`] and [`remove_download`]: updates [`DownloadManager`] and clears per-download
-/// state from [`Videos`] and [`speech::Speaking`].
+/// Tauri-free core of [`cancel_download`] and [`remove_download`]: updates [`DownloadManager`], stops any active or
+/// queued subtitle pipeline/speech/translation jobs, and clears per-download state from [`Videos`] and
+/// [`speech::Speaking`].
 fn cancel_or_remove_with(
     id: u64,
     action: DropDownload,
     downloads: &Downloads,
     videos: &Videos,
     speaking: &speech::Speaking,
+    pipeline: &pipeline::Pipeline,
+    host: &impl pipeline::PipelineHost,
 ) {
     match action {
         DropDownload::Cancel => downloads.manager.cancel(id),
         DropDownload::Remove => downloads.manager.remove(id),
     }
+    pipeline.forget_all(host, id);
     videos.forget(id);
     speaking.forget(id);
 }
@@ -626,21 +630,25 @@ fn cancel_or_remove_with(
 #[tauri::command]
 fn cancel_download(
     id: u64,
+    app: AppHandle,
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
     speaking: State<'_, speech::Speaking>,
+    pipeline: State<'_, pipeline::Pipeline>,
 ) {
-    cancel_or_remove_with(id, DropDownload::Cancel, &downloads, &videos, &speaking);
+    cancel_or_remove_with(id, DropDownload::Cancel, &downloads, &videos, &speaking, &pipeline, &app);
 }
 
 #[tauri::command]
 fn remove_download(
     id: u64,
+    app: AppHandle,
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
     speaking: State<'_, speech::Speaking>,
+    pipeline: State<'_, pipeline::Pipeline>,
 ) {
-    cancel_or_remove_with(id, DropDownload::Remove, &downloads, &videos, &speaking);
+    cancel_or_remove_with(id, DropDownload::Remove, &downloads, &videos, &speaking, &pipeline, &app);
 }
 
 /// Tries a failed download again. When the failure suggests an expired address, the link is looked up again first for a
@@ -1487,10 +1495,76 @@ else:
     #[test]
     fn cancel_or_remove_with_clears_manager_videos_and_speaking_for_both_paths() {
         use chaya_core::download::manager::State as TaskState;
+        use chaya_core::jobs::RunToken;
+        use chaya_core::pipeline::SubtitlePipeline;
+
+        struct NoopSink;
+        impl speech::SpeechSink for NoopSink {
+            fn emit_speech(&self, _view: speech::JobView) {}
+            fn on_speech_finished(&self, _id: u64, _token: Option<RunToken>, _state: &str, _message: Option<String>) {}
+        }
+        impl translate::TranslateSink for NoopSink {
+            fn emit_translate(&self, _view: translate::TranslateView) {}
+            fn on_translate_finished(
+                &self,
+                _id: u64,
+                _token: Option<RunToken>,
+                _state: &str,
+                _message: Option<String>,
+            ) {
+            }
+        }
+
+        struct TestCancelHost<'a> {
+            videos: &'a Videos,
+            downloads: &'a Downloads,
+            speaking: &'a speech::Speaking,
+            translating: &'a translate::Translating,
+            sink: NoopSink,
+        }
+
+        impl pipeline::PipelineHost for TestCancelHost<'_> {
+            fn videos(&self) -> &Videos {
+                self.videos
+            }
+            fn task(&self, id: u64) -> Option<Task> {
+                self.downloads.manager.get(id)
+            }
+            fn tasks(&self) -> Vec<Task> {
+                self.downloads.manager.list()
+            }
+            fn emit_pipeline(&self, _view: pipeline::PipelineView) {}
+            fn queue_speech(&self, id: u64, token: Option<RunToken>) {
+                self.speaking.ask_for_with(&self.sink, id, token);
+            }
+            fn on_downloaded_without_plan(&self, _task: &Task) {}
+            fn queue_translate(
+                &self,
+                id: u64,
+                from: Option<String>,
+                to: String,
+                into: String,
+                token: Option<RunToken>,
+            ) -> Result<(), String> {
+                self.translating.ask_for_pipeline_with(&self.sink, id, from, to, into, token)
+            }
+            fn stop_speech(&self, id: u64) {
+                self.speaking.stop_for_with(&self.sink, id);
+            }
+            fn stop_translate(&self, id: u64) {
+                self.translating.stop_for_with(&self.sink, id);
+            }
+            fn forget_translate(&self, id: u64) {
+                self.translating.forget_for_with(&self.sink, id);
+            }
+        }
 
         let dir = TestDir::new("cancel-remove");
-        let videos = Videos::in_folder(dir.0.join("videos"));
-        let speaking = speech::Speaking::new(dir.0.join("speech"), &dir.0, chaya_core::reqwest::Client::new());
+        let videos_dir = dir.0.join("videos");
+        let videos = Videos::in_folder(videos_dir.clone());
+        let speaking = speech::Speaking::for_test(&dir.0, true);
+        let translating = translate::Translating::default();
+        let pipeline = pipeline::Pipeline::default();
 
         let paused_path = dir.0.join("in_progress.mp4");
         let paused_part = dir.0.join("in_progress.mp4.part");
@@ -1516,30 +1590,71 @@ else:
         for id in [1, 2, 3] {
             videos.keep_poster(id, &poster).unwrap();
             videos.stopped(id, 30.0, Some(120.0)).unwrap();
+            videos.set_pipeline(id, Some(SubtitlePipeline::new(true, Some("es".into())))).unwrap();
             let work_dir = dir.0.join("speech").join("work").join(id.to_string());
             std::fs::create_dir_all(&work_dir).unwrap();
             std::fs::write(work_dir.join("sound.wav"), b"wav").unwrap();
         }
 
-        // Cancel path: removes task 1, deletes its .part leftover, forgets Videos and Speaking for 1
-        cancel_or_remove_with(1, DropDownload::Cancel, &downloads, &videos, &speaking);
+        let host = TestCancelHost {
+            videos: &videos,
+            downloads: &downloads,
+            speaking: &speaking,
+            translating: &translating,
+            sink: NoopSink,
+        };
+
+        // Queue and start active speech (id 1) and active translation (id 2), plus queued jobs for id 3.
+        speaking.ask_for_with(&host.sink, 1, None);
+        speaking.ask_for_with(&host.sink, 2, None);
+        speaking.ask_for_with(&host.sink, 3, None);
+        let (running_speech_id, _speech_tok, speech_stop_rx) = speaking.start_next_for_test().unwrap();
+        assert_eq!(running_speech_id, 1);
+
+        translating
+            .ask_for_pipeline_with(&host.sink, 2, Some("en".into()), "es".into(), "Spanish".into(), None)
+            .unwrap();
+        translating
+            .ask_for_pipeline_with(&host.sink, 1, Some("en".into()), "es".into(), "Spanish".into(), None)
+            .unwrap();
+        translating
+            .ask_for_pipeline_with(&host.sink, 3, Some("en".into()), "es".into(), "Spanish".into(), None)
+            .unwrap();
+        let (running_tr_id, tr_tok2, tr_stop_rx2) = translating.start_next_for_test().unwrap();
+        assert_eq!(running_tr_id, 2);
+
+        // Cancel path: removes task 1, deletes its .part leftover, stops running speech & queued translation,
+        // and forgets Videos and Speaking for 1.
+        cancel_or_remove_with(1, DropDownload::Cancel, &downloads, &videos, &speaking, &pipeline, &host);
         assert!(downloads.manager.get(1).is_none());
         assert!(!paused_part.exists());
+        assert!(*speech_stop_rx.borrow(), "cancel must stop active speech worker");
+        assert!(!speaking.has_view_for_test(1));
+        assert!(!translating.has_view_for_test(1), "cancel must remove queued translation job");
         assert!(!videos.poster(1).exists());
+        assert!(!videos_dir.join("1.json").exists());
         assert_eq!(videos.load_metadata(1).stopped_at, None);
         assert!(!dir.0.join("speech").join("work").join("1").exists());
 
-        // Remove path: removes task 2, preserves completed file, forgets Videos and Speaking for 2
-        cancel_or_remove_with(2, DropDownload::Remove, &downloads, &videos, &speaking);
+        // Remove path: removes task 2, preserves completed file, stops queued speech & running translation
+        // (and blocks partial persistence), and forgets Videos and Speaking for 2.
+        cancel_or_remove_with(2, DropDownload::Remove, &downloads, &videos, &speaking, &pipeline, &host);
         assert!(downloads.manager.get(2).is_none());
         assert!(completed_path.exists());
+        assert!(!speaking.has_view_for_test(2), "remove must cancel queued speech job");
+        assert!(*tr_stop_rx2.borrow(), "remove must stop active translation worker");
+        assert!(!translating.can_persist_on_cancel_for_test(2, tr_tok2), "remove must block partial persist on unwind");
+        assert!(!translating.has_view_for_test(2));
         assert!(!videos.poster(2).exists());
+        assert!(!videos_dir.join("2.json").exists());
         assert_eq!(videos.load_metadata(2).stopped_at, None);
         assert!(!dir.0.join("speech").join("work").join("2").exists());
 
-        // Unrelated download 3 is untouched
+        // Unrelated download 3 and its queued speech/translation jobs are untouched.
         assert!(downloads.manager.get(3).is_some());
         assert!(other_path.exists());
+        assert!(speaking.has_view_for_test(3));
+        assert!(translating.has_view_for_test(3));
         assert!(videos.poster(3).exists());
         assert_eq!(videos.load_metadata(3).stopped_at, Some(30.0));
         assert!(dir.0.join("speech").join("work").join("3").exists());
