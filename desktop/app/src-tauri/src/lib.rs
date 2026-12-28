@@ -167,6 +167,47 @@ impl Lookups {
     }
 }
 
+/// Tauri-free core of [`look_up`]: routes standard, page, and signed-in lookups and computes [`SignIn::after`]
+/// fallback guidance on login or bot-check failures.
+async fn look_up_with<FSignIn, SignInFut, FSiteSignIn, SiteSignInFut>(
+    url: String,
+    use_sign_in: Option<bool>,
+    page: Option<bool>,
+    lookups: &Lookups,
+    downloads: &Downloads,
+    sign_in_for_lookup: FSignIn,
+    site_sign_in: FSiteSignIn,
+) -> Result<Lookup, ()>
+where
+    FSignIn: FnOnce(links::Platform) -> SignInFut,
+    SignInFut: std::future::Future<Output = Option<CookieFile>>,
+    FSiteSignIn: FnOnce(links::Platform) -> SiteSignInFut,
+    SiteSignInFut: std::future::Future<Output = Vec<SessionCookie>>,
+{
+    let Some(link) = links::match_any_media(&url) else {
+        return Ok(Lookup::failed(FailureKind::Unsupported));
+    };
+    let use_sign_in = use_sign_in.unwrap_or(false);
+    let answer = if use_sign_in {
+        match sign_in_for_lookup(link.platform).await {
+            Some(file) => lookups.signed_in_media(link.url, file).await,
+            None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
+        }
+    } else if page.unwrap_or(false) {
+        lookups.result_media(&link).await
+    } else {
+        lookups.media(link.url, false).await
+    };
+    Ok(match answer {
+        Ok(media) => Lookup::from_media(&media, |f| downloads.can_join(f), downloads.joins),
+        Err(failure) => {
+            let wants_sign_in = matches!(failure.kind, FailureKind::NeedsLogin | FailureKind::BotCheck);
+            let signed_in = wants_sign_in && session::is_signed_in(link.platform, &site_sign_in(link.platform).await);
+            Lookup::failed_with(&failure, SignIn::after(link.platform, failure.kind, use_sign_in, signed_in))
+        }
+    })
+}
+
 /// Looks up a link to a video or post on YouTube, Instagram, TikTok or X, or a Pinterest pin, with the bundled
 /// engine. Only such links are looked up here; a stream found on a page is looked up by `browser::look_up_found`.
 ///
@@ -184,29 +225,16 @@ async fn look_up(
     lookups: State<'_, Lookups>,
     downloads: State<'_, Downloads>,
 ) -> Result<Lookup, ()> {
-    let Some(link) = links::match_any_media(&url) else {
-        return Ok(Lookup::failed(FailureKind::Unsupported));
-    };
-    let use_sign_in = use_sign_in.unwrap_or(false);
-    let answer = if use_sign_in {
-        match sign_in_for_lookup(&app, link.platform).await {
-            Some(file) => lookups.signed_in_media(link.url, file).await,
-            None => Err(Failure { kind: FailureKind::NeedsLogin, detail: None }),
-        }
-    } else if page.unwrap_or(false) {
-        lookups.result_media(&link).await
-    } else {
-        lookups.media(link.url, false).await
-    };
-    Ok(match answer {
-        Ok(media) => Lookup::from_media(&media, |f| downloads.can_join(f), downloads.joins),
-        Err(failure) => {
-            let wants_sign_in = matches!(failure.kind, FailureKind::NeedsLogin | FailureKind::BotCheck);
-            let signed_in = wants_sign_in
-                && session::is_signed_in(link.platform, &browser::site_sign_in(&app, link.platform).await);
-            Lookup::failed_with(&failure, SignIn::after(link.platform, failure.kind, use_sign_in, signed_in))
-        }
-    })
+    look_up_with(
+        url,
+        use_sign_in,
+        page,
+        &lookups,
+        &downloads,
+        |platform| sign_in_for_lookup(&app, platform),
+        |platform| browser::site_sign_in(&app, platform),
+    )
+    .await
 }
 
 async fn sign_in_for_lookup(app: &AppHandle, platform: links::Platform) -> Option<CookieFile> {
@@ -266,6 +294,17 @@ fn save_media(media: &Media, choice: &str, url: &str, downloads: &Downloads, vid
 }
 
 fn save_media_with_pipeline(
+    media: &Media,
+    choice: &str,
+    url: &str,
+    subtitle_plan: Option<pipeline::SubtitlePlanInput>,
+    downloads: &Downloads,
+    videos: &Videos,
+) -> Option<Vec<TaskView>> {
+    save_media_with_pipeline_inner(media, choice, url, subtitle_plan, downloads, videos)
+}
+
+fn save_media_with_pipeline_inner(
     media: &Media,
     choice: &str,
     url: &str,
@@ -374,6 +413,17 @@ fn library_tiles(kept: Vec<u64>, offset: i32, downloads: State<'_, Downloads>) -
 /// download's number (never a path), and only for a saved picture, video or sound. A video or sound comes in the
 /// parts the player asks for (`serve`), so it seeks without being read whole.
 fn saved_file(app: &AppHandle, from: &str, request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+    saved_file_with(&app.state::<Downloads>(), &app.state::<Videos>(), from, request)
+}
+
+/// Tauri-free core of [`saved_file`]: enforces the main-window-only rule, serves posters, completed pictures, and
+/// range-served audio/video, and rejects missing, incomplete, or non-media files with 404.
+fn saved_file_with(
+    downloads: &Downloads,
+    videos: &Videos,
+    from: &str,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
     let status = |code: u16| tauri::http::Response::builder().status(code).body(Vec::new()).unwrap_or_default();
     if from != "main" {
         return status(403);
@@ -381,7 +431,7 @@ fn saved_file(app: &AppHandle, from: &str, request: &tauri::http::Request<Vec<u8
     let path = request.uri().path().trim_matches('/');
     // A saved video's poster, which the window made from it ("poster-12": convertFileSrc would encode a slash).
     if let Some(id) = path.strip_prefix("poster-").and_then(|id| id.parse().ok()) {
-        return match std::fs::read(app.state::<Videos>().poster(id)) {
+        return match std::fs::read(videos.poster(id)) {
             // Readable by the window's canvas, which takes the Library card's glow from it (only the window is answered)
             Ok(bytes) => tauri::http::Response::builder()
                 .header("Content-Type", "image/jpeg")
@@ -393,7 +443,7 @@ fn saved_file(app: &AppHandle, from: &str, request: &tauri::http::Request<Vec<u8
         };
     }
     let id = path.parse().ok();
-    let Some(task) = id.and_then(|id| app.state::<Downloads>().manager.get(id)) else {
+    let Some(task) = id.and_then(|id| downloads.manager.get(id)) else {
         return status(404);
     };
     if task.state != chaya_core::download::manager::State::Completed {
@@ -430,6 +480,27 @@ fn video_subtitles(id: u64, downloads: State<'_, Downloads>) -> Vec<Track> {
     downloads.manager.get(id).map(|task| subtitles::tracks_for(&task.path)).unwrap_or_default()
 }
 
+/// Tauri-free core of [`delete_subtitles`]: enforces user-owned subtitle protection, updates [`Videos`] metadata,
+/// and returns the remaining subtitle tracks.
+fn delete_subtitles_with(
+    id: u64,
+    language: Option<&str>,
+    downloads: &Downloads,
+    videos: &Videos,
+) -> Result<Vec<Track>, String> {
+    let task = downloads.manager.get(id).ok_or("This video isn't saved any more.")?;
+    let own = task.is_own();
+    let done = subtitles::delete_language(&task.path, language, |path| videos.may_delete(id, path, own))
+        .map_err(|_| "Chaya couldn't delete those subtitles. Is the file open in another program?".to_string())?;
+    let _ = videos.deleted_subtitles(id, language, &done.deleted);
+    if done.deleted.is_empty() && !done.left.is_empty() {
+        return Err(
+            "Those subtitles are your own file, so Chaya leaves them. Delete the file yourself to remove them.".into(),
+        );
+    }
+    Ok(subtitles::tracks_for(&task.path))
+}
+
 /// Deletes saved video `id`'s subtitles in `language` (None: the file that names no language), as the person asked in
 /// the Subtitles tab; a file they made next to their own video stays. The tracks left.
 #[tauri::command]
@@ -439,17 +510,7 @@ fn delete_subtitles(
     downloads: State<'_, Downloads>,
     videos: State<'_, Videos>,
 ) -> Result<Vec<Track>, String> {
-    let task = downloads.manager.get(id).ok_or("This video isn't saved any more.")?;
-    let own = task.is_own();
-    let done = subtitles::delete_language(&task.path, language.as_deref(), |path| videos.may_delete(id, path, own))
-        .map_err(|_| "Chaya couldn't delete those subtitles. Is the file open in another program?".to_string())?;
-    let _ = videos.deleted_subtitles(id, language.as_deref(), &done.deleted);
-    if done.deleted.is_empty() && !done.left.is_empty() {
-        return Err(
-            "Those subtitles are your own file, so Chaya leaves them. Delete the file yourself to remove them.".into(),
-        );
-    }
-    Ok(subtitles::tracks_for(&task.path))
+    delete_subtitles_with(id, language.as_deref(), &downloads, &videos)
 }
 
 /// Everything the player needs from `videos/{id}.json` when a video opens, from one compact metadata read.
@@ -539,6 +600,28 @@ fn resume_download(id: u64, downloads: State<'_, Downloads>) {
     downloads.manager.resume(id);
 }
 
+enum DropDownload {
+    Cancel,
+    Remove,
+}
+
+/// Tauri-free core of [`cancel_download`] and [`remove_download`]: updates [`DownloadManager`] and clears per-download
+/// state from [`Videos`] and [`speech::Speaking`].
+fn cancel_or_remove_with(
+    id: u64,
+    action: DropDownload,
+    downloads: &Downloads,
+    videos: &Videos,
+    speaking: &speech::Speaking,
+) {
+    match action {
+        DropDownload::Cancel => downloads.manager.cancel(id),
+        DropDownload::Remove => downloads.manager.remove(id),
+    }
+    videos.forget(id);
+    speaking.forget(id);
+}
+
 /// What Chaya kept about a download (`video`) goes with it: its number may be given to another download.
 #[tauri::command]
 fn cancel_download(
@@ -547,9 +630,7 @@ fn cancel_download(
     videos: State<'_, Videos>,
     speaking: State<'_, speech::Speaking>,
 ) {
-    downloads.manager.cancel(id);
-    videos.forget(id);
-    speaking.forget(id);
+    cancel_or_remove_with(id, DropDownload::Cancel, &downloads, &videos, &speaking);
 }
 
 #[tauri::command]
@@ -559,9 +640,7 @@ fn remove_download(
     videos: State<'_, Videos>,
     speaking: State<'_, speech::Speaking>,
 ) {
-    downloads.manager.remove(id);
-    videos.forget(id);
-    speaking.forget(id);
+    cancel_or_remove_with(id, DropDownload::Remove, &downloads, &videos, &speaking);
 }
 
 /// Tries a failed download again. When the failure suggests an expired address, the link is looked up again first for a
@@ -1147,6 +1226,712 @@ else:
             let signed_in = Media { title: "signed in".into(), ..Media::default() };
             lock(&lookups.answers).put(&known.url, signed_in, Instant::now());
             assert_eq!(lookups.result_media(&known).await.unwrap().title, "signed in");
+        });
+    }
+
+    fn test_downloads(dir: &std::path::Path, tasks: &[Task], joins: bool) -> Downloads {
+        let store = dir.join("downloads.json");
+        if !tasks.is_empty() {
+            std::fs::write(&store, serde_json::to_string(tasks).unwrap()).unwrap();
+        }
+        let manager = DownloadManager::with_limit(
+            store,
+            chaya_core::reqwest::Client::new(),
+            tauri::async_runtime::handle().inner().clone(),
+            Box::new(|_| {}),
+            0,
+        );
+        let folder = dir.join("downloads");
+        std::fs::create_dir_all(&folder).unwrap();
+        Downloads { manager, folder, joins }
+    }
+
+    fn seeded_task(id: u64, kind: Kind, state: chaya_core::download::manager::State, path: PathBuf, own: bool) -> Task {
+        let source_url = if own { format!("file:///{}", path.display()) } else { format!("https://cdn.example/{id}") };
+        Task {
+            id,
+            title: format!("Task {id}"),
+            page_url: if own { String::new() } else { format!("https://youtu.be/test{id}") },
+            lookup_from: None,
+            choice: "720p".into(),
+            kind,
+            path,
+            source: chaya_core::download::http::Source { url: source_url, ..Default::default() },
+            thumbnail: None,
+            group: None,
+            state,
+            done: 0,
+            total: None,
+            added: 1_700_000_000 + id,
+            ended: (state == chaya_core::download::manager::State::Completed).then_some(1_700_000_100 + id),
+            sound: None,
+            step: None,
+            account: None,
+            archive: None,
+            subtitles: None,
+        }
+    }
+
+    fn chaya_file_request(path: &str, range: Option<&str>) -> tauri::http::Request<Vec<u8>> {
+        let mut builder = tauri::http::Request::builder().uri(format!("chaya-file://localhost/{path}"));
+        if let Some(range) = range {
+            builder = builder.header("range", range);
+        }
+        builder.body(Vec::new()).unwrap()
+    }
+
+    fn header_str<'a>(response: &'a tauri::http::Response<Vec<u8>>, name: &str) -> Option<&'a str> {
+        response.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    #[test]
+    fn saved_file_with_rejects_non_main_webviews_with_403() {
+        let dir = TestDir::new("saved-file-403");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let poster_bytes = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        videos.keep_poster(1, &poster_bytes).unwrap();
+        let video_path = dir.0.join("clip.mp4");
+        std::fs::write(&video_path, b"0123456789").unwrap();
+        let downloads = test_downloads(
+            &dir.0,
+            &[seeded_task(1, Kind::Video, chaya_core::download::manager::State::Completed, video_path, false)],
+            true,
+        );
+
+        let poster_res = saved_file_with(&downloads, &videos, "page-1", &chaya_file_request("poster-1", None));
+        assert_eq!(poster_res.status(), 403);
+        assert!(poster_res.body().is_empty());
+
+        let file_res = saved_file_with(&downloads, &videos, "page-1", &chaya_file_request("1", None));
+        assert_eq!(file_res.status(), 403);
+        assert!(file_res.body().is_empty());
+    }
+
+    #[test]
+    fn saved_file_with_serves_posters_and_404s_when_missing_or_invalid() {
+        let dir = TestDir::new("saved-file-poster");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let downloads = test_downloads(&dir.0, &[], true);
+        let poster_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x10, 0x20];
+        videos.keep_poster(12, &poster_bytes).unwrap();
+
+        let ok = saved_file_with(&downloads, &videos, "main", &chaya_file_request("poster-12", None));
+        assert_eq!(ok.status(), 200);
+        assert_eq!(header_str(&ok, "Content-Type"), Some("image/jpeg"));
+        assert_eq!(header_str(&ok, "Cache-Control"), Some("no-cache"));
+        assert_eq!(header_str(&ok, "Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(ok.body(), &poster_bytes);
+
+        let missing = saved_file_with(&downloads, &videos, "main", &chaya_file_request("poster-99", None));
+        assert_eq!(missing.status(), 404);
+
+        let invalid = saved_file_with(&downloads, &videos, "main", &chaya_file_request("poster-abc", None));
+        assert_eq!(invalid.status(), 404);
+    }
+
+    #[test]
+    fn saved_file_with_gates_on_completed_and_serves_pictures_media_ranges_and_404s_non_media() {
+        use chaya_core::download::manager::State as TaskState;
+
+        let dir = TestDir::new("saved-file-serving");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+
+        let paused_path = dir.0.join("paused.mp4");
+        std::fs::write(&paused_path, b"paused-video").unwrap();
+        let pic_path = dir.0.join("photo.png");
+        std::fs::write(&pic_path, b"\x89PNG\r\n\x1a\npayload").unwrap();
+        let missing_pic_path = dir.0.join("missing.jpg");
+        let video_path = dir.0.join("movie.mp4");
+        std::fs::write(&video_path, b"0123456789abcdef").unwrap();
+        let audio_path = dir.0.join("song.mp3");
+        std::fs::write(&audio_path, b"AUDIO-BYTES").unwrap();
+        let doc_path = dir.0.join("notes.txt");
+        std::fs::write(&doc_path, b"plain text").unwrap();
+
+        let downloads = test_downloads(
+            &dir.0,
+            &[
+                seeded_task(1, Kind::Video, TaskState::Paused, paused_path, false),
+                seeded_task(2, Kind::Picture, TaskState::Completed, pic_path, false),
+                seeded_task(3, Kind::Picture, TaskState::Completed, missing_pic_path, false),
+                seeded_task(4, Kind::Video, TaskState::Completed, video_path, false),
+                seeded_task(5, Kind::Audio, TaskState::Completed, audio_path, false),
+                seeded_task(6, Kind::File, TaskState::Completed, doc_path, false),
+            ],
+            true,
+        );
+
+        // Missing ID and non-numeric path -> 404
+        assert_eq!(saved_file_with(&downloads, &videos, "main", &chaya_file_request("999", None)).status(), 404);
+        assert_eq!(saved_file_with(&downloads, &videos, "main", &chaya_file_request("abc", None)).status(), 404);
+
+        // Non-completed download -> 404
+        assert_eq!(saved_file_with(&downloads, &videos, "main", &chaya_file_request("1", None)).status(), 404);
+
+        // Completed picture -> 200 with picture_type and CORS headers
+        let pic = saved_file_with(&downloads, &videos, "main", &chaya_file_request("2", None));
+        assert_eq!(pic.status(), 200);
+        assert_eq!(header_str(&pic, "Content-Type"), Some("image/png"));
+        assert_eq!(header_str(&pic, "Cache-Control"), Some("max-age=3600"));
+        assert_eq!(header_str(&pic, "Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(pic.body(), b"\x89PNG\r\n\x1a\npayload");
+
+        // Completed picture missing on disk -> 404
+        assert_eq!(saved_file_with(&downloads, &videos, "main", &chaya_file_request("3", None)).status(), 404);
+
+        // Completed video: full 200 and partial 206 range
+        let video_full = saved_file_with(&downloads, &videos, "main", &chaya_file_request("4", None));
+        assert_eq!(video_full.status(), 200);
+        assert_eq!(header_str(&video_full, "Content-Type"), Some("video/mp4"));
+        assert_eq!(header_str(&video_full, "Accept-Ranges"), Some("bytes"));
+        assert_eq!(header_str(&video_full, "Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(video_full.body(), b"0123456789abcdef");
+
+        let video_range = saved_file_with(&downloads, &videos, "main", &chaya_file_request("4", Some("bytes=2-5")));
+        assert_eq!(video_range.status(), 206);
+        assert_eq!(header_str(&video_range, "Content-Type"), Some("video/mp4"));
+        assert_eq!(header_str(&video_range, "Content-Range"), Some("bytes 2-5/16"));
+        assert_eq!(header_str(&video_range, "Content-Length"), Some("4"));
+        assert_eq!(header_str(&video_range, "Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(video_range.body(), b"2345");
+
+        // Completed audio: full 200 and partial 206 range
+        let audio_full = saved_file_with(&downloads, &videos, "main", &chaya_file_request("5", None));
+        assert_eq!(audio_full.status(), 200);
+        assert_eq!(header_str(&audio_full, "Content-Type"), Some("audio/mpeg"));
+        assert_eq!(header_str(&audio_full, "Access-Control-Allow-Origin"), Some("*"));
+        assert_eq!(audio_full.body(), b"AUDIO-BYTES");
+
+        let audio_range = saved_file_with(&downloads, &videos, "main", &chaya_file_request("5", Some("bytes=6-10")));
+        assert_eq!(audio_range.status(), 206);
+        assert_eq!(header_str(&audio_range, "Content-Range"), Some("bytes 6-10/11"));
+        assert_eq!(audio_range.body(), b"BYTES");
+
+        // Completed non-media file -> 404
+        assert_eq!(saved_file_with(&downloads, &videos, "main", &chaya_file_request("6", None)).status(), 404);
+    }
+
+    #[test]
+    fn delete_subtitles_with_handles_missing_app_owned_user_owned_and_mixed_tracks() {
+        use chaya_core::download::manager::State as TaskState;
+
+        let dir = TestDir::new("delete-subtitles");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nUser line\n";
+
+        let dl_video = dir.0.join("downloaded.mp4");
+        std::fs::write(&dl_video, b"mp4").unwrap();
+        let dl_en = dir.0.join("downloaded.en.srt");
+        let dl_es = dir.0.join("downloaded.es.srt");
+        std::fs::write(&dl_en, srt).unwrap();
+        std::fs::write(&dl_es, srt).unwrap();
+        videos.wrote(1, &dl_en).unwrap();
+        videos.wrote(1, &dl_es).unwrap();
+
+        let own_video = dir.0.join("personal.mp4");
+        std::fs::write(&own_video, b"mp4").unwrap();
+        let own_user_fr = dir.0.join("personal.fr.srt");
+        std::fs::write(&own_user_fr, srt).unwrap();
+        // Mixed language ("en"): one app-owned .srt and one user-owned .vtt
+        let own_app_en = dir.0.join("personal.en.srt");
+        let own_user_en = dir.0.join("personal.en.vtt");
+        std::fs::write(&own_app_en, srt).unwrap();
+        std::fs::write(&own_user_en, vtt).unwrap();
+        videos.wrote(2, &own_app_en).unwrap();
+
+        let downloads = test_downloads(
+            &dir.0,
+            &[
+                seeded_task(1, Kind::Video, TaskState::Completed, dl_video, false),
+                seeded_task(2, Kind::Video, TaskState::Completed, own_video, true),
+            ],
+            true,
+        );
+
+        // 1. Missing video error
+        let missing = delete_subtitles_with(999, Some("en"), &downloads, &videos);
+        assert_eq!(missing.unwrap_err(), "This video isn't saved any more.");
+
+        // 2. App-owned subtitle deletion removes file, updates Videos::deleted_subtitles, returns remaining track
+        let remaining = delete_subtitles_with(1, Some("en"), &downloads, &videos).unwrap();
+        assert!(!dl_en.exists());
+        assert!(dl_es.exists());
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].language.as_deref(), Some("es"));
+        let meta1 = videos.load_metadata(1);
+        assert!(!meta1.written.contains(&"downloaded.en.srt".to_string()));
+        assert!(meta1.written.contains(&"downloaded.es.srt".to_string()));
+
+        // 3. User-owned subtitle on own video is preserved and returns dedicated error message
+        let own_err = delete_subtitles_with(2, Some("fr"), &downloads, &videos).unwrap_err();
+        assert_eq!(
+            own_err,
+            "Those subtitles are your own file, so Chaya leaves them. Delete the file yourself to remove them."
+        );
+        assert!(own_user_fr.exists());
+
+        // 4. Mixed deletion (app-owned .srt + user-owned .vtt for "en"): deletes app-owned, preserves user-owned,
+        //    updates written metadata, and returns remaining tracks
+        let mixed = delete_subtitles_with(2, Some("en"), &downloads, &videos).unwrap();
+        assert!(!own_app_en.exists());
+        assert!(own_user_en.exists());
+        assert!(own_user_fr.exists());
+        assert!(!videos.load_metadata(2).written.contains(&"personal.en.srt".to_string()));
+        let langs: Vec<Option<&str>> = mixed.iter().map(|t| t.language.as_deref()).collect();
+        assert!(langs.contains(&Some("en")), "user-owned .en.vtt remains");
+        assert!(langs.contains(&Some("fr")), "unrelated .fr.srt remains");
+        assert_eq!(mixed.len(), 2);
+    }
+
+    #[test]
+    fn cancel_or_remove_with_clears_manager_videos_and_speaking_for_both_paths() {
+        use chaya_core::download::manager::State as TaskState;
+
+        let dir = TestDir::new("cancel-remove");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let speaking = speech::Speaking::new(dir.0.join("speech"), &dir.0, chaya_core::reqwest::Client::new());
+
+        let paused_path = dir.0.join("in_progress.mp4");
+        let paused_part = dir.0.join("in_progress.mp4.part");
+        std::fs::write(&paused_part, b"partial").unwrap();
+
+        let completed_path = dir.0.join("finished.mp4");
+        std::fs::write(&completed_path, b"complete").unwrap();
+
+        let other_path = dir.0.join("keep.mp4");
+        std::fs::write(&other_path, b"keep").unwrap();
+
+        let downloads = test_downloads(
+            &dir.0,
+            &[
+                seeded_task(1, Kind::Video, TaskState::Paused, paused_path, false),
+                seeded_task(2, Kind::Video, TaskState::Completed, completed_path.clone(), false),
+                seeded_task(3, Kind::Video, TaskState::Completed, other_path.clone(), false),
+            ],
+            true,
+        );
+
+        let poster = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        for id in [1, 2, 3] {
+            videos.keep_poster(id, &poster).unwrap();
+            videos.stopped(id, 30.0, Some(120.0)).unwrap();
+            let work_dir = dir.0.join("speech").join("work").join(id.to_string());
+            std::fs::create_dir_all(&work_dir).unwrap();
+            std::fs::write(work_dir.join("sound.wav"), b"wav").unwrap();
+        }
+
+        // Cancel path: removes task 1, deletes its .part leftover, forgets Videos and Speaking for 1
+        cancel_or_remove_with(1, DropDownload::Cancel, &downloads, &videos, &speaking);
+        assert!(downloads.manager.get(1).is_none());
+        assert!(!paused_part.exists());
+        assert!(!videos.poster(1).exists());
+        assert_eq!(videos.load_metadata(1).stopped_at, None);
+        assert!(!dir.0.join("speech").join("work").join("1").exists());
+
+        // Remove path: removes task 2, preserves completed file, forgets Videos and Speaking for 2
+        cancel_or_remove_with(2, DropDownload::Remove, &downloads, &videos, &speaking);
+        assert!(downloads.manager.get(2).is_none());
+        assert!(completed_path.exists());
+        assert!(!videos.poster(2).exists());
+        assert_eq!(videos.load_metadata(2).stopped_at, None);
+        assert!(!dir.0.join("speech").join("work").join("2").exists());
+
+        // Unrelated download 3 is untouched
+        assert!(downloads.manager.get(3).is_some());
+        assert!(other_path.exists());
+        assert!(videos.poster(3).exists());
+        assert_eq!(videos.load_metadata(3).stopped_at, Some(30.0));
+        assert!(dir.0.join("speech").join("work").join("3").exists());
+    }
+
+    #[test]
+    fn save_media_with_pipeline_inner_persists_chapters_and_pipeline_only_for_video() {
+        let dir = TestDir::new("save-media-pipeline");
+        let videos = Videos::in_folder(dir.0.join("videos"));
+        let downloads = test_downloads(&dir.0, &[], true);
+
+        let chapters = vec![
+            Chapter { start: 0, end: 42_000, title: "Intro".into() },
+            Chapter { start: 42_000, end: 120_000, title: "Main".into() },
+        ];
+        let video_and_audio = Media {
+            title: "Demo".into(),
+            chapters: chapters.clone(),
+            formats: vec![
+                Format {
+                    id: "v720".into(),
+                    url: "https://cdn.example/v720.mp4".into(),
+                    ext: Some("mp4".into()),
+                    height: Some(720),
+                    video_codec: Some("avc1".into()),
+                    audio_codec: Some("mp4a".into()),
+                    ..Format::default()
+                },
+                Format {
+                    id: "a128".into(),
+                    url: "https://cdn.example/a128.m4a".into(),
+                    ext: Some("m4a".into()),
+                    video_codec: Some("none".into()),
+                    audio_codec: Some("mp4a".into()),
+                    ..Format::default()
+                },
+            ],
+            ..Media::default()
+        };
+        let plan_input = pipeline::SubtitlePlanInput { make_subtitles: true, target_language: Some("es".into()) };
+
+        // Unknown choice returns None
+        assert!(save_media_with_pipeline_inner(
+            &video_and_audio,
+            "4K",
+            "https://youtu.be/demo",
+            Some(plan_input.clone()),
+            &downloads,
+            &videos,
+        )
+        .is_none());
+
+        // Video choice persists both chapters and subtitle pipeline
+        let saved_video = save_media_with_pipeline_inner(
+            &video_and_audio,
+            "720p",
+            "https://youtu.be/demo",
+            Some(plan_input.clone()),
+            &downloads,
+            &videos,
+        )
+        .unwrap();
+        assert_eq!(saved_video.len(), 1);
+        assert_eq!(saved_video[0].kind, Kind::Video);
+        let video_meta = videos.load_metadata(saved_video[0].id);
+        assert_eq!(video_meta.chapters, chapters);
+        let saved_plan = video_meta.pipeline.expect("video task should persist subtitle pipeline");
+        assert!(saved_plan.make_subtitles);
+        assert_eq!(saved_plan.target_language.as_deref(), Some("es"));
+
+        // Video choice without subtitle plan still persists chapters and leaves pipeline None
+        let saved_video_no_plan = save_media_with_pipeline_inner(
+            &video_and_audio,
+            "720p",
+            "https://youtu.be/demo",
+            None,
+            &downloads,
+            &videos,
+        )
+        .unwrap();
+        let no_plan_meta = videos.load_metadata(saved_video_no_plan[0].id);
+        assert_eq!(no_plan_meta.chapters, chapters);
+        assert_eq!(no_plan_meta.pipeline, None);
+
+        // Audio-only choice skips both chapters and subtitle pipeline
+        let saved_audio = save_media_with_pipeline_inner(
+            &video_and_audio,
+            "Audio only",
+            "https://youtu.be/demo",
+            Some(plan_input.clone()),
+            &downloads,
+            &videos,
+        )
+        .unwrap();
+        assert_eq!(saved_audio.len(), 1);
+        assert_eq!(saved_audio[0].kind, Kind::Audio);
+        let audio_meta = videos.load_metadata(saved_audio[0].id);
+        assert!(audio_meta.chapters.is_empty());
+        assert_eq!(audio_meta.pipeline, None);
+
+        // Post with picture and video persists chapters & pipeline ONLY for the video item
+        let post = Media {
+            title: "Gallery".into(),
+            chapters: chapters.clone(),
+            items: vec![
+                chaya_core::media::PostItem {
+                    url: "https://cdn.example/pic.jpg".into(),
+                    kind: chaya_core::media::ItemKind::Picture,
+                    ext: "jpg".into(),
+                    width: None,
+                    height: None,
+                    headers: Default::default(),
+                },
+                chaya_core::media::PostItem {
+                    url: "https://cdn.example/clip.mp4".into(),
+                    kind: chaya_core::media::ItemKind::Video,
+                    ext: "mp4".into(),
+                    width: None,
+                    height: None,
+                    headers: Default::default(),
+                },
+            ],
+            ..Media::default()
+        };
+        let saved_post = save_media_with_pipeline_inner(
+            &post,
+            "post",
+            "https://www.instagram.com/p/abc123/",
+            Some(plan_input),
+            &downloads,
+            &videos,
+        )
+        .unwrap();
+        assert_eq!(saved_post.len(), 2);
+        let pic_task = saved_post.iter().find(|t| t.kind == Kind::Picture).unwrap();
+        let vid_task = saved_post.iter().find(|t| t.kind == Kind::Video).unwrap();
+        assert!(videos.load_metadata(pic_task.id).chapters.is_empty());
+        assert_eq!(videos.load_metadata(pic_task.id).pipeline, None);
+        assert_eq!(videos.load_metadata(vid_task.id).chapters, chapters);
+        assert!(videos.load_metadata(vid_task.id).pipeline.is_some());
+    }
+
+    #[test]
+    fn look_up_with_routes_modes_and_computes_sign_in_fallback() {
+        use std::sync::atomic::AtomicBool;
+
+        let Some((lookups, dir)) = fake_lookups(
+            "look_up_with_routes_modes_and_computes_sign_in_fallback",
+            r#"
+import json, sys
+
+args = sys.argv[1:]
+url = args[1]
+has_page = "--page" in args
+has_cookies = "--cookies" in args
+
+def ok(title):
+    return {"media": {
+        "title": title,
+        "formats": [{
+            "id": "v720",
+            "url": "https://cdn.example/v720.mp4",
+            "ext": "mp4",
+            "height": 720,
+            "hasVideo": True,
+            "hasAudio": True
+        }]
+    }}
+
+if "needs-login" in url:
+    print(json.dumps({"error": {"kind": "needs_login", "detail": ""}}))
+elif "bot-check" in url:
+    print(json.dumps({"error": {"kind": "bot_check", "detail": ""}}))
+elif "private-vid" in url:
+    print(json.dumps({"error": {"kind": "private", "detail": ""}}))
+elif has_cookies:
+    print(json.dumps(ok("signed-in-video")))
+elif has_page:
+    print(json.dumps(ok("page-video")))
+else:
+    print(json.dumps(ok("standard-video")))
+"#,
+            Duration::from_secs(10),
+        ) else {
+            return;
+        };
+
+        let downloads = test_downloads(&dir.0, &[], true);
+        let yt_cookies = || {
+            vec![SessionCookie {
+                domain: Some(".youtube.com".into()),
+                name: "SID".into(),
+                value: "secret".into(),
+                ..SessionCookie::default()
+            }]
+        };
+
+        tauri::async_runtime::block_on(async {
+            // 1. Unsupported URL returns FailureKind::Unsupported without invoking callbacks
+            let unsupported = look_up_with(
+                "not a url at all".into(),
+                None,
+                None,
+                &lookups,
+                &downloads,
+                |_| async { panic!("sign_in_for_lookup must not run for unsupported URL") },
+                |_| async { panic!("site_sign_in must not run for unsupported URL") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(unsupported, Lookup::failed(FailureKind::Unsupported));
+
+            // 2. Standard lookup (use_sign_in=false, page=false)
+            let standard = look_up_with(
+                "https://youtu.be/standard111".into(),
+                None,
+                None,
+                &lookups,
+                &downloads,
+                |_| async { panic!("sign_in_for_lookup must not run on standard lookup") },
+                |_| async { panic!("site_sign_in must not run on success") },
+            )
+            .await
+            .unwrap();
+            let Lookup::Found(found) = standard else { panic!("expected Found, got {standard:?}") };
+            assert_eq!(found.title, "standard-video");
+
+            // 3. Page lookup (page=true) routes to result_media (--page)
+            let page = look_up_with(
+                "https://a.example/page-item".into(),
+                Some(false),
+                Some(true),
+                &lookups,
+                &downloads,
+                |_| async { panic!("sign_in_for_lookup must not run on page lookup") },
+                |_| async { panic!("site_sign_in must not run on success") },
+            )
+            .await
+            .unwrap();
+            let Lookup::Found(found) = page else { panic!("expected Found, got {page:?}") };
+            assert_eq!(found.title, "page-video");
+
+            // 4. Signed-in lookup (use_sign_in=true) with cookies passes --cookies and deletes cookie file
+            let cookie_file = CookieFile::write(&dir.0.join("sign-in"), &yt_cookies(), "").unwrap().unwrap();
+            let cookie_path = cookie_file.path().to_path_buf();
+            assert!(cookie_path.exists());
+            let signed_in = look_up_with(
+                "https://youtu.be/signedin111".into(),
+                Some(true),
+                None,
+                &lookups,
+                &downloads,
+                |platform| async move {
+                    assert_eq!(platform, links::Platform::YouTube);
+                    Some(cookie_file)
+                },
+                |_| async { panic!("site_sign_in must not run on success") },
+            )
+            .await
+            .unwrap();
+            let Lookup::Found(found) = signed_in else { panic!("expected Found, got {signed_in:?}") };
+            assert_eq!(found.title, "signed-in-video");
+            assert!(!cookie_path.exists(), "cookie file must be deleted when signed-in lookup ends");
+
+            // 5. Signed-in lookup (use_sign_in=true) with missing cookies returns NeedsLogin with sign_in: None
+            let missing_cookies = look_up_with(
+                "https://youtu.be/nocookie111".into(),
+                Some(true),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async { Vec::new() },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                missing_cookies,
+                Lookup::Failed {
+                    reason: FailureKind::NeedsLogin,
+                    message: FailureKind::NeedsLogin.message(),
+                    sign_in: None,
+                }
+            );
+
+            // 6. NeedsLogin without sign-in: signed in -> SignIn::Use, not signed in -> SignIn::SignInFirst
+            let needs_login_use = look_up_with(
+                "https://youtu.be/needs-login1".into(),
+                Some(false),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async { yt_cookies() },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                needs_login_use,
+                Lookup::Failed {
+                    reason: FailureKind::NeedsLogin,
+                    message: FailureKind::NeedsLogin.message(),
+                    sign_in: Some(SignIn::Use),
+                }
+            );
+
+            let needs_login_first = look_up_with(
+                "https://youtu.be/needs-login2".into(),
+                Some(false),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async { Vec::new() },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                needs_login_first,
+                Lookup::Failed {
+                    reason: FailureKind::NeedsLogin,
+                    message: FailureKind::NeedsLogin.message(),
+                    sign_in: Some(SignIn::SignInFirst),
+                }
+            );
+
+            // 7. BotCheck without sign-in: signed in -> SignIn::Use, not signed in -> SignIn::SignInFirst
+            let bot_check_use = look_up_with(
+                "https://youtu.be/bot-check01".into(),
+                Some(false),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async { yt_cookies() },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                bot_check_use,
+                Lookup::Failed {
+                    reason: FailureKind::BotCheck,
+                    message: FailureKind::BotCheck.message(),
+                    sign_in: Some(SignIn::Use),
+                }
+            );
+
+            let bot_check_first = look_up_with(
+                "https://youtu.be/bot-check02".into(),
+                Some(false),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async { Vec::new() },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                bot_check_first,
+                Lookup::Failed {
+                    reason: FailureKind::BotCheck,
+                    message: FailureKind::BotCheck.message(),
+                    sign_in: Some(SignIn::SignInFirst),
+                }
+            );
+
+            // 8. Unrelated failure (Private) returns sign_in: None and does NOT call site_sign_in
+            let checked_site_sign_in = Arc::new(AtomicBool::new(false));
+            let checked_flag = checked_site_sign_in.clone();
+            let private_fail = look_up_with(
+                "https://youtu.be/private-vid".into(),
+                Some(false),
+                None,
+                &lookups,
+                &downloads,
+                |_| async { None },
+                |_| async move {
+                    checked_flag.store(true, Ordering::SeqCst);
+                    yt_cookies()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                private_fail,
+                Lookup::Failed { reason: FailureKind::Private, message: FailureKind::Private.message(), sign_in: None }
+            );
+            assert!(
+                !checked_site_sign_in.load(Ordering::SeqCst),
+                "site_sign_in must not be queried for unrelated failures"
+            );
         });
     }
 }
