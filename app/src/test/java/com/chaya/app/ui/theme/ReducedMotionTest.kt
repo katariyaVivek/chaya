@@ -49,12 +49,14 @@ import com.chaya.app.library.ZipView
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import com.chaya.app.model.MediaKind
+import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.ui.components.DetectedMediaSheet
 import com.chaya.app.ui.components.ScrollBars
 import com.chaya.app.ui.components.TabGrid
 import com.chaya.app.ui.components.slidingBar
 import com.chaya.app.ui.navigation.chayaNavEnterTransition
 import com.chaya.app.ui.navigation.chayaNavPopEnterTransition
+import com.chaya.app.ui.player.Transcript
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -922,6 +924,80 @@ class ReducedMotionTest {
             assertTrue(
                 "Expected item placement animation when reduced motion is off (mid=$midTop, settled=$settledTop)",
                 midTop > settledTop + 5f,
+            )
+        }
+    }
+
+    // --------------------------------------------------------------------- //
+    // 13. Site 10: Transcript auto-scroll (scrollToItem vs animateScrollToItem)
+    // --------------------------------------------------------------------- //
+
+    @Test
+    fun `Transcript auto-scroll snaps immediately under reduced motion`() {
+        assertTranscriptAutoScroll(reducedMotion = true)
+    }
+
+    @Test
+    fun `Transcript auto-scroll animates smoothly when reduced motion is off`() {
+        assertTranscriptAutoScroll(reducedMotion = false)
+    }
+
+    private fun assertTranscriptAutoScroll(reducedMotion: Boolean) {
+        val lines = List(30) { index ->
+            SubtitleLine(
+                start = index * 5_000L,
+                end = (index + 1) * 5_000L,
+                text = "Subtitle line $index",
+            )
+        }
+        var current by mutableStateOf<Int?>(0)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            ChayaTheme(reducedMotion = reducedMotion) {
+                Box(Modifier.fillMaxWidth().height(240.dp)) {
+                    Transcript(
+                        lines = lines,
+                        language = "en",
+                        current = current,
+                        onSeek = {},
+                    )
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500L)
+        assertTrue(
+            "Expected target line to start off-screen",
+            composeRule.onAllNodesWithText("Subtitle line 20").fetchSemanticsNodes().isEmpty(),
+        )
+
+        composeRule.runOnUiThread { current = 20 }
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.mainClock.advanceTimeBy(32L)
+        val midTop = composeRule.onAllNodesWithText("Subtitle line 20")
+            .fetchSemanticsNodes()
+            .firstOrNull()
+            ?.boundsInRoot
+            ?.top
+
+        composeRule.mainClock.advanceTimeBy(2_000L)
+        val settledTop = composeRule.onNodeWithText("Subtitle line 20").fetchSemanticsNode().boundsInRoot.top
+
+        if (reducedMotion) {
+            assertTrue(
+                "Expected Transcript to snap target line into view immediately under reduced motion",
+                midTop != null,
+            )
+            assertEquals(
+                "Expected no scroll animation under reduced motion",
+                settledTop,
+                midTop!!,
+                0.5f,
+            )
+        } else {
+            assertTrue(
+                "Expected Transcript to animate toward target line when reduced motion is off (midTop=$midTop, settledTop=$settledTop)",
+                midTop == null || midTop > settledTop + 10f,
             )
         }
     }

@@ -1,8 +1,16 @@
 package com.chaya.app.history
 
 import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -11,13 +19,16 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.room.Room
 import com.chaya.app.database.BookmarkEntity
 import com.chaya.app.database.ChayaDatabase
 import com.chaya.app.database.HistoryEntity
+import com.chaya.app.ui.theme.ChayaTheme
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
@@ -28,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The History and Bookmarks screens: pages by day, search, delete one, clear a span, the switch, bookmarks. */
 @RunWith(RobolectricTestRunner::class)
@@ -117,6 +129,34 @@ class HistoryScreenTest {
         composeRule.onNodeWithText("Last day").performClick()
         composeRule.onNodeWithText("Clear").performClick()
         assertEquals(listOf("clear LAST_DAY"), events)
+    }
+
+    @Test
+    fun `ClearDialog opened from HistoryContent exposes SelectableGroup semantics for all options`() {
+        val inSelectableGroup = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+
+        showHistory()
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.onNodeWithText("Clear history").performClick()
+
+        ClearRange.entries.forEach { option ->
+            composeRule.onNodeWithText(option.label).assert(inSelectableGroup)
+        }
+    }
+
+    @Test
+    fun `ClearDialog composed directly exposes SelectableGroup semantics for all options`() {
+        val inSelectableGroup = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+
+        composeRule.setContent {
+            ChayaTheme {
+                ClearDialog(onClear = {}, onDismiss = {})
+            }
+        }
+
+        ClearRange.entries.forEach { option ->
+            composeRule.onNodeWithText(option.label).assert(inSelectableGroup)
+        }
     }
 
     @Test
@@ -320,5 +360,88 @@ class HistoryScreenTest {
         } finally {
             db.close()
         }
+    }
+}
+
+/**
+ * Verifies [ClearDialog] groups its radio options with [SemanticsProperties.SelectableGroup] and scrolls vertically
+ * at 200% font scale in compact landscape dimensions, both when composed directly and when opened from [HistoryContent].
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w640dp-h360dp-land")
+class ClearDialogScrollBehaviorTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val inSelectableGroup = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+
+    private fun setAtLargeFontScale(content: @Composable () -> Unit) {
+        composeRule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = base.density, fontScale = 2f),
+            ) {
+                ChayaTheme {
+                    content()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `ClearDialog composed directly scrolls vertically to all options at 200 percent font scale`() {
+        val cleared = mutableListOf<ClearRange>()
+        setAtLargeFontScale {
+            ClearDialog(onClear = { cleared += it }, onDismiss = {})
+        }
+
+        ClearRange.entries.forEach { option ->
+            composeRule.onNodeWithText(option.label).assert(inSelectableGroup)
+        }
+
+        val lastOption = ClearRange.entries.last()
+        composeRule.onNodeWithText(lastOption.label)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("Clear").performClick()
+
+        assertEquals(listOf(lastOption), cleared)
+    }
+
+    @Test
+    fun `ClearDialog opened from HistoryContent scrolls vertically to all options at 200 percent font scale`() {
+        val cleared = mutableListOf<ClearRange>()
+        setAtLargeFontScale {
+            HistoryContent(
+                rows = emptyList(),
+                recording = true,
+                onRecordingChange = {},
+                onOpen = {},
+                onDelete = {},
+                onClear = { cleared += it },
+                onNavigateBack = {},
+                now = Instant.parse("2026-10-10T12:00:00Z").toEpochMilli(),
+                zone = ZoneOffset.UTC,
+            )
+        }
+
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.onNodeWithText("Clear history").performClick()
+
+        ClearRange.entries.forEach { option ->
+            composeRule.onNodeWithText(option.label).assert(inSelectableGroup)
+        }
+
+        val lastOption = ClearRange.entries.last()
+        composeRule.onNodeWithText(lastOption.label)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithText("Clear").performClick()
+
+        assertEquals(listOf(lastOption), cleared)
     }
 }
