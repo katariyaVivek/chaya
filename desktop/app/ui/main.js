@@ -640,7 +640,12 @@ function qualityPicker(choices, save, state) {
 
 function showFailed(card, lookup, failed) {
   card.classList.add('card--failed');
-  card.querySelector('.card__meta').textContent = failed.message;
+  const meta = card.querySelector('.card__meta');
+  if (lookup.place) {
+    meta.setAttribute('role', 'status');
+    meta.setAttribute('aria-live', 'polite');
+  }
+  meta.textContent = failed.message;
   const state = card.querySelector('.card__state');
   state.replaceChildren();
   const actions = document.createElement('div');

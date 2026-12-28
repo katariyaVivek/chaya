@@ -786,3 +786,248 @@ test('Try again and Use my sign-in keep focus inside the lookup container in bot
   assert.ok(inlineAttempts >= 4);
 });
 
+test('inline lookup rows clear live-region attributes on .found__state while direct-file, torrent, and page-media rows keep them', async (t) => {
+  let pendingResolve;
+  const files = [
+    found('video-page', { url: 'https://a.example/video-page', page: true }),
+    found('video-link', { url: 'https://a.example/video-link', link: true }),
+    found('ubuntu.iso', { url: 'magnet:?xt=urn:btih:def456', link: true, seeds: 12 }),
+    found('direct.mp4', { url: 'https://a.example/direct.mp4' }),
+  ];
+
+  const { app, rows } = await searchFor(t, files, {
+    look_up: ({ url }) => {
+      if (url.endsWith('/video-page')) {
+        return new Promise((resolve) => (pendingResolve = resolve));
+      }
+      return {
+        kind: 'found',
+        title: 'Linked Video',
+        author: 'Author',
+        duration: '2:10',
+        thumbnail: null,
+        live: false,
+        signIn: null,
+        choices: [
+          { label: '1080p', detail: 'MP4', audioOnly: false },
+          { label: '720p', detail: 'MP4', audioOnly: false },
+        ],
+      };
+    },
+    recognise_link: ({ text }) => (text.startsWith('http')
+      ? { kind: 'web', url: text }
+      : { kind: 'search', query: text }),
+    open_page: ({ text }) => `https://${text}`,
+    page_media: () => ({
+      url: 'https://video.example/watch',
+      items: [{ url: 'https://video.example/stream.mp4', name: 'Clip.mp4', kind: 'video', host: 'video.example', savable: true, main: true }],
+      ads: { blocked: 0, siteOn: true, allOn: true },
+    }),
+  });
+
+  const [pageRow, linkRow, torrentRow, directRow] = rows;
+  const pageState = pageRow.querySelector('.found__state');
+  const linkState = linkRow.querySelector('.found__state');
+  const torrentState = torrentRow.querySelector('.found__state');
+  const directState = directRow.querySelector('.found__state');
+
+  const assertNoLiveRegion = (el, label) => {
+    assert.equal(el.getAttribute('role'), null, `${label} must not have role`);
+    assert.equal(el.getAttribute('aria-live'), null, `${label} must not have aria-live`);
+    assert.equal(el.getAttribute('aria-atomic'), null, `${label} must not have aria-atomic`);
+  };
+  const assertPersistentLiveRegion = (el, label) => {
+    assert.equal(el.getAttribute('role'), 'status', `${label} must keep role="status"`);
+    assert.equal(el.getAttribute('aria-live'), 'polite', `${label} must keep aria-live="polite"`);
+    assert.equal(el.getAttribute('aria-atomic'), 'true', `${label} must keep aria-atomic="true"`);
+  };
+
+  // 1. Initial attributes by row type
+  assertNoLiveRegion(pageState, 'page row .found__state');
+  assertNoLiveRegion(linkState, 'link row .found__state');
+  assertPersistentLiveRegion(torrentState, 'torrent row .found__state');
+  assertPersistentLiveRegion(directState, 'direct-file row .found__state');
+
+  // 2. Inline loading on pageRow: single role="status" on .finding, none on .found__state
+  const pageSaveBtn = [...pageRow.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+  const linkSaveBtn = [...linkRow.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+  pageSaveBtn.click();
+  await tick();
+
+  assertNoLiveRegion(pageState, 'loading page row .found__state');
+  const statusElsWhileLoading = [...pageState.querySelectorAll('[role="status"]')];
+  assert.equal(statusElsWhileLoading.length, 1, 'inline loading must expose a single role="status"');
+  assert.ok(statusElsWhileLoading[0].classList.contains('finding'), 'the single role="status" during loading must be .finding');
+  assert.equal(pageState.querySelector('.card__meta').getAttribute('role'), null);
+
+  // 3. Resolved quality picker + subtitle controls on pageRow: updates keep .found__state free of live-region attributes
+  pendingResolve({
+    kind: 'found',
+    title: 'Page Video',
+    author: 'Creator',
+    duration: '1:05',
+    thumbnail: null,
+    live: false,
+    signIn: null,
+    choices: [
+      { label: '1080p', detail: 'MP4', audioOnly: false },
+      { label: '720p', detail: 'MP4', audioOnly: false },
+      { label: 'Audio only', detail: 'M4A', audioOnly: true },
+    ],
+  });
+  await tick();
+
+  assertNoLiveRegion(pageState, 'resolved page row .found__state');
+  assert.equal(pageState.querySelectorAll('[role="status"]').length, 0, 'resolved quality picker must have no role="status"');
+  const radios = [...pageState.querySelectorAll('[role="radio"]')];
+  assert.equal(radios.length, 3);
+  radios[1].click();
+  assert.equal(radios[1].getAttribute('aria-checked'), 'true');
+  const subsCheck = pageState.querySelector('.paste-subs__check');
+  subsCheck.checked = true;
+  subsCheck.dispatchEvent(app.makeEvent('change'));
+  const translateSelect = pageState.querySelector('.paste-subs__select');
+  if (translateSelect.options.length > 1) {
+    translateSelect.value = translateSelect.options[1].value;
+    translateSelect.dispatchEvent(app.makeEvent('change'));
+  }
+  assertNoLiveRegion(pageState, 'page row .found__state after quality and subtitle control updates');
+
+  // 4. Switching to linkRow and collapsing via Escape preserves disclosure attributes and never restores live-region attributes
+  linkSaveBtn.click();
+  await tick();
+  assert.equal(linkSaveBtn.getAttribute('aria-controls'), linkState.id);
+  assert.equal(linkSaveBtn.getAttribute('aria-expanded'), 'true');
+  assertNoLiveRegion(linkState, 'open link row .found__state');
+
+  app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(linkSaveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(linkSaveBtn.getAttribute('aria-controls'), linkState.id);
+  assertNoLiveRegion(linkState, 'collapsed link row .found__state');
+  assertNoLiveRegion(pageState, 'page row .found__state after collapsing active link row');
+
+  app.doc.dispatchEvent(app.makeEvent('keydown', { key: 'Escape' }));
+  assert.equal(pageSaveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(pageSaveBtn.getAttribute('aria-controls'), pageState.id);
+  assertNoLiveRegion(pageState, 'collapsed page row .found__state');
+
+  // 5. showPageMedia() rows still keep their persistent polite atomic live region
+  app.doc.getElementById('address').value = 'video.example/watch';
+  app.doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+  await until(() => app.doc.querySelector('#found .found__item'), 'page media row rendered');
+  const mediaState = app.doc.querySelector('#found .found__item .found__state');
+  assertPersistentLiveRegion(mediaState, 'showPageMedia() .found__state');
+});
+
+test('inline failed lookups announce errors on .card__meta across Try again and Use my sign-in without live-region attributes on .found__state or .card__actions', async (t) => {
+  let pendingRetry;
+  let attempts = 0;
+  const { app, rows: [row] } = await searchFor(t, [found('protected', { page: true })], {
+    recognise_link: ({ text }) => ({
+      kind: 'media',
+      platform: 'youtube',
+      id: 'xyz',
+      url: text,
+      site: 'YouTube',
+      lookingFor: 'video',
+    }),
+    look_up: ({ useSignIn }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          kind: 'failed',
+          reason: 'network',
+          signIn: 'use',
+          message: 'Temporary failure, try again or use sign-in.',
+        };
+      }
+      if (attempts === 2) {
+        return new Promise((resolve) => (pendingRetry = resolve));
+      }
+      if (useSignIn) {
+        return new Promise((resolve) => (pendingRetry = resolve));
+      }
+      return {
+        kind: 'failed',
+        reason: 'network',
+        signIn: 'use',
+        message: 'Top-level failure.',
+      };
+    },
+  });
+
+  const { doc } = app;
+  const place = row.querySelector('.found__state');
+  const saveBtn = [...row.querySelectorAll('.found__action button')].find((b) => b.textContent.trim() === 'Save…');
+
+  // 1. Initial inline failure: .card__meta has role="status" and aria-live="polite"; .found__state and .card__actions do not
+  saveBtn.click();
+  await tick();
+  assert.equal(place.getAttribute('role'), null);
+  assert.equal(place.getAttribute('aria-live'), null);
+  assert.equal(place.getAttribute('aria-atomic'), null);
+  const firstMeta = place.querySelector('.card__meta');
+  assert.equal(firstMeta.textContent, 'Temporary failure, try again or use sign-in.');
+  assert.equal(firstMeta.getAttribute('role'), 'status');
+  assert.equal(firstMeta.getAttribute('aria-live'), 'polite');
+  const firstActions = place.querySelector('.card__actions');
+  assert.equal(firstActions.getAttribute('role'), null);
+  assert.equal(firstActions.getAttribute('aria-live'), null);
+
+  // 2. Try again: replacement card's .card__meta starts without role="status" while loading, then gains it if retry fails again
+  const tryAgainBtn = [...firstActions.querySelectorAll('button')].find((b) => b.textContent === 'Try again');
+  tryAgainBtn.click();
+  const loadingMeta = place.querySelector('.card__meta');
+  assert.equal(loadingMeta.getAttribute('role'), null, 'replacement card .card__meta must not have role="status" while loading');
+  assert.equal(loadingMeta.getAttribute('aria-live'), null);
+  assert.equal(place.querySelectorAll('[role="status"]').length, 1, 'loading retry must only have role="status" on .finding');
+  assert.ok(place.querySelector('.finding[role="status"]'));
+
+  pendingRetry({
+    kind: 'failed',
+    reason: 'network',
+    signIn: 'use',
+    message: 'Still unavailable. Try with sign-in.',
+  });
+  await tick();
+  const retryFailedMeta = place.querySelector('.card__meta');
+  assert.equal(retryFailedMeta.textContent, 'Still unavailable. Try with sign-in.');
+  assert.equal(retryFailedMeta.getAttribute('role'), 'status');
+  assert.equal(retryFailedMeta.getAttribute('aria-live'), 'polite');
+  assert.equal(place.querySelector('.card__actions').getAttribute('role'), null);
+
+  // 3. Use my sign-in: replacement card's .card__meta starts without role="status" while loading, and stays without it when lookup succeeds
+  const signInBtn = [...place.querySelectorAll('.card__actions button')].find((b) => b.textContent === 'Use my sign-in');
+  signInBtn.click();
+  const signInLoadingMeta = place.querySelector('.card__meta');
+  assert.equal(signInLoadingMeta.getAttribute('role'), null);
+  assert.equal(signInLoadingMeta.getAttribute('aria-live'), null);
+  assert.equal(place.querySelectorAll('[role="status"]').length, 1);
+
+  pendingRetry({
+    kind: 'found',
+    title: 'Signed-in Video',
+    author: 'Creator',
+    choices: [{ label: '720p', detail: 'MP4', audioOnly: false }],
+  });
+  await tick();
+  const foundMeta = place.querySelector('.card__meta');
+  assert.equal(foundMeta.getAttribute('role'), null, 'succeeded inline lookup .card__meta must not have role="status"');
+  assert.equal(foundMeta.getAttribute('aria-live'), null);
+  assert.equal(place.getAttribute('role'), null);
+
+  // 4. Top-level #result failed lookup leaves .card__meta without role="status" because #result itself has aria-live="polite"
+  doc.querySelector('.files__close').click();
+  await tick();
+  const result = doc.getElementById('result');
+  assert.equal(result.getAttribute('aria-live'), 'polite');
+  doc.getElementById('address').value = 'https://www.youtube.com/watch?v=xyz';
+  doc.getElementById('address-form').dispatchEvent(app.makeEvent('submit'));
+  await until(() => result.querySelector('.card--failed') !== null, 'top-level failed card rendered');
+  const topMeta = result.querySelector('.card__meta');
+  assert.equal(topMeta.textContent, 'Top-level failure.');
+  assert.equal(topMeta.getAttribute('role'), null, '#result .card__meta must not duplicate status role');
+  assert.equal(topMeta.getAttribute('aria-live'), null, '#result .card__meta must not duplicate aria-live');
+});
+
+
