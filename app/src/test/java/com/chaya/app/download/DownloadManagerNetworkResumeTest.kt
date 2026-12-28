@@ -9,6 +9,8 @@ import com.chaya.app.database.DownloadEntity
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
@@ -17,6 +19,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -38,11 +43,11 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -679,69 +684,76 @@ class DownloadManagerNetworkResumeTest {
             Unit
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `DownloadService pauses WAITING_FOR_NETWORK tasks and stops itself after offline grace window expires`(): Unit =
         runBlocking {
             val app = context as ChayaApplication
-            DownloadService.offlineGraceMillis = 120L
-
-            // Seed a waiting task directly in app.downloadManager via restore / waitForNetwork.
-            app.downloadManager.restore()
-            val testUrl = "https://127.0.0.1:1/grace-window-test.mp4"
-            app.downloadManager.startDownload(
-                DetectedMedia(
-                    url = testUrl,
-                    mimeType = "video/mp4",
+            val monitor = FakeNetworkMonitor(initialOnline = false)
+            val downloader = ScriptedDownloader { _, _, saveFile, _ -> Result.success(saveFile) }
+            val manager = newManager(downloader = downloader, networkMonitor = monitor)
+            val taskId = 1L
+            dao.insert(
+                DownloadEntity(
+                    id = taskId,
+                    url = "https://cdn.example.com/grace-window-test.mp4",
                     pageUrl = null,
+                    fileName = "grace-window-test.mp4",
+                    mimeType = "video/mp4",
+                    filePath = File(context.filesDir, "downloads/grace-window-test.mp4").absolutePath,
+                    totalBytes = null,
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    downloadedBytes = 100L,
                     title = "Grace Window Test",
-                    source = DetectionSource.NETWORK,
                 )
             )
-            var taskId: Long? = null
-            try {
-                val findDeadline = System.currentTimeMillis() + 10_000L
-                var task: DownloadTask? = null
-                while (System.currentTimeMillis() < findDeadline && task == null) {
-                    task = app.downloadManager.downloads.value.firstOrNull {
-                        it.url == testUrl &&
-                            (it.state == DownloadState.DOWNLOADING || it.state == DownloadState.WAITING_FOR_NETWORK)
-                    }
-                    if (task == null) delay(20)
-                }
-                val found = requireNotNull(task) {
-                    "Timed out waiting for grace-window task; tasks=${app.downloadManager.downloads.value}"
-                }
-                taskId = found.id
-                if (found.state == DownloadState.DOWNLOADING) {
-                    app.downloadManager.waitForNetwork(found.id)
-                }
-                awaitTask(app.downloadManager, id = found.id) { it.state == DownloadState.WAITING_FOR_NETWORK }
+            manager.restore()
+            monitor.awaitObserved(false)
+            assertEquals(
+                DownloadState.WAITING_FOR_NETWORK,
+                manager.downloads.value.single { it.id == taskId }.state,
+            )
 
-                val controller = Robolectric.buildService(DownloadService::class.java).create()
-                controller.startCommand(0, 0)
+            val dmField = ChayaApplication::class.java.getDeclaredField("downloadManager").apply {
+                isAccessible = true
+            }
+            val originalDownloadManager = dmField.get(app) as DownloadManager
+            val testDispatcher = StandardTestDispatcher()
+            var controller: ServiceController<DownloadService>? = null
+            try {
+                Dispatchers.setMain(testDispatcher)
+                dmField.set(app, manager)
+
+                controller = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 0)
                 val service = controller.get()
+                testDispatcher.scheduler.runCurrent()
 
                 // Immediately after start, service is alive in foreground showing Waiting for connection.
-                shadowOf(android.os.Looper.getMainLooper()).idle()
                 assertFalse("service must stay alive while waiting within grace window", shadowOf(service).isStoppedBySelf)
                 assertNotNull(shadowOf(service).lastForegroundNotification)
 
-                // Advance Robolectric's paused main looper past the shortened grace window.
-                val deadline = System.currentTimeMillis() + 5_000L
-                while (System.currentTimeMillis() < deadline && !shadowOf(service).isStoppedBySelf) {
-                    shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-                    delay(25)
-                }
+                // Just before the grace window expires, service and waiting task remain active.
+                testDispatcher.scheduler.advanceTimeBy(DownloadService.offlineGraceMillis - 1L)
+                testDispatcher.scheduler.runCurrent()
+                assertFalse("service must stay alive until grace window expires", shadowOf(service).isStoppedBySelf)
+                assertEquals(
+                    DownloadState.WAITING_FOR_NETWORK,
+                    manager.downloads.value.single { it.id == taskId }.state,
+                )
 
+                // At the exact grace window boundary, the waiting task pauses and the service stops itself.
+                testDispatcher.scheduler.advanceTimeBy(1L)
+                testDispatcher.scheduler.runCurrent()
                 assertEquals(
                     DownloadState.PAUSED,
-                    app.downloadManager.downloads.value.first { it.id == found.id }.state,
+                    manager.downloads.value.single { it.id == taskId }.state,
                 )
                 assertTrue("service must stop itself cleanly after grace window expires", shadowOf(service).isStoppedBySelf)
-                controller.destroy()
             } finally {
-                taskId?.let { app.downloadManager.deleteTask(it) }
-                app.downloadManager.drainBackgroundWork()
+                controller?.let { runCatching { it.destroy() } }
+                dmField.set(app, originalDownloadManager)
+                manager.drainBackgroundWork()
+                Dispatchers.resetMain()
             }
         }
 
