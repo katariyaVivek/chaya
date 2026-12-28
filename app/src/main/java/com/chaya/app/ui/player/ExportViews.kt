@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.CaptionLook
 import com.chaya.app.subtitles.ClipExport
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.components.politeLiveRegion
@@ -129,11 +131,22 @@ fun ExportPanel(
                 TextButton(onClick = onStop) { Text("Stop", color = NightInk, style = MaterialTheme.typography.titleSmall) }
             }
             is Exporting.Done -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(onClick = { onShare(state.file, state.mimeType) }, shape = CircleShape, color = NightInk) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = { onShare(state.file, state.mimeType) },
+                        shape = CircleShape,
+                        color = NightInk,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    ) {
                         Text("Share", color = NightGround, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     }
-                    TextButton(onClick = { onSave(state.file, state.mimeType) }) { Text("Save to phone", color = NightInk) }
+                    TextButton(
+                        onClick = { onSave(state.file, state.mimeType) },
+                        modifier = Modifier.align(Alignment.CenterVertically).defaultMinSize(minHeight = MinTouchTarget),
+                    ) { Text("Save to phone", color = NightInk) }
                 }
                 Text(
                     state.file.name,

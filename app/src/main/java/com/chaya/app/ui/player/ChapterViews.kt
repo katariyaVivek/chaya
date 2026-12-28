@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,6 +51,7 @@ import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutline
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 
 /** The space left between two chapters on the seek bar. */
 private val CHAPTER_GAP = 3.dp
@@ -134,6 +136,7 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
     ChayaTheme(darkTheme = true) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val list = rememberLazyListState()
+        val largeText = isLargeText()
         LaunchedEffect(Unit) { current?.let { list.scrollToItem(it) } }
         ModalBottomSheet(
             onDismissRequest = onDismiss,
@@ -150,28 +153,52 @@ fun ChapterSheet(chapters: List<Chapter>, current: Int?, onSeek: (Long) -> Unit,
             ) {
                 itemsIndexed(chapters, key = { index, _ -> index }) { index, chapter ->
                     val now = index == current
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = MinTouchTarget)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (now) NightContainer else Color.Transparent)
-                            .clickable(onClickLabel = "Play from here") { onSeek(chapter.start) }
-                            .semantics { selected = now }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = clockOf(chapter.start),
-                            color = NightMuted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.width(64.dp),
-                        )
-                        Text(
-                            text = chapter.title,
-                            color = if (now) NightInk else NightMuted,
-                            style = (if (now) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge),
-                        )
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = MinTouchTarget)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (now) NightContainer else Color.Transparent)
+                        .clickable(onClickLabel = "Play from here") { onSeek(chapter.start) }
+                        .semantics { selected = now }
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                    if (largeText) {
+                        Column(
+                            modifier = rowModifier,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = clockOf(chapter.start),
+                                color = NightMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 64.dp),
+                            )
+                            Text(
+                                text = chapter.title,
+                                color = if (now) NightInk else NightMuted,
+                                style = (if (now) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = rowModifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = clockOf(chapter.start),
+                                color = NightMuted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 64.dp),
+                            )
+                            Text(
+                                text = chapter.title,
+                                color = if (now) NightInk else NightMuted,
+                                style = (if (now) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge),
+                            )
+                        }
                     }
                 }
             }

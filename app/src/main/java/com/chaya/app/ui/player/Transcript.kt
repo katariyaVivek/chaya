@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,6 +41,7 @@ import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.isLargeText
 import com.chaya.app.ui.theme.rememberHaptics
 import java.util.Locale
 
@@ -80,6 +81,7 @@ fun Transcript(
 ) {
     val haptics = rememberHaptics()
     val list = rememberLazyListState()
+    val largeText = isLargeText()
     // Follows the line being said, with the one before it in view (item 0 is the heading), unless the person is scrolling
     LaunchedEffect(current) {
         if (current != null && !list.isScrollInProgress) list.animateScrollToItem(current)
@@ -131,13 +133,27 @@ fun Transcript(
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = clockOf(line.start),
-                    color = NightMuted,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.width(48.dp),
-                )
+                if (!largeText) {
+                    Text(
+                        text = clockOf(line.start),
+                        color = NightMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 48.dp),
+                    )
+                }
                 Column(Modifier.weight(1f)) {
+                    if (largeText) {
+                        Text(
+                            text = clockOf(line.start),
+                            color = NightMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.widthIn(min = 48.dp).padding(bottom = 2.dp),
+                        )
+                    }
                     Text(
                         text = line.text,
                         color = if (now) NightInk else NightMuted,

@@ -49,6 +49,7 @@ import com.chaya.app.ui.theme.NightGround
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
+import com.chaya.app.ui.theme.isLargeText
 
 /**
  * The player's settings, as YouTube's that suit a saved video: the playback speed, Loop video, the sleep timer and
@@ -147,8 +148,18 @@ private fun SettingRow(icon: ImageVector, title: String, onClick: (() -> Unit)? 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, contentDescription = null, tint = NightInk, modifier = Modifier.size(22.dp))
-        Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp).weight(1f))
-        end()
+        if (isLargeText()) {
+            Column(
+                modifier = Modifier.padding(start = 16.dp).weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium)
+                end()
+            }
+        } else {
+            Text(title, color = NightInk, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 16.dp).weight(1f))
+            end()
+        }
     }
 }
 
