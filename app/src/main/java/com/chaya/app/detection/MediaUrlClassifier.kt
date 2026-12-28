@@ -37,9 +37,11 @@ object MediaUrlClassifier {
 
     private val streamExtensions = setOf("m3u8", "mpd")
     private val audioExtensions = setOf("mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "mka")
-    private val manifestMimeTypes = setOf(
+    /** Lowercase MIME types for streaming manifests, shared with [MediaInterceptor]. */
+    internal val manifestMimeTypes = setOf(
         "application/vnd.apple.mpegurl",
         "application/x-mpegurl",
+        "audio/mpegurl",
         "application/dash+xml",
     )
 

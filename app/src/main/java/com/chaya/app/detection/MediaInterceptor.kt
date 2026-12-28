@@ -38,13 +38,6 @@ class MediaInterceptor(
         "m3u8", "mpd", "ts"
     )
 
-    /** Exact MIME types for streaming manifests. */
-    private val manifestMimeTypes = setOf(
-        "application/vnd.apple.mpegurl",
-        "application/x-mpegurl",
-        "application/dash+xml"
-    )
-
     /** Cache of navigation-scoped normalized URLs already reported from concurrent callbacks. */
     private val reportedUrls = ConcurrentHashMap.newKeySet<String>()
 
@@ -124,7 +117,7 @@ class MediaInterceptor(
 
         // Some players request manifests with a specific Accept header.
         val acceptHeader = request.requestHeaders["Accept"] ?: ""
-        if (acceptHeader.lowercase(Locale.ROOT) in manifestMimeTypes.map { it.lowercase(Locale.ROOT) }) {
+        if (acceptHeader.substringBefore(';').trim().lowercase(Locale.ROOT) in MediaUrlClassifier.manifestMimeTypes) {
             return DetectedMedia(
                 url = url,
                 pageUrl = pageUrl,
