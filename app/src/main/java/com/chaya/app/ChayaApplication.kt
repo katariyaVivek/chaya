@@ -255,9 +255,12 @@ class ChayaApplication : Application() {
             networkMonitor = networkMonitor,
             torrents = if (TorrentDownloader.runsOn()) LibtorrentDownloader() else null,
         )
-        // Restore persisted downloads from Room, then start the subtitle pipeline coordinator lazily once
-        // an in-flight pipeline exists (avoids initializing speech/AI clients on cold start when unused).
+        // Sweep any orphaned sign-in cookie files left by a killed process before restoring downloads
+        // (off the main thread so debug StrictMode does not flag startup disk I/O), then start the
+        // subtitle pipeline coordinator lazily once an in-flight pipeline exists (avoids initializing
+        // speech/AI clients on cold start when unused).
         appScope.launch {
+            WebViewSignIn.clearStaleCookieFiles(cacheDir)
             downloadManager.restore()
             downloadManager.downloads.first { tasks ->
                 tasks.any { it.subtitlePipeline?.isInFlight == true }
