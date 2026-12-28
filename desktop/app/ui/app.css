@@ -1024,10 +1024,18 @@ body:has(.sheet:not([hidden])) .toasts { right: calc(min(var(--sheet-width), 100
   gap: var(--space-1);
   margin: 0;
   padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius-pill);
+  background: var(--screen-shade);
+  -webkit-backdrop-filter: blur(var(--surface-blur));
+  backdrop-filter: blur(var(--surface-blur));
+  box-shadow: var(--shadow);
+  color: var(--scrim-text);
+  --focus: var(--focus-on-dark);
   font-size: var(--text-sm);
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
+.player__note .downloads__all { color: inherit; }
 .player__problem {
   position: absolute;
   inset: 0;
@@ -2173,8 +2181,8 @@ body:has(.player:not([hidden])) .toasts { width: clamp(280px, 32vw, 400px); }
   pointer-events: auto;
   animation: var(--anim-enter) var(--dur-enter) var(--ease-out) both;
 }
-/* Over a page or a playing video, which can be anything, a notice gets the ground, as a panel does */
-body.browsing .toast, body:has(.player:not([hidden])) .toast { background: var(--bg); }
+/* Over a page, a playing video, or a picture, which can be anything, a notice gets the ground, as a panel does */
+body.browsing .toast, body:has(.player:not([hidden])) .toast, body:has(#viewer:not([hidden])) .toast { background: var(--bg); }
 .toast.is-leaving { animation: var(--anim-exit) var(--dur-exit) var(--ease-out) forwards; }
 .toast[data-state="done"] { border-color: var(--accent-edge); }
 .toast__body { display: grid; flex: 1; gap: 2px; min-width: 0; }

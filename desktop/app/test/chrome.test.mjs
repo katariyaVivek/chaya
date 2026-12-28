@@ -383,10 +383,11 @@ test('always-dark surfaces (.cut, .player--full) and Library Search (.find) keep
   const cutFocus = focusRebindFor('.cut');
   assert.equal(cutFocus, 'var(--focus-on-dark)', '.cut must rebind --focus to var(--focus-on-dark)');
 
-  // 2. .player__video and .player--full controls rebind --focus to var(--focus-on-dark),
-  //    without clobbering light floating panels (.player__speed-panel, .player__note)
+  // 2. .player__video, .player__note, and .player--full controls rebind --focus to var(--focus-on-dark),
+  //    without clobbering light floating panels (.player__speed-panel)
   for (const selector of [
     '.player__video',
+    '.player__note',
     '.player--full .controls__seek',
     '.player--full .controls__play',
     '.player--full .controls__btn',
@@ -397,7 +398,7 @@ test('always-dark surfaces (.cut, .player--full) and Library Search (.find) keep
     assert.equal(
       focusRebindFor(unsafeContainer),
       null,
-      `${unsafeContainer} must not rebind --focus directly or light panels (.player__speed-panel, .player__note) would inherit it`,
+      `${unsafeContainer} must not rebind --focus directly or light panels (.player__speed-panel) would inherit it`,
     );
   }
 
@@ -421,12 +422,18 @@ test('always-dark surfaces (.cut, .player--full) and Library Search (.find) keep
     ['prefers-color-scheme: dark', new Map([...day, ...nightSystem]), false],
   ];
 
+  const mediaBackdrops = [
+    ['#FFFFFF', hex('#FFFFFF')],
+    ['#808080', hex('#808080')],
+    ['#000000', hex('#000000')],
+  ];
+
   for (const [name, theme, isDay] of themes) {
     const bg = hex(resolveToken(theme, '--bg'));
-    const glass = over(rgbAlpha(resolveToken(theme, '--surface')), bg);
     const washStrongOnBg = over(rgbAlpha(resolveToken(theme, '--wash-strong')), bg);
     const editor = hex(resolveToken(theme, '--editor'));
     const screen = hex(resolveToken(theme, '--screen'));
+    const screenShade = rgbAlpha(resolveToken(theme, '--screen-shade'));
 
     // .cut over --editor
     const cutRing = hex(resolveToken(theme, '--focus', new Map([['--focus', cutFocus]])));
@@ -436,17 +443,211 @@ test('always-dark surfaces (.cut, .player--full) and Library Search (.find) keep
     const fullRing = hex(resolveToken(theme, '--focus', new Map([['--focus', 'var(--focus-on-dark)']])));
     assert.ok(contrast(fullRing, screen) >= 3, `${name}: .player--full focus on --screen is ${contrast(fullRing, screen).toFixed(2)}:1`);
 
-    // .player__speed-panel (over --bg) and .player__note (over --surface on --bg) keep theme's normal --focus
+    // .player__note over --screen-shade on any video frame (#FFFFFF, #808080, #000000)
+    const noteFocus = focusRebindFor('.player__note');
+    const noteRing = hex(resolveToken(theme, '--focus', new Map([['--focus', noteFocus]])));
+    for (const [frameName, frameRgb] of mediaBackdrops) {
+      const noteBg = over(screenShade, frameRgb);
+      assert.ok(
+        contrast(noteRing, noteBg) >= 3,
+        `${name}: .player__note focus on --screen-shade over ${frameName} is ${contrast(noteRing, noteBg).toFixed(2)}:1`,
+      );
+    }
+
+    // .player__speed-panel (over --bg) keeps theme's normal --focus
     const panelFocusHex = resolveToken(theme, '--focus');
     if (isDay) assert.equal(panelFocusHex, '#1A1917', `${name}: light popovers keep dark ink focus`);
     const panelRing = hex(panelFocusHex);
     assert.ok(contrast(panelRing, bg) >= 3, `${name}: .player__speed-panel focus on --bg is ${contrast(panelRing, bg).toFixed(2)}:1`);
-    assert.ok(contrast(panelRing, glass) >= 3, `${name}: .player__note focus on glass is ${contrast(panelRing, glass).toFixed(2)}:1`);
 
     // .find:focus-within outline over --bg and --wash-strong
     const findRing = hex(resolveToken(theme, '--focus'));
     assert.ok(contrast(findRing, bg) >= 3, `${name}: .find focus on --bg is ${contrast(findRing, bg).toFixed(2)}:1`);
     assert.ok(contrast(findRing, washStrongOnBg) >= 3, `${name}: .find focus on --wash-strong is ${contrast(findRing, washStrongOnBg).toFixed(2)}:1`);
+  }
+});
+
+test('video resume banner (.player__note) uses dark scrim and picture viewer toasts use opaque ground with WCAG AA contrast', () => {
+  const tokensCss = readFileSync(new URL('../../design/tokens.css', import.meta.url), 'utf8');
+
+  const parseDecls = (body) => {
+    const out = new Map();
+    const clean = body.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const m of clean.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) out.set(m[1], m[2].trim());
+    return out;
+  };
+  const extractBlock = (src, selector) => {
+    const start = src.indexOf(`${selector} {`);
+    assert.notEqual(start, -1, `no block for ${selector}`);
+    let depth = 0;
+    let open = -1;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') {
+        if (depth++ === 0) open = i;
+      } else if (src[i] === '}' && --depth === 0) {
+        return parseDecls(src.slice(open + 1, i));
+      }
+    }
+    throw new Error(`unclosed block for ${selector}`);
+  };
+  const extractNested = (src, atRule, selector) => {
+    const at = src.indexOf(atRule);
+    assert.notEqual(at, -1, `no ${atRule}`);
+    return extractBlock(src.slice(at), selector);
+  };
+
+  const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const parseColor = (v) => {
+    if (v.startsWith('#')) return { rgb: hex(v), alpha: 1 };
+    const m = v.match(/rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/);
+    assert.ok(m, `unexpected color value: ${v}`);
+    return { rgb: [m[1], m[2], m[3]].map(Number), alpha: Number(m[4]) };
+  };
+  const over = ({ rgb, alpha }, ground) => rgb.map((c, i) => c * alpha + ground[i] * (1 - alpha));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const resolveToken = (theme, tokenOrVar, overrides = new Map()) => {
+    let value = tokenOrVar.startsWith('var(') ? tokenOrVar : (overrides.get(tokenOrVar) ?? theme.get(tokenOrVar));
+    for (let depth = 0; depth < 8 && value?.startsWith('var('); depth++) {
+      const ref = value.slice(4, -1).trim();
+      value = overrides.get(ref) ?? theme.get(ref);
+    }
+    assert.ok(value, `unresolved token ${tokenOrVar}`);
+    return value;
+  };
+
+  // 1. #player-resumed must not carry the translucent .glass class
+  const resumedTag = html.match(/<p[^>]*id="player-resumed"[^>]*>/)?.[0];
+  assert.ok(resumedTag, 'expected #player-resumed element in index.html');
+  const resumedClasses = (resumedTag.match(/class="([^"]+)"/)?.[1] ?? '').split(/\s+/).filter(Boolean);
+  assert.ok(resumedClasses.includes('player__note'), '#player-resumed must carry .player__note');
+  assert.ok(!resumedClasses.includes('glass'), '#player-resumed must not carry translucent .glass over video');
+
+  // 2. .player__note uses --screen-shade dark scrim, --scrim-text, blur, border, shadow, and --focus-on-dark
+  const playerNote = rule('.player__note') ?? '';
+  assert.match(playerNote, /background:\s*var\(--screen-shade\)/, '.player__note must use var(--screen-shade)');
+  assert.match(playerNote, /color:\s*var\(--scrim-text\)/, '.player__note must use var(--scrim-text)');
+  assert.match(playerNote, /-webkit-backdrop-filter:\s*blur\(var\(--surface-blur\)\)/);
+  assert.match(playerNote, /backdrop-filter:\s*blur\(var\(--surface-blur\)\)/);
+  assert.match(playerNote, /border:\s*1px solid var\(--border\)/);
+  assert.match(playerNote, /box-shadow:\s*var\(--shadow\)/);
+  assert.match(playerNote, /--focus:\s*var\(--focus-on-dark\)/);
+
+  // 3. .player__note .downloads__all inherits --scrim-text so #player-restart stays white on the dark scrim
+  const noteRestart = rule('.player__note .downloads__all') ?? '';
+  assert.match(noteRestart, /color:\s*inherit/, '.player__note .downloads__all must inherit color from .player__note');
+
+  // 4. Opaque .toast rule covers browser pages, video player, and #viewer picture modal
+  const rules = [];
+  for (const [, selectors, body] of css.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    rules.push({
+      selectors: selectors.split(',').map((s) => s.trim()).filter(Boolean),
+      body: body.trim(),
+    });
+  }
+  const backgroundFor = (selector) => {
+    let bg = null;
+    for (const r of rules) {
+      if (r.selectors.includes(selector)) {
+        const m = r.body.match(/background\s*:\s*([^;]+);/);
+        if (m) bg = m[1].trim();
+      }
+    }
+    return bg;
+  };
+  for (const toastSelector of [
+    'body.browsing .toast',
+    'body:has(.player:not([hidden])) .toast',
+    'body:has(#viewer:not([hidden])) .toast',
+  ]) {
+    assert.equal(backgroundFor(toastSelector), 'var(--bg)', `${toastSelector} must use opaque var(--bg)`);
+  }
+
+  // 5. Verify WCAG contrast across all four theme entry paths and #FFFFFF / #808080 / #000000 media backdrops
+  const day = extractBlock(tokensCss, ':root');
+  const nightSystem = extractNested(tokensCss, '@media (prefers-color-scheme: dark)', ':root:not([data-theme="day"])');
+  const nightPicked = extractBlock(tokensCss, ':root[data-theme="night"]');
+  const themes = [
+    ['Day default', new Map(day)],
+    ['data-theme="day"', new Map(day)],
+    ['data-theme="night"', new Map([...day, ...nightPicked])],
+    ['prefers-color-scheme: dark', new Map([...day, ...nightSystem])],
+  ];
+  const mediaBackdrops = [
+    ['#FFFFFF', hex('#FFFFFF')],
+    ['#808080', hex('#808080')],
+    ['#000000', hex('#000000')],
+  ];
+
+  const noteBgToken = playerNote.match(/background\s*:\s*([^;]+);/)?.[1]?.trim() ?? 'var(--surface)';
+  const noteColorToken = playerNote.match(/(?:^|[;\s])color\s*:\s*([^;]+);/)?.[1]?.trim() ?? 'var(--text)';
+  const noteFocusToken = playerNote.match(/--focus\s*:\s*([^;]+);/)?.[1]?.trim() ?? 'var(--focus)';
+  const restartColorToken = /color\s*:\s*inherit/.test(noteRestart) ? noteColorToken : 'var(--text)';
+  const viewerToastBgToken = backgroundFor('body:has(#viewer:not([hidden])) .toast') ?? backgroundFor('.toast') ?? 'var(--surface)';
+
+  for (const [name, theme] of themes) {
+    const noteBgColor = parseColor(resolveToken(theme, noteBgToken));
+    const noteTextRgb = parseColor(resolveToken(theme, noteColorToken)).rgb;
+    const restartTextRgb = parseColor(resolveToken(theme, restartColorToken)).rgb;
+    const noteFocusRgb = parseColor(resolveToken(theme, noteFocusToken)).rgb;
+
+    const toastBgColor = parseColor(resolveToken(theme, viewerToastBgToken));
+    const toastTextRgb = parseColor(resolveToken(theme, '--text')).rgb;
+    const toastDetailRgb = parseColor(resolveToken(theme, '--muted')).rgb;
+    const toastActionWash = parseColor(resolveToken(theme, '--wash'));
+    const toastActionHoverWash = parseColor(resolveToken(theme, '--wash-strong'));
+
+    for (const [frameName, frameRgb] of mediaBackdrops) {
+      // .player__note and #player-restart over video frame
+      const compositedNoteBg = over(noteBgColor, frameRgb);
+      const noteTextRatio = contrast(noteTextRgb, compositedNoteBg);
+      const restartTextRatio = contrast(restartTextRgb, compositedNoteBg);
+      const noteFocusRatio = contrast(noteFocusRgb, compositedNoteBg);
+      assert.ok(
+        noteTextRatio >= 9.23,
+        `${name}: .player__note text over ${frameName} is ${noteTextRatio.toFixed(2)}:1 (expected >= 9.23:1)`,
+      );
+      assert.ok(
+        restartTextRatio >= 9.23,
+        `${name}: #player-restart text over ${frameName} is ${restartTextRatio.toFixed(2)}:1 (expected >= 9.23:1)`,
+      );
+      assert.ok(
+        noteFocusRatio >= 3,
+        `${name}: .player__note focus ring over ${frameName} is ${noteFocusRatio.toFixed(2)}:1 (expected >= 3:1)`,
+      );
+
+      // #viewer .toast text, detail, and action over picture
+      const compositedToastBg = over(toastBgColor, frameRgb);
+      const toastTextRatio = contrast(toastTextRgb, compositedToastBg);
+      const toastDetailRatio = contrast(toastDetailRgb, compositedToastBg);
+      const toastActionRatio = contrast(toastTextRgb, over(toastActionWash, compositedToastBg));
+      const toastActionHoverRatio = contrast(toastTextRgb, over(toastActionHoverWash, compositedToastBg));
+      assert.ok(
+        toastTextRatio >= 4.5,
+        `${name}: #viewer .toast__text over ${frameName} is ${toastTextRatio.toFixed(2)}:1`,
+      );
+      assert.ok(
+        toastDetailRatio >= 4.5,
+        `${name}: #viewer .toast__detail over ${frameName} is ${toastDetailRatio.toFixed(2)}:1`,
+      );
+      assert.ok(
+        toastActionRatio >= 4.5,
+        `${name}: #viewer .toast__action over ${frameName} is ${toastActionRatio.toFixed(2)}:1`,
+      );
+      assert.ok(
+        toastActionHoverRatio >= 4.5,
+        `${name}: #viewer .toast__action:hover over ${frameName} is ${toastActionHoverRatio.toFixed(2)}:1`,
+      );
+    }
   }
 });
 
