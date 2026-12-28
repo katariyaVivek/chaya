@@ -585,6 +585,9 @@ export function fileSearch({ box, offer, address, invoke, saveButton, pill, find
     }
     if (file.page || file.link) {
       const place = el.querySelector('.found__state');
+      place.removeAttribute('role');
+      place.removeAttribute('aria-live');
+      place.removeAttribute('aria-atomic');
       const stateId = `found-state-${++inlineStates}`;
       place.id = stateId;
       const pageBtn = pill('Open page', () => openFolder(file.url));
