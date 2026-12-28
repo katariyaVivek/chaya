@@ -86,6 +86,9 @@ pub struct Source {
     /// The size the site gave (exact or estimated), used for progress totals.
     #[serde(default)]
     pub expected_size: Option<u64>,
+    /// Hard upper bound on total bytes; when set, responses or streams exceeding it abort and delete `.part`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_id: Option<String>,
     /// The exact file size from the site, which decides whether a file is fetched in pieces.
@@ -239,7 +242,9 @@ async fn fetch_inner(
         return stream::fetch(client, source, part, stop, on_progress).await;
     }
     // YouTube's servers send one request at about the speed of playback; several pieces at once go faster.
-    if let Some(total) = source.exact_size.filter(|total| *total > 0 && pieces::wanted(source)) {
+    if let Some(total) =
+        source.exact_size.filter(|total| *total > 0 && source.max_bytes.is_none() && pieces::wanted(source))
+    {
         match pieces::fetch(client, source, part, pieces::Layout::for_file(total), stop, on_progress).await? {
             PieceOutcome::Finished(outcome) => return Ok(outcome),
             // The server would not serve pieces: the rest comes the ordinary way.
@@ -297,6 +302,13 @@ async fn fetch_once(
     }
     let have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     let log = pieces::log_path(part);
+    if let Some(max) = source.max_bytes {
+        if have > max {
+            remove(part).await?;
+            remove(&log).await?;
+            return Err(DownloadError::SizeExceeded);
+        }
+    }
     let has_pieces = match tokio::fs::metadata(&log).await {
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
@@ -330,6 +342,11 @@ async fn fetch_once(
         200 => (0, content_length(response.headers())),
         // Nothing left to send: the file may already be whole.
         416 if have > 0 => {
+            if source.max_bytes.is_some_and(|max| content_range_total(response.headers()).is_some_and(|t| t > max)) {
+                remove(part).await?;
+                remove(&log).await?;
+                return Err(DownloadError::SizeExceeded);
+            }
             if !has_pieces && !source.restarted_after_lookup && content_range_total(response.headers()) == Some(have) {
                 on_progress(Progress { done: have, total: Some(have) });
                 return Ok(Outcome::Done);
@@ -340,7 +357,14 @@ async fn fetch_once(
         }
         _ => return Err(DownloadError::Http(status)),
     };
-    let total = total.or_else(|| content_length(response.headers()).map(|length| start + length));
+    let total = total.or_else(|| content_length(response.headers()).map(|length| start.saturating_add(length)));
+    if let Some(max) = source.max_bytes {
+        if start > max || total.is_some_and(|t| t > max) {
+            remove(part).await?;
+            remove(&log).await?;
+            return Err(DownloadError::SizeExceeded);
+        }
+    }
 
     let file = OpenOptions::new()
         .create(true)
@@ -368,6 +392,14 @@ async fn fetch_once(
         };
         match chunk {
             Some(Ok(bytes)) => {
+                if let Some(max) = source.max_bytes {
+                    if (bytes.len() as u64) > max.saturating_sub(done) {
+                        drop(file);
+                        remove(part).await?;
+                        remove(&log).await?;
+                        return Err(DownloadError::SizeExceeded);
+                    }
+                }
                 file.write_all(&bytes).await.map_err(|e| DownloadError::from_io(&e))?;
                 done += bytes.len() as u64;
                 on_progress(Progress { done, total });
@@ -1006,5 +1038,98 @@ mod tests {
         );
         // In-memory headers remain intact for the active session.
         assert_eq!(source.headers, headers);
+    }
+
+    #[tokio::test]
+    async fn max_bytes_rejects_oversized_fresh_content_length_and_deletes_part() {
+        let content = body(100_000);
+        let server = TestServer::start(content, Behaviour { ignore_range: true, ..Behaviour::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("model.bin.part");
+        std::fs::write(&part, b"existing partial").unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), max_bytes: Some(50_000), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Err(DownloadError::SizeExceeded));
+        assert!(!part.exists(), ".part must be deleted when declared size exceeds max_bytes");
+        assert_eq!(server.requests().len(), 1, "SizeExceeded must not be retried");
+    }
+
+    #[tokio::test]
+    async fn max_bytes_aborts_oversized_chunked_stream_and_deletes_part() {
+        let content = body(100_000);
+        let server = TestServer::start(content, Behaviour { chunked_200: true, ..Behaviour::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("model.bin.part");
+        let (_tx, stop) = watch::channel(false);
+        let source = Source { url: server.url("/file"), max_bytes: Some(50_000), ..Source::default() };
+
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+
+        assert_eq!(result, Err(DownloadError::SizeExceeded));
+        assert!(!part.exists(), ".part must be closed and deleted when chunked stream exceeds max_bytes");
+        assert_eq!(server.requests().len(), 1, "SizeExceeded must not be retried");
+    }
+
+    #[tokio::test]
+    async fn max_bytes_rejects_resumed_part_overflow_and_oversized_existing_part() {
+        let content = body(100_000);
+        let dir = tempfile::tempdir().unwrap();
+        let (_tx, stop) = watch::channel(false);
+
+        // 1. Resumed 206 with declared Content-Range total > max_bytes.
+        let declared_server = TestServer::start(content.clone(), Behaviour::default());
+        let part = dir.path().join("declared-resume.part");
+        std::fs::write(&part, &content[..40_000]).unwrap();
+        let source = Source { url: declared_server.url("/file"), max_bytes: Some(80_000), ..Source::default() };
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+        assert_eq!(result, Err(DownloadError::SizeExceeded));
+        assert!(!part.exists());
+        assert_eq!(declared_server.requests().len(), 1);
+
+        // 2. Resumed 206 with chunked transfer and unknown Content-Range total (*).
+        let chunked_server = TestServer::start(
+            content.clone(),
+            Behaviour {
+                chunked_206: true,
+                content_range_override: Some(Some("bytes 40000-99999/*".to_string())),
+                ..Behaviour::default()
+            },
+        );
+        let part = dir.path().join("chunked-resume.part");
+        std::fs::write(&part, &content[..40_000]).unwrap();
+        let source = Source { url: chunked_server.url("/file"), max_bytes: Some(80_000), ..Source::default() };
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+        assert_eq!(result, Err(DownloadError::SizeExceeded));
+        assert!(!part.exists());
+        assert_eq!(chunked_server.requests().len(), 1);
+
+        // 3. Existing .part already larger than max_bytes fails before any network request.
+        let untouched_server = TestServer::start(content.clone(), Behaviour::default());
+        let part = dir.path().join("already-too-large.part");
+        std::fs::write(&part, &content[..90_000]).unwrap();
+        let source = Source { url: untouched_server.url("/file"), max_bytes: Some(80_000), ..Source::default() };
+        let result = fetch_with_waits(&Client::new(), &source, &part, &stop, &mut |_| {}, &[Duration::ZERO; 2]).await;
+        assert_eq!(result, Err(DownloadError::SizeExceeded));
+        assert!(!part.exists());
+        assert_eq!(untouched_server.requests().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn ordinary_download_without_max_bytes_allows_body_larger_than_estimated_expected_size() {
+        let content = body(100_000);
+        let server = TestServer::start(content.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("media.mp4.part");
+        let (_tx, stop) = watch::channel(false);
+        let source =
+            Source { url: server.url("/file"), expected_size: Some(50_000), max_bytes: None, ..Source::default() };
+
+        let result = fetch(&Client::new(), &source, &part, &stop, &mut |_| {}).await;
+
+        assert_eq!(result, Ok(Outcome::Done));
+        assert_eq!(std::fs::read(&part).unwrap(), content);
     }
 }

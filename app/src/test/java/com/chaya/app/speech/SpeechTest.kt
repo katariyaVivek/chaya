@@ -1,6 +1,7 @@
 package com.chaya.app.speech
 
 import com.chaya.app.SharedFixtures
+import com.chaya.app.download.LocalHttpsTestHelper
 import com.chaya.app.subtitles.SubtitleLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -518,6 +519,144 @@ class SpeechTest {
         assertTrue("$refused", refused is ModelException)
         assertFalse("never kept", File(dir, "ggml-wrong.bin").exists())
         assertFalse(File(dir, "ggml-wrong.bin.part").exists())
+    }
+
+    @Test
+    fun `https to http model redirect is refused even when injected client enables ssl redirects`() = runTest {
+        val model = ByteArray(10_000) { (it % 251).toByte() }
+        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model))
+        val dir = folder.newFolder()
+        val httpsServer = MockWebServer()
+        val httpTarget = MockWebServer()
+        httpsServer.useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+        httpsServer.start()
+        httpTarget.start()
+        try {
+            // Explicitly enable followSslRedirects on the injected client to verify SpeechModels normalizes it.
+            val permissiveClient = LocalHttpsTestHelper.clientBuilder()
+                .followSslRedirects(true)
+                .build()
+            val models = SpeechModels(
+                dir = dir,
+                client = permissiveClient,
+                source = httpsServer.url("/m").toString().trimEnd('/'),
+                mirror = httpsServer.url("/m").toString().trimEnd('/'),
+            )
+
+            // 1. Direct fetchPinned() refuses HTTPS -> HTTP redirect.
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", httpTarget.url("/ggml-test.bin").toString()),
+            )
+            httpTarget.enqueue(MockResponse().setBody(Buffer().write(model)))
+            val pinnedError = runCatching { models.fetchPinned(pin) { _, _ -> } }.exceptionOrNull()
+            assertTrue("$pinnedError", pinnedError is ModelException)
+            assertEquals("cleartext target must never be contacted", 0, httpTarget.requestCount)
+            assertFalse(File(dir, "ggml-test.bin").exists())
+            assertFalse(File(dir, "ggml-test.bin.part").exists())
+
+            // 2. Public fetch(SpeechModel) also refuses HTTPS -> HTTP redirect.
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", httpTarget.url("/${SpeechModel.TINY.file}").toString()),
+            )
+            val fetchError = runCatching { models.fetch(SpeechModel.TINY) { _, _ -> } }.exceptionOrNull()
+            assertTrue("$fetchError", fetchError is ModelException)
+            assertEquals("cleartext target must never be contacted via fetch()", 0, httpTarget.requestCount)
+            assertFalse(File(dir, "${SpeechModel.TINY.file}.part").exists())
+        } finally {
+            httpsServer.shutdown()
+            httpTarget.shutdown()
+        }
+    }
+
+    @Test
+    fun `https to https model redirect succeeds and keeps the verified model`() = runTest {
+        val model = ByteArray(10_000) { (it % 251).toByte() }
+        val pin = SpeechModels.Pin("Test", "ggml-test.bin", model.size.toLong(), sha(model))
+        val dir = folder.newFolder()
+        val httpsServer = MockWebServer()
+        httpsServer.useHttps(LocalHttpsTestHelper.serverSocketFactory, false)
+        httpsServer.start()
+        try {
+            val client = LocalHttpsTestHelper.clientBuilder().build()
+            val models = SpeechModels(dir, client = client, source = httpsServer.url("/m").toString().trimEnd('/'))
+            httpsServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", httpsServer.url("/cdn/ggml-test.bin").toString()),
+            )
+            httpsServer.enqueue(MockResponse().setBody(Buffer().write(model)))
+
+            val file = models.fetchPinned(pin) { _, _ -> }
+            assertTrue(file.readBytes().contentEquals(model))
+            assertEquals(2, httpsServer.requestCount)
+        } finally {
+            httpsServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `oversized model response is rejected on content length, chunked stream, and resumed part`() = runTest {
+        val model = ByteArray(10_000) { (it % 251).toByte() }
+        val oversized = ByteArray(model.size + 4_096) { (it % 251).toByte() }
+        val dir = folder.newFolder()
+        val models = SpeechModels(dir, source = server.url("/m").toString().trimEnd('/'))
+
+        // 1. Fresh download with declared Content-Length > model.size is rejected before streaming.
+        val declaredPin = SpeechModels.Pin("Declared", "declared.bin", model.size.toLong(), sha(model))
+        server.enqueue(MockResponse().setBody(Buffer().write(oversized)))
+        var declaredProgressCalls = 0
+        val declaredErr = runCatching { models.fetchPinned(declaredPin) { _, _ -> declaredProgressCalls++ } }.exceptionOrNull()
+        assertTrue("$declaredErr", declaredErr is ModelException)
+        assertEquals("Content-Length overflow must reject before streaming", 0, declaredProgressCalls)
+        assertFalse(File(dir, "declared.bin").exists())
+        assertFalse(File(dir, "declared.bin.part").exists())
+
+        // 2. Fresh chunked download (unknown Content-Length) exceeding model.size aborts before writing past model.size.
+        val chunkedPin = SpeechModels.Pin("Chunked", "chunked.bin", model.size.toLong(), sha(model))
+        server.enqueue(MockResponse().setChunkedBody(Buffer().write(oversized), 2_048))
+        var chunkedMaxDone = 0L
+        val chunkedErr = runCatching {
+            models.fetchPinned(chunkedPin) { done, _ -> chunkedMaxDone = maxOf(chunkedMaxDone, done) }
+        }.exceptionOrNull()
+        assertTrue("$chunkedErr", chunkedErr is ModelException)
+        assertTrue("chunked overflow must not write past model.size (got $chunkedMaxDone)", chunkedMaxDone <= model.size.toLong())
+        assertFalse(File(dir, "chunked.bin").exists())
+        assertFalse(File(dir, "chunked.bin.part").exists())
+
+        // 3. Resumed .part with declared 206 Content-Length + offset > model.size is rejected before streaming.
+        val resumedDeclaredPin = SpeechModels.Pin("ResumedDeclared", "resumed-declared.bin", model.size.toLong(), sha(model))
+        File(dir, "resumed-declared.bin.part").writeBytes(model.copyOf(4_000))
+        val restOversized = ByteArray(model.size - 4_000 + 1) { (it % 251).toByte() }
+        server.enqueue(MockResponse().setResponseCode(206).setBody(Buffer().write(restOversized)))
+        var resumedDeclaredProgressCalls = 0
+        val resumedDeclaredErr = runCatching {
+            models.fetchPinned(resumedDeclaredPin) { _, _ -> resumedDeclaredProgressCalls++ }
+        }.exceptionOrNull()
+        assertTrue("$resumedDeclaredErr", resumedDeclaredErr is ModelException)
+        assertEquals("resumed Content-Length overflow must reject before streaming", 0, resumedDeclaredProgressCalls)
+        assertFalse(File(dir, "resumed-declared.bin").exists())
+        assertFalse(File(dir, "resumed-declared.bin.part").exists())
+
+        // 4. Resumed .part with chunked 206 stream exceeding model.size aborts before writing past model.size.
+        val resumedChunkedPin = SpeechModels.Pin("ResumedChunked", "resumed-chunked.bin", model.size.toLong(), sha(model))
+        File(dir, "resumed-chunked.bin.part").writeBytes(model.copyOf(4_000))
+        val restChunkedOversized = ByteArray(model.size - 4_000 + 4_096) { (it % 251).toByte() }
+        server.enqueue(MockResponse().setResponseCode(206).setChunkedBody(Buffer().write(restChunkedOversized), 2_048))
+        var resumedChunkedMaxDone = 0L
+        val resumedChunkedErr = runCatching {
+            models.fetchPinned(resumedChunkedPin) { done, _ -> resumedChunkedMaxDone = maxOf(resumedChunkedMaxDone, done) }
+        }.exceptionOrNull()
+        assertTrue("$resumedChunkedErr", resumedChunkedErr is ModelException)
+        assertTrue(
+            "resumed chunked overflow must not write past model.size (got $resumedChunkedMaxDone)",
+            resumedChunkedMaxDone <= model.size.toLong(),
+        )
+        assertFalse(File(dir, "resumed-chunked.bin").exists())
+        assertFalse(File(dir, "resumed-chunked.bin.part").exists())
     }
 
     @Test

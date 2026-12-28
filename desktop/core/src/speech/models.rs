@@ -6,15 +6,48 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
+use url::Url;
 
+use crate::download::error::DownloadError;
 use crate::download::http::{self, Outcome, Progress, Source};
 
 use super::SpeechError;
+
+/// Allows up to 10 redirects and blocks any downgrade from HTTPS to a non-HTTPS URL.
+fn check_redirect(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+    if previous.len() > 10 {
+        return Err("too many redirects");
+    }
+    if previous.iter().any(|u| u.scheme() == "https") && next.scheme() != "https" {
+        return Err("refused redirect from HTTPS to non-HTTPS");
+    }
+    Ok(())
+}
+
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| match check_redirect(attempt.previous(), attempt.url()) {
+        Ok(()) => attempt.follow(),
+        Err(reason) => attempt.error(reason),
+    })
+}
+
+fn model_client() -> &'static Client {
+    static CLIENT: LazyLock<Client> = LazyLock::new(|| {
+        Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(30))
+            .redirect(redirect_policy())
+            .build()
+            .expect("speech model HTTP client")
+    });
+    &CLIENT
+}
 
 /// Where the models come from: Hugging Face's copy of whisper.cpp's own.
 pub const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
@@ -97,7 +130,7 @@ impl Models {
     /// `stop` turning true stops the fetch and keeps what arrived (`SpeechError::Stopped`).
     pub async fn get(
         &self,
-        client: &Client,
+        _client: &Client,
         model: &Model,
         stop: &watch::Receiver<bool>,
         on_progress: &mut (dyn FnMut(Progress) + Send),
@@ -115,11 +148,13 @@ impl Models {
         let source = Source {
             url: format!("{}/{}", self.source, model.file),
             expected_size: Some(model.size),
+            max_bytes: Some(model.size),
             ..Source::default()
         };
-        match http::fetch(client, &source, &part, stop, on_progress).await {
+        match http::fetch(model_client(), &source, &part, stop, on_progress).await {
             Ok(Outcome::Done) => {}
             Ok(Outcome::Stopped) => return Err(SpeechError::Stopped),
+            Err(DownloadError::SizeExceeded) => return Err(SpeechError::WrongSum),
             Err(error) => return Err(SpeechError::ModelFetch(error)),
         }
         let check = part.clone();
@@ -260,5 +295,138 @@ mod tests {
         let model = all().iter().find(|m| m.file == name).expect("a model Chaya offers");
         assert_eq!(std::fs::metadata(&path).unwrap().len(), model.size, "{name}'s size");
         assert_eq!(sha256(&path).as_deref(), Some(model.sha256.as_str()), "{name}'s SHA-256");
+    }
+
+    #[test]
+    fn redirect_policy_blocks_https_downgrades_and_caps_hops() {
+        let https = Url::parse("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin").unwrap();
+        let https_cdn = Url::parse("https://cdn-lfs.hf.co/repos/ggml-tiny.bin").unwrap();
+        let http = Url::parse("http://cdn.example/ggml-tiny.bin").unwrap();
+        let http_local = Url::parse("http://127.0.0.1:8080/ggml-tiny.bin").unwrap();
+        let ftp = Url::parse("ftp://cdn.example/ggml-tiny.bin").unwrap();
+
+        assert!(check_redirect(std::slice::from_ref(&https), &http).is_err(), "HTTPS -> HTTP must be blocked");
+        assert!(check_redirect(std::slice::from_ref(&https), &ftp).is_err(), "HTTPS -> non-HTTPS must be blocked");
+        assert!(
+            check_redirect(&[http_local.clone(), https.clone()], &http).is_err(),
+            "HTTP -> HTTPS -> HTTP downgrade must be blocked"
+        );
+        assert!(
+            check_redirect(std::slice::from_ref(&https), &https_cdn).is_ok(),
+            "HTTPS -> HTTPS CDN redirect is allowed"
+        );
+        assert!(
+            check_redirect(std::slice::from_ref(&http_local), &http).is_ok(),
+            "local HTTP -> HTTP redirect stays usable"
+        );
+
+        let ten_hops = vec![https.clone(); 10];
+        assert!(check_redirect(&ten_hops, &https_cdn).is_ok(), "up to 10 redirects are allowed");
+        let eleven_hops = vec![https; 11];
+        assert!(check_redirect(&eleven_hops, &https_cdn).is_err(), "more than 10 redirects are rejected");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn oversized_model_aborts_and_deletes_part_on_fresh_chunked_and_resumed_fetches() {
+        let expected = body();
+        let model = stand_in(&expected);
+        let mut oversized = expected.clone();
+        oversized.extend_from_slice(&vec![0xAB; 64 * 1024]);
+        let (_tx, stop) = watch::channel(false);
+
+        // 1. Fresh download with declared Content-Length > model.size is rejected before streaming.
+        let server = TestServer::start(oversized.clone(), Behaviour::default());
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::from_source(dir.path().to_path_buf(), &server.url("/"));
+        let mut progress_calls = 0usize;
+        let result = models.get(&Client::new(), &model, &stop, &mut |_| progress_calls += 1).await;
+        assert_eq!(result, Err(SpeechError::WrongSum));
+        assert_eq!(progress_calls, 0, "declared Content-Length overflow must abort before streaming");
+        assert!(!models.is_fetched(&model) && models.arrived(&model) == 0);
+        assert_eq!(server.requests().len(), 1);
+
+        // 2. Fresh chunked download (no Content-Length) exceeding model.size aborts before writing past model.size.
+        let chunked_server =
+            TestServer::start(oversized.clone(), Behaviour { chunked_200: true, ..Behaviour::default() });
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::from_source(dir.path().to_path_buf(), &chunked_server.url("/"));
+        let mut max_done = 0u64;
+        let result = models.get(&Client::new(), &model, &stop, &mut |p| max_done = max_done.max(p.done)).await;
+        assert_eq!(result, Err(SpeechError::WrongSum));
+        assert!(max_done <= model.size, "chunked overflow must never write past model.size (got {max_done})");
+        assert!(!models.is_fetched(&model) && models.arrived(&model) == 0);
+        assert_eq!(chunked_server.requests().len(), 1);
+
+        // 3. Resumed .part with chunked 206 stream exceeding model.size aborts before writing past model.size.
+        let resume_server = TestServer::start(
+            oversized.clone(),
+            Behaviour {
+                chunked_206: true,
+                content_range_override: Some(Some(format!("bytes 100000-{}/*", oversized.len() - 1))),
+                ..Behaviour::default()
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::from_source(dir.path().to_path_buf(), &resume_server.url("/"));
+        std::fs::write(dir.path().join("ggml-test.bin.part"), &expected[..100_000]).unwrap();
+        let mut max_done = 0u64;
+        let result = models.get(&Client::new(), &model, &stop, &mut |p| max_done = max_done.max(p.done)).await;
+        assert_eq!(result, Err(SpeechError::WrongSum));
+        assert!(max_done <= model.size, "resumed chunked overflow must never write past model.size (got {max_done})");
+        assert!(!models.is_fetched(&model) && models.arrived(&model) == 0);
+        assert_eq!(resume_server.requests().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn model_client_follows_local_redirect_and_enforces_redirect_hop_limit() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let target = TestServer::start(body(), Behaviour::default());
+        let target_url = target.url("/ggml-test.bin");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let loop_url = format!("http://127.0.0.1:{port}/loop/ggml-test.bin");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let target_url = target_url.clone();
+                let loop_url = loop_url.clone();
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut first_line = String::new();
+                    let _ = reader.read_line(&mut first_line);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let location = if first_line.contains("/loop/") { &loop_url } else { &target_url };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.flush();
+                });
+            }
+        });
+
+        let model = stand_in(&body());
+        let (_tx, stop) = watch::channel(false);
+
+        // Local HTTP -> HTTP redirect succeeds through model_client() even if caller passes a no-redirect Client.
+        let no_redirect_caller = Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::from_source(dir.path().to_path_buf(), &format!("http://127.0.0.1:{port}"));
+        let path = models.get(&no_redirect_caller, &model, &stop, &mut |_| {}).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body());
+
+        // Redirect loop exceeds the 10-hop cap in model_client() and fails cleanly.
+        let dir = tempfile::tempdir().unwrap();
+        let looping = Models::from_source(dir.path().to_path_buf(), &format!("http://127.0.0.1:{port}/loop"));
+        let result = looping.get(&Client::new(), &model, &stop, &mut |_| {}).await;
+        assert_eq!(result, Err(SpeechError::ModelFetch(DownloadError::Network)));
+        assert!(!looping.is_fetched(&model) && looping.arrived(&model) == 0);
     }
 }

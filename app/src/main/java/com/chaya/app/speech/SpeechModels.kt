@@ -89,10 +89,17 @@ class ModelException(message: String) : IOException(message)
  */
 class SpeechModels(
     private val dir: File,
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient = defaultClient(),
     private val source: String = SOURCE,
     private val mirror: String? = null,
 ) {
+    private val httpClient: OkHttpClient = if (!client.followSslRedirects) {
+        client
+    } else {
+        client.newBuilder()
+            .followSslRedirects(false)
+            .build()
+    }
     /** A Whisper model's file, or the folder holding a model of several files. */
     fun path(model: SpeechModel) = if (model.folder.isEmpty()) File(dir, model.file) else File(dir, model.folder)
 
@@ -140,26 +147,41 @@ class SpeechModels(
         if (part.length() < model.size) {
             val from = part.length()
             val request = Request.Builder().url(model.url ?: "$source/${model.file}").apply { if (from > 0) header("Range", "bytes=$from-") }.build()
-            val call = client.newCall(request)
+            val call = httpClient.newCall(request)
             try {
                 call.execute().use { response ->
                     if (!response.isSuccessful) throw ModelException("Chaya couldn't fetch the ${model.label} model (${response.code}).")
                     // A server that ignores the range sends it all again: start the part over.
                     val append = from > 0 && response.code == 206
+                    val startOffset = if (append) from else 0L
                     val body = response.body ?: throw ModelException("Chaya couldn't fetch the ${model.label} model.")
+                    val contentLength = body.contentLength()
+                    if (contentLength >= 0 && contentLength > model.size - startOffset) {
+                        part.delete()
+                        throw ModelException("The ${model.label} model that arrived isn't the one Chaya expects, so it wasn't kept. Try again.")
+                    }
+                    var exceeded = false
                     FileOutputStream(part, append).use { out ->
-                        var done = if (append) from else 0L
+                        var done = startOffset
                         val buffer = ByteArray(64 * 1024)
                         body.byteStream().use { input ->
                             while (true) {
                                 coroutineContext.ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
+                                if (read.toLong() > model.size - done) {
+                                    exceeded = true
+                                    break
+                                }
                                 out.write(buffer, 0, read)
                                 done += read
                                 onProgress(done, model.size)
                             }
                         }
+                    }
+                    if (exceeded) {
+                        part.delete()
+                        throw ModelException("The ${model.label} model that arrived isn't the one Chaya expects, so it wasn't kept. Try again.")
                     }
                 }
             } catch (e: ModelException) {
@@ -202,6 +224,7 @@ class SpeechModels(
         private fun defaultClient() = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .followSslRedirects(false)
             .build()
     }
 }
