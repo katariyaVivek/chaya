@@ -1218,4 +1218,361 @@ def test_none_info_on_non_post_site_returns_unavailable_without_gallery_dl(tmp_p
 
 # endregion
 
+
+# region page=True public network isolation across direct media, dedicated extractors, and post sites
+
+
+def _start_local_server(host, handler_cls):
+    import http.server
+    import threading
+
+    server = http.server.ThreadingHTTPServer((host, 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+    return server
+
+
+@pytest.mark.parametrize('path', ['/clip.m3u8', '/clip.mpd', '/clip.mp4'])
+def test_page_direct_media_on_loopback_makes_zero_requests(tmp_path, monkeypatch, path):
+    import http.server
+
+    asked = []
+
+    class _Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    for name in ('NO_PROXY', 'no_proxy'):
+        monkeypatch.setenv(name, '127.0.0.1')
+
+    server = _start_local_server('127.0.0.1', _Recorder)
+    try:
+        url = f'http://127.0.0.1:{server.server_port}{path}'
+        answer = json.loads(engine.extract(url, str(tmp_path), page=True))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert 'error' in answer, answer
+    assert 'media' not in answer
+    assert asked == []
+
+
+@pytest.mark.parametrize('path', ['/hop.m3u8', '/hop.mp4'])
+def test_page_direct_media_redirect_to_loopback_makes_zero_requests(tmp_path, monkeypatch, path):
+    import http.server
+    from chaya_engine import search
+
+    asked_private = []
+
+    class _Private(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked_private.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Type', 'video/mp4')
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    private_server = _start_local_server('127.0.0.2', _Private)
+    private_target = f'http://127.0.0.2:{private_server.server_port}/secret{path[path.rfind("."):]}'
+
+    class _PublicHop(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header('Location', private_target)
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    public_server = _start_local_server('127.0.0.1', _PublicHop)
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.setenv(name, '127.0.0.1,127.0.0.2')
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) != '127.0.0.2')
+        url = f'http://127.0.0.1:{public_server.server_port}{path}'
+        answer = json.loads(engine.extract(url, str(tmp_path), page=True))
+    finally:
+        public_server.shutdown()
+        public_server.server_close()
+        private_server.shutdown()
+        private_server.server_close()
+
+    assert 'error' in answer, answer
+    assert 'media' not in answer
+    assert asked_private == []
+
+
+def test_page_direct_manifest_filters_private_formats_and_fragments(tmp_path, monkeypatch):
+    import http.server
+    from chaya_engine import search
+
+    asked_private = []
+
+    class _Private(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked_private.append(self.path)
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    private_server = _start_local_server('127.0.0.2', _Private)
+    private_base = f'http://127.0.0.2:{private_server.server_port}'
+    pages = {}
+
+    class _Public(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, content_type, body = pages.get(self.path, (404, 'text/plain', b''))
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            status, content_type, body = pages.get(self.path, (404, 'text/plain', b''))
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    public_server = _start_local_server('127.0.0.1', _Public)
+    public_base = f'http://127.0.0.1:{public_server.server_port}'
+    pages['/mix.mpd'] = (
+        200,
+        'application/dash+xml',
+        f'''<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period>
+<AdaptationSet mimeType="video/mp4">
+<Representation id="near" bandwidth="900000" width="1280" height="720" codecs="avc1.4d401f"><SegmentList duration="2">
+<SegmentURL media="{private_base}/1.m4s"/><SegmentURL media="{private_base}/2.m4s"/></SegmentList></Representation>
+<Representation id="far" bandwidth="500000" width="640" height="360" codecs="avc1.4d401f"><SegmentList duration="2">
+<SegmentURL media="{public_base}/1.m4s"/><SegmentURL media="{public_base}/2.m4s"/></SegmentList></Representation>
+</AdaptationSet></Period></MPD>'''.strip().encode(),
+    )
+    pages['/private-only.m3u8'] = (
+        200,
+        'application/x-mpegURL',
+        f'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n{private_base}/360.m3u8\n'.encode(),
+    )
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.setenv(name, '127.0.0.1,127.0.0.2')
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) != '127.0.0.2')
+
+        mixed = json.loads(engine.extract(f'{public_base}/mix.mpd', str(tmp_path), fragments=True, page=True))
+        assert 'media' in mixed, mixed
+        assert [f['format_id'] for f in mixed['media']['formats']] == ['far']
+
+        private_only = json.loads(engine.extract(f'{public_base}/private-only.m3u8', str(tmp_path), page=True))
+        assert private_only['error']['kind'] == 'nothing_here'
+        assert asked_private == []
+    finally:
+        public_server.shutdown()
+        public_server.server_close()
+        private_server.shutdown()
+        private_server.server_close()
+
+
+def test_page_dedicated_extractor_peertube_on_loopback_makes_zero_requests(tmp_path, monkeypatch):
+    import socket
+    from yt_dlp import YoutubeDL
+
+    attempted = []
+    url = 'http://peertube.cpy.re/w/12345678-1234-1234-1234-1234567890ab'
+    with YoutubeDL({'quiet': True}) as ydl:
+        assert engine._has_dedicated_extractor(ydl, url) is True
+
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 'peertube.cpy.re':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def fail_connect(*args, **kwargs):
+        attempted.append(args)
+        raise AssertionError(f'must not connect to loopback: {args}')
+
+    for name in ('NO_PROXY', 'no_proxy'):
+        monkeypatch.setenv(name, 'peertube.cpy.re,127.0.0.2')
+    monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+    monkeypatch.setattr(socket, 'create_connection', fail_connect)
+
+    answer = json.loads(engine.extract(url, str(tmp_path), page=True))
+
+    assert 'error' in answer, answer
+    assert 'media' not in answer
+    assert attempted == []
+
+
+def test_page_dedicated_extractor_filters_private_and_non_http_outputs(tmp_path, monkeypatch):
+    import ipaddress
+    from yt_dlp import YoutubeDL
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+    url = 'https://peertube.cpy.re/w/12345678-1234-1234-1234-1234567890ab'
+
+    def fake_addresses(host):
+        if host == 'public.example':
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, target, download=True, **kwargs: {
+        'id': 'pt1',
+        'title': 'Federated clip',
+        'extractor_key': 'PeerTube',
+        'language': 'en',
+        'thumbnail': 'http://127.0.0.1/poster.jpg',
+        'formats': [
+            {'format_id': 'public', 'url': 'https://public.example/video.mp4', 'ext': 'mp4'},
+            {'format_id': 'private', 'url': 'http://127.0.0.1/internal.mp4', 'ext': 'mp4'},
+            {'format_id': 'file', 'url': 'file://public.example/etc/passwd', 'ext': 'mp4'},
+            {
+                'format_id': 'dash_private_frag',
+                'url': 'https://public.example/manifest.mpd',
+                'protocol': 'http_dash_segments',
+                'fragments': [
+                    {'url': 'https://public.example/init.mp4'},
+                    {'url': 'http://10.0.0.1/seg1.m4s'},
+                ],
+            },
+        ],
+        'subtitles': {
+            'en': [{'ext': 'vtt', 'url': 'https://public.example/en.vtt'}],
+            'de': [{'ext': 'vtt', 'url': 'http://127.0.0.1/de.vtt'}],
+            'fr': [{'ext': 'vtt', 'url': 'ftp://public.example/fr.vtt'}],
+        },
+    })
+
+    answer = json.loads(engine.extract(url, str(tmp_path), fragments=True, subtitles=True, page=True))
+    assert 'media' in answer, answer
+    media = answer['media']
+    assert [f['format_id'] for f in media['formats']] == ['public']
+    assert [s['language'] for s in media['subtitles']] == ['en']
+    assert media['thumbnail'] is None
+
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, target, download=True, **kwargs: {
+        'id': 'pt2',
+        'title': 'Only private',
+        'extractor_key': 'PeerTube',
+        'formats': [{'format_id': 'private', 'url': 'http://127.0.0.1/internal.mp4', 'ext': 'mp4'}],
+    })
+    empty = json.loads(engine.extract(url, str(tmp_path), page=True))
+    assert empty['error']['kind'] == 'nothing_here'
+
+
+def test_page_post_sites_pass_public_flag_and_screen_items(tmp_path, monkeypatch):
+    import ipaddress
+    from yt_dlp import YoutubeDL
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+
+    def fake_addresses(host):
+        if host in ('i.pinimg.com', 'scontent.cdninstagram.com'):
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+
+    seen_flags = {}
+
+    def fake_resolve_pin(url, cache_dir, cookie_file=None, public=False):
+        seen_flags['resolve_pin'] = public
+        return 'https://www.pinterest.com/pin/1084663891475263837/'
+
+    def fake_items_of(url, cache_dir, cookie_file=None, public=False):
+        seen_flags['items_of'] = public
+        return (
+            {'category': 'pinterest', 'id': '1084663891475263837', 'title': 'Pin'},
+            [
+                {'url': 'http://127.0.0.1/private.jpg', 'kind': 'image', 'ext': 'jpg', 'width': None, 'height': None, 'http_headers': {}},
+                {'url': 'https://i.pinimg.com/originals/ok.jpg', 'kind': 'image', 'ext': 'jpg', 'width': None, 'height': None, 'http_headers': {}},
+            ],
+        )
+
+    monkeypatch.setattr(engine.posts, 'resolve_pin', fake_resolve_pin)
+    monkeypatch.setattr(engine.posts, 'items_of', fake_items_of)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', lambda self, target, download=True, **kwargs: (_ for _ in ()).throw(
+        RuntimeError('ERROR: [Pinterest] 1084663891475263837: No video formats found!'),
+    ))
+
+    pin_answer = json.loads(engine.extract('https://pin.it/abc', str(tmp_path), page=True))
+    assert seen_flags == {'resolve_pin': True, 'items_of': True}
+    assert [item['url'] for item in pin_answer['media']['items']] == ['https://i.pinimg.com/originals/ok.jpg']
+    assert pin_answer['media']['thumbnail'] is None
+
+    def fake_resolve_ig(url, cache_dir, cookie_file=None, public=False):
+        seen_flags['resolve_instagram_share'] = public
+        return 'https://www.instagram.com/p/DPhoto1/'
+
+    private_photo_post = {
+        'code': 'DPhoto1',
+        'caption': {'text': 'Private items'},
+        'user': {'username': 'someone'},
+        'carousel_media': [
+            {'image_versions2': {'candidates': [{'url': 'http://127.0.0.1/1.jpg', 'width': 1080, 'height': 1080}]}},
+        ],
+    }
+
+    def fake_ig_extract(self, target, download=True, **kwargs):
+        self.get_info_extractor('Instagram')._extract_product(private_photo_post, video_id='DPhoto1', get_comments=False)
+        raise RuntimeError('ERROR: [Instagram] DPhoto1: There is no video in this post')
+
+    monkeypatch.setattr(engine.posts, 'resolve_instagram_share', fake_resolve_ig)
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_ig_extract)
+
+    ig_answer = json.loads(engine.extract('https://www.instagram.com/share/p/BA123abc/', str(tmp_path), page=True))
+    assert seen_flags['resolve_instagram_share'] is True
+    assert ig_answer['error']['kind'] == 'nothing_here'
+
+
+def test_page_dedicated_extractor_preserves_cookie_file_for_signed_in_relookup(tmp_path, monkeypatch):
+    import ipaddress
+    from yt_dlp import YoutubeDL
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+    seen_cookiefile = []
+
+    def fake_extract_info(self, url, download=True, **kwargs):
+        seen_cookiefile.append(self.params.get('cookiefile'))
+        return {'id': 'v1', 'title': 'Signed in', 'formats': [{'format_id': '18', 'url': 'https://public.example/v.mp4'}]}
+
+    monkeypatch.setattr(search, '_addresses', lambda host: [ipaddress.ip_address('93.184.216.34')])
+    monkeypatch.setattr(YoutubeDL, 'extract_info', fake_extract_info)
+
+    cookies = tmp_path / 'cookies.txt'
+    cookies.write_text('# Netscape HTTP Cookie File\n')
+    answer = json.loads(engine.extract('https://www.youtube.com/watch?v=dQw4w9WgXcQ', str(tmp_path),
+                                       cookie_file=str(cookies), page=True))
+    assert 'media' in answer, answer
+    assert seen_cookiefile == [str(cookies)]
+
+# endregion
+
 # endregion

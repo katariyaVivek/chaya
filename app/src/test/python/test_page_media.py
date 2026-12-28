@@ -182,3 +182,96 @@ def test_a_page_cannot_make_chaya_call_the_persons_network(web, monkeypatch, bod
     finally:
         router.shutdown()
         router.server_close()
+
+
+def test_on_the_internet_requires_http_or_https_and_hostname_per_url(monkeypatch):
+    import ipaddress
+    from chaya_engine import page_media, search
+
+    looked_up = []
+
+    def fake_addresses(host):
+        looked_up.append(host)
+        if host == 'example.com':
+            return [ipaddress.ip_address('93.184.216.34')]
+        if host == 'local.test':
+            return [ipaddress.ip_address('127.0.0.1')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+
+    assert page_media._on_the_internet([
+        'file://example.com/etc/passwd',
+        'https://example.com/video.mp4',
+    ]) == {'https://example.com/video.mp4'}
+
+    assert page_media._on_the_internet([
+        'https://example.com/video.mp4',
+        'ftp://example.com/file',
+    ]) == {'https://example.com/video.mp4'}
+
+    assert page_media._on_the_internet([
+        'http:///no-host/video.mp4',
+        'https:///no-host/video.mp4',
+        'javascript:alert(1)',
+        'data:image/png;base64,abc',
+        'http://[::1',
+        '',
+        None,
+    ]) == set()
+
+    looked_up.clear()
+    assert page_media._on_the_internet([
+        'https://local.test/private.mp4',
+        'https://example.com/a.mp4',
+        'http://example.com:8080/b.mp4',
+        'file://example.com/secret',
+    ]) == {'https://example.com/a.mp4', 'http://example.com:8080/b.mp4'}
+    assert looked_up.count('example.com') == 1
+
+
+def test_public_media_filters_formats_fragments_items_subtitles_and_thumbnail(monkeypatch):
+    import ipaddress
+    from chaya_engine import page_media, search
+
+    def fake_addresses(host):
+        if host == 'public.example':
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+
+    screened = page_media.public_media({
+        'title': 'Clip',
+        'thumbnail': 'http://127.0.0.1/thumb.jpg',
+        'formats': [
+            {'format_id': 'good', 'url': 'https://public.example/video.mp4'},
+            {'format_id': 'private', 'url': 'http://127.0.0.1/private.mp4'},
+            {'format_id': 'file', 'url': 'file://public.example/etc/passwd'},
+            {
+                'format_id': 'dash_bad_frag',
+                'url': 'https://public.example/manifest.mpd',
+                'fragments': ['https://public.example/init.mp4', 'http://192.168.1.1/seg1.m4s'],
+            },
+        ],
+        'subtitles': [
+            {'language': 'en', 'url': 'https://public.example/en.vtt', 'automatic': False},
+            {'language': 'de', 'url': 'http://127.0.0.1/de.vtt', 'automatic': False},
+            {'language': 'fr', 'url': 'ftp://public.example/fr.vtt', 'automatic': False},
+        ],
+    })
+    assert [f['format_id'] for f in screened['formats']] == ['good']
+    assert [s['language'] for s in screened['subtitles']] == ['en']
+    assert screened['thumbnail'] is None
+
+    with pytest.raises(page_media.Nothing):
+        page_media.public_media({
+            'title': 'Private post',
+            'thumbnail': 'http://127.0.0.1/thumb.jpg',
+            'formats': [],
+            'items': [
+                {'url': 'http://127.0.0.1/1.jpg', 'kind': 'image', 'ext': 'jpg'},
+                {'url': 'file://public.example/2.jpg', 'kind': 'image', 'ext': 'jpg'},
+            ],
+        })
+

@@ -80,7 +80,8 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     url = canonicalize_url(url)
     if _is_pin_short_link(url):
         try:
-            resolved = posts.resolve_pin(url, cache_dir, cookie_file)
+            resolved = (posts.resolve_pin(url, cache_dir, cookie_file, public=True)
+                        if page else posts.resolve_pin(url, cache_dir, cookie_file))
         except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
             return json.dumps(_error(error))
         if not resolved:
@@ -88,7 +89,8 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         url = resolved
     elif _is_instagram_share_link(url):
         try:
-            resolved = posts.resolve_instagram_share(url, cache_dir, cookie_file)
+            resolved = (posts.resolve_instagram_share(url, cache_dir, cookie_file, public=True)
+                        if page else posts.resolve_instagram_share(url, cache_dir, cookie_file))
         except (gdl_exception.AuthRequired, gdl_exception.AuthenticationError) as error:
             return json.dumps(_error_of('needs_login', error))
         except Exception as error:  # noqa: BLE001 - every failure becomes something the app can explain
@@ -116,7 +118,7 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     instagram = _KeepingInstagramIE() if _is_instagram(url) else None
 
     try:
-        with YoutubeDL(options) as ydl:
+        with _ytdlp(options, page) as ydl:
             if instagram:
                 ydl.add_info_extractor(instagram)
             if not referer and not _is_pinterest(url) and not _is_direct_media(url) and not _has_dedicated_extractor(ydl, url):
@@ -130,9 +132,9 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         post = _instagram_post_or_none(instagram)
         fallback_error = None
         if not post and _may_hold_pictures(url, error):
-            post, fallback_error = _post_or_none(url, cache_dir, cookie_file)
+            post, fallback_error = _post_or_none(url, cache_dir, cookie_file, public=page)
         if post:
-            return json.dumps({'media': post})
+            return _media_json(post, page)
         if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
             return json.dumps(fallback_error)
         return json.dumps(_error(error))
@@ -141,31 +143,50 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
         # A multi-item post or one with pictures in it is offered whole, pictures and videos in its order.
         post = _instagram_post_or_none(instagram)
         if post:
-            return json.dumps({'media': post})
+            return _media_json(post, page)
         # Some extractors (e.g. InstagramStoryIE for a single photo story with noplaylist=True) return None
         # without raising. Give gallery-dl a chance on post sites; otherwise report unavailable cleanly.
         if not isinstance(info, dict):
             if _is_post_site(url):
-                post, fallback_error = _post_or_none(url, cache_dir, cookie_file)
+                post, fallback_error = _post_or_none(url, cache_dir, cookie_file, public=page)
                 if post:
-                    return json.dumps({'media': post})
+                    return _media_json(post, page)
                 if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
                     return json.dumps(fallback_error)
             return json.dumps(_error_of('unavailable', 'This link has nothing to download.'))
         # A carousel arrives as a playlist of its videos only; when it holds pictures too, the whole post is wanted.
         if info.get('_type') == 'playlist' and _is_post_site(url):
-            post, _ = _post_or_none(url, cache_dir, cookie_file)
+            post, _ = _post_or_none(url, cache_dir, cookie_file, public=page)
             if post:
-                return json.dumps({'media': post})
+                return _media_json(post, page)
         # yt-dlp sees only the first video of a Pinterest story pin. A pin that only shows a video from elsewhere
         # (YouTube, Vimeo) is that site's video, and is left as yt-dlp found it.
         if _is_pinterest(url) and info.get('extractor_key') == 'Pinterest':
-            post, _ = _post_or_none(url, cache_dir, cookie_file)
+            post, _ = _post_or_none(url, cache_dir, cookie_file, public=page)
             if post and (len(post['items']) > 1 or any(item['kind'] == 'image' for item in post['items'])):
-                return json.dumps({'media': post})
-        return json.dumps({'media': _shape(info, fragments, subtitles)})
+                return _media_json(post, page)
+        return _media_json(_shape(info, fragments, subtitles), page)
     except Exception as error:  # noqa: BLE001
         return json.dumps(_error(error))
+
+
+def _ytdlp(options, page):
+    if not page:
+        return YoutubeDL(options)
+    from . import page_media
+
+    return page_media.reader(options)
+
+
+def _media_json(media, page):
+    if page:
+        from . import page_media
+
+        try:
+            media = page_media.public_media(media)
+        except page_media.Nothing as nothing:
+            return json.dumps(_error_of('nothing_here', nothing))
+    return json.dumps({'media': media})
 
 
 def _on_page(url, options, fragments, subtitles):
@@ -287,11 +308,12 @@ def _may_hold_pictures(url, error):
 _ACTIONABLE_FALLBACK_KINDS = ('needs_login', 'bot_check', 'private', 'rate_limited', 'network')
 
 
-def _post_or_none(url, cache_dir, cookie_file):
+def _post_or_none(url, cache_dir, cookie_file, public=False):
     """Returns (media, error) for the post at [url]: media when gallery-dl listed it, a classified
     error dict when gallery-dl failed, or (None, None) when gallery-dl found nothing."""
     try:
-        found = posts.items_of(url, cache_dir, cookie_file)
+        found = (posts.items_of(url, cache_dir, cookie_file, public=True)
+                 if public else posts.items_of(url, cache_dir, cookie_file))
     except (gdl_exception.AuthRequired, gdl_exception.AuthenticationError) as error:
         return None, _error_of('needs_login', error)
     except gdl_exception.AuthorizationError as error:

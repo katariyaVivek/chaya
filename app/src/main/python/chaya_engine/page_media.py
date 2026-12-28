@@ -45,7 +45,12 @@ def reader(options):
 def media_on(url, options, shape):
     """What the page at [url] has (`_read`), without what lies on the person's own network: the app fetches and shows
     each address it is given, a stream's pieces and the subtitles among them."""
-    media = _read(url, options, shape)
+    return public_media(_read(url, options, shape))
+
+
+def public_media(media):
+    """[media] without what lies on the person's own network or outside http(s): the app fetches and shows each
+    address it is given, a stream's pieces and the subtitles among them. Raises `Nothing` when nothing public remains."""
     listed = 'items' if media.get('items') else 'formats'
     media.setdefault(listed, [])
     fetched = [one for name in (listed, 'subtitles') for one in media.get(name) or []]
@@ -61,14 +66,32 @@ def media_on(url, options, shape):
 
 
 def _addresses_of(one):
-    return [one['url'], *(one.get('fragments') or [])]
+    return [one.get('url'), *(one.get('fragments') or [])]
+
+
+def _http_host(address):
+    if not isinstance(address, str) or not address:
+        return None
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return None
+    if parts.scheme not in ('http', 'https') or not parts.hostname:
+        return None
+    return parts.hostname
 
 
 def _on_the_internet(addresses):
-    """Those of [addresses] that are, each server looked up once."""
-    servers = {urlsplit(address).netloc: address for address in addresses if address}
-    public = {server for server, address in servers.items() if s._is_public(address)}
-    return {address for address in addresses if address and urlsplit(address).netloc in public}
+    """Those of [addresses] that are http(s) URLs on the internet, each server looked up once."""
+    candidates = []
+    servers = {}
+    for address in addresses:
+        host = _http_host(address)
+        if host:
+            candidates.append((address, host))
+            servers.setdefault(host, address)
+    public = {host for host, address in servers.items() if s._is_public(address)}
+    return {address for address, host in candidates if host in public}
 
 
 def _read(url, options, shape):

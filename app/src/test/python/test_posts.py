@@ -1264,4 +1264,189 @@ def test_pin_it_short_link_hop_populates_category_from_final_pinterest_extractor
 
 # endregion
 
+
+# region public network isolation for gallery-dl extractors
+
+
+def _start_local_http_server(host, handler_cls):
+    import http.server
+    import threading
+
+    server = http.server.ThreadingHTTPServer((host, 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+    return server
+
+
+def test_public_resolve_pin_blocks_loopback_without_mutating_default_adapter(tmp_path, monkeypatch):
+    import http.server
+    import socket
+    from gallery_dl import extractor as gdl_extractor
+
+    asked = []
+
+    class _Recorder(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            asked.append(self.path)
+            self.send_response(302)
+            self.send_header('Location', 'https://www.pinterest.com/pin/1084663891475263837/')
+            self.end_headers()
+
+        do_GET = do_HEAD
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_local_http_server('127.0.0.2', _Recorder)
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 'pin.it':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def local_pin_find(url):
+        found = gdl_extractor.find(url)
+        orig_request_location = found.request_location
+
+        def request_to_local(target, **kwargs):
+            return orig_request_location(f'http://pin.it:{server.server_port}/abc', **kwargs)
+
+        found.request_location = request_to_local
+        return found
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.setenv(name, 'pin.it,127.0.0.2')
+        monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+
+        with pytest.raises((gdl_exception.HttpError, OSError)):
+            posts.resolve_pin('https://pin.it/abc', str(tmp_path), find=local_pin_find, public=True)
+        assert asked == []
+
+        # Default (public=False) must remain unaffected: gallery-dl's cached adapter was not mutated.
+        resolved = posts.resolve_pin('https://pin.it/abc', str(tmp_path), find=local_pin_find, public=False)
+        assert resolved == 'https://www.pinterest.com/pin/1084663891475263837/'
+        assert asked == ['/abc']
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_public_resolve_instagram_share_blocks_loopback_and_redirects(tmp_path, monkeypatch):
+    import http.server
+    from gallery_dl import extractor as gdl_extractor
+    from chaya_engine import search
+
+    asked_private = []
+
+    class _Private(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            asked_private.append(self.path)
+            self.send_response(302)
+            self.send_header('Location', 'https://www.instagram.com/reel/Creel123/')
+            self.end_headers()
+
+        do_GET = do_HEAD
+
+        def log_message(self, *args):
+            pass
+
+    private_server = _start_local_http_server('127.0.0.2', _Private)
+    private_url = f'http://127.0.0.2:{private_server.server_port}/share/BA123abc/'
+
+    class _PublicHop(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(302)
+            self.send_header('Location', private_url)
+            self.end_headers()
+
+        do_GET = do_HEAD
+
+        def log_message(self, *args):
+            pass
+
+    public_server = _start_local_http_server('127.0.0.1', _PublicHop)
+    public_url = f'http://127.0.0.1:{public_server.server_port}/share/BA123abc/'
+
+    def redirected_find(url):
+        found = gdl_extractor.find(url)
+        orig_request_location = found.request_location
+
+        def request_to_public(target, headers=None):
+            return orig_request_location(public_url, headers=headers, allow_redirects=True)
+
+        found.request_location = request_to_public
+        return found
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.setenv(name, '127.0.0.1,127.0.0.2')
+        monkeypatch.setattr(search, '_on_the_internet', lambda address: str(address) != '127.0.0.2')
+
+        with pytest.raises((gdl_exception.HttpError, OSError)):
+            posts.resolve_instagram_share('https://www.instagram.com/share/BA123abc/', str(tmp_path),
+                                          find=redirected_find, public=True)
+        assert asked_private == []
+    finally:
+        public_server.shutdown()
+        public_server.server_close()
+        private_server.shutdown()
+        private_server.server_close()
+
+
+def test_public_items_of_pins_extractor_and_blocks_loopback(tmp_path, monkeypatch):
+    import http.server
+    import socket
+    from gallery_dl import extractor as gdl_extractor
+    from chaya_engine import search
+
+    asked = []
+    seen_pools = []
+
+    class _Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_error(404)
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = _start_local_http_server('127.0.0.2', _Recorder)
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == 't.co':
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.2', port or 0))]
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    def local_tco_find(url):
+        found = gdl_extractor.find(url)
+        found.url = f'http://t.co:{server.server_port}/abc1234567'
+        orig_items = found.items
+
+        def wrapped_items():
+            seen_pools.append(found.session.adapters['http://'].poolmanager.pool_classes_by_scheme)
+            return orig_items()
+
+        found.items = wrapped_items
+        return found
+
+    try:
+        for name in ('NO_PROXY', 'no_proxy'):
+            monkeypatch.setenv(name, 't.co,127.0.0.2')
+        monkeypatch.setattr(socket, 'getaddrinfo', fake_getaddrinfo)
+
+        with pytest.raises((gdl_exception.HttpError, OSError)):
+            posts.items_of('https://t.co/abc1234567', str(tmp_path), find=local_tco_find, public=True)
+        assert asked == []
+        assert seen_pools == [{'http': search._PublicHTTPPool, 'https': search._PublicHTTPSPool}]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+# endregion
+
 # endregion
