@@ -331,7 +331,7 @@ class DownloadManager(
             when {
                 task == null || (task.state == DownloadState.COMPLETED && task.filePath != null) ->
                     StreamDownloader.ReconcileAction.REMOVE
-                (task.state.canResume && !task.state.isUnderway) &&
+                task.state.canResume &&
                     (media3State == Download.STATE_QUEUED || media3State == Download.STATE_DOWNLOADING) ->
                     StreamDownloader.ReconcileAction.PAUSE
                 else -> StreamDownloader.ReconcileAction.KEEP
@@ -398,8 +398,8 @@ class DownloadManager(
         }
 
         val waiting = tasks.filter { it.state == DownloadState.WAITING_FOR_NETWORK }
-        if (waiting.isNotEmpty() && networkMonitor != null) {
-            if (networkMonitor.isCurrentlyOnline()) {
+        if (waiting.isNotEmpty()) {
+            if (networkMonitor == null || networkMonitor.isCurrentlyOnline()) {
                 waiting.forEach { resumeDownloadInternal(it.id, onlyIfWaiting = true, expectedRun = null) }
             } else {
                 ensureServiceRunning()
