@@ -332,7 +332,9 @@ faster than APKs ship, so the app fetches newer releases itself.
   `BrowserCookieHttpDataSource`, which follows redirects itself and asks the WebView's cookie store at every
   hop for that address's own cookies, as the page would send them: a redirect or a piece on another site
   gets that site's cookies, never the first one's, a Secure cookie goes only over HTTPS, and two streams at
-  once each send their own. User-Agent, Referer and Origin are kept by each stream's manifest origin.
+  once each send their own. User-Agent, Referer and Origin are scoped per stream download (keyed by task ID
+  and seeded from Room on restart before Media3 resumes) and per playback session rather than by manifest
+  origin.
 - `ManifestHelper` lists renditions for the quality picker: one entry per rendition, best
   preselected, sizes estimated when the duration is known.
 - **Streams are saved as MP4 files.** Media3 downloads a stream's pieces into its cache. When the

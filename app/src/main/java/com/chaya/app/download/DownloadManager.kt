@@ -271,6 +271,7 @@ class DownloadManager(
     private suspend fun reconcileStreamDownloader(
         cookieFree: Boolean,
         reconcileAction: (Long, Int) -> StreamDownloader.ReconcileAction,
+        headersForKept: (Long) -> RequestHeaders?,
     ): StreamDownloader? = withContext(Dispatchers.IO) {
         val which = if (cookieFree) "engine" else "browser"
         val sd = try {
@@ -280,7 +281,15 @@ class DownloadManager(
             return@withContext null
         }
         try {
-            sd.reconcile(reconcileAction)
+            sd.reconcile { taskId, media3State ->
+                val action = reconcileAction(taskId, media3State)
+                if (action == StreamDownloader.ReconcileAction.KEEP && media3State != Download.STATE_COMPLETED) {
+                    headersForKept(taskId)?.let { headers ->
+                        sd.setTaskHeaders(taskId, headers.userAgent, headers.referer)
+                    }
+                }
+                action
+            }
         } catch (e: Exception) {
             recordStartupFailure(which, e)
         }
@@ -340,15 +349,24 @@ class DownloadManager(
                     StreamDownloader.hasPersistedState(context, StreamDownloader.ENGINE_CACHE_DIR_NAME)
                 }.getOrDefault(false)
             }
+        val headersForKept: (Long) -> RequestHeaders? = { taskId ->
+            tasksById[taskId]?.let(::streamHeadersFor)
+        }
         beforeReconcileStreams()
         val reconciledDownloaders = mutableListOf<StreamDownloader>()
         if (needsBrowserReconcile) {
-            reconcileStreamDownloader(cookieFree = false, reconcileAction = reconcileAction)
-                ?.let(reconciledDownloaders::add)
+            reconcileStreamDownloader(
+                cookieFree = false,
+                reconcileAction = reconcileAction,
+                headersForKept = headersForKept,
+            )?.let(reconciledDownloaders::add)
         }
         if (needsEngineReconcile) {
-            reconcileStreamDownloader(cookieFree = true, reconcileAction = reconcileAction)
-                ?.let(reconciledDownloaders::add)
+            reconcileStreamDownloader(
+                cookieFree = true,
+                reconcileAction = reconcileAction,
+                headersForKept = headersForKept,
+            )?.let(reconciledDownloaders::add)
         }
         val alreadyFinished = tasks.filter { it.state == DownloadState.COMPLETED }.map { it.id }.toSet()
         _downloads.value = tasks
@@ -1226,7 +1244,7 @@ class DownloadManager(
         val sd = obtainStreamDownloader(t.usesCookieFreeStreamDownloader())
         val headers = streamHeadersFor(t)
         return StreamPlayback(
-            factory = sd.playbackDataSourceFactory(headers.userAgent, headers.referer, url = t.url),
+            factory = sd.playbackDataSourceFactory(headers.userAgent, headers.referer),
             uri = t.url.toUri(),
             mimeType = t.mimeType
         )

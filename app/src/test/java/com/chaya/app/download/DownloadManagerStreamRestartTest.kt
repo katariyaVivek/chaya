@@ -3,8 +3,10 @@ package com.chaya.app.download
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Looper
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.offline.Download
 import androidx.room.Room
 import com.chaya.app.ChayaApplication
@@ -51,6 +53,8 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * End-to-end restart, reconciliation, early-pause, and expired-manifest recovery tests for stream downloads
@@ -1276,6 +1280,228 @@ class DownloadManagerStreamRestartTest {
         assertEquals(listOf(waitingId), exporter.exportedIds.toList())
         assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
         assertTrue("paused sibling stream must never hit server: $requested", requested.none { it.startsWith("/paused/") })
+    }
+
+    @Test
+    fun `restored WAITING_FOR_NETWORK stream sends stored headers on auto-resume without persisting cookies`() = runBlocking {
+        val seenHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                seenHeaders += Triple(
+                    request.getHeader("User-Agent"),
+                    request.getHeader("Referer"),
+                    request.getHeader("Origin"),
+                )
+                return hlsResponse(path, prefix = "/waiting")
+            }
+        }
+        server.start()
+
+        val waitingId = 141L
+        val waitingUrl = server.url("/waiting/master.m3u8").toString()
+        seedQueuedMedia3Streams(waitingId to waitingUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://fallback.example/page",
+                    fileName = "WaitingHeaders.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "CustomUA/Restart",
+                        "Referer" to "https://player.example/frame/9",
+                        "Cookie" to "secret=must-not-persist",
+                        "Authorization" to "Bearer must-not-persist",
+                    ),
+                ),
+            ),
+        )
+        // Verify credential headers were scrubbed before hitting SQLite.
+        val storedRow = dao.getAllOnce().single { it.id == waitingId }
+        val storedHeadersJson = storedRow.requestHeaders.orEmpty()
+        assertFalse("Cookie must never be stored in Room: $storedHeadersJson", storedHeadersJson.contains("Cookie", ignoreCase = true))
+        assertFalse("Authorization must never be stored in Room: $storedHeadersJson", storedHeadersJson.contains("Authorization", ignoreCase = true))
+        requested.clear()
+
+        val exporter = FakeStreamExporter()
+        val manager = newManager(exporter)
+        manager.restore()
+
+        assertTrue(
+            "auto-resumed WAITING_FOR_NETWORK stream never completed",
+            awaitUntil {
+                manager.downloads.value.firstOrNull { it.id == waitingId }
+                    ?.let { it.state == DownloadState.COMPLETED && it.filePath != null } == true
+            },
+        )
+        assertEquals(4, seenHeaders.size)
+        for ((ua, referer, origin) in seenHeaders) {
+            assertEquals("CustomUA/Restart", ua)
+            assertEquals("https://player.example/frame/9", referer)
+            assertEquals("https://player.example", origin)
+        }
+    }
+
+    @Test
+    fun `manual resumeDownload after restore sends stored headers`() = runBlocking {
+        val seenHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                seenHeaders += Triple(
+                    request.getHeader("User-Agent"),
+                    request.getHeader("Referer"),
+                    request.getHeader("Origin"),
+                )
+                return hlsResponse(path, prefix = "/manual")
+            }
+        }
+        server.start()
+
+        val pausedId = 142L
+        val pausedUrl = server.url("/manual/master.m3u8").toString()
+        seedQueuedMedia3Streams(pausedId to pausedUrl)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = pausedId,
+                    url = pausedUrl,
+                    pageUrl = "https://watch.example/episode/4",
+                    fileName = "ManualResume.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.DOWNLOADING,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "CustomUA/ManualResume",
+                    ),
+                ),
+            ),
+        )
+        requested.clear()
+
+        val manager = newManager()
+        manager.restore()
+        assertEquals(DownloadState.PAUSED, manager.downloads.value.single { it.id == pausedId }.state)
+        assertTrue("paused stream must not hit server before resume: $requested", requested.isEmpty())
+
+        manager.resumeDownload(pausedId)
+
+        assertTrue(
+            "manually resumed stream never completed",
+            awaitUntil {
+                manager.downloads.value.single { it.id == pausedId }
+                    .let { it.state == DownloadState.COMPLETED && it.filePath != null }
+            },
+        )
+        assertEquals(4, seenHeaders.size)
+        for ((ua, referer, origin) in seenHeaders) {
+            assertEquals("CustomUA/ManualResume", ua)
+            assertEquals("https://watch.example/episode/4", referer)
+            assertEquals("https://watch.example", origin)
+        }
+    }
+
+    @Test
+    fun `streamPlaybackFor while another stream downloads does not alter active download headers`() = runBlocking {
+        val activeHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        val playbackHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        val activeMidFlight = CountDownLatch(1)
+        val playbackDone = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/cached/playback.ts" -> {
+                        playbackHeaders += Triple(
+                            request.getHeader("User-Agent"),
+                            request.getHeader("Referer"),
+                            request.getHeader("Origin"),
+                        )
+                        MockResponse()
+                            .setHeader("Content-Type", "video/mp2t")
+                            .setBody(Buffer().write(ByteArray(256) { 0x47 }))
+                    }
+                    path.startsWith("/active/") -> {
+                        activeHeaders += Triple(
+                            request.getHeader("User-Agent"),
+                            request.getHeader("Referer"),
+                            request.getHeader("Origin"),
+                        )
+                        if (path == "/active/low/index.m3u8") {
+                            activeMidFlight.countDown()
+                            assertTrue("playback never finished", playbackDone.await(10, TimeUnit.SECONDS))
+                        }
+                        hlsResponse(path, prefix = "/active")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        val cachedId = 143L
+        val cachedUrl = server.url("/cached/master.m3u8").toString()
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = cachedId,
+                    url = cachedUrl,
+                    pageUrl = "https://play.example/cached",
+                    fileName = "CachedPlay.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.COMPLETED,
+                    filePath = null,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "UA-Cached-Playback",
+                        "Referer" to "https://play.example/cached",
+                    ),
+                ),
+            ),
+        )
+
+        val manager = newManager()
+        manager.restore()
+
+        manager.startDownload(
+            media(server.url("/active/master.m3u8").toString(), title = "ActiveDownload").copy(
+                pageUrl = "https://active.example/watch",
+            ),
+            subtitles = null,
+            requestHeaders = mapOf("User-Agent" to "UA-Active-Download"),
+        )
+        assertTrue("active download never reached playlist", activeMidFlight.await(10, TimeUnit.SECONDS))
+
+        val playback = checkNotNull(manager.streamPlaybackFor(cachedId))
+        val source = playback.factory.createDataSource()
+        try {
+            source.open(DataSpec(Uri.parse(server.url("/cached/playback.ts").toString())))
+            val buf = ByteArray(256)
+            assertTrue(source.read(buf, 0, buf.size) > 0)
+        } finally {
+            source.close()
+            playbackDone.countDown()
+        }
+
+        assertTrue(
+            "active download never completed",
+            awaitUntil {
+                manager.downloads.value.firstOrNull { it.title == "ActiveDownload" }
+                    ?.let { it.state == DownloadState.COMPLETED && it.filePath != null } == true
+            },
+        )
+        assertEquals(4, activeHeaders.size)
+        for ((ua, referer, origin) in activeHeaders) {
+            assertEquals("UA-Active-Download", ua)
+            assertEquals("https://active.example/watch", referer)
+            assertEquals("https://active.example", origin)
+        }
+        assertEquals(1, playbackHeaders.size)
+        assertEquals(Triple("UA-Cached-Playback", "https://play.example/cached", "https://play.example"), playbackHeaders.single())
     }
 
     private companion object {
