@@ -12,8 +12,9 @@ pub enum Risk {
     Disguised,
 }
 
-/// What Windows runs, installs, mounts or takes orders from when it is opened.
-const PROGRAMS: [&str; 51] = [
+/// What Windows runs, installs, mounts or takes orders from when it is opened, plus Android/shell programs shared
+/// with `library/FileRisk.kt`.
+const PROGRAMS: [&str; 54] = [
     "exe",
     "com",
     "scr",
@@ -64,6 +65,9 @@ const PROGRAMS: [&str; 51] = [
     "apks",
     "apkm",
     "xapk",
+    "aab",
+    "dex",
+    "sh",
     "py",
 ];
 
@@ -78,10 +82,11 @@ pub fn of(path: &Path) -> Option<Risk> {
     let name = path.file_name()?.to_string_lossy();
     // Windows leaves dots and spaces at the end of a name out
     let mut parts = name.trim_end_matches(['.', ' ']).rsplit('.').map(|part| part.trim().to_lowercase());
-    let ending = parts.next().unwrap_or_default();
-    if PROGRAMS.contains(&ending.as_str()) {
-        let hides = parts.next().is_some_and(|before| DECOYS.contains(&before.as_str())) || turns_around(&name);
-        return Some(if hides { Risk::Disguised } else { Risk::Program });
+    if let (Some(ending), Some(before)) = (parts.next(), parts.next()) {
+        if PROGRAMS.contains(&ending.as_str()) {
+            let hides = DECOYS.contains(&before.as_str()) || turns_around(&name);
+            return Some(if hides { Risk::Disguised } else { Risk::Program });
+        }
     }
     is_windows_program(path).then_some(Risk::Disguised)
 }
@@ -111,7 +116,32 @@ fn is_windows_program(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
+
+    const PARITY_FIXTURE: &str = include_str!("../tests/fixtures/risk-parity.json");
+
+    #[derive(Deserialize)]
+    struct ParityFixture {
+        programs: Vec<String>,
+        cases: Vec<ParityCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct ParityCase {
+        name: String,
+        expected: String,
+    }
+
+    fn expected_risk(label: &str) -> Option<Risk> {
+        match label {
+            "none" => None,
+            "program" => Some(Risk::Program),
+            "disguised" => Some(Risk::Disguised),
+            other => panic!("unknown expected risk: {other}"),
+        }
+    }
 
     fn risk(name: &str, bytes: &[u8]) -> Option<Risk> {
         let folder = tempfile::tempdir().unwrap();
@@ -126,6 +156,28 @@ mod tests {
         bytes[60] = 100;
         bytes[100..104].copy_from_slice(b"PE\0\0");
         bytes
+    }
+
+    #[test]
+    fn shared_parity_fixture_matches() {
+        let fixture: ParityFixture = serde_json::from_str(PARITY_FIXTURE).unwrap();
+        assert_eq!(fixture.programs.len(), PROGRAMS.len());
+        for ext in &fixture.programs {
+            assert_eq!(of(Path::new(&format!("File.{ext}"))), Some(Risk::Program), "File.{ext}");
+            assert_eq!(of(Path::new(ext)), None, "extensionless {ext}");
+            assert_eq!(of(Path::new(&format!("Film.mp4.{ext}"))), Some(Risk::Disguised), "Film.mp4.{ext}");
+        }
+        for case in &fixture.cases {
+            assert_eq!(of(Path::new(&case.name)), expected_risk(&case.expected), "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn extensionless_program_name_falls_back_to_binary_header() {
+        for name in ["apk", "exe", "url", "application", "bat"] {
+            assert_eq!(risk(name, b"plain text"), None, "{name}");
+            assert_eq!(risk(name, &windows_program()), Some(Risk::Disguised), "{name} with PE header");
+        }
     }
 
     #[test]
