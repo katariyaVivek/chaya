@@ -1,13 +1,19 @@
 package com.chaya.app.browser
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -44,6 +50,9 @@ import java.util.concurrent.TimeUnit
 class BrowserViewModelSniffTest {
 
     private lateinit var server: MockWebServer
+    private val viewModelStores = mutableListOf<ViewModelStore>()
+    private val viewModels = mutableListOf<BrowserViewModel>()
+    private var testDispatcher: TestDispatcher? = null
 
     @Before
     fun setUp() {
@@ -53,14 +62,32 @@ class BrowserViewModelSniffTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
-        server.shutdown()
+        try {
+            viewModelStores.forEach { it.clear() }
+            testDispatcher?.scheduler?.runCurrent()
+            runBlocking {
+                withTimeout(5_000) {
+                    viewModels.forEach { viewModel ->
+                        viewModel.viewModelScope.coroutineContext[Job]?.children?.forEach { it.join() }
+                    }
+                }
+            }
+        } finally {
+            viewModelStores.clear()
+            viewModels.clear()
+            testDispatcher = null
+            try {
+                server.shutdown()
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
     }
 
     @Test
     fun `verifyMediaCandidate sends HEAD with User-Agent, Cookie, and Referer and commits normalized MIME type`() =
         runBlocking {
-            Dispatchers.setMain(UnconfinedTestDispatcher())
+            setMainDispatcher(UnconfinedTestDispatcher())
             val viewModel = newViewModel(
                 userAgent = "ChayaTestAgent/1.0",
                 cookies = { "session=secret-token" },
@@ -72,7 +99,7 @@ class BrowserViewModelSniffTest {
             )
 
             val generation = viewModel.onPageStarted(pageUrl)
-            viewModel.verifyMediaCandidate(
+            val verificationJob = viewModel.launchVerification(
                 candidate = DetectedMedia(
                     url = mediaUrl,
                     pageUrl = pageUrl,
@@ -92,6 +119,7 @@ class BrowserViewModelSniffTest {
             val state = withTimeout(5_000) {
                 viewModel.uiState.first { it.detectedMedia.isNotEmpty() }
             }
+            awaitVerificationJob(verificationJob)
             assertEquals(1, state.detectedMedia.size)
             assertEquals(mediaUrl, state.detectedMedia.single().url)
             assertEquals("video/mp4", state.detectedMedia.single().mimeType)
@@ -100,7 +128,7 @@ class BrowserViewModelSniffTest {
 
     @Test
     fun `verifyMediaCandidate omits blank User-Agent and Cookie while keeping Referer`() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        setMainDispatcher(UnconfinedTestDispatcher())
         val viewModel = newViewModel(
             userAgent = "   ",
             cookies = { "" },
@@ -112,7 +140,7 @@ class BrowserViewModelSniffTest {
         )
 
         val generation = viewModel.onPageStarted(pageUrl)
-        viewModel.verifyMediaCandidate(
+        val verificationJob = viewModel.launchVerification(
             candidate = DetectedMedia(
                 url = mediaUrl,
                 pageUrl = pageUrl,
@@ -133,13 +161,14 @@ class BrowserViewModelSniffTest {
         val state = withTimeout(5_000) {
             viewModel.uiState.first { it.detectedMedia.isNotEmpty() }
         }
+        awaitVerificationJob(verificationJob)
         assertEquals("application/vnd.apple.mpegurl", state.detectedMedia.single().mimeType)
     }
 
     @Test
     fun `verifyMediaCandidate ignores non-XHR sources, missing pageUrl, and stale generations without issuing HTTP requests`() {
         val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
+        setMainDispatcher(dispatcher)
         val viewModel = newViewModel()
         val pageUrl = server.url("/watch").toString()
         val mediaUrl = server.url("/media/item").toString()
@@ -174,8 +203,7 @@ class BrowserViewModelSniffTest {
 
     @Test
     fun `verifyMediaCandidate ignores non-media and unsuccessful HEAD responses`() = runBlocking {
-        val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
+        setMainDispatcher(UnconfinedTestDispatcher())
         val callEnded = ArrayDeque(listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>()))
         val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -194,28 +222,27 @@ class BrowserViewModelSniffTest {
             server.enqueue(MockResponse().setResponseCode(405).setHeader("Content-Type", "video/mp4"))
 
             val firstDone = callEnded[0]
-            viewModel.verifyMediaCandidate(
+            val firstJob = viewModel.launchVerification(
                 DetectedMedia(server.url("/api").toString(), pageUrl, null, source = DetectionSource.XHR_FETCH),
                 generation,
             )
-            dispatcher.scheduler.runCurrent()
             assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
             withTimeout(5_000) { firstDone.await() }
-            dispatcher.scheduler.runCurrent()
+            awaitVerificationJob(firstJob)
 
             val secondDone = callEnded[0]
-            viewModel.verifyMediaCandidate(
+            val secondJob = viewModel.launchVerification(
                 DetectedMedia(server.url("/no-head").toString(), pageUrl, null, source = DetectionSource.XHR_FETCH),
                 generation,
             )
-            dispatcher.scheduler.runCurrent()
             assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
             withTimeout(5_000) { secondDone.await() }
-            dispatcher.scheduler.runCurrent()
+            awaitVerificationJob(secondJob)
 
             assertTrue(viewModel.uiState.value.detectedMedia.isEmpty())
         } finally {
             client.dispatcher.executorService.shutdown()
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
             client.connectionPool.evictAll()
         }
     }
@@ -223,7 +250,7 @@ class BrowserViewModelSniffTest {
     @Test
     fun `verifyMediaCandidate refuses 302 redirect using default redirect-free client and never contacts second origin`() =
         runBlocking {
-            Dispatchers.setMain(UnconfinedTestDispatcher())
+            setMainDispatcher(UnconfinedTestDispatcher())
             val redirectedServer = MockWebServer()
             redirectedServer.start()
             try {
@@ -244,7 +271,7 @@ class BrowserViewModelSniffTest {
                 redirectedServer.enqueue(MockResponse().setHeader("Content-Type", "video/mp4"))
 
                 val generation = viewModel.onPageStarted(pageUrl)
-                viewModel.verifyMediaCandidate(
+                val verificationJob = viewModel.launchVerification(
                     candidate = DetectedMedia(
                         url = candidateUrl,
                         pageUrl = pageUrl,
@@ -259,6 +286,8 @@ class BrowserViewModelSniffTest {
                 assertEquals("HEAD", firstRequest!!.method)
                 assertEquals("origin-session=abc", firstRequest.getHeader("Cookie"))
                 assertEquals(pageUrl, firstRequest.getHeader("Referer"))
+
+                awaitVerificationJob(verificationJob)
 
                 assertNull(
                     "redirected origin must never receive cookies or HEAD requests",
@@ -295,7 +324,7 @@ class BrowserViewModelSniffTest {
     @Test
     fun `onPageFinished offers thorough scan after 1500ms virtual time and request and completion are one-shot`() {
         val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
+        setMainDispatcher(dispatcher)
         val viewModel = newViewModel()
         val pageUrl = "https://site.example/watch"
         val generation = viewModel.onPageStarted(pageUrl)
@@ -331,7 +360,7 @@ class BrowserViewModelSniffTest {
     @Test
     fun `thorough scan offer is suppressed when media is detected or navigation changes before delay elapses`() {
         val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
+        setMainDispatcher(dispatcher)
         val viewModel = newViewModel()
 
         // Case 1: media detected before 1500ms.
@@ -374,7 +403,7 @@ class BrowserViewModelSniffTest {
     }
 
     private suspend fun assertNavigationCancelsInFlightHead(navigate: (BrowserViewModel) -> Unit) {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        setMainDispatcher(UnconfinedTestDispatcher())
         val cancellationObserved = CompletableDeferred<Boolean>()
         val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -397,7 +426,7 @@ class BrowserViewModelSniffTest {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
 
             val generation = viewModel.onPageStarted(pageUrl)
-            viewModel.verifyMediaCandidate(
+            val verificationJob = viewModel.launchVerification(
                 candidate = DetectedMedia(
                     url = mediaUrl,
                     pageUrl = pageUrl,
@@ -414,10 +443,33 @@ class BrowserViewModelSniffTest {
                 "navigation must cancel the in-flight OkHttp HEAD call",
                 withTimeout(5_000) { cancellationObserved.await() },
             )
+            awaitVerificationJob(verificationJob)
             assertTrue(viewModel.uiState.value.detectedMedia.isEmpty())
         } finally {
             client.dispatcher.executorService.shutdown()
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
             client.connectionPool.evictAll()
+        }
+    }
+
+    private fun setMainDispatcher(dispatcher: TestDispatcher) {
+        testDispatcher = dispatcher
+        Dispatchers.setMain(dispatcher)
+    }
+
+    private fun BrowserViewModel.launchVerification(
+        candidate: DetectedMedia,
+        navigationGeneration: Long,
+    ): Job? {
+        val parentJob = viewModelScope.coroutineContext[Job]
+        val existingJobs = parentJob?.children?.toSet().orEmpty()
+        verifyMediaCandidate(candidate = candidate, navigationGeneration = navigationGeneration)
+        return parentJob?.children?.firstOrNull { it !in existingJobs }
+    }
+
+    private suspend fun awaitVerificationJob(job: Job?) {
+        if (job != null) {
+            withTimeout(5_000) { job.join() }
         }
     }
 
@@ -425,9 +477,20 @@ class BrowserViewModelSniffTest {
         userAgent: String? = "ChayaTestAgent/1.0",
         cookies: (String) -> String? = { null },
         client: OkHttpClient? = null,
-    ): BrowserViewModel = BrowserViewModel(RuntimeEnvironment.getApplication()).apply {
-        userAgentProvider = { userAgent }
-        cookieProvider = cookies
-        contentTypeClient = client
+    ): BrowserViewModel {
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                BrowserViewModel(RuntimeEnvironment.getApplication()) as T
+        }
+        val viewModel = ViewModelProvider(store, factory)[BrowserViewModel::class.java].apply {
+            userAgentProvider = { userAgent }
+            cookieProvider = cookies
+            contentTypeClient = client
+        }
+        viewModelStores += store
+        viewModels += viewModel
+        return viewModel
     }
 }
