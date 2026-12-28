@@ -3,6 +3,7 @@ package com.chaya.app.detection
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import com.chaya.app.model.DetectedMedia
+import com.chaya.app.model.DetectionSource
 import io.mockk.every
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
@@ -83,5 +84,32 @@ class MediaInterceptorTest {
         interceptor.invalidateNavigation()
         interceptor.shouldInterceptRequest(request("https://player.example/late"))
         assertEquals("nothing is remembered without a page", false, interceptor.wasRequested("https://player.example/late"))
+    }
+
+    /** Extensionless playlist requests carrying Accept: audio/mpegurl are detected as stream manifests. */
+    @Test
+    fun `accept header detects audio mpegurl as a manifest while ignoring ordinary audio`() {
+        val detected = mutableListOf<DetectedMedia>()
+        val interceptor = MediaInterceptor { media, _ -> detected += media }
+        interceptor.beginNavigation("https://site.example/watch", 1L)
+
+        interceptor.shouldInterceptRequest(
+            request("https://cdn.example/stream/master", mapOf("Accept" to "audio/mpegurl")),
+        )
+        interceptor.shouldInterceptRequest(
+            request("https://cdn.example/stream/alt", mapOf("Accept" to " AUDIO/MPEGURL ; charset=utf-8")),
+        )
+        interceptor.shouldInterceptRequest(
+            request("https://cdn.example/audio/song", mapOf("Accept" to "audio/mpeg")),
+        )
+        interceptor.shouldInterceptRequest(
+            request("https://cdn.example/audio/clip", mapOf("Accept" to "audio/mp4")),
+        )
+
+        assertEquals(
+            listOf("https://cdn.example/stream/master", "https://cdn.example/stream/alt"),
+            detected.map { it.url },
+        )
+        assertTrue(detected.all { it.source == DetectionSource.MANIFEST })
     }
 }

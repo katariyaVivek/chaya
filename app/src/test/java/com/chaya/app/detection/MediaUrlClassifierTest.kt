@@ -72,6 +72,16 @@ class MediaUrlClassifierTest {
     }
 
     @Test
+    fun `audio mpegurl is a stream manifest while ordinary audio stays audio`() {
+        assertEquals(MediaKind.STREAM, MediaUrlClassifier.kindOf("https://cdn.example/live", "audio/mpegurl"))
+        assertEquals(MediaKind.STREAM, MediaUrlClassifier.kindOf("https://cdn.example/live", "AUDIO/MPEGURL; charset=utf-8"))
+        assertEquals(MediaKind.SEGMENT, MediaUrlClassifier.kindOf("https://cdn.example/v/9/tiles", "audio/mpegurl"))
+        assertEquals(MediaKind.AUDIO, MediaUrlClassifier.kindOf("https://cdn.example/track", "audio/mpeg"))
+        assertEquals(MediaKind.AUDIO, MediaUrlClassifier.kindOf("https://cdn.example/track", "audio/mp4"))
+        assertEquals(MediaKind.AUDIO, MediaUrlClassifier.kindOf("https://cdn.example/track", "audio/ogg"))
+    }
+
+    @Test
     fun `host and path ignore credentials ports queries and fragments`() {
         assertEquals("cdn.example", MediaUrlClassifier.hostOf("https://user@CDN.example:8443/a/b.mp4?x=1#y"))
         assertEquals("/a/b.mp4", MediaUrlClassifier.pathOf("https://cdn.example/a/b.mp4?x=1#y"))

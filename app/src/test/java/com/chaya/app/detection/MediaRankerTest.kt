@@ -2,6 +2,7 @@ package com.chaya.app.detection
 
 import com.chaya.app.model.DetectedMedia
 import com.chaya.app.model.DetectionSource
+import com.chaya.app.model.MediaKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -108,6 +109,40 @@ class MediaRankerTest {
         assertEquals(1, model.visibleCount)
         assertEquals(28, model.hiddenSegmentCount)
         assertEquals("hls.js demo", model.primary?.title)
+        assertEquals("9:56 · Stream", model.primary?.subtitle)
+    }
+
+    /** Extensionless audio/mpegurl playlists fold variants, pair with blob players, and drop seek thumbnails. */
+    @Test
+    fun `extensionless audio mpegurl folds variants pairs with blob player and drops thumbnail tracks`() {
+        val master = media(
+            "https://cdn.example/hls/show/master",
+            mime = "audio/mpegurl",
+            source = DetectionSource.MANIFEST,
+        )
+        val variant = media(
+            "https://cdn.example/hls/show/720p/playlist",
+            mime = "AUDIO/MPEGURL; charset=utf-8",
+            source = DetectionSource.XHR_FETCH,
+        )
+        val thumbnails = media(
+            "https://cdn.example/hls/show/tiles",
+            mime = "audio/mpegurl",
+            source = DetectionSource.XHR_FETCH,
+        )
+        val meta = page(
+            title = "Live Broadcast",
+            players = listOf(player(blob = true, width = 784, height = 441, duration = 596.0, playing = true)),
+        )
+
+        val model = MediaRanker.rank(listOf(master, variant, thumbnails), meta, PAGE)
+
+        assertEquals(master, model.primary?.media)
+        assertEquals(MediaKind.STREAM, model.primary?.kind)
+        assertEquals(listOf(variant), model.primary?.alternates)
+        assertTrue(model.others.isEmpty())
+        assertEquals(1, model.visibleCount)
+        assertEquals("Live Broadcast", model.primary?.title)
         assertEquals("9:56 · Stream", model.primary?.subtitle)
     }
 
