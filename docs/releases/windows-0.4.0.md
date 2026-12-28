@@ -17,5 +17,6 @@ Chaya for Windows 0.4.0: find files by name, far stronger ad blocking, and downl
   downloads list.
 - **Easier to use** by keyboard, with a screen reader, at large text sizes and with reduced motion.
 
-Everything still happens on your PC unless you choose your own AI service. A copy of 0.3.0 offers this update in its
-settings within a day.
+What you save stays on your PC unless you choose your own AI service. When you use *Find files*, the words you type go to
+the places it searches, and to any sites and plugins you add. A copy of 0.3.0 offers this update in its settings within
+a day.

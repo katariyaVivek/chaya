@@ -23,7 +23,8 @@ Chaya 0.6.0 for Android: find files by name, torrents, far stronger ad blocking,
 - **Easier to use** with TalkBack, large text and reduced motion.
 - **A smaller download:** about 82 MB, down from 101.
 
-Nothing is uploaded unless you choose your own AI service, and there is no account: see the privacy policy.
+What you save stays on your phone unless you choose your own AI service, and there is no account. When you use *Find
+files*, the words you type go to the places it searches, and to any sites and plugins you add: see the privacy policy.
 
 **Install:** download app-release.apk on your phone and open it (app-release-x86_64.apk is for emulators and Intel
 Chromebooks). Android asks once to allow installs from your browser. An installed Chaya 0.5.0, or a preview, is updated in
