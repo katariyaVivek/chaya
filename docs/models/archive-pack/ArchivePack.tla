@@ -28,11 +28,14 @@ VARIABLES state,      \* "downloading" | "waiting" | "paused" | "cancelled" | "f
           completing, \* TRUE between commitCompletedLocked and awaited persist(id) + folder.deleteRecursively()
           resumers,   \* in-flight resumeDownload / resumeWaitingTasks coroutines: {[id |-> k, startRun |-> r]}
           writes,     \* pending Room writes: "now", [kind |-> "copy", st |-> ...], or "delete"
+          deleting,   \* TRUE while deleteTaskNow's cleanup coroutine awaits active packs before releasing reservedPaths
+          pathReserved, \* TRUE while task 1's filename is held in reservedPaths during deletion
+          secondTask, \* a second download with the same title after DeleteTask: "none" | "samePath" | "otherPath"
           removed,    \* ghost: task was deleted and app has not restarted since
           crashes
 
 vars == <<state, run, dbState, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
-          zipping, items, output, completing, resumers, writes, removed, crashes>>
+          zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 Resumable == {"paused", "failed", "cancelled", "waiting"}
 Underway  == {"downloading", "waiting"}
@@ -45,7 +48,8 @@ Init == /\ state = "downloading" /\ run = 0 /\ dbState = "none" /\ starting = "i
         /\ listed = FALSE /\ freshness = "initial" /\ listing = {} /\ fetched = FALSE
         /\ xfers = {} /\ done = {} /\ cbs = {} /\ retries = {} /\ packs = {}
         /\ zipping = "none" /\ items = FALSE /\ output = "none" /\ completing = FALSE
-        /\ resumers = {} /\ writes = {} /\ removed = FALSE /\ crashes = 0
+        /\ resumers = {} /\ writes = {} /\ deleting = FALSE /\ pathReserved = FALSE /\ secondTask = "none"
+        /\ removed = FALSE /\ crashes = 0
 
 StillRunning(r) == run = r /\ state = "downloading"
 Shown == starting = "over"
@@ -71,70 +75,73 @@ Insert ==
   /\ starting = "insert"
   /\ dbState' = "downloading" /\ starting' = "show"
   /\ UNCHANGED <<state, run, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 StartFirst ==
   /\ starting = "show" /\ starting' = "over"
   /\ items' = TRUE
   /\ RunArchive(run, listed, fetched)
   /\ UNCHANGED <<state, run, dbState, listed, freshness, fetched, done, cbs, retries,
-                 zipping, output, completing, resumers, writes, removed, crashes>>
+                 zipping, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 (* ---- listArchive & stop-file -> CancelFlag escalation ---- *)
 EscalateListingCancel(l) == \* After 2 s grace on folder/stop, Manager::list_account flips CancelFlag
   /\ l \in listing /\ l.stopFile /\ ~l.cancelFlag
   /\ listing' = (listing \ {l}) \cup {[l EXCEPT !.cancelFlag = TRUE]}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 ListCancelled(l) == \* wait_at_most observes CancelFlag, kills Python, returns Ok(Listed::Stopped)
   /\ l \in listing /\ l.cancelFlag
   /\ IF l.deleteFolder
      THEN /\ listing' = {}
           /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE /\ freshness' = "initial"
+          /\ pathReserved' = IF deleting THEN pathReserved ELSE FALSE
           /\ UNCHANGED <<xfers, packs>>
      ELSE IF StillRunning(l.askedBy)
-     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched /\ freshness' = freshness
+     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched /\ freshness' = freshness /\ pathReserved' = pathReserved
           /\ listing' = {[askedBy |-> l.askedBy, stopFile |-> FALSE, cancelFlag |-> FALSE, deleteFolder |-> FALSE, refresh |-> l.refresh]}
           /\ UNCHANGED <<xfers, packs>>
      ELSE /\ listing' = {}
-          /\ UNCHANGED <<listed, items, fetched, freshness, xfers, packs>>
+          /\ UNCHANGED <<listed, items, fetched, freshness, pathReserved, xfers, packs>>
   /\ UNCHANGED <<state, run, dbState, starting, done, cbs, retries,
-                 zipping, output, completing, resumers, writes, removed, crashes>>
+                 zipping, output, completing, resumers, writes, deleting, secondTask, removed, crashes>>
 
 ListFinish(l, stopped) ==
   /\ l \in listing
   /\ IF l.deleteFolder
      THEN /\ listing' = {}
           /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE /\ freshness' = "initial"
+          /\ pathReserved' = IF deleting THEN pathReserved ELSE FALSE
           /\ UNCHANGED <<xfers, packs>>
      ELSE IF ~stopped /\ StillRunning(l.askedBy)
      THEN /\ listing' = {}
-          /\ listed' = TRUE /\ items' = TRUE /\ fetched' = fetched
+          /\ listed' = TRUE /\ items' = TRUE /\ fetched' = fetched /\ pathReserved' = pathReserved
           /\ freshness' = IF l.refresh THEN "refreshed" ELSE freshness
           /\ xfers' = {[run |-> l.askedBy]}
           /\ UNCHANGED <<packs>>
      ELSE IF stopped /\ StillRunning(l.askedBy)
-     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched /\ freshness' = freshness
+     THEN /\ listed' = listed /\ items' = items /\ fetched' = fetched /\ freshness' = freshness /\ pathReserved' = pathReserved
           /\ listing' = {[askedBy |-> l.askedBy, stopFile |-> FALSE, cancelFlag |-> FALSE, deleteFolder |-> FALSE, refresh |-> l.refresh]}
           /\ UNCHANGED <<xfers, packs>>
      ELSE /\ listing' = {}
-          /\ UNCHANGED <<listed, items, fetched, freshness, xfers, packs>>
+          /\ UNCHANGED <<listed, items, fetched, freshness, pathReserved, xfers, packs>>
   /\ UNCHANGED <<state, run, dbState, starting, done, cbs, retries,
-                 zipping, output, completing, resumers, writes, removed, crashes>>
+                 zipping, output, completing, resumers, writes, deleting, secondTask, removed, crashes>>
 
 ListFail(l) ==
   /\ l \in listing
   /\ listing' = {}
   /\ IF l.deleteFolder
      THEN /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE /\ freshness' = "initial"
+          /\ pathReserved' = IF deleting THEN pathReserved ELSE FALSE
           /\ UNCHANGED <<state, writes>>
      ELSE IF StillRunning(l.askedBy)
      THEN /\ state' = "failed" /\ writes' = writes \cup {Now} /\ freshness' = "initial"
-          /\ UNCHANGED <<items, listed, fetched>>
-     ELSE /\ UNCHANGED <<state, writes, items, listed, fetched, freshness>>
+          /\ UNCHANGED <<items, listed, fetched, pathReserved>>
+     ELSE /\ UNCHANGED <<state, writes, items, listed, fetched, freshness, pathReserved>>
   /\ UNCHANGED <<run, dbState, starting, xfers, done, cbs, retries, packs,
-                 zipping, output, completing, resumers, removed, crashes>>
+                 zipping, output, completing, resumers, deleting, secondTask, removed, crashes>>
 
 (* ---- fetchArchiveEntry ---- *)
 XferSuccess(t) ==
@@ -142,14 +149,14 @@ XferSuccess(t) ==
   /\ xfers' = xfers \ {t}
   /\ done' = done \cup {[run |-> t.run]}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 XferFail(t) ==
   /\ t \in xfers
   /\ xfers' = xfers \ {t}
   /\ cbs' = cbs \cup {[run |-> t.run]}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, done, retries, packs,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 EntryDone(c) == \* onSuccess: withRun(id, run) { rename part -> whole; runArchive(id, run) }
   /\ c \in done /\ done' = done \ {c}
@@ -158,7 +165,7 @@ EntryDone(c) == \* onSuccess: withRun(id, run) { rename part -> whole; runArchiv
           /\ RunArchive(c.run, listed, TRUE)
      ELSE /\ UNCHANGED <<fetched, listing, xfers, packs>>
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, cbs, retries,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 EntryFail(c) == \* afterArchiveFileFailed: failRun, waitForNetwork, schedule retry, or relist on 401/403
   /\ c \in cbs /\ cbs' = cbs \ {c}
@@ -180,21 +187,21 @@ EntryFail(c) == \* afterArchiveFileFailed: failRun, waitForNetwork, schedule ret
                    /\ RunArchive(c.run, listed, TRUE)
                    /\ UNCHANGED <<state, writes, retries, freshness>>
   /\ UNCHANGED <<run, dbState, starting, listed, done,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 RetryFire(r) == \* retry coroutine: withRun(id, r) { runArchive(id, r) }
   /\ r \in retries /\ retries' = retries \ {r}
   /\ IF StillRunning(r) THEN RunArchive(r, listed, fetched) ELSE UNCHANGED <<listing, xfers, packs>>
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, fetched, done, cbs,
-                 zipping, items, output, completing, resumers, writes, removed, crashes>>
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 (* ---- packNow: writes <output>.zipping, then finalizes atomically under lockOf(id) ---- *)
 PackWrite(p, ok) ==
   /\ p \in packs /\ p.phase = "writing"
-  /\ zipping' = IF zipping = "none" THEN "clean" ELSE "corrupt"
+  /\ zipping' = IF zipping = "none" /\ secondTask # "samePath" THEN "clean" ELSE "corrupt"
   /\ packs' = (packs \ {p}) \cup {[p EXCEPT !.phase = IF ok THEN "written" ELSE "failed"]}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries,
-                 items, output, completing, resumers, writes, removed, crashes>>
+                 items, output, completing, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 PackFinalize(p) ==
   /\ p \in packs /\ p.phase \in {"written", "failed"}
@@ -214,7 +221,7 @@ PackFinalize(p) ==
           /\ state' = "done" /\ completing' = TRUE /\ freshness' = "initial"
           /\ UNCHANGED writes
   /\ UNCHANGED <<run, dbState, starting, listed, listing, fetched, xfers, done, cbs, retries,
-                 items, resumers, removed, crashes>>
+                 items, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 CompletePersist == \* awaited persist(id) after commitCompletedLocked, then folder.deleteRecursively()
   /\ completing /\ ~Writing
@@ -223,7 +230,7 @@ CompletePersist == \* awaited persist(id) after commitCompletedLocked, then fold
      THEN /\ dbState' = "done" /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE /\ freshness' = "initial"
      ELSE UNCHANGED <<dbState, items, listed, fetched, freshness>>
   /\ UNCHANGED <<state, run, starting, listing, xfers, done, cbs, retries, packs,
-                 zipping, output, resumers, writes, removed, crashes>>
+                 zipping, output, resumers, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 (* ---- user and reconnect actions ---- *)
 Pause ==
@@ -232,7 +239,7 @@ Pause ==
   /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
   /\ writes' = writes \cup {Now}
   /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 CancelAll == \* WindowEvent::CloseRequested: pause_all() + ProcessRegistry::cancel_all()
   /\ Shown /\ run < MaxRun
@@ -242,7 +249,7 @@ CancelAll == \* WindowEvent::CloseRequested: pause_all() + ProcessRegistry::canc
      ELSE UNCHANGED <<run, state, xfers, retries, freshness, writes>>
   /\ listing' = {[l EXCEPT !.cancelFlag = TRUE] : l \in listing}
   /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 Cancel ==
   /\ Shown /\ state \in Underway /\ run < MaxRun
@@ -250,13 +257,14 @@ Cancel ==
   /\ listing' = {[l EXCEPT !.stopFile = TRUE] : l \in listing}
   /\ writes' = writes \cup {Now}
   /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 DeleteTask ==
   /\ Shown /\ state # "removed" /\ run < MaxRun
   /\ run' = run + 1 /\ state' = "removed" /\ removed' = TRUE /\ freshness' = "initial"
   /\ xfers' = {} /\ retries' = {}
   /\ output' = "none" /\ zipping' = "none"
+  /\ pathReserved' = TRUE /\ deleting' = TRUE
   /\ IF listing # {}
      THEN /\ listing' = {[l EXCEPT !.stopFile = TRUE, !.deleteFolder = TRUE] : l \in listing}
           /\ UNCHANGED <<items, listed, fetched>>
@@ -264,14 +272,32 @@ DeleteTask ==
           /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
   /\ writes' = writes \cup {Delete}
   /\ UNCHANGED <<dbState, starting, done, cbs, packs,
-                 completing, resumers, crashes>>
+                 completing, resumers, secondTask, crashes>>
+
+DeleteFinish == \* deleteTaskNow cleanup coroutine: awaits active packs, runs final deleteFilesOf, releases reservedPaths
+  /\ deleting /\ packs = {}
+  /\ deleting' = FALSE
+  /\ output' = "none" /\ zipping' = "none"
+  /\ IF listing = {}
+     THEN /\ items' = FALSE /\ listed' = FALSE /\ fetched' = FALSE
+          /\ pathReserved' = FALSE
+     ELSE UNCHANGED <<items, listed, fetched, pathReserved>>
+  /\ UNCHANGED <<state, run, dbState, starting, freshness, listing, xfers, done, cbs, retries, packs,
+                 completing, resumers, writes, secondTask, removed, crashes>>
+
+StartSecondTask == \* A second download with the same title calls reserveFileName after DeleteTask
+  /\ state = "removed" /\ secondTask = "none"
+  /\ secondTask' = IF pathReserved \/ zipping # "none" \/ output # "none" \/ items
+                   THEN "otherPath" ELSE "samePath"
+  /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
+                 zipping, items, output, completing, resumers, writes, deleting, pathReserved, removed, crashes>>
 
 TapResume(k) == \* manual Resume / Try again OR reconnect resumeWaitingTasks (up to 2 racing)
   /\ Shown /\ state \in Resumable
   /\ ~\E x \in resumers : x.id = k
   /\ resumers' = resumers \cup {[id |-> k, startRun |-> run]}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, writes, removed, crashes>>
+                 zipping, items, output, completing, writes, deleting, pathReserved, secondTask, removed, crashes>>
 
 ResumeTake(x) == \* synchronized(lockOf(id)) in resumeDownload for t.isArchive
   /\ x \in resumers /\ resumers' = resumers \ {x}
@@ -289,20 +315,20 @@ ResumeTake(x) == \* synchronized(lockOf(id)) in resumeDownload for t.isArchive
                               ELSE {[l EXCEPT !.askedBy = run + 1] : l \in listing}
                 /\ UNCHANGED <<xfers, packs>>
   /\ UNCHANGED <<dbState, starting, listed, fetched, done, cbs, retries,
-                 zipping, output, completing, removed, crashes>>
+                 zipping, output, completing, deleting, pathReserved, secondTask, removed, crashes>>
 
 (* ---- Room writes and process kill + restore() ---- *)
 Snap(w) ==
   /\ w \in writes /\ w.kind = "now" /\ ~Writing
   /\ writes' = IF state = "removed" THEN writes \ {w} ELSE (writes \ {w}) \cup {Copy}
   /\ UNCHANGED <<state, run, dbState, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 DbWrite(w) ==
   /\ w \in writes /\ w.kind # "now" /\ writes' = writes \ {w}
   /\ dbState' = IF dbState = "none" \/ w.kind = "delete" THEN "none" ELSE w.st
   /\ UNCHANGED <<state, run, starting, listed, freshness, listing, fetched, xfers, done, cbs, retries, packs,
-                 zipping, items, output, completing, resumers, removed, crashes>>
+                 zipping, items, output, completing, resumers, deleting, pathReserved, secondTask, removed, crashes>>
 
 Crash == \* Process kill + restore(): DOWNLOADING -> PAUSED, cleans leftover .items/.zipping for COMPLETED
   /\ crashes < MaxCrashes /\ crashes' = crashes + 1
@@ -316,7 +342,8 @@ Crash == \* Process kill + restore(): DOWNLOADING -> PAUSED, cleans leftover .it
   /\ freshness' = "initial"
   /\ zipping' = "none"
   /\ run' = 0 /\ listing' = {} /\ xfers' = {} /\ done' = {} /\ cbs' = {} /\ retries' = {} /\ packs' = {}
-  /\ resumers' = {} /\ writes' = {} /\ starting' = "over" /\ removed' = FALSE /\ completing' = FALSE
+  /\ resumers' = {} /\ writes' = {} /\ starting' = "over" /\ deleting' = FALSE /\ pathReserved' = FALSE
+  /\ secondTask' = "none" /\ removed' = FALSE /\ completing' = FALSE
   /\ UNCHANGED <<output>>
 
 Step == \/ Insert \/ StartFirst
@@ -327,7 +354,7 @@ Step == \/ Insert \/ StartFirst
         \/ \E r \in retries : RetryFire(r)
         \/ \E p \in packs : (\E ok \in BOOLEAN : PackWrite(p, ok)) \/ PackFinalize(p)
         \/ CompletePersist
-        \/ Pause \/ CancelAll \/ Cancel \/ DeleteTask
+        \/ Pause \/ CancelAll \/ Cancel \/ DeleteTask \/ DeleteFinish \/ StartSecondTask
         \/ \E k \in 1..2 : TapResume(k)
         \/ \E x \in resumers : ResumeTake(x)
         \/ \E w \in writes : Snap(w) \/ DbWrite(w)
@@ -349,6 +376,8 @@ StoppedListingSignaled  == (state # "downloading") => \A l \in listing : (l.stop
 StopFileIntactWhileListing == \A l \in listing : l.stopFile => items
 NoOrphanItemsAfterDelete == (state = "removed" /\ listing = {}) => ~items
 NoListerDuringXfer       == listing = {} \/ xfers = {}
+ReservedUntilPackDrains  == (state = "removed" /\ (packs # {} \/ listing # {})) => pathReserved
+NoCrossTaskPathCollision == (secondTask = "samePath") => (packs = {} /\ listing = {} /\ ~deleting)
 
 RunBound == run <= MaxRun
 =============================================================================

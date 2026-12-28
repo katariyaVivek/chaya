@@ -10,7 +10,7 @@
   pack on pause+resume, and deleting `<output>.zipping` while keeping `.items/` intact when stopped
 - Two-phase completion (`commitCompletedLocked` -> awaited `persist(id)` -> `folder.deleteRecursively()`)
 - Concurrent `resumeDownload` / `resumeWaitingTasks` races under `lockOf(id)`
-- `Pause`, `Cancel`, `DeleteTask`, arbitrary Room write ordering, and process kill + `restore()`
+- `Pause`, `Cancel`, `DeleteTask` / `DeleteFinish` (holding `reservedPaths` until active `packs` and deferred `listing` drains), `StartSecondTask` (a second same-named download claiming a path via `reserveFileName`), arbitrary Room write ordering, and process kill + `restore()`
 
 ## Invariants checked
 
@@ -26,6 +26,8 @@
 | `RemovedStaysGone` | A deleted archive does not reappear in Room |
 | `CompletedHasValidZip` | Any `COMPLETED` archive has a valid `<output>.zip` on disk |
 | `NeverStuck` | A `DOWNLOADING` archive always has active work (listing, transfer, callback, retry, or pack) |
+| `ReservedUntilPackDrains` | A deleted archive keeps its filename in `reservedPaths` while any `packs` or `listing` coroutine is still running |
+| `NoCrossTaskPathCollision` | A second download with the same title never claims the deleted archive's path while `packs`, `listing`, or `deleteTaskNow` cleanup is still active |
 
 ## Running TLC
 
