@@ -222,6 +222,7 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.exoplayer.dash)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.session)
     // Saves a finished stream download, which lives in Media3's cache, as an MP4 file (StreamExporter).
     implementation(libs.androidx.media3.transformer)
     // A clip's subtitles drawn on as it is saved (OverlayEffect), and its picture made smaller to fit a size

@@ -41,8 +41,9 @@ Store account, no third-party SDKs.
 - **What you copied, only when you tap Paste.** The browser's *Paste* and the bar's *Paste a link* (on Home and in
   the Library) read the text you last copied, once, and open it as if you had typed it. Chaya never reads the
   clipboard otherwise.
-- **Notifications.** Download progress, only after you grant the system permission, and only after
-  an in-app explanation on first use.
+- **Notifications.** Download progress and media playback controls while a saved video plays in the
+  background (on-device only, with no network requests), only after you grant the system permission,
+  and only after an in-app explanation on first use.
 
 ## What Chaya stores, and where
 
