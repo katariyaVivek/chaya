@@ -4,8 +4,8 @@
 `DownloadManager`'s ZIP archive lifecycle:
 
 - `storeThenStart` in `startArchive` (`Insert` + `StartFirst`)
-- `listArchive` with `askedBy` adoption across pause/resume
-- `fetchArchiveEntry` transfers, late `onSuccess`/`onFailure` callbacks, run-bound retry timers, and `failRun`
+- `listArchive` with `askedBy` adoption across pause/resume, plus automatic one-time relist on HTTP 401/403 (`freshness`) and `Try again` forced relist
+- `fetchArchiveEntry` transfers, late `onSuccess`/`onFailure` callbacks, run-bound retry timers, deferred post-refresh refusals, and `failRun`
 - `packs` table (`Pack(askedBy)`) ensuring at most one coroutine writes `<output>.zipping` at a time, adopting an active
   pack on pause+resume, and deleting `<output>.zipping` while keeping `.items/` intact when stopped
 - Two-phase completion (`commitCompletedLocked` -> awaited `persist(id)` -> `folder.deleteRecursively()`)
