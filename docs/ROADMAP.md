@@ -110,15 +110,26 @@ editor (steps 11 to 13 of [`PLAN.md`](PLAN.md)):
 | [#154](https://github.com/katariyaVivek/chaya/pull/154), [#156](https://github.com/katariyaVivek/chaya/pull/156) | *Editor project*: the clips chosen as one file for Final Cut Pro or DaVinci Resolve (FCPXML), or for Premiere Pro (xmeml, with its captions as an SRT), nothing re-encoded |
 | [#155](https://github.com/katariyaVivek/chaya/pull/155) | Burned-in subtitles that follow the words: Highlight, Karaoke, Pop and One at a time |
 
-## Merged since, not yet released
+**Chaya 0.6.0 for Android and Chaya for Windows 0.4.0** (December 2026, notes in
+[`releases/android-0.6.0.md`](releases/android-0.6.0.md) and [`releases/windows-0.4.0.md`](releases/windows-0.4.0.md); the
+`v0.6.0` and `windows-v0.4.0` tags are made on `main` once the PR that adds those notes is merged):
 
-- **Search that forgives** (both apps): the Library, what is said in videos, and on the phone history, bookmarks, tabs and
-  the address bar's suggestions find words in any order and across a hyphen, and when nothing holds them, the nearest
-  spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md).
+| PR | What it adds |
+|---|---|
+| [#390](https://github.com/katariyaVivek/chaya/pull/390), [#394](https://github.com/katariyaVivek/chaya/pull/394), [#427](https://github.com/katariyaVivek/chaya/pull/427), [#429](https://github.com/katariyaVivek/chaya/pull/429) | *Find files*, on both apps |
+| [#409](https://github.com/katariyaVivek/chaya/pull/409), [#421](https://github.com/katariyaVivek/chaya/pull/421), [#426](https://github.com/katariyaVivek/chaya/pull/426) | Search plugins sealed off; a saved file that is a program is named as one before it opens |
+| [#405](https://github.com/katariyaVivek/chaya/pull/405), [#465](https://github.com/katariyaVivek/chaya/pull/465) | Torrents on the phone (Android 9 and newer) |
+| [#162](https://github.com/katariyaVivek/chaya/pull/162), [#175](https://github.com/katariyaVivek/chaya/pull/175), [#176](https://github.com/katariyaVivek/chaya/pull/176), [#177](https://github.com/katariyaVivek/chaya/pull/177), [#180](https://github.com/katariyaVivek/chaya/pull/180) | uBlock Origin's lists and scriptlets, YouTube's rules, and pop-ups and redirect ads stopped, on both apps |
+| [#212](https://github.com/katariyaVivek/chaya/pull/212) | Links from any site yt-dlp has an extractor for |
+| [#168](https://github.com/katariyaVivek/chaya/pull/168), [#169](https://github.com/katariyaVivek/chaya/pull/169), [#213](https://github.com/katariyaVivek/chaya/pull/213), [#469](https://github.com/katariyaVivek/chaya/pull/469) | Expired addresses fetched afresh, and on the phone downloads that go on when the connection returns |
+| [#178](https://github.com/katariyaVivek/chaya/pull/178), [#179](https://github.com/katariyaVivek/chaya/pull/179), [#201](https://github.com/katariyaVivek/chaya/pull/201), [#210](https://github.com/katariyaVivek/chaya/pull/210), [#244](https://github.com/katariyaVivek/chaya/pull/244), [#245](https://github.com/katariyaVivek/chaya/pull/245) | Subtitles by Gemini or a named service, asked for as a link is pasted; word-by-word looks on the phone; translations on their own; highlights removed one by one |
+| [#207](https://github.com/katariyaVivek/chaya/pull/207), [#209](https://github.com/katariyaVivek/chaya/pull/209) | 1440p and 4K joined on the phone; speed and time left |
+| [#161](https://github.com/katariyaVivek/chaya/pull/161), [#164](https://github.com/katariyaVivek/chaya/pull/164), [#249](https://github.com/katariyaVivek/chaya/pull/249), [#382](https://github.com/katariyaVivek/chaya/pull/382), [#387](https://github.com/katariyaVivek/chaya/pull/387), [#400](https://github.com/katariyaVivek/chaya/pull/400), [#401](https://github.com/katariyaVivek/chaya/pull/401) | The phone's player, bars, calmer look, Home as a deck, Back, and sites' own Download buttons |
+| [#389](https://github.com/katariyaVivek/chaya/pull/389) | Search that forgives (both apps): words in any order and across a hyphen, and when nothing holds them, the nearest spelling, said to be a guess. The rules, how they were measured and what was turned down: [`FIND.md`](FIND.md) |
 
 ## Next
 
-Both apps are level again (Android 0.5.0, Windows 0.3.0). Merged since, on both: *Find files*, which finds files on the
+Both apps are level again (Android 0.6.0, Windows 0.4.0), but for torrents. New in both: *Find files*, which finds files on the
 internet by name, misspelled or not, in eleven free places and in the person's own sites and search plugins, the closest
 names or the newest first, with pictures, and saves them, a web page's video or pictures too without opening it; no key and no server of Chaya's. On the phone, Back in the
 browser goes back the way the person came and reaches Home last, and a file saved by a site's own Download button is in the
