@@ -63,6 +63,22 @@ class TranscriptTest {
     }
 
     @Test
+    fun `transcript header exposes heading semantics without delete button`() {
+        composeRule.setContent { Transcript(lines, language = "en", current = 0, onSeek = {}, onDelete = null) }
+
+        composeRule.onNodeWithText("Transcript · English")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+    }
+
+    @Test
+    fun `transcript header exposes heading semantics when delete button is shown`() {
+        composeRule.setContent { Transcript(lines, language = "en", current = 0, onSeek = {}, onDelete = {}) }
+
+        composeRule.onNodeWithText("Transcript · English")
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+    }
+
+    @Test
     fun `a language is named as the phone names it, or by its tag`() {
         val before = Locale.getDefault()
         try {

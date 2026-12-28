@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.SubtitleLine
 import com.chaya.app.ui.components.MinTouchTarget
+import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.theme.ChayaIcons
+import com.chaya.app.ui.theme.LocalReducedMotion
 import com.chaya.app.ui.theme.NightContainer
 import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
@@ -82,9 +84,12 @@ fun Transcript(
     val haptics = rememberHaptics()
     val list = rememberLazyListState()
     val largeText = isLargeText()
+    val reducedMotion = LocalReducedMotion.current
     // Follows the line being said, with the one before it in view (item 0 is the heading), unless the person is scrolling
     LaunchedEffect(current) {
-        if (current != null && !list.isScrollInProgress) list.animateScrollToItem(current)
+        if (current != null && !list.isScrollInProgress) {
+            if (reducedMotion) list.scrollToItem(current) else list.animateScrollToItem(current)
+        }
     }
     LazyColumn(
         state = list,
@@ -97,7 +102,7 @@ fun Transcript(
                     text = "Transcript · ${languageName(language)}",
                     color = NightMuted,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(start = 4.dp).weight(1f),
+                    modifier = Modifier.padding(start = 4.dp).weight(1f).headingSemantics(),
                 )
                 if (onDelete != null) {
                     IconButton(onClick = onDelete, modifier = Modifier.size(MinTouchTarget)) {
