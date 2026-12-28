@@ -22,6 +22,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -42,6 +45,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -55,6 +59,7 @@ import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * End-to-end restart, reconciliation, early-pause, and expired-manifest recovery tests for stream downloads
@@ -115,7 +120,8 @@ class DownloadManagerStreamRestartTest {
                 app.downloadManager.drainBackgroundWork()
             }
         }
-        File(context.cacheDir, "media3-cache").deleteRecursively()
+        File(context.cacheDir, StreamDownloader.DEFAULT_CACHE_DIR_NAME).deleteRecursively()
+        File(context.cacheDir, StreamDownloader.ENGINE_CACHE_DIR_NAME).deleteRecursively()
         context.deleteDatabase(StandaloneDatabaseProvider.DATABASE_NAME)
         server = MockWebServer()
     }
@@ -133,12 +139,27 @@ class DownloadManagerStreamRestartTest {
         Dispatchers.resetMain()
     }
 
-    private fun newManager(exporter: StreamExporter? = FakeStreamExporter()): DownloadManager =
+    private class FakeNetworkMonitor(initialOnline: Boolean = true) : NetworkMonitor {
+        private val _isOnline = MutableStateFlow(initialOnline)
+        override val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
+
+        fun setOnline(online: Boolean) {
+            _isOnline.value = online
+        }
+    }
+
+    private fun newManager(
+        exporter: StreamExporter? = FakeStreamExporter(),
+        networkMonitor: NetworkMonitor? = null,
+        relookup: Relookup? = null,
+    ): DownloadManager =
         DownloadManager(
             context = context,
             dao = dao,
             freeBytes = { Long.MAX_VALUE },
             streamExporter = exporter,
+            networkMonitor = networkMonitor,
+            relookup = relookup,
         ).also { managers += it }
 
     private fun startHangingServer(path: String = "/hung.m3u8"): String {
@@ -532,7 +553,7 @@ class DownloadManagerStreamRestartTest {
         assertFalse("StreamDownloader should remain lazy on non-stream cold launches", manager.hasStreamDownloader)
     }
 
-    private suspend fun seedQueuedMedia3Streams(vararg entries: Pair<Long, String>) {
+    private suspend fun seedQueuedMedia3Streams(vararg entries: Pair<Long, String>, run: Long = 0L) {
         val prev = StreamDownloader(
             context,
             object : StreamDownloader.Listener {
@@ -545,7 +566,7 @@ class DownloadManagerStreamRestartTest {
         )
         try {
             for ((taskId, url) in entries) {
-                prev.startStreamDownload(taskId, url, "application/x-mpegURL", userAgent = null)
+                prev.startStreamDownload(taskId, url, "application/x-mpegURL", userAgent = null, run = run)
             }
             val expectedIds = entries.map { "chaya_task_${it.first}" }.toSet()
             assertTrue(
@@ -1502,6 +1523,467 @@ class DownloadManagerStreamRestartTest {
         }
         assertEquals(1, playbackHeaders.size)
         assertEquals(Triple("UA-Cached-Playback", "https://play.example/cached", "https://play.example"), playbackHeaders.single())
+    }
+
+    @Test
+    fun `restored WAITING_FOR_NETWORK stream while online sends stored headers and fails cleanly instead of hanging`() = runBlocking {
+        val seenHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                seenHeaders += Triple(
+                    request.getHeader("User-Agent"),
+                    request.getHeader("Referer"),
+                    request.getHeader("Origin"),
+                )
+                return MockResponse().setResponseCode(403)
+            }
+        }
+        server.start()
+
+        val waitingId = 151L
+        val waitingUrl = server.url("/online-waiting/master.m3u8").toString()
+        seedQueuedMedia3Streams(waitingId to waitingUrl, run = 2L)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://fallback.example/page",
+                    fileName = "OnlineWaitingFail.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "CustomUA/OnlineWaiting",
+                        "Referer" to "https://player.example/online/1",
+                    ),
+                ),
+            ),
+        )
+        requested.clear()
+
+        val monitor = FakeNetworkMonitor(initialOnline = true)
+        val manager = newManager(networkMonitor = monitor)
+        val reachedResume = CompletableDeferred<Unit>()
+        val releaseResume = CompletableDeferred<Unit>()
+        manager.beforeResumeTakes = {
+            reachedResume.complete(Unit)
+            runBlocking { releaseResume.await() }
+        }
+        try {
+            manager.restore()
+            reachedResume.await()
+            assertTrue(
+                "waiting stream must be paused in Media3 before DownloadManager resumes it",
+                awaitUntil {
+                    manager.streamDownloaderForTest()?.downloadManager?.downloadIndex
+                        ?.getDownload("chaya_task_$waitingId")?.state == Download.STATE_STOPPED
+                },
+            )
+            assertTrue("waiting stream must not hit server before DownloadManager resumes it: $requested", requested.isEmpty())
+        } finally {
+            releaseResume.complete(Unit)
+        }
+
+        assertTrue(
+            "restored WAITING_FOR_NETWORK stream must transition to FAILED on 403 instead of hanging in DOWNLOADING",
+            awaitUntil { manager.downloads.value.single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        val failed = manager.downloads.value.single { it.id == waitingId }
+        assertTrue("failed stream must offer Try again", failed.state.canResume)
+        assertTrue("DownloadManager must own a fresh run after restore", manager.currentRunForTest(waitingId) >= 1L)
+        assertTrue(
+            "Room must persist FAILED for rejected restored waiting stream",
+            awaitUntil { dao.getAllOnce().single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        assertTrue("server must have received at least one request", seenHeaders.isNotEmpty())
+        for ((ua, referer, origin) in seenHeaders) {
+            assertEquals("CustomUA/OnlineWaiting", ua)
+            assertEquals("https://player.example/online/1", referer)
+            assertEquals("https://player.example", origin)
+        }
+    }
+
+    @Test
+    fun `restored WAITING_FOR_NETWORK stream while offline stays stopped during debounce, resumes on reconnect with headers, and fails cleanly`() = runBlocking {
+        val seenHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                seenHeaders += Triple(
+                    request.getHeader("User-Agent"),
+                    request.getHeader("Referer"),
+                    request.getHeader("Origin"),
+                )
+                return MockResponse().setResponseCode(403)
+            }
+        }
+        server.start()
+
+        val waitingId = 152L
+        val waitingUrl = server.url("/offline-waiting/master.m3u8").toString()
+        seedQueuedMedia3Streams(waitingId to waitingUrl, run = 2L)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://fallback.example/page",
+                    fileName = "OfflineWaitingFail.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "CustomUA/OfflineWaiting",
+                        "Referer" to "https://player.example/offline/2",
+                    ),
+                ),
+            ),
+        )
+        requested.clear()
+
+        // ConnectivityManager in setUp() advertises validated internet, simulating Media3's RequirementsWatcher
+        // seeing network before AndroidNetworkMonitor's 2,000 ms debounce emits online.
+        val monitor = FakeNetworkMonitor(initialOnline = false)
+        val manager = newManager(networkMonitor = monitor)
+        manager.restore()
+
+        assertTrue(
+            "offline waiting stream must be paused in Media3 during startup reconciliation",
+            awaitUntil {
+                manager.streamDownloaderForTest()?.downloadManager?.downloadIndex
+                    ?.getDownload("chaya_task_$waitingId")?.state == Download.STATE_STOPPED
+            },
+        )
+        assertEquals(DownloadState.WAITING_FOR_NETWORK, manager.downloads.value.single { it.id == waitingId }.state)
+        assertTrue("offline waiting stream must not hit server before validated reconnect: $requested", requested.isEmpty())
+
+        // Validated reconnect arrives after debounce.
+        monitor.setOnline(true)
+
+        assertTrue(
+            "reconnected WAITING_FOR_NETWORK stream must transition to FAILED on 403 instead of hanging in DOWNLOADING",
+            awaitUntil { manager.downloads.value.single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        val failed = manager.downloads.value.single { it.id == waitingId }
+        assertTrue("failed stream must offer Try again", failed.state.canResume)
+        assertTrue("DownloadManager must own a fresh run after reconnect", manager.currentRunForTest(waitingId) >= 1L)
+        assertTrue(
+            "Room must persist FAILED after reconnect rejection",
+            awaitUntil { dao.getAllOnce().single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        assertTrue("server must have received at least one request after reconnect", seenHeaders.isNotEmpty())
+        for ((ua, referer, origin) in seenHeaders) {
+            assertEquals("CustomUA/OfflineWaiting", ua)
+            assertEquals("https://player.example/offline/2", referer)
+            assertEquals("https://player.example", origin)
+        }
+    }
+
+    @Test
+    fun `restored WAITING_FOR_NETWORK stream with no network monitor resumes with headers and fails cleanly`() = runBlocking {
+        val seenHeaders = CopyOnWriteArrayList<Triple<String?, String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                seenHeaders += Triple(
+                    request.getHeader("User-Agent"),
+                    request.getHeader("Referer"),
+                    request.getHeader("Origin"),
+                )
+                return MockResponse().setResponseCode(403)
+            }
+        }
+        server.start()
+
+        val waitingId = 153L
+        val waitingUrl = server.url("/no-monitor-waiting/master.m3u8").toString()
+        seedQueuedMedia3Streams(waitingId to waitingUrl, run = 2L)
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = waitingId,
+                    url = waitingUrl,
+                    pageUrl = "https://fallback.example/page",
+                    fileName = "NoMonitorWaitingFail.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.WAITING_FOR_NETWORK,
+                    requestHeaders = mapOf(
+                        "User-Agent" to "CustomUA/NoMonitor",
+                        "Referer" to "https://player.example/nomonitor/3",
+                    ),
+                ),
+            ),
+        )
+        requested.clear()
+
+        val manager = newManager(networkMonitor = null)
+        manager.restore()
+
+        assertTrue(
+            "WAITING_FOR_NETWORK stream without networkMonitor must resume and fail cleanly on 403",
+            awaitUntil { manager.downloads.value.single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        val failed = manager.downloads.value.single { it.id == waitingId }
+        assertTrue("failed stream must offer Try again", failed.state.canResume)
+        assertTrue("DownloadManager must own a fresh run after restore", manager.currentRunForTest(waitingId) >= 1L)
+        assertTrue(
+            "Room must persist FAILED when networkMonitor is null",
+            awaitUntil { dao.getAllOnce().single { it.id == waitingId }.state == DownloadState.FAILED },
+        )
+        assertTrue("server must have received at least one request", seenHeaders.isNotEmpty())
+        for ((ua, referer, origin) in seenHeaders) {
+            assertEquals("CustomUA/NoMonitor", ua)
+            assertEquals("https://player.example/nomonitor/3", referer)
+            assertEquals("https://player.example", origin)
+        }
+    }
+
+    @Test
+    fun `pause-resume stream entering WAITING_FOR_NETWORK survives process kill, fails cleanly, and stops pinning DownloadService`() = runBlocking {
+        val rejectAfterRestart = AtomicBoolean(false)
+        val firstSegReached = CountDownLatch(1)
+        val releaseFirstSeg = CountDownLatch(1)
+        val resumedSegReached = CountDownLatch(1)
+        val releaseResumedSeg = CountDownLatch(1)
+        val firstRun = AtomicBoolean(true)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                if (rejectAfterRestart.get()) {
+                    return MockResponse().setResponseCode(403)
+                }
+                if (path == "/lifecycle/low/seg0.ts") {
+                    if (firstRun.compareAndSet(true, false)) {
+                        firstSegReached.countDown()
+                        releaseFirstSeg.await(10, TimeUnit.SECONDS)
+                        return MockResponse().setResponseCode(500)
+                    } else {
+                        resumedSegReached.countDown()
+                        releaseResumedSeg.await(10, TimeUnit.SECONDS)
+                        return MockResponse().setResponseCode(500)
+                    }
+                }
+                return hlsResponse(path, prefix = "/lifecycle")
+            }
+        }
+        server.start()
+
+        val streamUrl = server.url("/lifecycle/master.m3u8").toString()
+        val monitor1 = FakeNetworkMonitor(initialOnline = true)
+        val manager1 = newManager(networkMonitor = monitor1)
+        manager1.restore()
+
+        try {
+            // Start, pause, then resume so DownloadManager persists run >= 1 into Media3 DownloadRequest.data.
+            manager1.startDownload(
+                media(streamUrl, title = "LifecycleStream").copy(pageUrl = "https://lifecycle.example/watch"),
+                subtitles = null,
+                requestHeaders = mapOf("User-Agent" to "CustomUA/Lifecycle"),
+            )
+            assertTrue("first run never reached seg0.ts", firstSegReached.await(10, TimeUnit.SECONDS))
+            val id = manager1.downloads.value.single().id
+            manager1.pauseDownload(id)
+            assertTrue("task never paused", awaitUntil { manager1.downloads.value.single { it.id == id }.state == DownloadState.PAUSED })
+            releaseFirstSeg.countDown()
+
+            manager1.resumeDownload(id)
+            assertTrue("resumed stream never reached seg0.ts with run >= 1", resumedSegReached.await(10, TimeUnit.SECONDS))
+            assertTrue("resumed stream must have run >= 1", manager1.currentRunForTest(id) >= 1L)
+
+            // Drain Media3's initial STATE_DOWNLOADING main-looper callback before moving to WAITING_FOR_NETWORK.
+            shadowOf(Looper.getMainLooper()).idle()
+            monitor1.setOnline(false)
+            manager1.onStreamWaitingForNetwork(id)
+            assertTrue(
+                "Room must persist WAITING_FOR_NETWORK before process kill",
+                awaitUntil { dao.getAllOnce().single { it.id == id }.state == DownloadState.WAITING_FOR_NETWORK },
+            )
+
+            // Simulate process kill while stream is still mid-download (before releasing the blocked segment).
+            rejectAfterRestart.set(true)
+            manager1.releaseStreamDownloaders()
+            manager1.drainBackgroundWork()
+        } finally {
+            releaseFirstSeg.countDown()
+            releaseResumedSeg.countDown()
+        }
+
+        // After restart, signed URL has expired (403). Wire DownloadService to the restored DownloadManager.
+        val id = dao.getAllOnce().single().id
+        val monitor2 = FakeNetworkMonitor(initialOnline = true)
+        val manager2 = newManager(networkMonitor = monitor2)
+        val app = context as ChayaApplication
+        val dmField = ChayaApplication::class.java.getDeclaredField("downloadManager").apply { isAccessible = true }
+        val originalManager = dmField.get(app) as DownloadManager
+        dmField.set(app, manager2)
+        val serviceController = Robolectric.buildService(DownloadService::class.java).create()
+        val reachedResume = CompletableDeferred<Unit>()
+        val releaseResume = CompletableDeferred<Unit>()
+        manager2.beforeResumeTakes = {
+            reachedResume.complete(Unit)
+            runBlocking { releaseResume.await() }
+        }
+        try {
+            manager2.restore()
+            serviceController.startCommand(0, 0)
+            val service = serviceController.get()
+            reachedResume.await()
+            assertTrue(
+                "restored waiting stream must stay paused in Media3 until DownloadManager takes it",
+                awaitUntil {
+                    manager2.streamDownloaderForTest()?.downloadManager?.downloadIndex
+                        ?.getDownload("chaya_task_$id")?.state == Download.STATE_STOPPED
+                },
+            )
+            releaseResume.complete(Unit)
+
+            assertTrue(
+                "restored pause-resume waiting stream must transition to FAILED instead of hanging",
+                awaitUntil { manager2.downloads.value.single { it.id == id }.state == DownloadState.FAILED },
+            )
+            val failed = manager2.downloads.value.single { it.id == id }
+            assertTrue("Try again must be available on failed stream", failed.state.canResume)
+            assertTrue(
+                "Room must persist FAILED after restore",
+                awaitUntil { dao.getAllOnce().single { it.id == id }.state == DownloadState.FAILED },
+            )
+            assertTrue(
+                "DownloadService must stop itself and exit foreground once restored stream fails",
+                awaitUntil { shadowOf(service).isStoppedBySelf },
+            )
+            assertTrue("DownloadService must no longer be pinned in foreground", shadowOf(service).isForegroundStopped)
+        } finally {
+            releaseResume.complete(Unit)
+            runCatching { serviceController.destroy() }
+            dmField.set(app, originalManager)
+        }
+    }
+
+    @Test
+    fun `retryDeniedStream entering WAITING_FOR_NETWORK survives process kill and fails cleanly on restore`() = runBlocking {
+        val rejectFresh = AtomicBoolean(false)
+        val freshSegReached = CountDownLatch(1)
+        val releaseFreshSeg = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requested += path
+                return when {
+                    path.startsWith("/expired/") -> MockResponse().setResponseCode(403)
+                    path.startsWith("/fresh/") -> {
+                        if (rejectFresh.get()) {
+                            MockResponse().setResponseCode(403)
+                        } else if (path == "/fresh/low/seg0.ts") {
+                            freshSegReached.countDown()
+                            releaseFreshSeg.await(10, TimeUnit.SECONDS)
+                            MockResponse().setResponseCode(500)
+                        } else {
+                            hlsResponse(path, prefix = "/fresh")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+
+        val expiredUrl = server.url("/expired/master.m3u8").toString()
+        val freshUrl = server.url("/fresh/master.m3u8").toString()
+        val relookup = Relookup { _, _ ->
+            FreshTracks(
+                picture = FreshTrack(
+                    url = freshUrl,
+                    headers = mapOf(
+                        "User-Agent" to "CustomUA/FreshRetry",
+                        "Referer" to "https://site.example/watch/1",
+                    ),
+                    identity = TrackIdentity(formatId = "hls-720"),
+                ),
+                sound = null,
+            )
+        }
+
+        val taskId = 154L
+        dao.insert(
+            DownloadEntity.fromTask(
+                DownloadTask(
+                    id = taskId,
+                    url = expiredUrl,
+                    pageUrl = "https://site.example/watch/1",
+                    fileName = "DeniedRetryStream.mp4",
+                    mimeType = "application/x-mpegURL",
+                    state = DownloadState.FAILED,
+                    error = DownloadError.HttpStatus(403),
+                    lookup = LookupSource(url = "https://site.example/watch/1", usedSignIn = false),
+                ),
+            ),
+        )
+        val monitor1 = FakeNetworkMonitor(initialOnline = true)
+        val managerRetry = newManager(networkMonitor = monitor1, relookup = relookup)
+        managerRetry.restore()
+
+        try {
+            managerRetry.resumeDownload(taskId)
+
+            assertTrue("retryDeniedStream never reached fresh seg0.ts", freshSegReached.await(10, TimeUnit.SECONDS))
+            assertTrue("retryDeniedStream must have persisted run >= 1", managerRetry.currentRunForTest(taskId) >= 1L)
+
+            // Drain Media3's initial STATE_DOWNLOADING main-looper callback before moving to WAITING_FOR_NETWORK.
+            shadowOf(Looper.getMainLooper()).idle()
+            monitor1.setOnline(false)
+            managerRetry.onStreamWaitingForNetwork(taskId)
+            assertTrue(
+                "Room must persist WAITING_FOR_NETWORK before process kill",
+                awaitUntil { dao.getAllOnce().single { it.id == taskId }.state == DownloadState.WAITING_FOR_NETWORK },
+            )
+
+            rejectFresh.set(true)
+            managerRetry.releaseStreamDownloaders()
+            managerRetry.drainBackgroundWork()
+        } finally {
+            releaseFreshSeg.countDown()
+        }
+
+        // After restart, the fresh URL has expired (403).
+        val monitor2 = FakeNetworkMonitor(initialOnline = true)
+        val manager2 = newManager(networkMonitor = monitor2, relookup = relookup)
+        val reachedResume = CompletableDeferred<Unit>()
+        val releaseResume = CompletableDeferred<Unit>()
+        manager2.beforeResumeTakes = {
+            reachedResume.complete(Unit)
+            runBlocking { releaseResume.await() }
+        }
+        try {
+            manager2.restore()
+            reachedResume.await()
+            val engineField = DownloadManager::class.java.getDeclaredField("engineStreamDownloader").apply { isAccessible = true }
+            assertTrue(
+                "restored retryDeniedStream waiting task must stay paused in Media3 until DownloadManager takes it",
+                awaitUntil {
+                    (engineField.get(manager2) as? StreamDownloader)?.downloadManager?.downloadIndex
+                        ?.getDownload("chaya_task_$taskId")?.state == Download.STATE_STOPPED
+                },
+            )
+        } finally {
+            releaseResume.complete(Unit)
+        }
+
+        assertTrue(
+            "restored retryDeniedStream waiting task must transition to FAILED on 403 instead of hanging",
+            awaitUntil { manager2.downloads.value.single { it.id == taskId }.state == DownloadState.FAILED },
+        )
+        val failed = manager2.downloads.value.single { it.id == taskId }
+        assertTrue("Try again must be available on failed stream", failed.state.canResume)
+        assertTrue(
+            "Room must persist FAILED after restore",
+            awaitUntil { dao.getAllOnce().single { it.id == taskId }.state == DownloadState.FAILED },
+        )
     }
 
     private companion object {

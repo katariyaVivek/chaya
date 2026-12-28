@@ -8,17 +8,17 @@
      unconditional persist(id) before starting Media3, and silent return when superseded)
    - Serialized Room writes (persist(id) reading live in-memory state)
    - Process death (Crash) and restore() reconciliation pausing Media3 STATE_QUEUED/STATE_DOWNLOADING
-     entries whose Room row is PAUSED, CANCELLED, or FAILED. *)
+     entries whose Room row satisfies canResume (WAITING_FOR_NETWORK, PAUSED, CANCELLED, or FAILED). *)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS MaxRun, MaxCrashes
 
-VARIABLES state,        \* "downloading" | "paused" | "cancelled" | "failed" | "done" | "removed"
+VARIABLES state,        \* "downloading" | "waiting" | "paused" | "cancelled" | "failed" | "done" | "removed"
           failKind,     \* "none" | "denied" | "other"
           run,          \* runOf(id): 0 until the first pause, cancel, resume, or removal
           mem,          \* address in memory: "old" | "fresh"
           db,           \* address in Room: "none" | "old" | "fresh"
-          dbState,      \* state in Room: "none" | "downloading" | "paused" | "cancelled" | "failed" | "done"
+          dbState,      \* state in Room: "none" | "downloading" | "waiting" | "paused" | "cancelled" | "failed" | "done"
           dbFailKind,   \* failure kind in Room: "none" | "denied" | "other"
           m3State,      \* Media3 DownloadIndex state: "none" | "downloading" | "stopped" | "failed" | "completed"
           m3Run,        \* run token stored in Media3 DownloadRequest.data (0..MaxRun)
@@ -31,12 +31,13 @@ VARIABLES state,        \* "downloading" | "paused" | "cancelled" | "failed" | "
           writes,       \* Room writes in flight: "now", "copy", or "delete"
           starting,     \* "insert" | "show" | "over"
           removed,      \* ghost: person deleted the download and app has not restarted since
+          online,       \* BOOLEAN: validated connectivity availability
           crashes
 
 vars == <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-          stoppedCbs, failedCbs, resumers, retries, writes, starting, removed, crashes>>
+          stoppedCbs, failedCbs, resumers, retries, writes, starting, removed, online, crashes>>
 
-Resumable == {"paused", "cancelled", "failed"}
+Resumable == {"waiting", "paused", "cancelled", "failed"}
 Now == [kind |-> "now", addr |-> "none", st |-> "none", fk |-> "none"]
 Copy == [kind |-> "copy", addr |-> mem, st |-> state, fk |-> failKind]
 Delete == [kind |-> "delete", addr |-> "none", st |-> "none", fk |-> "none"]
@@ -49,20 +50,20 @@ Init == /\ state = "downloading" /\ failKind = "none" /\ run = 0 /\ mem = "old"
         /\ m3State = "none" /\ m3Run = 0 /\ m3Addr = "none"
         /\ stoppedCbs = {} /\ failedCbs = {}
         /\ resumers = {} /\ retries = {} /\ writes = {}
-        /\ starting = "insert" /\ removed = FALSE /\ crashes = 0
+        /\ starting = "insert" /\ removed = FALSE /\ online = TRUE /\ crashes = 0
 
 (* ---- store-first startStream ---- *)
 Insert ==
   /\ starting = "insert"
   /\ db' = "old" /\ dbState' = "downloading" /\ dbFailKind' = "none" /\ starting' = "show"
   /\ UNCHANGED <<state, failKind, run, mem, m3State, m3Run, m3Addr, stoppedCbs, failedCbs,
-                 resumers, retries, writes, removed, crashes>>
+                 resumers, retries, writes, removed, online, crashes>>
 
 StartFirst == \* synchronized(lockOf(id)) { append(task); sd.startStreamDownload(..., run = runOf(id)) }
   /\ starting = "show" /\ starting' = "over"
   /\ m3State' = "downloading" /\ m3Run' = run /\ m3Addr' = "old"
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, stoppedCbs, failedCbs,
-                 resumers, retries, writes, removed, crashes>>
+                 resumers, retries, writes, removed, online, crashes>>
 
 (* ---- Media3 background outcomes (enqueue async callbacks carrying download.request.data run token) ---- *)
 Media3Fail(denied) ==
@@ -70,7 +71,7 @@ Media3Fail(denied) ==
   /\ m3State' = "failed"
   /\ failedCbs' = failedCbs \cup {[run |-> m3Run, denied |-> denied]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3Run, m3Addr, stoppedCbs,
-                 resumers, retries, writes, starting, removed, crashes>>
+                 resumers, retries, writes, starting, removed, online, crashes>>
 
 Media3Complete ==
   /\ m3State = "downloading"
@@ -79,7 +80,7 @@ Media3Complete ==
      THEN /\ state' = "done" /\ failKind' = "none" /\ writes' = writes \cup {Now}
      ELSE UNCHANGED <<state, failKind, writes>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, m3Run, m3Addr, stoppedCbs, failedCbs,
-                 resumers, retries, starting, removed, crashes>>
+                 resumers, retries, starting, removed, online, crashes>>
 
 (* ---- Guarded StreamDownloader.Listener callbacks ---- *)
 OnStreamFailed(c) == \* onStreamFailed(taskId, reason, cause, run) -> failRun(taskId, run, error)
@@ -91,7 +92,7 @@ OnStreamFailed(c) == \* onStreamFailed(taskId, reason, cause, run) -> failRun(ta
           /\ writes' = writes \cup {Now}
      ELSE UNCHANGED <<state, failKind, writes>>
   /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr, stoppedCbs,
-                 resumers, retries, starting, removed, crashes>>
+                 resumers, retries, starting, removed, online, crashes>>
 
 OnStreamPaused(c) == \* onStreamPaused(taskId, run): guarded under lockOf(id); never overwrites active/terminal states
   /\ c \in stoppedCbs
@@ -99,11 +100,44 @@ OnStreamPaused(c) == \* onStreamPaused(taskId, run): guarded under lockOf(id); n
   \* pauseDownload, cancelDownload, and restore() already commit PAUSED/CANCELLED before signaling Media3,
   \* so onStreamPaused never overwrites DOWNLOADING, CANCELLED, PAUSED, FAILED, or COMPLETED.
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-                 failedCbs, resumers, retries, writes, starting, removed, crashes>>
+                 failedCbs, resumers, retries, writes, starting, removed, online, crashes>>
+
+(* ---- Offline / online connectivity and WAITING_FOR_NETWORK transitions ---- *)
+GoOffline ==
+  /\ online = TRUE /\ online' = FALSE
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
+                 stoppedCbs, failedCbs, resumers, retries, writes, starting, removed, crashes>>
+
+GoOnline ==
+  /\ online = FALSE /\ online' = TRUE
+  /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
+                 stoppedCbs, failedCbs, resumers, retries, writes, starting, removed, crashes>>
+
+StreamWaitForNetwork == \* onStreamWaitingForNetwork / dropped -> waitForNetwork: Media3 stays unpaused in-process
+  /\ Shown /\ state = "downloading" /\ ~online /\ m3State = "downloading"
+  /\ state' = "waiting" /\ failKind' = "none"
+  /\ writes' = writes \cup {Now}
+  /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
+                 stoppedCbs, failedCbs, resumers, retries, starting, removed, online, crashes>>
+
+StreamNativeResume == \* onStreamResumedFromNetwork / onStreamProgress when Media3 is unpaused (in-process or unpaused after crash)
+  /\ Shown /\ state = "waiting" /\ online /\ m3State = "downloading"
+  /\ state' = "downloading" /\ failKind' = "none"
+  /\ writes' = writes \cup {Now}
+  /\ UNCHANGED <<run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
+                 stoppedCbs, failedCbs, resumers, retries, starting, removed, online, crashes>>
+
+ResumeWaiting == \* restore() online auto-resume or resumeWaitingTasks() -> resumeDownloadInternal(onlyIfWaiting = true)
+  /\ Shown /\ state = "waiting" /\ online /\ run < MaxRun
+  /\ state' = "downloading" /\ failKind' = "none" /\ run' = run + 1
+  /\ writes' = writes \cup {Now}
+  /\ m3State' = "downloading" /\ m3Run' = run + 1 /\ m3Addr' = mem
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, stoppedCbs, failedCbs, resumers, retries,
+                 starting, removed, online, crashes>>
 
 (* ---- User actions: Pause, Cancel, Remove ---- *)
 Pause == \* pauseDownloadNow: commit PAUSED & bump run under lockOf(id), then pauseStream (queues STATE_STOPPED)
-  /\ Shown /\ state = "downloading" /\ run < MaxRun
+  /\ Shown /\ state \in {"downloading", "waiting"} /\ run < MaxRun
   /\ state' = "paused" /\ failKind' = "none" /\ run' = run + 1
   /\ writes' = writes \cup {Now}
   /\ IF m3State = "downloading"
@@ -111,10 +145,10 @@ Pause == \* pauseDownloadNow: commit PAUSED & bump run under lockOf(id), then pa
           /\ stoppedCbs' = stoppedCbs \cup {[run |-> m3Run]}
      ELSE UNCHANGED <<m3State, stoppedCbs>>
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, m3Run, m3Addr, failedCbs, resumers, retries,
-                 starting, removed, crashes>>
+                 starting, removed, online, crashes>>
 
 Cancel == \* cancelDownloadNow: commit CANCELLED & bump run under lockOf(id), then stopStream (queues STATE_STOPPED)
-  /\ Shown /\ state = "downloading" /\ run < MaxRun
+  /\ Shown /\ state \in {"downloading", "waiting"} /\ run < MaxRun
   /\ state' = "cancelled" /\ failKind' = "none" /\ run' = run + 1
   /\ writes' = writes \cup {Now}
   /\ IF m3State = "downloading"
@@ -122,7 +156,7 @@ Cancel == \* cancelDownloadNow: commit CANCELLED & bump run under lockOf(id), th
           /\ stoppedCbs' = stoppedCbs \cup {[run |-> m3Run]}
      ELSE UNCHANGED <<m3State, stoppedCbs>>
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, m3Run, m3Addr, failedCbs, resumers, retries,
-                 starting, removed, crashes>>
+                 starting, removed, online, crashes>>
 
 Remove == \* deleteTask: remove immediately, bump run, deleteStream, enqueue Room delete
   /\ Shown /\ state # "removed" /\ run < MaxRun
@@ -130,15 +164,15 @@ Remove == \* deleteTask: remove immediately, bump run, deleteStream, enqueue Roo
   /\ m3State' = "none" /\ m3Addr' = "none" /\ m3Run' = 0
   /\ writes' = writes \cup {Delete}
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, stoppedCbs, failedCbs, resumers, retries,
-                 starting, crashes>>
+                 starting, online, crashes>>
 
-(* ---- Plain stream resume (non-denied or paused/cancelled) ---- *)
+(* ---- Plain stream resume (non-denied or paused/cancelled/waiting) ---- *)
 TapResume(k) ==
   /\ Shown /\ run < MaxRun /\ state \in Resumable /\ ~(state = "failed" /\ failKind = "denied")
   /\ ~\E x \in resumers : x.id = k
   /\ resumers' = resumers \cup {[id |-> k, startRun |-> run]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-                 stoppedCbs, failedCbs, retries, writes, starting, removed, crashes>>
+                 stoppedCbs, failedCbs, retries, writes, starting, removed, online, crashes>>
 
 DirectResume(x) == \* synchronized(lockOf(id)): check startRun & canResume, bump run, apply DOWNLOADING, resumeStream(run)
   /\ x \in resumers
@@ -148,7 +182,7 @@ DirectResume(x) == \* synchronized(lockOf(id)): check startRun & canResume, bump
           /\ writes' = writes \cup {Now}
           /\ m3State' = "downloading" /\ m3Run' = run + 1 /\ m3Addr' = mem
      ELSE UNCHANGED <<state, failKind, run, writes, m3State, m3Run, m3Addr>>
-  /\ UNCHANGED <<mem, db, dbState, dbFailKind, stoppedCbs, failedCbs, retries, starting, removed, crashes>>
+  /\ UNCHANGED <<mem, db, dbState, dbFailKind, stoppedCbs, failedCbs, retries, starting, removed, online, crashes>>
 
 (* ---- Denied stream Try again (retryDeniedStream) ---- *)
 TapRetryDenied(k) ==
@@ -156,7 +190,7 @@ TapRetryDenied(k) ==
   /\ ~\E r \in retries : r.id = k
   /\ retries' = retries \cup {[id |-> k, startRun |-> run, myRun |-> 0, phase |-> "take", fresh |-> FALSE]}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-                 stoppedCbs, failedCbs, resumers, writes, starting, removed, crashes>>
+                 stoppedCbs, failedCbs, resumers, writes, starting, removed, online, crashes>>
 
 RetryTake(r) == \* synchronized(lockOf(t.id)): check startRun & canResume, apply DOWNLOADING, bump run
   /\ r \in retries /\ r.phase = "take"
@@ -166,7 +200,7 @@ RetryTake(r) == \* synchronized(lockOf(t.id)): check startRun & canResume, apply
      ELSE /\ retries' = retries \ {r}
           /\ UNCHANGED <<state, failKind, run>>
   /\ UNCHANGED <<mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr, stoppedCbs, failedCbs,
-                 resumers, writes, starting, removed, crashes>>
+                 resumers, writes, starting, removed, online, crashes>>
 
 RetryLookup(r, gotFresh) == \* relookup?.findStream(source), then withRun(t.id, run) { apply fresh if present }
   /\ r \in retries /\ r.phase = "lookup"
@@ -177,7 +211,7 @@ RetryLookup(r, gotFresh) == \* relookup?.findStream(source), then withRun(t.id, 
           /\ retries' = retries \ {r}
           /\ UNCHANGED mem
   /\ UNCHANGED <<state, failKind, run, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-                 stoppedCbs, failedCbs, resumers, writes, starting, removed, crashes>>
+                 stoppedCbs, failedCbs, resumers, writes, starting, removed, online, crashes>>
 
 RetryPersist(r) == \* Unconditional persist(t.id) (reads live state) before starting Media3, even when fresh == null
   /\ r \in retries /\ r.phase = "persist" /\ ~Writing
@@ -186,7 +220,7 @@ RetryPersist(r) == \* Unconditional persist(t.id) (reads live state) before star
      ELSE UNCHANGED <<db, dbState, dbFailKind>>
   /\ retries' = (retries \ {r}) \cup {[r EXCEPT !.phase = "start"]}
   /\ UNCHANGED <<state, failKind, run, mem, m3State, m3Run, m3Addr, stoppedCbs, failedCbs,
-                 resumers, writes, starting, removed, crashes>>
+                 resumers, writes, starting, removed, online, crashes>>
 
 RetryStart(r) == \* withRun(t.id, run) { sd.startStreamDownload(..., run = run) }
   /\ r \in retries /\ r.phase = "start"
@@ -195,14 +229,14 @@ RetryStart(r) == \* withRun(t.id, run) { sd.startStreamDownload(..., run = run) 
      THEN /\ m3State' = "downloading" /\ m3Run' = r.myRun /\ m3Addr' = mem
      ELSE UNCHANGED <<m3State, m3Run, m3Addr>>
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, stoppedCbs, failedCbs,
-                 resumers, writes, starting, removed, crashes>>
+                 resumers, writes, starting, removed, online, crashes>>
 
 (* ---- Room serialized writes ---- *)
 Snap(w) ==
   /\ w \in writes /\ w.kind = "now" /\ ~Writing
   /\ writes' = IF state = "removed" THEN writes \ {w} ELSE (writes \ {w}) \cup {Copy}
   /\ UNCHANGED <<state, failKind, run, mem, db, dbState, dbFailKind, m3State, m3Run, m3Addr,
-                 stoppedCbs, failedCbs, resumers, retries, starting, removed, crashes>>
+                 stoppedCbs, failedCbs, resumers, retries, starting, removed, online, crashes>>
 
 DbWrite(w) ==
   /\ w \in writes /\ w.kind # "now" /\ writes' = writes \ {w}
@@ -210,7 +244,7 @@ DbWrite(w) ==
   /\ dbState' = IF db = "none" \/ w.kind = "delete" THEN "none" ELSE w.st
   /\ dbFailKind' = IF db = "none" \/ w.kind = "delete" THEN "none" ELSE w.fk
   /\ UNCHANGED <<state, failKind, run, mem, m3State, m3Run, m3Addr, stoppedCbs, failedCbs,
-                 resumers, retries, starting, removed, crashes>>
+                 resumers, retries, starting, removed, online, crashes>>
 
 (* ---- Process death & restore() reconciliation ---- *)
 Crash ==
@@ -220,7 +254,7 @@ Crash ==
                           ELSE dbState
          restoredFail  == IF db = "none" \/ dbState # "failed" THEN "none" ELSE dbFailKind
          reconciledM3  == IF db = "none" THEN "none"
-                          ELSE IF restoredState \in {"paused", "cancelled", "failed"} /\ m3State = "downloading"
+                          ELSE IF restoredState \in Resumable /\ m3State = "downloading"
                           THEN "stopped"
                           ELSE m3State
      IN /\ state' = restoredState
@@ -234,7 +268,7 @@ Crash ==
         /\ run' = 0 /\ stoppedCbs' = {} /\ failedCbs' = {}
         /\ resumers' = {} /\ retries' = {} /\ writes' = {}
         /\ starting' = "over" /\ removed' = FALSE
-  /\ UNCHANGED <<db>>
+  /\ UNCHANGED <<db, online>>
 
 Step ==
   \/ Insert \/ StartFirst
@@ -242,6 +276,7 @@ Step ==
   \/ Media3Complete
   \/ \E c \in failedCbs : OnStreamFailed(c)
   \/ \E c \in stoppedCbs : OnStreamPaused(c)
+  \/ GoOffline \/ GoOnline \/ StreamWaitForNetwork \/ StreamNativeResume \/ ResumeWaiting
   \/ Pause \/ Cancel \/ Remove
   \/ \E k \in 1..2 : TapResume(k) \/ TapRetryDenied(k)
   \/ \E x \in resumers : DirectResume(x)
