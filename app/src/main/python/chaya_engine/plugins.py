@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import tempfile
 import time
 import zlib
@@ -40,6 +41,7 @@ _FILE_NAME = re.compile(r'([A-Za-z0-9_]+)\.py')
 # Longer than any name or address there is
 _LONGEST_NAME, _LONGEST_ADDRESS = 500, 8000
 _SIZE = re.compile(r'\s*(\d+(?:[.,]\d+)*)\s*([KMGT]?)', re.I)
+_NUMERIC_TLD = re.compile(r'(?:[0-9]+|0x[0-9a-f]*)')
 
 
 class NotAPlugin(ValueError):
@@ -308,10 +310,20 @@ def _is_web(address):
     if not address.startswith(('https://', 'http://')) or len(address) > _LONGEST_ADDRESS:
         return False
     host = (urlsplit(address).hostname or '').rstrip('.')
+    if not host or any(ch.isspace() or ch == '\x00' for ch in host):
+        return False
     try:
         return s._on_the_internet(ipaddress.ip_address(host))
     except ValueError:
-        return '.' in host and not host.endswith(('.localhost', '.local', '.internal', '.home.arpa'))
+        pass
+    try:
+        return s._on_the_internet(ipaddress.IPv4Address(socket.inet_aton(host)))
+    except (OSError, ValueError):
+        pass
+    labels = host.split('.')
+    if len(labels) < 2 or any(not label for label in labels) or _NUMERIC_TLD.fullmatch(labels[-1]):
+        return False
+    return not host.endswith(('.localhost', '.local', '.internal', '.home.arpa'))
 
 
 def _size(said):

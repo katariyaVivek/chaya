@@ -359,6 +359,10 @@ GOOD = {'name': 'Moon', 'link': f'magnet:?xt=urn:btih:{HASH}', 'size': 1, 'seeds
     {'name': 'Moon', 'link': 'magnet:?x', 'seeds': float('inf'), 'size': float('nan')}, {'name': 'Moon ' * 300_000, 'link': 1},
     {'name': 'Moon', 'link': 'http://192.168.1.1/reboot'}, {'name': 'Moon', 'link': 'http://router.local/x.torrent'},
     {'name': 'Moon', 'link': 'http://localhost/'}, {'name': 'Moon', 'link': 'http://10.0.0.1/'}, {'name': 'Moon', 'link': 'http://['},
+    {'name': 'Moon', 'link': 'http://127.1/x.torrent'}, {'name': 'Moon', 'link': 'http://127.1./reboot'},
+    {'name': 'Moon', 'link': 'http://0177.0.0.1/reboot'}, {'name': 'Moon', 'link': 'http://0x7f.0.0.1/reboot'},
+    {'name': 'Moon', 'link': 'http://08.0.0.1/reboot'}, {'name': 'Moon', 'link': 'http://example.123/reboot'},
+    {'name': 'Moon', 'link': 'http://.127.1/reboot'}, {'name': 'Moon', 'link': 'http://example..com/reboot'},
     {'name': 'Moon', 'link': 'file:///etc/passwd'}, {'name': 'Moon', 'link': 'intent://x#Intent;end'}])
 def test_a_row_no_honest_plugin_tells_leads_nowhere_and_costs_only_itself(web, monkeypatch, row):
     address = publish(web)
@@ -366,6 +370,56 @@ def test_a_row_no_honest_plugin_tells_leads_nowhere_and_costs_only_itself(web, m
     web.box = Says(json.dumps({'rows': [row, GOOD], 'over': None}))
     links = {result['url'] for result in ask(web, address)['results']}
     assert GOOD['link'] in links and links <= {GOOD['link'], 'magnet:?x'}
+
+
+@pytest.mark.parametrize('host', [
+    '127.1', '127.1.', '192.168.1', '10.1', '169.254.43518',
+    '0177.0.0.1', '0x7f.0.0.1', '0x7f.1',
+    '08.0.0.1', '127.0.0.256', 'example.123', 'example.0x7f',
+    '.127.1', 'example..com', 'a b.example',
+])
+def test_non_canonical_private_and_numeric_tld_hosts_are_dropped_every_way_in(web, monkeypatch, host):
+    address = publish(web)
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda addr: addr.is_global)
+    bad_torrent = f'http://{host}/moon.torrent'
+    bad_page = f'http://{host}/moon'
+    bad_desc = f'http://{host}/about'
+    rows = [
+        {'name': 'Moon torrent', 'link': bad_torrent, 'size': 1, 'seeds': 1},
+        {'name': 'Moon page', 'link': bad_page, 'size': 1, 'seeds': 1},
+        {'name': 'Moon desc fallback', 'link': '', 'desc_link': bad_desc, 'size': 1, 'seeds': 1},
+        {'name': 'Moon magnet', 'link': f'magnet:?xt=urn:btih:{HASH}', 'desc_link': bad_desc, 'size': 1, 'seeds': 1},
+        {'name': 'Moon good torrent', 'link': 'https://moon.example/good.torrent', 'desc_link': bad_desc, 'size': 1, 'seeds': 1},
+    ]
+    web.box = Says(json.dumps({'rows': rows, 'over': None}))
+    results = {result['name']: result for result in ask(web, address)['results']}
+    assert sorted(results) == ['Moon good torrent.torrent', 'Moon magnet']
+    assert results['Moon magnet']['folder'] is None
+    assert results['Moon good torrent.torrent']['folder'] is None
+
+
+@pytest.mark.parametrize('host', [
+    'moon.example', '123.example.org', '1.1.1.1', '8.8.8.8', '[2606:4700:4700::1111]',
+])
+def test_public_domains_and_ips_pass_every_way_in(web, monkeypatch, host):
+    address = publish(web)
+    monkeypatch.setattr(web.search, '_on_the_internet', lambda addr: addr.is_global)
+    torrent_url = f'https://{host}/moon.torrent'
+    page_url = f'https://{host}/moon'
+    desc_url = f'https://{host}/about'
+    rows = [
+        {'name': 'Moon torrent', 'link': torrent_url, 'desc_link': desc_url, 'size': 1, 'seeds': 1},
+        {'name': 'Moon page', 'link': page_url, 'size': 1, 'seeds': 1},
+        {'name': 'Moon desc fallback', 'link': '', 'desc_link': desc_url, 'size': 1, 'seeds': 1},
+        {'name': 'Moon magnet', 'link': f'magnet:?xt=urn:btih:{HASH}', 'desc_link': desc_url, 'size': 1, 'seeds': 1},
+    ]
+    web.box = Says(json.dumps({'rows': rows, 'over': None}))
+    results = {result['name']: result for result in ask(web, address)['results']}
+    assert sorted(results) == ['Moon desc fallback', 'Moon magnet', 'Moon page', 'Moon torrent.torrent']
+    assert (results['Moon torrent.torrent']['url'], results['Moon torrent.torrent']['folder']) == (torrent_url, desc_url)
+    assert (results['Moon page']['url'], results['Moon page']['page']) == (page_url, True)
+    assert (results['Moon desc fallback']['url'], results['Moon desc fallback']['page']) == (desc_url, True)
+    assert (results['Moon magnet']['url'], results['Moon magnet']['folder']) == (f'magnet:?xt=urn:btih:{HASH}', desc_url)
 
 
 @pytest.mark.parametrize('said', ['', 'null', '[]', '{"rows": 3}', '{"rows": {"a": 1}}', '{"over": {"a": 1}}'])
