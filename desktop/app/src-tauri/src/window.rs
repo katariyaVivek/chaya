@@ -65,12 +65,17 @@ pub(crate) fn drain_on_close(
     downloads: Option<&chaya_core::download::manager::Manager>,
     registry: Option<&chaya_core::engine::ProcessRegistry>,
 ) {
-    if let Some(manager) = downloads {
-        manager.pause_all_and_wait(SHUTDOWN_DRAIN_TIMEOUT);
-    }
-    if let Some(registry) = registry {
-        registry.cancel_all_and_wait(SHUTDOWN_DRAIN_TIMEOUT);
-    }
+    let _ = drain_on_close_with_timeout(downloads, registry, SHUTDOWN_DRAIN_TIMEOUT);
+}
+
+pub(crate) fn drain_on_close_with_timeout(
+    downloads: Option<&chaya_core::download::manager::Manager>,
+    registry: Option<&chaya_core::engine::ProcessRegistry>,
+    timeout: Duration,
+) -> (bool, bool) {
+    let downloads_drained = downloads.is_none_or(|manager| manager.pause_all_and_wait(timeout));
+    let lookups_drained = registry.is_none_or(|registry| registry.cancel_all_and_wait(timeout));
+    (downloads_drained, lookups_drained)
 }
 
 fn work_area(screen: &Monitor) -> Bounds {
@@ -208,9 +213,11 @@ mod tests {
         manager.resume(second.id);
         assert_eq!(started.load(Ordering::SeqCst), 1);
 
-        let again = Instant::now();
-        drain_on_close(Some(&manager), Some(&registry));
-        assert!(again.elapsed() < Duration::from_secs(1), "idle second drain must return immediately");
+        assert_eq!(
+            drain_on_close_with_timeout(Some(&manager), Some(&registry), Duration::ZERO),
+            (true, true),
+            "idle second drain must return immediately"
+        );
     }
 
     #[test]
@@ -225,9 +232,7 @@ mod tests {
         );
         let registry = ProcessRegistry::new();
 
-        let started = Instant::now();
-        drain_on_close(None, None);
-        drain_on_close(Some(&manager), Some(&registry));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(drain_on_close_with_timeout(None, None, Duration::ZERO), (true, true));
+        assert_eq!(drain_on_close_with_timeout(Some(&manager), Some(&registry), Duration::ZERO), (true, true));
     }
 }

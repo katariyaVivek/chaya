@@ -434,6 +434,14 @@ struct Inner {
     #[cfg(test)]
     archive_retry_waits: Mutex<Vec<Duration>>,
     #[cfg(test)]
+    archive_backoff_entered: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    archive_backoff_completed: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    archive_backoff_notify: tokio::sync::Notify,
+    #[cfg(test)]
+    idle_wait_count: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     http_retry_waits: Mutex<Vec<Duration>>,
 }
 
@@ -585,6 +593,14 @@ impl Manager {
                 #[cfg(test)]
                 archive_retry_waits: Mutex::new(archive::RETRY_WAITS.to_vec()),
                 #[cfg(test)]
+                archive_backoff_entered: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                archive_backoff_completed: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                archive_backoff_notify: tokio::sync::Notify::new(),
+                #[cfg(test)]
+                idle_wait_count: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
                 http_retry_waits: Mutex::new(http::RETRY_WAITS.to_vec()),
             }),
         };
@@ -616,6 +632,29 @@ impl Manager {
     #[cfg(test)]
     fn set_archive_retry_waits(&self, waits: Vec<Duration>) {
         *lock(&self.inner.archive_retry_waits) = waits;
+    }
+
+    #[cfg(test)]
+    fn archive_backoff_entered(&self) -> usize {
+        self.inner.archive_backoff_entered.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn archive_backoff_completed(&self) -> usize {
+        self.inner.archive_backoff_completed.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    async fn wait_for_archive_backoff(&self) {
+        loop {
+            let notified = self.inner.archive_backoff_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.inner.archive_backoff_entered.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     #[cfg(test)]
@@ -863,6 +902,8 @@ impl Manager {
             if remaining.is_zero() {
                 return false;
             }
+            #[cfg(test)]
+            self.inner.idle_wait_count.fetch_add(1, Ordering::SeqCst);
             let (guard, wait_res) =
                 self.inner.idle.wait_timeout(running, remaining).unwrap_or_else(PoisonError::into_inner);
             running = guard;
@@ -1785,9 +1826,17 @@ impl Manager {
                 Err(DownloadError::Http(404)) => break,
                 Err(error) => match waits.next() {
                     Some(wait) => {
+                        #[cfg(test)]
+                        {
+                            self.inner.archive_backoff_entered.fetch_add(1, Ordering::SeqCst);
+                            self.inner.archive_backoff_notify.notify_one();
+                        }
                         let mut stop = stop.clone();
                         tokio::select! {
-                            _ = tokio::time::sleep(*wait) => {}
+                            _ = tokio::time::sleep(*wait) => {
+                                #[cfg(test)]
+                                self.inner.archive_backoff_completed.fetch_add(1, Ordering::SeqCst);
+                            }
                             _ = stop.wait_for(|stopped| *stopped) => return Ok(EntryOutcome::Stopped),
                         }
                     }
@@ -6532,42 +6581,28 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
 
     #[tokio::test(flavor = "multi_thread")]
     async fn pausing_an_archive_during_retry_backoff_stops_immediately_and_resumes() {
-        use crate::download::testserver::PathHook;
-        use std::sync::atomic::AtomicBool;
-
-        let (sent_503_tx, sent_503_rx) = std::sync::mpsc::channel();
-        let signalled = Arc::new(AtomicBool::new(false));
-        let behaviour = Behaviour {
-            path_status: HashMap::from([("/retry.jpg".into(), (503, Some(1)))]),
-            after_path: HashMap::from([(
-                "/retry.jpg".into(),
-                PathHook::new(move |_| {
-                    if !signalled.swap(true, Ordering::SeqCst) {
-                        let _ = sent_503_tx.send(());
-                    }
-                }),
-            )]),
-            ..Behaviour::default()
-        };
+        let behaviour =
+            Behaviour { path_status: HashMap::from([("/retry.jpg".into(), (503, Some(1)))]), ..Behaviour::default() };
         let server = TestServer::with_files(vec![("/retry.jpg".into(), b"after backoff".to_vec())], behaviour);
         let s = setup(AT_ONCE);
+        s.manager.set_http_retry_waits(vec![]);
         s.manager.set_archive_retry_waits(vec![Duration::from_secs(30)]);
         s.manager.set_lister(Some(listing(&server, &[("retry.jpg", "/retry.jpg")], Arc::new(Mutex::new(Vec::new())))));
 
         let task = s.manager.add_archive(new_archive(&s));
-        sent_503_rx.recv_timeout(Duration::from_secs(5)).expect("503 response sent and closed");
-        // Allow fetch_entry to receive the closed 503 response and enter tokio::select! backoff sleep.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(Duration::from_secs(10), s.manager.wait_for_archive_backoff())
+            .await
+            .expect("worker entered retry backoff after 503");
 
-        let started_pause = Instant::now();
         s.manager.pause(task.id);
         wait_for(&s.manager, task.id, |st| *st == State::Paused).await;
         wait_not_running(&s.manager, task.id).await;
 
-        assert!(
-            started_pause.elapsed() < Duration::from_secs(5),
-            "pause must cancel 30s backoff via stop.wait_for, took {:?}",
-            started_pause.elapsed()
+        assert_eq!(s.manager.archive_backoff_entered(), 1, "worker must have entered retry backoff");
+        assert_eq!(
+            s.manager.archive_backoff_completed(),
+            0,
+            "pause must cancel 30s backoff via stop.wait_for before sleep completes"
         );
         assert_eq!(path_request_count(&server, "/retry.jpg"), 1, "must not retry after backoff pause");
 
@@ -6592,14 +6627,13 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             Ok(Listed::Whole)
         })));
 
-        let started = Instant::now();
         let task = s.manager.add_archive(new_archive(&s));
         let folder = zip_archive::folder_of(&task.path);
         let failed = wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
         wait_not_running(&s.manager, task.id).await;
 
         assert_eq!(failed.state, State::Failed(DownloadError::CantWrite));
-        assert!(started.elapsed() < Duration::from_secs(5), "CantWrite must fail immediately without backoff");
+        assert_eq!(s.manager.archive_backoff_entered(), 0, "CantWrite must fail immediately without backoff");
         assert_eq!(path_request_count(&server, "/blocked.jpg"), 1, "CantWrite must not retry");
         assert!(!folder.join(format!("blocked.jpg{}", zip_archive::LEFT_OUT)).exists());
     }
@@ -7499,19 +7533,28 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
         }
     }
 
+    #[derive(Clone, Default)]
+    struct StalledListerStats {
+        started: Arc<std::sync::atomic::AtomicUsize>,
+        cancelled_exits: Arc<std::sync::atomic::AtomicUsize>,
+        timed_out: Arc<std::sync::atomic::AtomicBool>,
+    }
+
     /// A lister that ignores `request.stop` on its first call (simulating gallery-dl stalled on a socket or 429
     /// backoff) and only exits when `request.cancel` turns true (or after a safety timeout so a failing test exits).
-    fn stalled_lister(started: Arc<std::sync::atomic::AtomicUsize>, follow_up_url: Option<String>) -> Lister {
+    fn stalled_lister(stats: StalledListerStats, follow_up_url: Option<String>) -> Lister {
         Arc::new(move |request: &ListRequest| {
-            let call = started.fetch_add(1, Ordering::SeqCst) + 1;
+            let call = stats.started.fetch_add(1, Ordering::SeqCst) + 1;
             if call == 1 || follow_up_url.is_none() {
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = Instant::now() + Duration::from_secs(30);
                 while Instant::now() < deadline {
                     if request.cancel.load(Ordering::Acquire) {
+                        stats.cancelled_exits.fetch_add(1, Ordering::SeqCst);
                         return Ok(Listed::Stopped);
                     }
                     std::thread::sleep(Duration::from_millis(15));
                 }
+                stats.timed_out.store(true, Ordering::SeqCst);
                 return Ok(Listed::Stopped);
             }
             std::fs::write(
@@ -7527,80 +7570,80 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
     async fn pausing_a_stalled_archive_listing_and_immediately_resuming_frees_slot_and_completes() {
         let server = TestServer::with_files(vec![("/a.jpg".into(), b"picture".to_vec())], Behaviour::default());
         let s = setup(AT_ONCE);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        s.manager.set_lister(Some(stalled_lister(started.clone(), Some(server.url("/a.jpg")))));
+        let stats = StalledListerStats::default();
+        s.manager.set_lister(Some(stalled_lister(stats.clone(), Some(server.url("/a.jpg")))));
 
         let task = s.manager.add_archive(new_archive(&s));
         for _ in 0..200 {
-            if started.load(Ordering::SeqCst) >= 1 {
+            if stats.started.load(Ordering::SeqCst) >= 1 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(stats.started.load(Ordering::SeqCst), 1);
 
-        let paused_at = Instant::now();
         s.manager.pause(task.id);
         s.manager.resume(task.id);
 
         let done =
-            tokio::time::timeout(Duration::from_secs(3), wait_for(&s.manager, task.id, |st| *st == State::Completed))
+            tokio::time::timeout(Duration::from_secs(20), wait_for(&s.manager, task.id, |st| *st == State::Completed))
                 .await
-                .expect("pause + immediate resume on stalled listing must complete within 3 s");
-        assert!(paused_at.elapsed() < Duration::from_secs(3), "took {:?}", paused_at.elapsed());
-        assert_eq!(started.load(Ordering::SeqCst), 2);
+                .expect("pause + immediate resume on stalled listing must complete");
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 1, "stalled listing must exit via request.cancel");
+        assert!(!stats.timed_out.load(Ordering::SeqCst), "stalled listing must not hit safety deadline");
+        assert_eq!(stats.started.load(Ordering::SeqCst), 2);
         assert_eq!(zip_names(&done.path), ["a.jpg"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn cancelling_a_stalled_archive_listing_frees_slot_and_cleans_up_files_folder() {
         let s = setup(AT_ONCE);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+        let stats = StalledListerStats::default();
+        s.manager.set_lister(Some(stalled_lister(stats.clone(), None)));
 
         let task = s.manager.add_archive(new_archive(&s));
         let folder = zip_archive::folder_of(&task.path);
         for _ in 0..200 {
-            if started.load(Ordering::SeqCst) >= 1 && folder.exists() {
+            if stats.started.load(Ordering::SeqCst) >= 1 && folder.exists() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(folder.exists());
 
-        let cancelled_at = Instant::now();
         s.manager.cancel(task.id);
 
-        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, task.id))
+        tokio::time::timeout(Duration::from_secs(20), wait_not_running(&s.manager, task.id))
             .await
-            .expect("cancelling stalled listing must free slot within 3 s");
-        assert!(cancelled_at.elapsed() < Duration::from_secs(3), "took {:?}", cancelled_at.elapsed());
+            .expect("cancelling stalled listing must free slot");
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 1, "stalled listing must exit via request.cancel");
+        assert!(!stats.timed_out.load(Ordering::SeqCst), "stalled listing must not hit safety deadline");
         assert!(!folder.exists(), ".files/ folder must be deleted once cancelled listing stops");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn removing_a_stalled_archive_listing_frees_slot_and_cleans_up_files_folder() {
         let s = setup(AT_ONCE);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+        let stats = StalledListerStats::default();
+        s.manager.set_lister(Some(stalled_lister(stats.clone(), None)));
 
         let task = s.manager.add_archive(new_archive(&s));
         let folder = zip_archive::folder_of(&task.path);
         for _ in 0..200 {
-            if started.load(Ordering::SeqCst) >= 1 && folder.exists() {
+            if stats.started.load(Ordering::SeqCst) >= 1 && folder.exists() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(folder.exists());
 
-        let removed_at = Instant::now();
         s.manager.remove(task.id);
 
-        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, task.id))
+        tokio::time::timeout(Duration::from_secs(20), wait_not_running(&s.manager, task.id))
             .await
-            .expect("removing stalled listing must free slot within 3 s");
-        assert!(removed_at.elapsed() < Duration::from_secs(3), "took {:?}", removed_at.elapsed());
+            .expect("removing stalled listing must free slot");
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 1, "stalled listing must exit via request.cancel");
+        assert!(!stats.timed_out.load(Ordering::SeqCst), "stalled listing must not hit safety deadline");
         assert!(!folder.exists(), ".files/ folder must be deleted once removed listing stops");
     }
 
@@ -7608,35 +7651,37 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
     async fn cancelling_one_of_three_stalled_archive_listings_starts_fourth_queued_download() {
         let server = TestServer::start(body(2_000), Behaviour::default());
         let s = setup(AT_ONCE);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+        let stats = StalledListerStats::default();
+        s.manager.set_lister(Some(stalled_lister(stats.clone(), None)));
 
         let a1 = s.manager.add_archive(new_archive(&s));
         let a2 = s.manager.add_archive(new_archive(&s));
         let a3 = s.manager.add_archive(new_archive(&s));
         for _ in 0..200 {
-            if started.load(Ordering::SeqCst) == AT_ONCE {
+            if stats.started.load(Ordering::SeqCst) == AT_ONCE {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(started.load(Ordering::SeqCst), AT_ONCE);
+        assert_eq!(stats.started.load(Ordering::SeqCst), AT_ONCE);
 
         let fourth = s.manager.add(new_download(&s, &server, "Fourth.mp4"));
         assert_eq!(s.manager.get(fourth.id).unwrap().state, State::Queued);
 
-        let cancelled_at = Instant::now();
         s.manager.cancel(a1.id);
 
-        tokio::time::timeout(Duration::from_secs(3), wait_for(&s.manager, fourth.id, |st| *st == State::Completed))
+        tokio::time::timeout(Duration::from_secs(20), wait_for(&s.manager, fourth.id, |st| *st == State::Completed))
             .await
-            .expect("4th queued download must start and finish within 3 s after cancelling one stalled listing");
-        assert!(cancelled_at.elapsed() < Duration::from_secs(3), "took {:?}", cancelled_at.elapsed());
+            .expect("4th queued download must start and finish after cancelling one stalled listing");
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 1, "cancelled listing must exit via request.cancel");
+        assert!(!stats.timed_out.load(Ordering::SeqCst), "stalled listing must not hit safety deadline");
 
         s.manager.cancel(a2.id);
         s.manager.cancel(a3.id);
         wait_not_running(&s.manager, a2.id).await;
         wait_not_running(&s.manager, a3.id).await;
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 3);
+        assert!(!stats.timed_out.load(Ordering::SeqCst));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -7649,6 +7694,7 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             let s = setup(AT_ONCE);
             let turn = Arc::new(Mutex::new(()));
             let in_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cancelled_by_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let cookie_dir = s.folder.path().join("sign-in");
             let cookie_path_slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
 
@@ -7660,11 +7706,16 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 wait_for(&s.manager, task.id, |st| matches!(st, State::Failed(_))).await;
                 wait_not_running(&s.manager, task.id).await;
 
-                let (turn_r, in_r, dir_r, path_r) =
-                    (turn.clone(), in_refresh.clone(), cookie_dir.clone(), cookie_path_slot.clone());
+                let (turn_r, in_r, cancelled_r, dir_r, path_r) = (
+                    turn.clone(),
+                    in_refresh.clone(),
+                    cancelled_by_flag.clone(),
+                    cookie_dir.clone(),
+                    cookie_path_slot.clone(),
+                );
                 s.manager.set_refresh(Arc::new(move |_| {
-                    let (turn, in_refresh, cookie_dir, cookie_path_slot) =
-                        (turn_r.clone(), in_r.clone(), dir_r.clone(), path_r.clone());
+                    let (turn, in_refresh, cancelled_by_flag, cookie_dir, cookie_path_slot) =
+                        (turn_r.clone(), in_r.clone(), cancelled_r.clone(), dir_r.clone(), path_r.clone());
                     Box::pin(async move {
                         let flag = cancel_flag();
                         let _guard = CancelOnDrop::new(flag.clone());
@@ -7684,8 +7735,12 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                         let _ = tokio::task::spawn_blocking(move || {
                             let _turn = lock(&turn);
                             in_refresh.store(true, Ordering::Release);
-                            let deadline = Instant::now() + Duration::from_secs(5);
-                            while Instant::now() < deadline && !flag.load(Ordering::Acquire) {
+                            let deadline = Instant::now() + Duration::from_secs(30);
+                            while Instant::now() < deadline {
+                                if flag.load(Ordering::Acquire) {
+                                    cancelled_by_flag.store(true, Ordering::Release);
+                                    break;
+                                }
                                 std::thread::sleep(Duration::from_millis(15));
                             }
                             drop(cookies);
@@ -7704,24 +7759,31 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                 }
                 assert!(in_refresh.load(Ordering::Acquire));
 
-                let stopped_at = Instant::now();
                 if cancel_task {
                     s.manager.cancel(task.id);
                 } else {
                     s.manager.pause(task.id);
                 }
                 let _unblocked = lock(&turn);
-                assert!(stopped_at.elapsed() < Duration::from_secs(2), "turn took {:?}", stopped_at.elapsed());
+                assert!(
+                    cancelled_by_flag.load(Ordering::Acquire),
+                    "refresh loop must exit via CancelOnDrop flag rather than safety deadline"
+                );
                 let cookie_path = lock(&cookie_path_slot).clone().unwrap();
                 assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
                 return;
             }
 
-            let (turn_r, in_r, dir_r, path_r) =
-                (turn.clone(), in_refresh.clone(), cookie_dir.clone(), cookie_path_slot.clone());
+            let (turn_r, in_r, cancelled_r, dir_r, path_r) = (
+                turn.clone(),
+                in_refresh.clone(),
+                cancelled_by_flag.clone(),
+                cookie_dir.clone(),
+                cookie_path_slot.clone(),
+            );
             s.manager.set_refresh(Arc::new(move |_| {
-                let (turn, in_refresh, cookie_dir, cookie_path_slot) =
-                    (turn_r.clone(), in_r.clone(), dir_r.clone(), path_r.clone());
+                let (turn, in_refresh, cancelled_by_flag, cookie_dir, cookie_path_slot) =
+                    (turn_r.clone(), in_r.clone(), cancelled_r.clone(), dir_r.clone(), path_r.clone());
                 Box::pin(async move {
                     let flag = cancel_flag();
                     let _guard = CancelOnDrop::new(flag.clone());
@@ -7741,8 +7803,12 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
                     let _ = tokio::task::spawn_blocking(move || {
                         let _turn = lock(&turn);
                         in_refresh.store(true, Ordering::Release);
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while Instant::now() < deadline && !flag.load(Ordering::Acquire) {
+                        let deadline = Instant::now() + Duration::from_secs(30);
+                        while Instant::now() < deadline {
+                            if flag.load(Ordering::Acquire) {
+                                cancelled_by_flag.store(true, Ordering::Release);
+                                break;
+                            }
                             std::thread::sleep(Duration::from_millis(15));
                         }
                         drop(cookies);
@@ -7763,14 +7829,16 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
             }
             assert!(in_refresh.load(Ordering::Acquire));
 
-            let stopped_at = Instant::now();
             if cancel_task {
                 s.manager.cancel(task.id);
             } else {
                 s.manager.pause(task.id);
             }
             let _unblocked = lock(&turn);
-            assert!(stopped_at.elapsed() < Duration::from_secs(2), "turn took {:?}", stopped_at.elapsed());
+            assert!(
+                cancelled_by_flag.load(Ordering::Acquire),
+                "refresh loop must exit via CancelOnDrop flag rather than safety deadline"
+            );
             let cookie_path = lock(&cookie_path_slot).clone().unwrap();
             assert!(!cookie_path.exists(), "CookieFile must be removed after cancelled refresh");
         }
@@ -7784,12 +7852,12 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
     #[tokio::test(flavor = "multi_thread")]
     async fn pause_all_pauses_active_and_queued_downloads() {
         let s = setup(1);
-        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        s.manager.set_lister(Some(stalled_lister(started.clone(), None)));
+        let stats = StalledListerStats::default();
+        s.manager.set_lister(Some(stalled_lister(stats.clone(), None)));
 
         let first = s.manager.add_archive(new_archive(&s));
         for _ in 0..200 {
-            if started.load(Ordering::SeqCst) == 1 {
+            if stats.started.load(Ordering::SeqCst) == 1 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -7801,9 +7869,11 @@ if [ -n "$in2" ]; then cat "$in2" >> "$out"; fi
 
         assert_eq!(s.manager.get(first.id).unwrap().state, State::Paused);
         assert_eq!(s.manager.get(second.id).unwrap().state, State::Paused);
-        tokio::time::timeout(Duration::from_secs(3), wait_not_running(&s.manager, first.id))
+        tokio::time::timeout(Duration::from_secs(20), wait_not_running(&s.manager, first.id))
             .await
-            .expect("pause_all must stop active listing within 3 s");
+            .expect("pause_all must stop active listing");
+        assert_eq!(stats.cancelled_exits.load(Ordering::SeqCst), 1, "active listing must exit via request.cancel");
+        assert!(!stats.timed_out.load(Ordering::SeqCst), "active listing must not hit safety deadline");
     }
 
     async fn wait_for_settled(events: &Arc<Mutex<Vec<Event>>>, id: u64) -> Task {
@@ -11111,10 +11181,13 @@ exec sleep 60
         {
             let s = setup(AT_ONCE);
             let saves_before = s.manager.inner.save_count.load(Ordering::Relaxed);
-            let started = Instant::now();
-            assert!(s.manager.pause_all_and_wait(Duration::from_secs(2)));
-            assert!(s.manager.pause_all_and_wait(Duration::from_secs(2)));
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(s.manager.pause_all_and_wait(Duration::ZERO));
+            assert!(s.manager.pause_all_and_wait(Duration::ZERO));
+            assert_eq!(
+                s.manager.inner.idle_wait_count.load(Ordering::SeqCst),
+                0,
+                "idle pause_all_and_wait must short-circuit before idle.wait_timeout"
+            );
             assert_eq!(s.manager.inner.save_count.load(Ordering::Relaxed), saves_before);
         }
 
@@ -11135,12 +11208,14 @@ exec sleep 60
             entered_rx.recv_timeout(Duration::from_secs(3)).expect("worker entered hook");
 
             let manager = s.manager.clone();
-            let started = Instant::now();
-            let drained = tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_millis(40)))
-                .await
-                .unwrap();
+            let drained = tokio::time::timeout(
+                Duration::from_secs(15),
+                tokio::task::spawn_blocking(move || manager.pause_all_and_wait(Duration::from_millis(40))),
+            )
+            .await
+            .expect("bounded pause_all_and_wait must return before safety timeout")
+            .unwrap();
             assert!(!drained, "stuck worker must cause bounded timeout to return false");
-            assert!(started.elapsed() < Duration::from_secs(1), "timeout must stay bounded");
 
             release.open();
             let manager = s.manager.clone();
@@ -11234,13 +11309,13 @@ exec sleep 60
 
                 let mut archive = new_archive(&s);
                 archive.account.sign_in = true;
-                let started = Instant::now();
                 let task = s.manager.add_archive(archive);
                 let done = wait_for(&s.manager, task.id, |st| matches!(st, State::Completed | State::Failed(_))).await;
 
                 assert_eq!(done.state, State::Completed, "status {status} first start must recover");
-                assert!(
-                    started.elapsed() < Duration::from_secs(5),
+                assert_eq!(
+                    s.manager.archive_backoff_entered(),
+                    0,
                     "status {status} must not sleep through RETRY_WAITS"
                 );
                 assert_eq!(calls.lock().unwrap().len(), 2, "status {status}: must re-list once");
