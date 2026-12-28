@@ -2313,7 +2313,8 @@ mod tests {
     }
 
     async fn wait_for(manager: &Manager, id: u64, want: impl Fn(&State) -> bool) -> Task {
-        for _ in 0..400 {
+        // A minute, and only a stuck download uses it up: a busy Windows runner needs over ten seconds for a hundred files
+        for _ in 0..2400 {
             if let Some(task) = manager.get(id).filter(|t| want(&t.state)) {
                 return task;
             }
