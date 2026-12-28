@@ -12,11 +12,64 @@ from gallery_dl import config as gdl_config
 from gallery_dl import exception as gdl_exception
 from gallery_dl import extractor as gdl_extractor
 from gallery_dl.extractor.message import Message
+from requests.adapters import HTTPAdapter
+
+from . import search as s
 
 # gallery-dl keeps its settings in one global place, including which sign-in to use. Only one lookup may use it
 # at a time, or a post looked up while an account is being listed could reset the listing's settings or borrow
 # its sign-in.
 LOCK = threading.Lock()
+
+
+class _PublicRequestsAdapter(HTTPAdapter):
+    """Fresh HTTPAdapter preserving gallery-dl's TLS/source settings while pinning direct connections to public IPs."""
+
+    def __init__(self, ssl_context=None, source_address=None):
+        self.ssl_context = ssl_context
+        self.source_address = source_address
+        super().__init__()
+
+    def init_poolmanager(self, *args, **kwargs):
+        if self.ssl_context is not None:
+            kwargs['ssl_context'] = self.ssl_context
+        if self.source_address is not None:
+            kwargs['source_address'] = self.source_address
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {'http': s._PublicHTTPPool, 'https': s._PublicHTTPSPool}
+
+    def proxy_manager_for(self, *args, **kwargs):
+        if self.ssl_context is not None:
+            kwargs['ssl_context'] = self.ssl_context
+        if self.source_address is not None:
+            kwargs['source_address'] = self.source_address
+        return super().proxy_manager_for(*args, **kwargs)
+
+
+def _pin_public_session(session):
+    if session is None or not hasattr(session, 'mount') or not hasattr(session, 'adapters'):
+        return
+    for prefix in ('http://', 'https://'):
+        existing = session.adapters.get(prefix)
+        adapter = _PublicRequestsAdapter(
+            ssl_context=getattr(existing, 'ssl_context', None),
+            source_address=getattr(existing, 'source_address', None),
+        )
+        session.mount(prefix, adapter)
+
+
+def _pin_public(extractor):
+    if getattr(extractor, 'session', None) is not None:
+        _pin_public_session(extractor.session)
+    init_session = getattr(extractor, '_init_session', None)
+    if callable(init_session):
+        def _public_init_session(*args, **kwargs):
+            result = init_session(*args, **kwargs)
+            _pin_public_session(getattr(extractor, 'session', None))
+            return result
+
+        extractor._init_session = _public_init_session
+
 
 # gallery-dl's names for the sites whose posts can hold pictures.
 POST_SITES = ('instagram', 'twitter', 'pinterest')
@@ -37,21 +90,22 @@ _VIDEO_EXTENSIONS = ('mp4', 'mov', 'm4v', 'webm')
 _AUDIO_EXTENSIONS = ('mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav')
 
 
-def items_of(url, cache_dir, cookie_file=None, find=None):
+def items_of(url, cache_dir, cookie_file=None, find=None, public=False):
     """Returns (meta, items) for the post at [url], or None when gallery-dl has nothing for the link.
 
     [meta] is gallery-dl's description of the post (caption, author); each item is a dict the app reads
     (url, kind, ext, width, height, http_headers). [find] stands in for gallery-dl's lookup in tests.
+    When [public] is true, outbound HTTP(S) connections are pinned to public IP addresses.
     """
     from .extract import canonicalize_url
 
     url = canonicalize_url(url)
     with LOCK:
         _configure(cache_dir, cookie_file)
-        return _list(url, find or gdl_extractor.find, hops=1)
+        return _list(url, find or gdl_extractor.find, hops=1, public=public)
 
 
-def resolve_pin(url, cache_dir, cookie_file=None, find=None):
+def resolve_pin(url, cache_dir, cookie_file=None, find=None, public=False):
     """Expands a pin.it short link to its verified Pinterest /pin/ URL, or None when it leads elsewhere.
 
     [find] stands in for gallery-dl's lookup in tests.
@@ -61,13 +115,15 @@ def resolve_pin(url, cache_dir, cookie_file=None, find=None):
         extractor = (find or gdl_extractor.find)(url)
         if extractor is None or extractor.category != 'pinterest':
             return None
+        if public:
+            _pin_public(extractor)
         for message in extractor:
             if message[0] == Message.Queue:
                 return message[1] if _is_pin(message[1]) else None
         return None
 
 
-def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None):
+def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None, public=False):
     """Expands an Instagram /share/ link to its verified canonical media URL, or None when it leads elsewhere.
 
     Raises gallery_dl.exception.AuthRequired when Instagram redirects to a login or challenge page.
@@ -83,6 +139,8 @@ def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None):
         extractor = (find or gdl_extractor.find)(url)
         if extractor is None or extractor.category != 'instagram' or not callable(getattr(extractor, 'request_location', None)):
             return None
+        if public:
+            _pin_public(extractor)
         initialize = getattr(extractor, 'initialize', None)
         if callable(initialize):
             initialize()
@@ -105,10 +163,12 @@ def resolve_instagram_share(url, cache_dir, cookie_file=None, find=None):
 _X_HOSTS = ('x.com', 'twitter.com')
 
 
-def _list(url, find, hops):
+def _list(url, find, hops, public=False):
     extractor = find(url)
     if extractor is None or (extractor.category not in POST_SITES and not (hops and extractor.category == 'tco')):
         return None
+    if public:
+        _pin_public(extractor)
     if extractor.category == 'pinterest':
         _prefer_plain_videos(extractor)
 
@@ -116,7 +176,7 @@ def _list(url, find, hops):
     for message in extractor:
         if message[0] == Message.Queue and hops and not items and _can_follow(extractor.category, message[1]):
             # A pin.it or t.co short link stands for the post it leads to; other targets are ignored.
-            return _list(message[1], find, hops - 1)
+            return _list(message[1], find, hops - 1, public=public)
         if message[0] != Message.Url or extractor.category == 'tco':
             continue
         file_url = plain_address(message[1], message[2])
