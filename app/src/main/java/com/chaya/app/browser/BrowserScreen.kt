@@ -1621,12 +1621,13 @@ internal fun createChayaWebView(
             val route = ExternalLinks.route(url, hasGesture, isRedirect, lastTapAt?.let { now - it })
             if (route == ExternalLinks.Route.WEB) return false
             if (route == ExternalLinks.Route.BLOCK) return true
+            // A tap on the page that opens an external app (like the Play Store) or a magnet: torrent link, not a link
+            // they tapped: an ad's or page script's doing.
+            if (!adBlock.appLinkAsked(url, isRedirect)) return true
             if (TorrentLink.isOne(url)) {
                 callbacks.onOpenInNewTab(url)
                 return true
             }
-            // A tap on the page that sends the person to the Play Store, not a link they tapped: an ad's doing.
-            if (!adBlock.appLinkAsked(url, isRedirect)) return true
             val opened = ExternalLinks.intentFor(url)?.let { intent ->
                 runCatching { context.startActivity(intent) }.isSuccess
             } == true
