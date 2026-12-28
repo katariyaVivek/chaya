@@ -278,6 +278,7 @@ jobs:
           install_runtime_only: true
           install_lavapipe: true
           cache: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
       # Where Chaya looks for vulkan-1.dll (System32, then the PATH), as a graphics driver would put it.
       - name: Put Vulkan's runtime on the PATH
