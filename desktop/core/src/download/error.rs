@@ -22,6 +22,8 @@ pub enum DownloadError {
     CantWrite,
     /// The server said the file was complete before it was.
     Incomplete,
+    /// The file sent by the server was larger than expected.
+    SizeExceeded,
     /// Picture and sound arrived, but could not be put together into one file.
     CouldNotJoin,
     /// A stream arrived, but could not be copied into an MP4.
@@ -64,6 +66,7 @@ impl DownloadError {
                 "Chaya couldn't write the file to its folder. Check folder access and try again.".into()
             }
             DownloadError::Incomplete => "The download ended before the whole file arrived.".into(),
+            DownloadError::SizeExceeded => "The file from the server was larger than expected.".into(),
             DownloadError::CouldNotJoin => "Chaya couldn't join the picture and sound into one file.".into(),
             DownloadError::CouldNotConvert => "Chaya couldn't save the stream as a file.".into(),
             DownloadError::UnreadableStream => "Chaya couldn't read this stream.".into(),
@@ -148,6 +151,8 @@ mod tests {
             "Chaya couldn't write the file to its folder. Check folder access and try again."
         );
         assert!(DownloadError::Network.retryable());
+        assert!(DownloadError::SizeExceeded.retryable() && !DownloadError::SizeExceeded.address_expired());
+        assert_eq!(DownloadError::SizeExceeded.message(), "The file from the server was larger than expected.");
         assert!(!DownloadError::Protected.retryable(), "a protected stream stays protected");
         assert!(!DownloadError::SignInNeeded(Platform::Instagram).retryable(), "the same listing finds the same");
         assert!(DownloadError::SignInAgain(Platform::Instagram).retryable(), "once signed in again, it lists");
@@ -174,6 +179,7 @@ mod tests {
             DownloadError::StorageFull,
             DownloadError::CantWrite,
             DownloadError::Incomplete,
+            DownloadError::SizeExceeded,
             DownloadError::CouldNotJoin,
             DownloadError::CouldNotConvert,
             DownloadError::UnreadableStream,
@@ -210,6 +216,7 @@ mod tests {
             DownloadError::StorageFull,
             DownloadError::CantWrite,
             DownloadError::Incomplete,
+            DownloadError::SizeExceeded,
             DownloadError::CouldNotJoin,
             DownloadError::CouldNotConvert,
             DownloadError::UnreadableStream,
