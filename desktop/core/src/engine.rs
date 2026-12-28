@@ -644,12 +644,15 @@ import os, time
 with open(os.path.join(os.path.dirname(__file__), "started"), "w") as f:
     f.write("1")
 time.sleep(30)
+with open(os.path.join(os.path.dirname(__file__), "finished"), "w") as f:
+    f.write("1")
 "#,
             LOOKUP_TIMEOUT,
         ) else {
             return;
         };
         let started_marker = dir.path().join("started");
+        let finished_marker = dir.path().join("finished");
         let moon = Query { words: "moon".into(), ..Query::default() };
         let cancel = cancel_flag();
         let stop = CancelOnDrop::new(cancel.clone());
@@ -660,14 +663,13 @@ time.sleep(30)
                 assert!(Instant::now() < deadline, "slow file search never started");
                 thread::sleep(Duration::from_millis(10));
             }
-            let cancelled_at = Instant::now();
             drop(stop);
-            cancelled_at
         });
         assert!(slow.search_files(Place::Archive, &moon, &cancel).is_err());
-        let cancelled_at = stopping.join().unwrap();
+        stopping.join().unwrap();
         assert!(started_marker.is_file(), "child process must have started before cancellation");
-        assert!(cancelled_at.elapsed() < Duration::from_secs(10), "stopped, not waited for");
+        assert!(!finished_marker.exists(), "stopped, not waited for");
+        assert_eq!(slow.registry.active_count(), 0, "registry entry must be cleaned up");
 
         let Some((broken, _dir)) = fake_engine("raise SystemExit(3)", LOOKUP_TIMEOUT) else {
             return;
@@ -829,13 +831,27 @@ print(json.dumps({"media": {"title": " ".join(sys.argv[1:]), "formats": []}}))
 
     #[test]
     fn a_lookup_that_runs_too_long_is_stopped() {
-        let Some((engine, _dir)) = fake_engine("import time\ntime.sleep(30)", Duration::from_millis(500)) else {
+        let Some((engine, dir)) = fake_engine(
+            r#"
+import os, time
+time.sleep(30)
+with open(os.path.join(os.path.dirname(__file__), "finished"), "w") as f:
+    f.write("1")
+"#,
+            Duration::from_millis(500),
+        ) else {
             return;
         };
-        let started = Instant::now();
+        let finished_marker = dir.path().join("finished");
         let failure = engine.look_up("https://youtu.be/x").unwrap_err();
         assert_eq!(failure.kind, FailureKind::Network);
-        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+        assert!(
+            failure.detail.as_deref().is_some_and(|d| d.contains("took longer than")),
+            "expected timeout failure detail, got {:?}",
+            failure.detail
+        );
+        assert!(!finished_marker.exists(), "timed-out child must be terminated before finishing its sleep");
+        assert_eq!(engine.registry.active_count(), 0, "registry entry must be cleaned up");
     }
 
     #[test]
@@ -911,18 +927,18 @@ time.sleep(30)
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let cancelled_at = Instant::now();
             trigger.store(true, Ordering::Release);
-            cancelled_at
         });
 
         let result = engine.look_up_with_cancel(&pid_file.display().to_string(), &flag);
-        let cancelled_at = stopper.join().unwrap();
-        let elapsed = cancelled_at.elapsed();
+        stopper.join().unwrap();
 
-        assert!(result.is_err(), "cancelled lookup must return Err");
-        // Far below the 20 s timeout, which also returns Err, with room for a busy runner.
-        assert!(elapsed < Duration::from_secs(5), "the cancel did not stop the engine, took {elapsed:?}");
+        let failure = result.expect_err("cancelled lookup must return Err");
+        assert_eq!(
+            failure.detail.as_deref(),
+            Some("The lookup was cancelled."),
+            "cancel must stop the engine with cancellation rather than timing out"
+        );
         assert_eq!(engine.registry.active_count(), 0, "registry entry must be cleaned up");
     }
 
@@ -937,6 +953,8 @@ out = args[args.index("--out") + 1]
 with open(out + ".started", "w") as f:
     f.write("1")
 time.sleep(30)
+with open(out + ".finished", "w") as f:
+    f.write("1")
 "#,
             Duration::from_secs(20),
         ) else {
@@ -944,6 +962,7 @@ time.sleep(30)
         };
         let list_path = dir.path().join("list.jsonl");
         let started_marker = dir.path().join("list.jsonl.started");
+        let finished_marker = dir.path().join("list.jsonl.finished");
         let flag = cancel_flag();
         let trigger = flag.clone();
         let stopper = thread::spawn(move || {
@@ -953,9 +972,7 @@ time.sleep(30)
                 }
                 thread::sleep(Duration::from_millis(10));
             }
-            let cancelled_at = Instant::now();
             trigger.store(true, Ordering::Release);
-            cancelled_at
         });
 
         let request = ListRequest {
@@ -965,10 +982,11 @@ time.sleep(30)
             cancel: flag,
         };
         let result = engine.list_profile(&request, None);
-        let cancelled_at = stopper.join().unwrap();
+        stopper.join().unwrap();
 
         assert_eq!(result, Ok(Listed::Stopped));
-        assert!(cancelled_at.elapsed() < Duration::from_secs(5), "took {:?}", cancelled_at.elapsed());
+        assert!(!finished_marker.exists(), "cancelled child must be terminated before finishing its sleep");
+        assert_eq!(engine.registry.active_count(), 0, "registry entry must be cleaned up");
     }
 
     #[test]
