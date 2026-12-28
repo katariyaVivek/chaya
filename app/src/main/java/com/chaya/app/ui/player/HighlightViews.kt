@@ -5,7 +5,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.chaya.app.subtitles.Finding
 import com.chaya.app.subtitles.FoundHighlights
 import com.chaya.app.subtitles.Highlight
+import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.assertiveLiveRegion
 import com.chaya.app.ui.components.politeLiveRegion
@@ -79,6 +83,7 @@ fun spanOf(highlight: Highlight) = "${clockOf(highlight.start)}–${clockOf(high
  * is removed, so *Make clips of all* makes clips of the rest. Under them, how many to find and *Find highlights*
  * (again), or how it is going with *Stop*.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HighlightsSheet(
     found: FoundHighlights?,
@@ -188,8 +193,16 @@ fun HighlightsSheet(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(onClick = { onFind(count) }, shape = CircleShape, color = NightInk) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = { onFind(count) },
+                        shape = CircleShape,
+                        color = NightInk,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    ) {
                         Text(
                             if (found == null) "Find highlights" else "Find again",
                             color = NightGround,
@@ -197,7 +210,10 @@ fun HighlightsSheet(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    TextButton(onClick = onSetUp) { Text("AI model", color = NightMuted) }
+                    TextButton(
+                        onClick = onSetUp,
+                        modifier = Modifier.align(Alignment.CenterVertically).defaultMinSize(minHeight = MinTouchTarget),
+                    ) { Text("AI model", color = NightMuted) }
                 }
                 Text(
                     "Your own AI model reads the subtitles and picks the moments that stand on their own.",

@@ -2,6 +2,7 @@ package com.chaya.app.downloads
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -9,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +38,7 @@ import com.chaya.app.ui.components.headingSemantics
 import com.chaya.app.ui.player.clockOf
 import com.chaya.app.ui.theme.ChayaIcons
 import com.chaya.app.ui.theme.PageMargin
+import com.chaya.app.ui.theme.isLargeText
 
 /**
  * "Said 12 times in 3 videos", "Said once in 1 video": how often the words searched for are said; or, when they never
@@ -95,6 +97,7 @@ fun SaidRow(results: LineSearch.Results, onClick: () -> Unit, modifier: Modifier
 fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val videos = results.hits.groupBy { it.id }.values.toList()
+    val largeText = isLargeText()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -128,22 +131,42 @@ fun SaidSheet(results: LineSearch.Results, onPlay: (LineSearch.Hit) -> Unit, onD
                     )
                 }
                 itemsIndexed(hits, key = { index, hit -> "line:${hit.id}:$index" }) { _, hit ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = MinTouchTarget)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClickLabel = "Play from here") { onPlay(hit) }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Text(
-                            text = clockOf(hit.start),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(56.dp).padding(top = 2.dp),
-                        )
-                        Text(text = markedText(hit), style = MaterialTheme.typography.bodyMedium)
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = MinTouchTarget)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Play from here") { onPlay(hit) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                    if (largeText) {
+                        Column(
+                            modifier = rowModifier,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = clockOf(hit.start),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 56.dp),
+                            )
+                            Text(text = markedText(hit), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else {
+                        Row(
+                            modifier = rowModifier,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = clockOf(hit.start),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(min = 56.dp).padding(top = 2.dp),
+                            )
+                            Text(text = markedText(hit), style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
             }

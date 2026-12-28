@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -139,6 +140,7 @@ import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.PlayerBackdrop
+import com.chaya.app.ui.theme.isLargeText
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -800,7 +802,7 @@ private fun PlayerScreenContent(
                             fixing = index
                         },
                         // Clear of the controls floating at the foot
-                        bottomPadding = 150.dp,
+                        bottomPadding = if (isLargeText()) 200.dp else 150.dp,
                         modifier = Modifier.weight(1f),
                     )
                 } else if (source.cached == null && Whisper.available) {
@@ -1541,6 +1543,8 @@ internal fun ElapsedClock(
         clockOf(atMsProvider()),
         color = NightInk,
         style = MaterialTheme.typography.titleSmall,
+        maxLines = 1,
+        softWrap = false,
         modifier = modifier,
     )
 }
@@ -1594,22 +1598,52 @@ internal fun Controls(
     ) {
         Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp)) {
             SeekBar(atMsProvider, lengthMs, marks, actions, Modifier.fillMaxWidth(), spans)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ElapsedClock(atMsProvider = atMsProvider, modifier = Modifier.width(56.dp))
-                SkipButton(forward = false, onClick = actions.onBack)
-                PlayButton(playing, 52.dp, actions.onPlayPause)
-                SkipButton(forward = true, onClick = actions.onForward)
-                Text(
-                    if (lengthMs > 0) clockOf(lengthMs) else "",
-                    color = NightMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.width(56.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                )
+            if (isLargeText()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ElapsedClock(atMsProvider = atMsProvider, modifier = Modifier.widthIn(min = 56.dp))
+                    Text(
+                        if (lengthMs > 0) clockOf(lengthMs) else "",
+                        color = NightMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 56.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SkipButton(forward = false, onClick = actions.onBack)
+                    PlayButton(playing, 52.dp, actions.onPlayPause)
+                    SkipButton(forward = true, onClick = actions.onForward)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ElapsedClock(atMsProvider = atMsProvider, modifier = Modifier.widthIn(min = 56.dp))
+                    SkipButton(forward = false, onClick = actions.onBack)
+                    PlayButton(playing, 52.dp, actions.onPlayPause)
+                    SkipButton(forward = true, onClick = actions.onForward)
+                    Text(
+                        if (lengthMs > 0) clockOf(lengthMs) else "",
+                        color = NightMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 56.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                }
             }
         }
     }
@@ -1758,7 +1792,7 @@ internal fun UprightMakeSubtitlesContainer(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 150.dp),
+            .padding(bottom = if (isLargeText()) 200.dp else 150.dp),
         content = content,
     )
 }

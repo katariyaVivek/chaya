@@ -173,8 +173,16 @@ fun MakeSubtitlesCard(
                             color = NightMuted,
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Surface(onClick = { onMake(partial.engine) }, shape = CircleShape, color = NightInk) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                onClick = { onMake(partial.engine) },
+                                shape = CircleShape,
+                                color = NightInk,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            ) {
                                 Text(
                                     "Resume · ${partial.percent}%",
                                     color = NightGround,
@@ -182,7 +190,10 @@ fun MakeSubtitlesCard(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             }
-                            TextButton(onClick = onStartOver) { Text("Start over", color = NightInk, style = MaterialTheme.typography.titleSmall) }
+                            TextButton(
+                                onClick = onStartOver,
+                                modifier = Modifier.align(Alignment.CenterVertically).defaultMinSize(minHeight = MinTouchTarget),
+                            ) { Text("Start over", color = NightInk, style = MaterialTheme.typography.titleSmall) }
                         }
                         return@Column
                     }

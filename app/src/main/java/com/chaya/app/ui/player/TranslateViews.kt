@@ -45,6 +45,7 @@ import com.chaya.app.ui.theme.NightInk
 import com.chaya.app.ui.theme.NightMuted
 import com.chaya.app.ui.theme.NightOutlineVariant
 import com.chaya.app.ui.theme.StageAmber
+import com.chaya.app.ui.theme.isLargeText
 import java.util.Locale
 
 /** The languages offered to translate into: the phone's own first, then the most spoken, each once. */
@@ -123,8 +124,16 @@ fun TranslateSheet(
             }
             else -> {
                 if (state is Translating.Failed) Text(state.message, color = NightInk, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.assertiveLiveRegion())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(onClick = { onTranslate(to) }, shape = CircleShape, color = NightInk) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = { onTranslate(to) },
+                        shape = CircleShape,
+                        color = NightInk,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    ) {
                         Text(
                             "Translate",
                             color = NightGround,
@@ -132,7 +141,10 @@ fun TranslateSheet(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    TextButton(onClick = onSetUp) { Text("AI model", color = NightMuted) }
+                    TextButton(
+                        onClick = onSetUp,
+                        modifier = Modifier.align(Alignment.CenterVertically).defaultMinSize(minHeight = MinTouchTarget),
+                    ) { Text("AI model", color = NightMuted) }
                 }
                 Text(
                     "Your own AI model translates it, with the title and the whole transcript for names and terms. " +
@@ -165,7 +177,11 @@ fun TranslateSheet(
             if (shownAt != null && shown != null) {
                 val original = languageName(from)
                 val translated = languageName(shown.to)
-                Row(modifier = Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     PlaceChip("$original and $translated", translations.place == TranslationPlace.UNDER) { onPlace(TranslationPlace.UNDER) }
                     PlaceChip("$translated only", translations.place == TranslationPlace.INSTEAD) { onPlace(TranslationPlace.INSTEAD) }
                 }
@@ -193,6 +209,7 @@ private fun PlaceChip(label: String, chosen: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         containerColor = if (chosen) NightInk else NightContainer,
         contentColor = if (chosen) NightGround else NightInk,
+        modifier = if (isLargeText()) Modifier.defaultMinSize(minHeight = MinTouchTarget) else Modifier,
     )
 }
 

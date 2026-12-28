@@ -184,9 +184,11 @@ class UprightMakeSubtitlesScrollTest {
 
         composeRule.onNodeWithText("Groq").performScrollTo()
         val controlsTop = composeRule.onNodeWithTag("floating-controls").getBoundsInRoot().top
-        repeat(6) {
+        repeat(10) {
             if (composeRule.onNodeWithText("Groq").getBoundsInRoot().bottom > controlsTop) {
-                swipeCardUp()
+                composeRule.onNodeWithTag("make-subtitles-scroll").performTouchInput {
+                    swipeUp(startY = height * 0.35f, endY = height * 0.15f, durationMillis = 300)
+                }
             }
         }
         composeRule.onNodeWithText("Groq").assertIsDisplayed().performClick()
