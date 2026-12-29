@@ -13,6 +13,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 from gallery_dl import exception as gdl_exception
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.instagram import InstagramIE
+from yt_dlp.extractor.twitter import TwitterIE
 from yt_dlp.utils import GeoRestrictedError
 
 from . import jsc_provider  # noqa: F401  (importing registers the embedded JavaScript challenge solver)
@@ -116,11 +117,14 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
     if referer:
         options['http_headers'] = {'Referer': referer}
     instagram = _KeepingInstagramIE() if _is_instagram(url) else None
+    twitter = _KeepingTwitterIE() if _is_x(url) else None
 
     try:
         with _ytdlp(options, page) as ydl:
             if instagram:
                 ydl.add_info_extractor(instagram)
+            if twitter:
+                ydl.add_info_extractor(twitter)
             if not referer and not _is_pinterest(url) and not _is_direct_media(url) and not _has_dedicated_extractor(ydl, url):
                 if page:
                     return _on_page(url, options, fragments, subtitles)
@@ -159,6 +163,13 @@ def extract(url, cache_dir, cookie_file=None, js_runtime=None, fragments=False, 
             post, _ = _post_or_none(url, cache_dir, cookie_file, public=page)
             if post:
                 return _media_json(post, page)
+        # yt-dlp pulls a quoted tweet's single video into the result even when the outer tweet holds only photos.
+        if info.get('extractor_key') == 'Twitter' and _is_x_photo_only(twitter, url, info.get('webpage_url')):
+            post, fallback_error = _post_or_none(url, cache_dir, cookie_file, public=page)
+            if post:
+                return _media_json(post, page)
+            if fallback_error and fallback_error['error']['kind'] in _ACTIONABLE_FALLBACK_KINDS:
+                return json.dumps(fallback_error)
         # yt-dlp sees only the first video of a Pinterest story pin. A pin that only shows a video from elsewhere
         # (YouTube, Vimeo) is that site's video, and is left as yt-dlp found it.
         if _is_pinterest(url) and info.get('extractor_key') == 'Pinterest':
@@ -264,6 +275,52 @@ def _instagram_post_or_none(instagram):
     media.update(posts.describe(meta, items))
     media.update({'is_live': False, 'formats': [], 'items': items})
     return media
+
+
+class _KeepingTwitterIE(TwitterIE):
+    """yt-dlp's Twitter extractor, keeping the outer tweet it read. yt-dlp pulls a quoted tweet's video into a
+    single-video result even when the outer tweet holds only photos; [status] lets `extract` tell them apart."""
+
+    status = None
+
+    @classmethod
+    def ie_key(cls):
+        # Stands in for yt-dlp's own, under its name.
+        return 'Twitter'
+
+    def _extract_status(self, twid, *args, **kwargs):
+        status = super()._extract_status(twid, *args, **kwargs)
+        self.status = status
+        return status
+
+
+_X_VIDEO_INDEX_RE = re.compile(r'/video/\d+/?$', re.IGNORECASE)
+
+
+def _is_x_video_index(url):
+    return isinstance(url, str) and bool(_X_VIDEO_INDEX_RE.search(urlparse(url).path or ''))
+
+
+def _is_x_photo_only(twitter, url, webpage_url=None):
+    """Whether the outer tweet read by [twitter] holds only photos (no video or animated_gif of its own) and
+    the request does not ask for an explicit `/video/<index>` suffix. Returns False on unrecognized shapes."""
+    if twitter is None or not isinstance(twitter.status, dict):
+        return False
+    if _is_x_video_index(url) or _is_x_video_index(webpage_url):
+        return False
+    status = twitter.status
+    if 'mediaDetails' in status or 'quoted_tweet' in status:
+        # Syndication payloads merge quoted_tweet media into extended_entities.media; mediaDetails is outer-only.
+        media = status.get('mediaDetails')
+    else:
+        extended = status.get('extended_entities')
+        media = extended.get('media') if isinstance(extended, dict) else None
+    if not isinstance(media, list) or not media:
+        return False
+    if any(not isinstance(item, dict) for item in media):
+        return False
+    types = [item.get('type') for item in media]
+    return all(isinstance(kind, str) and kind == 'photo' for kind in types)
 
 
 def _is_instagram(url):
