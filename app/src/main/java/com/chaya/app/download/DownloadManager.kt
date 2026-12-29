@@ -1101,8 +1101,13 @@ class DownloadManager(
         var activeListing: Listing? = null
         var activeJoin: Job? = null
         var activePack: Job? = null
+        var activeSaving: Saving? = null
         val current = synchronized(lockOf(id)) {
-            savingAsFile.remove(id)?.cancel()
+            savingAsFile[id]?.let { saving ->
+                saving.phase = ExportPhase.DELETING
+                saving.job?.cancel()
+                activeSaving = saving
+            }
             trackSets.merge(id, 1L, Long::plus)
             newRun(id)
             refreshedRuns.remove(id)
@@ -1137,23 +1142,26 @@ class DownloadManager(
         } else {
             downloader.cancel(id)
         }
-        if (current != null && current.isStream) {
-            obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
-        } else if (current != null) {
-            existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
-        } else {
-            streamDownloader?.deleteStream(id)
-            engineStreamDownloader?.deleteStream(id)
+        if (activeSaving == null) {
+            deleteStreamFor(current, id)
         }
         val keepArchiveFolder = activeListing != null
         scope.launch {
             // Before the wait: an app closed during it must not bring the deleted download back, or keep its files.
             rowWrites.withLock { dao.delete(id) }
             try {
-                if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
+                if (current != null && activeSaving == null) {
+                    deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
+                }
                 current?.exportedUri?.let { u -> galleryExporter.delete(u) }
                 // A writer still closing can put a file back; once it has gone, nothing does.
                 downloader.awaitIdle(id)
+                activeSaving?.let { saving ->
+                    saving.job?.join()
+                    saving.partial?.let { runCatching { it.delete() } }
+                    synchronized(lockOf(id)) { savingAsFile.remove(id, saving) }
+                    deleteStreamFor(current, id)
+                }
                 activeJoin?.join()
                 activePack?.join()
                 if (current != null) deleteFilesOf(current, keepArchiveFolder = keepArchiveFolder)
@@ -1170,6 +1178,18 @@ class DownloadManager(
                     current?.filePath?.let { releaseReservedPath(File(it)) }
                 }
             }
+        }
+    }
+
+    private fun deleteStreamFor(current: DownloadTask?, id: Long) {
+        onDeleteStream(id)
+        if (current != null && current.isStream) {
+            obtainStreamDownloader(current.usesCookieFreeStreamDownloader()).deleteStream(id)
+        } else if (current != null) {
+            existingStreamDownloader(current.usesCookieFreeStreamDownloader())?.deleteStream(id)
+        } else {
+            streamDownloader?.deleteStream(id)
+            engineStreamDownloader?.deleteStream(id)
         }
     }
 
@@ -1202,21 +1222,19 @@ class DownloadManager(
         }
     }
 
-    /** Removes any `*.saving` partial files associated with [t] (whether or not `filePath` was assigned yet). */
+    /** Removes any `*.saving` partial files belonging to [t] without touching sibling tasks. */
     private fun deleteSavingFilesFor(t: DownloadTask) {
         t.filePath?.let { p -> runCatching { File("$p$SAVING_SUFFIX").delete() } }
         if (t.isStream) {
+            val taskMarker = ".task-${t.id}-"
             val base = sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" })
-            val exact = "$base.mp4$SAVING_SUFFIX"
-            val numberedPrefix = "$base ("
-            val numberedSuffix = ").mp4$SAVING_SUFFIX"
+            val exactLegacy = "$base.mp4$SAVING_SUFFIX"
             saveDir.listFiles().orEmpty().forEach { file ->
                 if (!file.isFile) return@forEach
                 val name = file.name
-                val matchesNumbered = name.startsWith(numberedPrefix) &&
-                    name.endsWith(numberedSuffix) &&
-                    name.substring(numberedPrefix.length, name.length - numberedSuffix.length).all { it.isDigit() }
-                if (name == exact || matchesNumbered) {
+                if (name.contains(taskMarker) && name.endsWith(SAVING_SUFFIX)) {
+                    runCatching { file.delete() }
+                } else if (name == exactLegacy) {
                     val targetPath = file.absolutePath.removeSuffix(SAVING_SUFFIX)
                     val activeElsewhere = synchronized(fileNameLock) { targetPath in reservedPaths }
                     if (!activeElsewhere) {
@@ -2603,12 +2621,31 @@ class DownloadManager(
     // Streams saved as files
     // ------------------------------------------------------------------ //
 
-    /** Exports running now, by task, so a pause, cancel or delete can stop them. */
-    private val savingAsFile = ConcurrentHashMap<Long, Job>()
+    /** Single-value lifecycle phase for an in-flight stream MP4 export; mutated only under [lockOf]. */
+    private enum class ExportPhase { RUNNING, STOPPING, DELETING }
+
+    /**
+     * Per-task MP4 export handle, synchronized under [lockOf] (matching [Join] and [Pack]).
+     * Kept in [savingAsFile] across [ExportPhase.STOPPING] and [ExportPhase.DELETING] until [job] has wound down.
+     */
+    private class Saving(
+        var phase: ExportPhase = ExportPhase.RUNNING,
+        var job: Job? = null,
+        var stopJob: Job? = null,
+        var partial: File? = null,
+    )
+
+    /** Exports running or unwinding now, by task, so a pause, cancel, retry or delete coordinates cleanly. */
+    private val savingAsFile = ConcurrentHashMap<Long, Saving>()
+    private val savingToken = AtomicLong(0)
 
     /** Called by [saveStreamAsFile] right after [StreamExporter.export] returns and before finalization takes the lock. */
     @VisibleForTesting
     internal var beforeSaveFinalize: (Long) -> Unit = {}
+
+    /** Called right before [deleteStreamFor] removes a task's Media3 cached stream. */
+    @VisibleForTesting
+    internal var onDeleteStream: (Long) -> Unit = {}
 
     private var browserExporter: StreamExporter? = null
     private var engineExporter: StreamExporter? = null
@@ -2634,57 +2671,100 @@ class DownloadManager(
      */
     fun saveAsFile(id: Long) {
         runAfterRestore {
-            val t = find(id) ?: return@runAfterRestore
-            if (!t.canSaveAsFile) return@runAfterRestore
-            startSavingAsFile(id)
+            val shouldStart = synchronized(lockOf(id)) {
+                val t = find(id) ?: return@synchronized false
+                t.canSaveAsFile || (t.isStream && t.filePath == null && savingAsFile[id]?.phase == ExportPhase.STOPPING)
+            }
+            if (shouldStart) startSavingAsFile(id)
         }
     }
 
     private fun startSavingAsFile(id: Long) {
-        val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id) }
-        if (savingAsFile.putIfAbsent(id, job) != null) {
-            job.cancel()
-            return
+        var toStart: Job? = null
+        val waitFor: Job? = synchronized(lockOf(id)) {
+            val existing = savingAsFile[id]
+            when (existing?.phase) {
+                null -> {
+                    val handle = Saving(ExportPhase.RUNNING)
+                    val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id, handle) }
+                    handle.job = job
+                    savingAsFile[id] = handle
+                    toStart = job
+                    null
+                }
+                ExportPhase.RUNNING, ExportPhase.DELETING -> null
+                ExportPhase.STOPPING -> existing.stopJob ?: existing.job
+            }
         }
-        job.invokeOnCompletion { savingAsFile.remove(id, job) }
-        job.start()
+        toStart?.start()
+        if (waitFor != null) {
+            scope.launch {
+                waitFor.join()
+                val nextJob = synchronized(lockOf(id)) {
+                    val t = find(id) ?: return@synchronized null
+                    if (!t.isStream || t.filePath != null || savingAsFile[id] != null) return@synchronized null
+                    val handle = Saving(ExportPhase.RUNNING)
+                    val job = scope.launch(start = CoroutineStart.LAZY) { saveStreamAsFile(id, handle) }
+                    handle.job = job
+                    savingAsFile[id] = handle
+                    job
+                }
+                nextJob?.start()
+            }
+        }
     }
 
     /**
-     * Exports the cached stream to `<name>.mp4.saving`, renames it once Media3 is done and the file checks out,
-     * removes the cached copy and completes the task with the file, which then goes to Movies like any other
-     * download. Whatever goes wrong, the cached copy stays, so the stream still plays and can be saved again.
+     * Exports the cached stream to `<base>.task-<id>-<token>.mp4.saving`, renames it once Media3 is done and the file
+     * checks out, removes the cached copy and completes the task with the file, which then goes to Movies like any
+     * other download. Whatever goes wrong, the cached copy stays, so the stream still plays and can be saved again.
      */
-    private suspend fun saveStreamAsFile(id: Long) {
-        ready.await()
-        val t = find(id) ?: return
-        val activeExporter = exporterFor(t)
-        val cached = activeExporter.cachedBytes(id)
-        if (cached == null) {
-            keepInCache(id, "Plays in Chaya · not all of it is downloaded, so it can't be saved as MP4")
-            return
-        }
-        // Both copies exist for a while: the cached pieces and the new file.
-        if (freeBytes(saveDir) < cached + MIN_FREE_BYTES_TO_START) {
-            keepInCache(id, "Plays in Chaya · not enough space to save it as MP4")
-            return
-        }
-        val currentJob = coroutineContext[Job]
-        val output = reserveFileName(sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" }) + ".mp4")
-        val reserved = mutableListOf(output)
+    private suspend fun saveStreamAsFile(id: Long, handle: Saving) {
+        val reserved = mutableListOf<File>()
         // Once each: a name given back may be another download's a moment later
         fun giveNamesBack() {
             reserved.forEach(::releaseReservedPath)
             reserved.clear()
         }
+        var committedExporter: StreamExporter? = null
         try {
-            val partial = File("${output.path}$SAVING_SUFFIX")
-            apply(t.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+            ready.await()
+            val t = synchronized(lockOf(id)) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized null
+                find(id)
+            } ?: return
+            val activeExporter = exporterFor(t)
+            val cached = activeExporter.cachedBytes(id)
+            if (cached == null) {
+                finishKeepInCache(id, handle, "Plays in Chaya · not all of it is downloaded, so it can't be saved as MP4")
+                return
+            }
+            // Both copies exist for a while: the cached pieces and the new file.
+            if (freeBytes(saveDir) < cached + MIN_FREE_BYTES_TO_START) {
+                finishKeepInCache(id, handle, "Plays in Chaya · not enough space to save it as MP4")
+                return
+            }
+            val base = sanitize(t.fileName.substringBeforeLast('.').ifBlank { "video" })
+            val output = reserveFileName("$base.mp4")
+            reserved += output
+            val partial = File(saveDir, "$base.task-$id-${savingToken.incrementAndGet()}.mp4$SAVING_SUFFIX")
+            val entered = synchronized(lockOf(id)) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized false
+                val latest = find(id) ?: return@synchronized false
+                handle.partial = partial
+                apply(latest.copy(state = DownloadState.DOWNLOADING, step = DownloadStep.SavingAsMp4(0f), saveNote = null, error = null))
+                true
+            }
+            if (!entered) return
             ensureServiceRunning()
             val result = try {
                 activeExporter.export(id, partial) { fraction ->
-                    _downloads.update { list ->
-                        list.map { if (it.id == id && it.step is DownloadStep.SavingAsMp4) it.copy(step = DownloadStep.SavingAsMp4(fraction)) else it }
+                    synchronized(lockOf(id)) {
+                        if (savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING) {
+                            find(id)?.takeIf { it.step is DownloadStep.SavingAsMp4 }?.let { current ->
+                                apply(current.copy(step = DownloadStep.SavingAsMp4(fraction)))
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -2692,31 +2772,37 @@ class DownloadManager(
                 throw e
             } catch (e: Exception) {
                 partial.delete()
-                // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
-                eventLog?.record(
-                    ChayaEvent.CaughtException(
-                        tag = "stream-save",
-                        message = ChayaEvent.scrubbedText(
-                            "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
-                                (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
-                        ).take(600),
-                    ),
-                )
-                // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
-                giveNamesBack()
-                keepInCache(id, "Plays in Chaya · couldn't save it as MP4")
+                val stillRunning = synchronized(lockOf(id)) {
+                    savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING
+                }
+                if (stillRunning) {
+                    // Why, in Diagnostics: a stream that a server answered with a decoy or an error reads as a failed save.
+                    eventLog?.record(
+                        ChayaEvent.CaughtException(
+                            tag = "stream-save",
+                            message = ChayaEvent.scrubbedText(
+                                "task $id, $cached bytes downloaded: ${e::class.simpleName}: ${e.message}" +
+                                    (e.cause?.let { " (cause ${it::class.simpleName}: ${it.message})" } ?: ""),
+                            ).take(600),
+                        ),
+                    )
+                    // Before it is said: downloaded again on seeing that, the video would be "Clip (2)" for nothing
+                    giveNamesBack()
+                    finishKeepInCache(id, handle, "Plays in Chaya · couldn't save it as MP4")
+                }
                 return
             }
             beforeSaveFinalize(id)
-            var renameFailed = false
+            var persistFailure = false
             val committed = synchronized(lockOf(id)) {
                 // Nothing was renamed to [target] yet: a file there now is another download's, so only the partial goes.
-                if (currentJob == null || savingAsFile[id] !== currentJob || !currentJob.isActive || !coroutineContext.isActive) {
+                if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING || !coroutineContext.isActive) {
                     partial.delete()
                     return@synchronized false
                 }
                 if (find(id) == null) {
                     partial.delete() // deleted while it was being saved
+                    savingAsFile.remove(id, handle)
                     return@synchronized false
                 }
                 // A sound-only stream is an M4A, not a video.
@@ -2727,7 +2813,9 @@ class DownloadManager(
                 }
                 if (!partial.renameTo(target)) {
                     partial.delete()
-                    renameFailed = true
+                    giveNamesBack()
+                    persistFailure = keepInCacheLocked(id, "Plays in Chaya · couldn't keep the MP4")
+                    savingAsFile.remove(id, handle)
                     return@synchronized false
                 }
                 // Before it shows as saved: the MP4 name was not needed, and nothing is left under it
@@ -2743,57 +2831,89 @@ class DownloadManager(
                         saveNote = if (result.reencoded) "re-encoded to fit MP4" else null,
                     )
                 }
-                savingAsFile.remove(id, currentJob)
+                savingAsFile.remove(id, handle)
                 ok
             }
             if (!committed) {
                 giveNamesBack()
-                if (renameFailed) keepInCache(id, "Plays in Chaya · couldn't keep the MP4")
+                if (persistFailure) persist(id)
                 return
             }
+            committedExporter = activeExporter
         } finally {
             giveNamesBack()
+            synchronized(lockOf(id)) {
+                if (savingAsFile[id] === handle && handle.phase == ExportPhase.RUNNING) {
+                    savingAsFile.remove(id, handle)
+                }
+            }
         }
         // Committed COMPLETED with filePath and step = null: persist to Room before removing the cached stream.
         withContext(NonCancellable) {
             persist(id)
-            runCatching { activeExporter.removeCached(id) }
+            runCatching { committedExporter.removeCached(id) }
             launchGalleryExport(id)
         }
     }
 
-    /** Leaves a finished stream in the cache, where it still plays, saying why it is not a file. */
-    private suspend fun keepInCache(id: Long, note: String) {
+    /** Leaves a finished stream in the cache under [lockOf], saying why it is not a file. */
+    private fun keepInCacheLocked(id: Long, note: String): Boolean {
+        val t = find(id) ?: return false
+        val kept = t.copy(
+            state = DownloadState.COMPLETED,
+            step = null,
+            saveNote = note,
+            error = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+        apply(kept)
+        return true
+    }
+
+    /** Atomically records a failed/skipped export in cache if [handle] still owns [id], then persists outside the lock. */
+    private suspend fun finishKeepInCache(id: Long, handle: Saving, note: String) {
         val updated = synchronized(lockOf(id)) {
-            val t = find(id) ?: return@synchronized false
-            val kept = t.copy(
-                state = DownloadState.COMPLETED,
-                step = null,
-                saveNote = note,
-                error = null,
-                updatedAt = System.currentTimeMillis(),
-            )
-            apply(kept)
-            true
+            if (savingAsFile[id] !== handle || handle.phase != ExportPhase.RUNNING) return@synchronized false
+            val changed = keepInCacheLocked(id, note)
+            savingAsFile.remove(id, handle)
+            changed
         }
         if (updated) persist(id)
     }
 
     /** Stops a stream being saved as a file, if one is; it stays in the cache, still playable. */
     private fun stopSavingAsFile(id: Long): Boolean {
-        val job = synchronized(lockOf(id)) {
-            savingAsFile.remove(id)?.also { it.cancel() }
-        } ?: return false
-        scope.launch {
-            job.join()
-            val alreadySaved = synchronized(lockOf(id)) {
-                val current = find(id)
-                current == null || (current.state == DownloadState.COMPLETED && current.filePath != null)
-            }
-            if (!alreadySaved) {
-                keepInCache(id, "Plays in Chaya · saving as MP4 was stopped")
+        val stopJob: Job = synchronized(lockOf(id)) {
+            val handle = savingAsFile[id] ?: return false
+            when (handle.phase) {
+                ExportPhase.STOPPING, ExportPhase.DELETING -> return true
+                ExportPhase.RUNNING -> {
+                    handle.phase = ExportPhase.STOPPING
+                    handle.job?.cancel()
+                    val job = scope.launch(start = CoroutineStart.LAZY) {
+                        handle.job?.join()
+                        val updated = synchronized(lockOf(id)) {
+                            if (savingAsFile[id] !== handle || handle.phase == ExportPhase.DELETING) {
+                                return@synchronized false
+                            }
+                            val current = find(id)
+                            val alreadySaved = current == null || (current.state == DownloadState.COMPLETED && current.filePath != null)
+                            val changed = if (!alreadySaved) {
+                                keepInCacheLocked(id, "Plays in Chaya · saving as MP4 was stopped")
+                            } else {
+                                false
+                            }
+                            savingAsFile.remove(id, handle)
+                            changed
+                        }
+                        if (updated) persist(id)
+                    }
+                    handle.stopJob = job
+                    job
+                }
             }
         }
+        stopJob.start()
         return true
     }
 

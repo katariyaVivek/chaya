@@ -21,12 +21,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
@@ -67,57 +69,81 @@ interface StreamExporter {
  * seconds and loses nothing; otherwise Transformer re-encodes them, and the result says so.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class Media3StreamExporter(
+class Media3StreamExporter internal constructor(
     context: Context,
     private val streams: StreamDownloader,
+    private val runTransformOverride: (suspend (Long, File, (Float) -> Unit) -> ExportResult)? = null,
+    private val verifyOverride: ((File, ExportResult) -> Unit)? = null,
 ) : StreamExporter {
+    constructor(context: Context, streams: StreamDownloader) : this(
+        context = context,
+        streams = streams,
+        runTransformOverride = null,
+        verifyOverride = null,
+    )
+
     private val appContext = context.applicationContext
 
     override fun cachedBytes(taskId: Long): Long? = streams.completedDownload(taskId)?.bytesDownloaded
 
     override suspend fun export(taskId: Long, output: File, onProgress: (Float) -> Unit): StreamExport {
-        val download = withContext(Dispatchers.IO) { streams.completedDownload(taskId) }
-            ?: throw StreamExportException("The stream is not all downloaded")
-        output.delete()
-        val result = withContext(Dispatchers.Main) {
-            coroutineScope {
-                val transformer = Transformer.Builder(appContext)
-                    .setAssetLoaderFactory(
-                        DefaultAssetLoaderFactory(
-                            appContext,
-                            DefaultDecoderFactory.Builder(appContext).build(),
-                            Clock.DEFAULT,
-                            DefaultMediaSourceFactory(streams.cacheOnlyDataSourceFactory()),
-                            DataSourceBitmapLoader(appContext),
-                        ),
-                    )
-                    // Media3's own MP4 writer, written in Java: Android's MediaMuxer aborts the whole app on input
-                    // it dislikes (it did, in MPEG4Writer, on a real HLS stream in the emulator walkthrough), where
-                    // this one throws, so a bad stream fails its export and stays playable in the cache.
-                    .setMuxerFactory(InAppMuxer.Factory.Builder().build())
-                    .build()
-                val progress = launch {
-                    val holder = ProgressHolder()
-                    while (isActive) {
-                        delay(PROGRESS_EVERY_MILLIS)
-                        if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
-                            onProgress(holder.progress / 100f)
+        val result = if (runTransformOverride != null) {
+            runTransformOverride.invoke(taskId, output, onProgress)
+        } else {
+            val download = withContext(Dispatchers.IO) { streams.completedDownload(taskId) }
+                ?: throw StreamExportException("The stream is not all downloaded")
+            output.delete()
+            withContext(Dispatchers.Main) {
+                coroutineScope {
+                    val transformer = Transformer.Builder(appContext)
+                        .setAssetLoaderFactory(
+                            DefaultAssetLoaderFactory(
+                                appContext,
+                                DefaultDecoderFactory.Builder(appContext).build(),
+                                Clock.DEFAULT,
+                                DefaultMediaSourceFactory(streams.cacheOnlyDataSourceFactory()),
+                                DataSourceBitmapLoader(appContext),
+                            ),
+                        )
+                        // Media3's own MP4 writer, written in Java: Android's MediaMuxer aborts the whole app on input
+                        // it dislikes (it did, in MPEG4Writer, on a real HLS stream in the emulator walkthrough), where
+                        // this one throws, so a bad stream fails its export and stays playable in the cache.
+                        .setMuxerFactory(InAppMuxer.Factory.Builder().build())
+                        .build()
+                    val progress = launch {
+                        val holder = ProgressHolder()
+                        while (isActive) {
+                            delay(PROGRESS_EVERY_MILLIS)
+                            if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                onProgress(holder.progress / 100f)
+                            }
                         }
                     }
-                }
-                try {
-                    run(transformer, download.request.toMediaItem(), output)
-                } catch (e: CancellationException) {
-                    // Cancel synchronously on Dispatchers.Main before export() exits so the muxer
-                    // stops writing before the caller deletes the partial file.
-                    transformer.cancel()
-                    throw e
-                } finally {
-                    progress.cancel()
+                    try {
+                        run(transformer, download.request.toMediaItem(), output)
+                    } catch (e: CancellationException) {
+                        // Cancel synchronously on Dispatchers.Main before export() exits so the muxer
+                        // stops writing before the caller deletes the partial file.
+                        transformer.cancel()
+                        throw e
+                    } finally {
+                        progress.cancel()
+                    }
                 }
             }
         }
-        withContext(Dispatchers.IO) { verify(output, result) }
+        coroutineContext.ensureActive()
+        withContext(Dispatchers.IO) {
+            coroutineContext.ensureActive()
+            try {
+                if (verifyOverride != null) verifyOverride.invoke(output, result) else verify(output, result)
+            } catch (e: Exception) {
+                coroutineContext.ensureActive()
+                throw e
+            }
+            coroutineContext.ensureActive()
+        }
+        coroutineContext.ensureActive()
         onProgress(1f)
         return StreamExport(
             hasVideo = result.videoMimeType != null,
