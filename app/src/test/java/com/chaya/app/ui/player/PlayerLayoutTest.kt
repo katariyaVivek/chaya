@@ -39,4 +39,12 @@ class PlayerLayoutTest {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, PlayerTurn.EXIT.orientation)
         assertFalse(PlayerTurn.EXIT.tall)
     }
+
+    @Test
+    fun `picture-in-picture takes precedence over orientation and tall full screen, and is not full screen`() {
+        assertEquals(PlayerLayout.PIP, PlayerLayout.of(landscape = false, tallFullScreen = false, inPictureInPicture = true))
+        assertEquals(PlayerLayout.PIP, PlayerLayout.of(landscape = true, tallFullScreen = true, inPictureInPicture = true))
+        assertFalse(PlayerLayout.PIP.fullScreen)
+        assertFalse(PlayerLayout.PIP.controlsStepAside)
+    }
 }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.LayoutInflater
@@ -71,6 +72,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -87,8 +90,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -98,7 +103,9 @@ import com.chaya.app.ChayaApplication
 import com.chaya.app.R
 import com.chaya.app.download.DownloadTask
 import com.chaya.app.downloads.displayTitle
+import com.chaya.app.library.FileKind
 import com.chaya.app.library.FileToOpen
+import com.chaya.app.library.kindOf
 import com.chaya.app.library.rememberCarefulOpener
 import com.chaya.app.speech.Making
 import com.chaya.app.speech.Whisper
@@ -133,6 +140,7 @@ import com.chaya.app.ui.theme.PageMargin
 import com.chaya.app.ui.theme.PlayerBackdrop
 import com.chaya.app.ui.theme.isLargeText
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -290,7 +298,15 @@ private fun PlayerScreenContent(
     // The video has drawn a frame: until then its poster stands in its place
     var started by remember { mutableStateOf(false) }
     // Whether the video is taller than wide (a Short, a Reel), which full screen keeps upright; known once it plays
-    var videoTall by remember { mutableStateOf(false) }
+    var videoTall by remember(taskId) { mutableStateOf(false) }
+    var videoWidth by remember(taskId) { mutableIntStateOf(0) }
+    var videoHeight by remember(taskId) { mutableIntStateOf(0) }
+    var videoPixelRatio by remember(taskId) { mutableFloatStateOf(1f) }
+    var hasVideoTrack by remember(taskId) { mutableStateOf(false) }
+    var videoBounds by remember(taskId) { mutableStateOf<Rect?>(null) }
+    val isAudioOnlyTask = remember(task) { kindOf(task) == FileKind.AUDIO }
+    val pipHost = LocalPlayerPipHost.current
+    val inPictureInPicture by pipHost.inPictureInPictureMode.collectAsState()
     // Full screen for a tall video: the picture fills the upright screen (PlayerLayout.TALL)
     var tallFullScreen by rememberSaveable { mutableStateOf(false) }
     // The settings: speed, Loop video, the sleep timer, and Lock screen
@@ -312,6 +328,20 @@ private fun PlayerScreenContent(
         val active = controller ?: return
         val length = active.duration.takeIf { it > 0 } ?: lengthMs
         positions.put(taskId, Watched(active.currentPosition, length, System.currentTimeMillis()))
+    }
+
+    fun syncVideoInfo(player: Player) {
+        val size = player.videoSize
+        if (size.width > 0 && size.height > 0) {
+            videoWidth = size.width
+            videoHeight = size.height
+            videoPixelRatio = size.pixelWidthHeightRatio
+            videoTall = isTallVideo(size.width, size.height, 0, size.pixelWidthHeightRatio)
+            hasVideoTrack = true
+        }
+        if (player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)) {
+            hasVideoTrack = true
+        }
     }
 
     // Connect to PlaybackService through MediaController so audio keeps playing in the background and
@@ -336,14 +366,13 @@ private fun PlayerScreenContent(
                 sleep = PlaybackCommands.sleepTimerFromBundle(connected.sessionExtras)
                 val reused = bindControllerToTask(connected, taskId, startAtMs)
                 if (reused) {
-                    val size = connected.videoSize
-                    if (size.width > 0 && size.height > 0) {
-                        videoTall = isTallVideo(size.width, size.height, 0, size.pixelWidthHeightRatio)
-                    }
+                    syncVideoInfo(connected)
                     speed = connected.playbackParameters.speed
                     loop = connected.repeatMode == Player.REPEAT_MODE_ONE
                     atMsState.longValue = connected.currentPosition.coerceAtLeast(0L)
                     lengthMs = connected.duration.takeIf { it > 0 } ?: lengthMs
+                    val going = connected.isPlaying || (connected.playWhenReady && connected.playbackState == Player.STATE_BUFFERING)
+                    status = if (going) PlayerStatus.PLAYING else PlayerStatus.PAUSED
                 }
             },
             ContextCompat.getMainExecutor(context),
@@ -357,6 +386,7 @@ private fun PlayerScreenContent(
 
     DisposableEffect(controller) {
         val active = controller ?: return@DisposableEffect onDispose {}
+        syncVideoInfo(active)
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 status = PlayerStatus.FAILED
@@ -370,7 +400,22 @@ private fun PlayerScreenContent(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                    videoPixelRatio = videoSize.pixelWidthHeightRatio
                     videoTall = isTallVideo(videoSize.width, videoSize.height, 0, videoSize.pixelWidthHeightRatio)
+                    hasVideoTrack = true
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                hasVideoTrack = tracks.containsType(C.TRACK_TYPE_VIDEO) || (videoWidth > 0 && videoHeight > 0)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (status != PlayerStatus.FAILED) {
+                    val going = isPlaying || (active.playWhenReady && active.playbackState == Player.STATE_BUFFERING)
+                    status = if (going) PlayerStatus.PLAYING else PlayerStatus.PAUSED
                 }
             }
         }
@@ -412,10 +457,14 @@ private fun PlayerScreenContent(
         if (said == null || captions == null || captions.lines === said.lines) said else SavedSubtitles(said.language, captions.lines)
     }
 
-    // Upright, across or tall, from the screen's shape and whether a tall video was put full screen; the full-screen
-    // button turns the phone for a wide video and keeps it upright for a tall one, and leaving the player lets it turn
-    // as it likes again
-    val layout = PlayerLayout.of(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE, tallFullScreen)
+    // Upright, across, tall, or picture-in-picture, from the screen's shape, whether a tall video was put full screen,
+    // and whether MainActivity is in PiP; the full-screen button turns the phone for a wide video and keeps it upright
+    // for a tall one, and leaving the player lets it turn as it likes again
+    val layout = PlayerLayout.of(
+        landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE,
+        tallFullScreen = tallFullScreen,
+        inPictureInPicture = inPictureInPicture,
+    )
     val activity = remember(context) { context.findActivity() }
     DisposableEffect(activity) {
         onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
@@ -530,6 +579,44 @@ private fun PlayerScreenContent(
         { seekingState.value?.let { (it * lengthMs).toLong() } ?: atMsState.longValue }
     }
     val playing = status == PlayerStatus.PLAYING
+    val hasVideo = !isAudioOnlyTask && hasVideoTrack
+    val pipAspectRatio = remember(videoWidth, videoHeight, videoPixelRatio) {
+        PipAspectRatio.of(videoWidth, videoHeight, videoPixelRatio)
+    }
+    val pipConfig = remember(playing, hasVideo, status, pipHost.isSupported, pipAspectRatio, videoBounds) {
+        PipConfig(
+            autoEnterEligible = canAutoEnterPip(
+                onPlayerScreen = true,
+                isPlaying = playing,
+                hasVideo = hasVideo,
+                isFailed = status == PlayerStatus.FAILED,
+                deviceSupportsPip = pipHost.isSupported,
+            ),
+            canEnterManually = canEnterPipManually(
+                onPlayerScreen = true,
+                hasVideo = hasVideo,
+                isFailed = status == PlayerStatus.FAILED,
+                deviceSupportsPip = pipHost.isSupported,
+            ),
+            aspectRatio = pipAspectRatio,
+            sourceRectHint = videoBounds,
+        )
+    }
+    LaunchedEffect(pipHost, pipConfig) {
+        pipHost.updateConfig(pipConfig)
+    }
+    DisposableEffect(pipHost) {
+        val unregisterDismiss = pipHost.setOnDismissed {
+            controller?.let { active ->
+                active.pause()
+                keepWhere()
+            }
+        }
+        onDispose {
+            unregisterDismiss()
+            pipHost.updateConfig(PipConfig.Disabled)
+        }
+    }
 
     /** Changes the subtitles by [change], shows them as they are now, and says [said] with Undo. */
     fun changeSubtitles(said: String, change: SubtitleEdits.Change, after: () -> Unit = {}) {
@@ -628,7 +715,25 @@ private fun PlayerScreenContent(
 
     @Composable
     fun Picture(modifier: Modifier, subtitlesLift: androidx.compose.ui.unit.Dp) {
-        Box(modifier = modifier.background(PlayerBackdrop), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier
+                .background(PlayerBackdrop)
+                .onGloballyPositioned { coords ->
+                    if (layout != PlayerLayout.PIP) {
+                        val bounds = coords.boundsInWindow()
+                        val rect = Rect(
+                            bounds.left.roundToInt(),
+                            bounds.top.roundToInt(),
+                            bounds.right.roundToInt(),
+                            bounds.bottom.roundToInt(),
+                        )
+                        if (!rect.isEmpty && rect != videoBounds) {
+                            videoBounds = rect
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
             AndroidView(
                 // A TextureView inside (the layout says so), so the picture keeps the frame's rounded corners
                 // and fades with the screen, which a SurfaceView does not
@@ -695,6 +800,27 @@ private fun PlayerScreenContent(
     }
 
     when (layout) {
+        PlayerLayout.PIP -> Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PlayerBackdrop)
+                .semantics { contentDescription = "Picture-in-picture video" },
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    (LayoutInflater.from(ctx).inflate(R.layout.stage_player_view, FrameLayout(ctx), false) as PlayerView).apply {
+                        this.player = controller
+                    }
+                },
+                update = { view ->
+                    if (view.player !== controller) view.player = controller
+                },
+                onRelease = { view -> view.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         PlayerLayout.ACROSS, PlayerLayout.TALL -> Box(modifier = Modifier.fillMaxSize().background(PlayerBackdrop)) {
             Picture(
                 modifier = Modifier.fillMaxSize(),
@@ -879,6 +1005,8 @@ private fun PlayerScreenContent(
             }
         }
     }
+
+    if (layout == PlayerLayout.PIP) return
 
     val fixingLine = fixing?.let { subtitles?.lines?.getOrNull(it) }
     if (fixingLine != null) {
@@ -1219,6 +1347,14 @@ private fun PlayerScreenContent(
                 lockHint = true
             },
             onDismiss = { showSettings = false },
+            onPictureInPicture = if (pipConfig.canEnterManually) {
+                {
+                    showSettings = false
+                    pipHost.enterPip()
+                }
+            } else {
+                null
+            },
         )
     }
 

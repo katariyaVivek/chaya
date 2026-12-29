@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.chaya.app.R
 import com.chaya.app.ui.components.MinTouchTarget
 import com.chaya.app.ui.components.RadioChoiceChip
 import com.chaya.app.ui.components.headingSemantics
@@ -66,6 +68,7 @@ internal fun PlayerSettingsSheet(
     onSleep: (SleepTimer) -> Unit,
     onLock: () -> Unit,
     onDismiss: () -> Unit,
+    onPictureInPicture: (() -> Unit)? = null,
 ) {
     PlayerSheet(onDismiss = onDismiss, horizontalPadding = 12.dp, bottomPadding = 16.dp, spacing = 4.dp) {
         SettingHeading(ChayaIcons.Speed, "Playback speed", speedLabel(speed))
@@ -92,6 +95,19 @@ internal fun PlayerSettingsSheet(
             },
             onChoose = onSleep,
         )
+        if (onPictureInPicture != null) {
+            SettingRow(
+                ChayaIcons.FullscreenExit,
+                stringResource(R.string.player_picture_in_picture),
+                onClick = onPictureInPicture,
+            ) {
+                Text(
+                    stringResource(R.string.player_picture_in_picture_hint),
+                    color = NightMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
         SettingRow(ChayaIcons.Lock, "Lock screen", onClick = onLock) {
             Text("Touches do nothing until unlocked", color = NightMuted, style = MaterialTheme.typography.bodyMedium)
         }

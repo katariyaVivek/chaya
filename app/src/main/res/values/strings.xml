@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Chaya</string>
     <string name="playback_notification_channel">Playback</string>
+    <string name="player_picture_in_picture">Picture-in-picture</string>
+    <string name="player_picture_in_picture_hint">Float video over other apps</string>
 </resources>
