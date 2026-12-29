@@ -70,12 +70,17 @@ class DownloadManagerStreamSaveTest {
             output.writeBytes(ByteArray(1234))
             onProgress(0.5f)
             exportEntered.countDown()
+            onExportEntered(taskId, output)
             blockingGate?.await(10, TimeUnit.SECONDS)
             gate?.await()
             failWith?.let { throw it }
             onProgress(1f)
             return result
         }
+
+        var onExportEntered: (Long, File) -> Unit = { _, _ -> }
+        val activeExports = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrentExports = java.util.concurrent.atomic.AtomicInteger(0)
 
         override fun removeCached(taskId: Long) {
             removed += taskId
@@ -126,6 +131,7 @@ class DownloadManagerStreamSaveTest {
         exporter.gate?.complete(Unit)
         exporter.blockingGate?.countDown()
         runBlocking { manager.drainBackgroundWork() }
+        manager.releaseStreamDownloaders()
         db.close()
     }
 
@@ -477,5 +483,254 @@ class DownloadManagerStreamSaveTest {
         assertNotNull(saved.filePath)
         assertNull("must not falsely report stream is still in cache", saved.saveNote)
         assertEquals(saved.filePath, dao.getById(1)!!.filePath)
+    }
+
+    @Test
+    fun `double pause during streamCompleted export never leaves stream PAUSED in memory or Room`() = runBlocking {
+        stream()
+        val latch = CountDownLatch(1)
+        exporter.blockingGate = latch
+
+        manager.streamCompleted(1)
+        assertTrue("export never started", exporter.exportEntered.await(10, TimeUnit.SECONDS))
+
+        // First pause begins unwinding; second pause arrives while export is still blocked in teardown.
+        manager.pauseDownload(1)
+        manager.pauseDownload(1)
+        assertFalse(
+            "second pause must not flip task to PAUSED while export is stopping",
+            task().state == DownloadState.PAUSED,
+        )
+
+        latch.countDown()
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        manager.drainBackgroundWork()
+
+        assertEquals(DownloadState.COMPLETED, task().state)
+        assertNull(task().filePath)
+        assertTrue(task().canSaveAsFile)
+        assertEquals(DownloadState.COMPLETED, dao.getById(1)!!.state)
+    }
+
+    @Test
+    fun `double cancel during manual saveAsFile never leaves stream CANCELLED in memory or Room`() = runBlocking {
+        stream(state = DownloadState.COMPLETED)
+        val latch = CountDownLatch(1)
+        exporter.blockingGate = latch
+
+        manager.saveAsFile(1)
+        assertTrue("export never started", exporter.exportEntered.await(10, TimeUnit.SECONDS))
+
+        // First cancel begins unwinding; second cancel arrives while export is still blocked in teardown.
+        manager.cancelDownload(1)
+        manager.cancelDownload(1)
+        assertFalse(
+            "second cancel must not flip task to CANCELLED while export is stopping",
+            task().state == DownloadState.CANCELLED,
+        )
+
+        latch.countDown()
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        manager.drainBackgroundWork()
+
+        assertEquals(DownloadState.COMPLETED, task().state)
+        assertNull(task().filePath)
+        assertTrue(task().canSaveAsFile)
+        assertEquals(DownloadState.COMPLETED, dao.getById(1)!!.state)
+    }
+
+    @Test
+    fun `stop followed by immediate saveAsFile retry waits for unwind and isolates partial files`() = runBlocking {
+        stream(state = DownloadState.COMPLETED)
+        val firstEntered = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val customExporter = object : StreamExporter {
+            val partials = CopyOnWriteArrayList<File>()
+            val removed = CopyOnWriteArrayList<Long>()
+            val active = java.util.concurrent.atomic.AtomicInteger(0)
+            val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+
+            override fun cachedBytes(taskId: Long): Long = 5_000_000L
+
+            override suspend fun export(taskId: Long, output: File, onProgress: (Float) -> Unit): StreamExport {
+                val now = active.incrementAndGet()
+                maxActive.accumulateAndGet(now, ::maxOf)
+                try {
+                    partials += output
+                    val n = calls.incrementAndGet()
+                    output.writeBytes(ByteArray(1000 + n))
+                    onProgress(0.5f)
+                    if (n == 1) {
+                        firstEntered.countDown()
+                        firstRelease.await(10, TimeUnit.SECONDS)
+                        throw kotlinx.coroutines.CancellationException("stopped")
+                    } else {
+                        secondEntered.countDown()
+                        onProgress(1f)
+                        return StreamExport(hasVideo = true, reencoded = false)
+                    }
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+
+            override fun removeCached(taskId: Long) {
+                removed += taskId
+            }
+        }
+        manager.drainBackgroundWork()
+        manager = DownloadManager(context, holding, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = customExporter)
+        manager.restore()
+
+        manager.saveAsFile(1)
+        assertTrue("first export never started", firstEntered.await(10, TimeUnit.SECONDS))
+
+        // Stop, then immediately tap Save as MP4 again before first export unwinds.
+        manager.pauseDownload(1)
+        manager.saveAsFile(1)
+        assertEquals("second export must not overlap first while unwinding", 1, calls.get())
+
+        firstRelease.countDown()
+        assertTrue("second export never started after unwind", secondEntered.await(10, TimeUnit.SECONDS))
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().filePath != null })
+
+        assertEquals("at most one active exporter per task", 1, customExporter.maxActive.get())
+        assertEquals(2, customExporter.partials.size)
+        assertTrue(
+            "each export must write to a unique partial file: ${customExporter.partials}",
+            customExporter.partials[0].name != customExporter.partials[1].name,
+        )
+        assertTrue(File(task().filePath!!).isFile)
+        assertTrue(awaitUntil { customExporter.removed.toList() == listOf(1L) })
+    }
+
+    @Test
+    fun `deleting a stream does not erase a sibling stream's numbered partial file`() = runBlocking {
+        val saveDir = File(context.filesDir, "downloads")
+        val sibling1 = DownloadTask(
+            id = 1,
+            url = "https://cdn.example/show1/master.m3u8",
+            pageUrl = "https://cdn.example/show1",
+            fileName = "Show.mp4",
+            mimeType = "application/x-mpegURL",
+            state = DownloadState.COMPLETED,
+            downloadedBytes = 5_000_000,
+            title = "Show",
+        )
+        val sibling2 = sibling1.copy(
+            id = 2,
+            url = "https://cdn.example/show2/master.m3u8",
+            pageUrl = "https://cdn.example/show2",
+        )
+        dao.insert(DownloadEntity.fromTask(sibling1))
+        dao.insert(DownloadEntity.fromTask(sibling2))
+        manager.restore()
+
+        // Simulate another stream's numbered partial file (e.g. Show (2).mp4.saving).
+        val siblingNumberedPartial = File(saveDir, "Show (2).mp4.saving").apply { writeBytes(ByteArray(99)) }
+        assertTrue(siblingNumberedPartial.isFile)
+
+        manager.deleteTask(1)
+        assertTrue(awaitUntil { manager.downloads.value.size == 1 })
+        manager.drainBackgroundWork()
+
+        assertTrue(
+            "deleting stream 1 must not sweep numbered sibling partial file Show (2).mp4.saving",
+            siblingNumberedPartial.isFile,
+        )
+    }
+
+    @Test
+    fun `restore sweeps both legacy and task-scoped orphaned saving files`() = runBlocking {
+        val saveDir = File(context.filesDir, "downloads")
+        val legacy = File(saveDir, "OldCrash.mp4.saving").apply { writeBytes(ByteArray(16)) }
+        val scoped = File(saveDir, "NewCrash.task-42-7.mp4.saving").apply { writeBytes(ByteArray(16)) }
+        val freshManager = DownloadManager(context, holding, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = exporter)
+        freshManager.restore()
+        assertFalse("legacy *.mp4.saving must be swept on restore", legacy.exists())
+        assertFalse("task-scoped *.mp4.saving must be swept on restore", scoped.exists())
+        freshManager.drainBackgroundWork()
+    }
+
+    @Test
+    fun `deleting during SavingAsMp4 waits for export teardown before deleting cached stream and exact partial file`() = runBlocking {
+        stream()
+        val exportEntered = CountDownLatch(1)
+        val releaseExport = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<String>()
+        var partialFile: File? = null
+        val customExporter = object : StreamExporter {
+            override fun cachedBytes(taskId: Long): Long = 5_000_000L
+            override suspend fun export(taskId: Long, output: File, onProgress: (Float) -> Unit): StreamExport {
+                partialFile = output
+                output.writeBytes(ByteArray(256))
+                onProgress(0.4f)
+                exportEntered.countDown()
+                releaseExport.await(10, TimeUnit.SECONDS)
+                events += "export-exited"
+                throw kotlinx.coroutines.CancellationException("deleted")
+            }
+            override fun removeCached(taskId: Long) = Unit
+        }
+        manager.drainBackgroundWork()
+        manager = DownloadManager(context, holding, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = customExporter)
+        manager.onDeleteStream = { id -> if (id == 1L) events += "delete-stream" }
+        manager.restore()
+
+        manager.streamCompleted(1)
+        assertTrue("export never started", exportEntered.await(10, TimeUnit.SECONDS))
+
+        manager.deleteTask(1)
+        assertTrue("deleted task should leave _downloads immediately", awaitUntil { manager.downloads.value.isEmpty() })
+        assertFalse("deleteStream must wait for export teardown", "delete-stream" in events)
+        assertTrue("partial file should remain until export unwinds", partialFile!!.isFile)
+
+        releaseExport.countDown()
+        assertTrue(awaitUntil { "delete-stream" in events })
+        manager.drainBackgroundWork()
+
+        assertEquals(listOf("export-exited", "delete-stream"), events.toList())
+        assertFalse("exact partial file must be deleted after export unwinds", partialFile.exists())
+    }
+
+    @Test
+    fun `late onProgress callback after stop does not overwrite COMPLETED state`() = runBlocking {
+        stream(state = DownloadState.COMPLETED)
+        val exportEntered = CountDownLatch(1)
+        val releaseExport = CountDownLatch(1)
+        var capturedProgress: ((Float) -> Unit)? = null
+        val customExporter = object : StreamExporter {
+            override fun cachedBytes(taskId: Long): Long = 5_000_000L
+            override suspend fun export(taskId: Long, output: File, onProgress: (Float) -> Unit): StreamExport {
+                capturedProgress = onProgress
+                output.writeBytes(ByteArray(128))
+                onProgress(0.25f)
+                exportEntered.countDown()
+                releaseExport.await(10, TimeUnit.SECONDS)
+                onProgress(0.9f)
+                throw kotlinx.coroutines.CancellationException("stopped")
+            }
+            override fun removeCached(taskId: Long) = Unit
+        }
+        manager.drainBackgroundWork()
+        manager = DownloadManager(context, holding, eventLog = eventLog, freeBytes = { freeSpace }, streamExporter = customExporter)
+        manager.restore()
+
+        manager.saveAsFile(1)
+        assertTrue("export never started", exportEntered.await(10, TimeUnit.SECONDS))
+
+        manager.pauseDownload(1)
+        // Fire stale progress while STOPPING — must be ignored by ownership/phase check.
+        capturedProgress!!.invoke(0.8f)
+        assertEquals(DownloadStep.SavingAsMp4(0.25f), task().step)
+
+        releaseExport.countDown()
+        assertTrue(awaitUntil { task().state == DownloadState.COMPLETED && task().saveNote != null })
+        // Fire stale progress after stop settled — must not resurrect SavingAsMp4.
+        capturedProgress.invoke(0.95f)
+        assertEquals(DownloadState.COMPLETED, task().state)
+        assertNull(task().step)
     }
 }

@@ -464,12 +464,12 @@ class DownloadManagerFileNameReservationTest {
         manager.streamCompleted(1)
         assertTrue("stream 1 export must start", exportStarted.await(5, TimeUnit.SECONDS))
 
-        // Delete stream 2 (same title) while stream 1 is actively exporting Concert.mp4.saving.
+        // Delete stream 2 (same title) while stream 1 is actively exporting Concert.task-1-*.mp4.saving.
         manager.deleteTask(2)
         assertTrue(awaitUntil { manager.downloads.value.size == 1 })
         assertTrue(
             "stream 1's active .saving file must not be deleted by stream 2's deletion",
-            File(saveDir, "Concert.mp4.saving").isFile,
+            saveDir.listFiles().orEmpty().any { it.isFile && it.name.startsWith("Concert.task-1-") && it.name.endsWith(".mp4.saving") },
         )
 
         exporter.releaseAll()
@@ -532,7 +532,11 @@ class DownloadManagerFileNameReservationTest {
     fun `a download started the moment a Save as MP4 could not be renamed gets the plain name`() = runBlocking {
         insertCompletedStream(id = 1, fileName = "Matinee.mp4")
         manager.restore()
-        manager.beforeSaveFinalize = { File(saveDir, "Matinee.mp4.saving").delete() }
+        manager.beforeSaveFinalize = {
+            saveDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith("Matinee.task-1-") && it.name.endsWith(".mp4.saving") }
+                .forEach { it.delete() }
+        }
 
         val next = startTheMoment({ it.saveNote != null }, videoRequest("Matinee")) { manager.streamCompleted(1) }
 
