@@ -91,4 +91,46 @@ class DownloadManagerReceivedTest {
         assertTrue(manager.downloads.value.isEmpty())
         assertEquals(before, folder.list().orEmpty().toSet())
     }
+
+    @Test
+    fun `overflowing or negative declared sizes return NO_ROOM without opening a file`() = runBlocking {
+        manager.restore()
+        val before = folder.list().orEmpty().toSet()
+        for (badSize in listOf(Long.MAX_VALUE, Long.MAX_VALUE - 1, -1L, Long.MIN_VALUE)) {
+            assertEquals(
+                "size=$badSize must return NO_ROOM",
+                DownloadManager.Received.NO_ROOM,
+                save(size = badSize) { error("write must not run for size=$badSize") },
+            )
+        }
+        assertTrue(manager.downloads.value.isEmpty())
+        assertEquals(before, folder.list().orEmpty().toSet())
+    }
+
+    @Test
+    fun `a file larger than its declared size aborts and leaves nothing behind`() = runBlocking {
+        manager.restore()
+        val before = folder.list().orEmpty().toSet()
+
+        assertEquals(
+            DownloadManager.Received.FAILED,
+            save(size = 5) { out -> out.write("123456".toByteArray()) },
+        )
+        assertEquals(
+            DownloadManager.Received.FAILED,
+            save(size = 3) { out ->
+                repeat(4) { out.write('a'.code) }
+            },
+        )
+        assertEquals(
+            DownloadManager.Received.FAILED,
+            save(size = 4) { out ->
+                out.write("12".toByteArray())
+                out.write("345".toByteArray())
+            },
+        )
+
+        assertTrue(manager.downloads.value.isEmpty())
+        assertEquals(before, folder.list().orEmpty().toSet())
+    }
 }

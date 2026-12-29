@@ -8,9 +8,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -198,9 +201,56 @@ class BrowserPageDownloadTest {
         return done()
     }
 
+    /** A non-scroll tap on the WebView, as when the person taps a Download button. */
+    private fun tapPage(web: WebView = shownWebView()) {
+        rule.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, 10f, 10f, 0)
+            try {
+                web.onTouchEvent(down)
+                web.onTouchEvent(up)
+            } finally {
+                down.recycle()
+                up.recycle()
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    /** A vertical scroll gesture on the WebView, moving well past touch slop. */
+    private fun scrollPage(web: WebView = shownWebView()) {
+        rule.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 100f, 500f, 0)
+            val move = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_MOVE, 100f, 200f, 0)
+            val up = MotionEvent.obtain(now, now + 80, MotionEvent.ACTION_UP, 100f, 200f, 0)
+            try {
+                web.onTouchEvent(down)
+                web.onTouchEvent(move)
+                web.onTouchEvent(up)
+            } finally {
+                down.recycle()
+                move.recycle()
+                up.recycle()
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    /** Presses and releases a key on the WebView. */
+    private fun pressKey(keyCode: Int, web: WebView = shownWebView()) {
+        rule.runOnUiThread {
+            web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            web.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }
+        rule.waitForIdle()
+    }
+
     @Test
     fun `a site's Download button saves the file, named by the server and asked for from its page`() {
         load("https://site.example/watch")
+        tapPage()
         saves(server.url("/get?id=7").toString(), "attachment; filename=\"Holiday.mp4\"")
         val task = finished(1).single()
         assertEquals("Holiday.mp4", task.fileName)
@@ -212,6 +262,7 @@ class BrowserPageDownloadTest {
     @Test
     fun `every file is saved when a page saves several at once`() {
         load("https://site.example/album")
+        tapPage()
         rule.runOnUiThread {
             val web = shadowOf(shownWebView()).downloadListener
             for (i in 1..3) web.onDownloadStart(server.url("/$i.mp4").toString(), "agent", null, "video/mp4", 0)
@@ -223,8 +274,10 @@ class BrowserPageDownloadTest {
     fun `none is lost while the notification question is open`() {
         allowNotifications(false)
         load("https://site.example/album")
+        tapPage()
         saves(server.url("/1.mp4").toString())
         rule.onNodeWithText("Not now").assertExists()
+        tapPage()
         saves(server.url("/2.mp4").toString())
         rule.onNodeWithText("Not now").performClick()
         assertEquals(setOf("1.mp4", "2.mp4"), finished(2).map { it.fileName }.toSet())
@@ -233,13 +286,91 @@ class BrowserPageDownloadTest {
     @Test
     fun `a file a page saves by itself is only offered`() {
         load("https://site.example/watch")
-        android.os.SystemClock.sleep(60_000) // Robolectric's clock: long after the person last did anything
         saves(server.url("/surprise.mp4").toString())
         rule.mainClock.advanceTimeBy(500)
         rule.onNodeWithText("site.example wants to save a file").assertExists()
         assertTrue(downloads.downloads.value.isEmpty())
         rule.onNodeWithText("Save").performClick()
         assertEquals("surprise.mp4", finished(1).single().fileName)
+    }
+
+    @Test
+    fun `scrolling the page never skips the download confirmation`() {
+        load("https://site.example/watch")
+        scrollPage()
+        saves(server.url("/after-scroll.mp4").toString())
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("site.example wants to save a file").assertExists()
+        assertTrue(downloads.downloads.value.isEmpty())
+        rule.onNodeWithText("Save").performClick()
+        assertEquals("after-scroll.mp4", finished(1).single().fileName)
+    }
+
+    @Test
+    fun `a download after a redirect from a tapped link saves without confirmation`() {
+        load("https://site.example/watch")
+        val target = server.url("/redirected/clip.mp4").toString()
+        tapPage()
+        rule.runOnUiThread {
+            val web = shownWebView()
+            val redirectRequest = object : WebResourceRequest {
+                override fun getUrl(): Uri = Uri.parse(target)
+                override fun isForMainFrame() = true
+                override fun isRedirect() = true
+                override fun hasGesture() = false
+                override fun getMethod() = "GET"
+                override fun getRequestHeaders() = emptyMap<String, String>()
+            }
+            web.webViewClient.shouldOverrideUrlLoading(web, redirectRequest)
+        }
+        rule.waitForIdle()
+        saves(target)
+        assertEquals("clip.mp4", finished(1).single().fileName)
+    }
+
+    @Test
+    fun `keyboard activation saves without confirmation, while scrolling keys still prompt`() {
+        load("https://site.example/watch")
+        pressKey(KeyEvent.KEYCODE_DPAD_DOWN)
+        saves(server.url("/key-scroll.mp4").toString())
+        rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("site.example wants to save a file").assertExists()
+        assertTrue(downloads.downloads.value.isEmpty())
+
+        pressKey(KeyEvent.KEYCODE_ENTER)
+        saves(server.url("/key-enter.mp4").toString())
+        assertEquals("key-enter.mp4", finished(1).single().fileName)
+    }
+
+    @Test
+    fun `TalkBack activation saves without confirmation`() {
+        val am = RuntimeEnvironment.getApplication().getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        shadowOf(am).setEnabled(true)
+        shadowOf(am).setTouchExplorationEnabled(true)
+        try {
+            load("https://site.example/watch")
+            val url = server.url("/talkback.mp4").toString()
+            rule.runOnUiThread {
+                val web = shownWebView()
+                (shadowOf(web).getJavascriptInterface("ChayaScriptlets") as? ScriptletBridge)
+                    ?.tap(url, "https://site.example/watch", top = true)
+            }
+            rule.waitForIdle()
+            saves(url)
+            assertEquals("talkback.mp4", finished(1).single().fileName)
+        } finally {
+            shadowOf(am).setTouchExplorationEnabled(false)
+            shadowOf(am).setEnabled(false)
+        }
+    }
+
+    @Test
+    fun `accessibility ACTION_CLICK saves without confirmation`() {
+        load("https://site.example/watch")
+        rule.runOnUiThread { shownWebView().performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null) }
+        rule.waitForIdle()
+        saves(server.url("/a11y-click.mp4").toString())
+        assertEquals("a11y-click.mp4", finished(1).single().fileName)
     }
 
     @Test
@@ -269,6 +400,7 @@ class BrowserPageDownloadTest {
     @Test
     fun `a file the page made itself is saved out of its address`() {
         load("https://site.example/make")
+        tapPage()
         saves("data:text/plain,made%20here", mimeType = "text/plain")
         val task = finished(1).single()
         assertEquals("Download.txt", task.fileName)
@@ -286,6 +418,53 @@ class BrowserPageDownloadTest {
         assertEquals("Invoice.pdf", named("attachment"))
         assertEquals("Invoice.pdf", named(null))
         assertEquals("Server.pdf", named("attachment; filename=\"Server.pdf\""))
+    }
+
+    @Test
+    fun `a page-made blob file saves with its offered name, and cross-origin iframe offers cannot spoof a download`() {
+        val blobUrl = "blob:https://site.example/video-1"
+        val content = "blob video bytes".toByteArray()
+        val files = PageFiles().apply {
+            beginNavigation("https://site.example/make")
+            heardFrom(
+                """{"t":"offer","id":7,"url":"$blobUrl","name":"Clip.mp4","size":${content.size}}""",
+                sourceOrigin = "https://site.example",
+                isMainFrame = true,
+            ) { askText ->
+                val ask = org.json.JSONObject(askText)
+                if (ask.has("at")) {
+                    val piece = java.util.Base64.getEncoder().encodeToString(content)
+                    heardFrom(
+                        """{"t":"piece","ask":"${ask.getString("ask")}","data":"$piece"}""",
+                        sourceOrigin = "https://site.example",
+                        isMainFrame = true,
+                    ) {}
+                }
+            }
+            heardFrom(
+                """{"t":"offer","id":8,"url":"${server.url("/get/report.pdf")}","name":"Spoof.apk","size":-1}""",
+                sourceOrigin = "https://evil.example",
+                isMainFrame = false,
+            ) {}
+        }
+        val browser = ViewModelProvider(rule.activity)[BrowserViewModel::class.java]
+        val messages = mutableListOf<String>()
+        rule.runOnUiThread {
+            browser.savePageFile(
+                PageDownload(blobUrl, "https://site.example/make", null, "video/mp4", null, asked = true, inEmptyTab = false, files),
+                messages::add,
+            )
+        }
+        val saved = finished(1).single()
+        assertEquals("Clip.mp4", saved.fileName)
+        assertEquals("blob video bytes", File(saved.filePath!!).readText())
+
+        val fallback = runBlocking {
+            browser.fileOf(
+                PageDownload(server.url("/get/report.pdf").toString(), "https://site.example/make", null, "application/pdf", null, asked = true, inEmptyTab = false, files),
+            )
+        }
+        assertEquals("report.pdf", fallback.fileName)
     }
 
     /** A link to [url] on the page shown, tapped, or followed by the page alone. */

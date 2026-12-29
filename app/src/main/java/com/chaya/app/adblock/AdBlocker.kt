@@ -278,8 +278,11 @@ class AdBlockSession internal constructor(private val blocker: AdBlocker) {
     /** A finger touched the browser view, so the guard script's report of a tapped link may be the person's. */
     fun fingerOnPage() = guard.fingerOnPage()
 
-    /** Whether the person touched the page or opened an address in the last [millis]: what comes now may be theirs. */
-    fun personActedWithin(millis: Long): Boolean = guard.personActedWithin(millis)
+    /** The person tapped the page (not a scroll) or activated a link with a keyboard or TalkBack. */
+    fun personTapped() = guard.personTapped()
+
+    /** Whether the person tapped or activated something on the page in the last [millis]. */
+    fun personTappedWithin(millis: Long): Boolean = guard.personTappedWithin(millis)
 
     /**
      * The scriptlets for a document at [frameUrl] (the page, or a frame in it) as JSON, `[[name, arg...], ...]`; `[]`
@@ -367,7 +370,10 @@ class ScriptletBridge(private val session: AdBlockSession, private val assisted:
     fun tap(target: String?, frameUrl: String?, top: Boolean) {
         val address = target.orEmpty().takeIf { it.length <= MAX_URL_CHARS && !it.startsWith("javascript:", ignoreCase = true) }
         val frame = frameUrl.orEmpty().takeIf { it.length <= MAX_URL_CHARS } ?: return
-        if (address != null && address.isNotEmpty() && assisted()) session.fingerOnPage()
+        if (address != null && address.isNotEmpty() && assisted()) {
+            session.fingerOnPage()
+            session.personTapped()
+        }
         session.tapped(address.orEmpty(), frame, top)
     }
 

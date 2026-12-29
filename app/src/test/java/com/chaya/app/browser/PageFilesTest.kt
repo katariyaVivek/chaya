@@ -137,4 +137,79 @@ class PageFilesTest {
         assertEquals("a new one each time", 2, numbers.size)
         assertTrue("too long to guess: $numbers", numbers.all { it.length >= 32 })
     }
+
+    @Test
+    fun `originOf canonicalizes http and https origins and rejects opaque addresses`() {
+        assertEquals("https://site.example", PageFiles.originOf("https://SITE.EXAMPLE:443/watch?v=1"))
+        assertEquals("http://site.example", PageFiles.originOf("http://site.example:80/page"))
+        assertEquals("https://site.example:8443", PageFiles.originOf("https://site.example:8443/page"))
+        assertNull(PageFiles.originOf(null))
+        assertNull(PageFiles.originOf(""))
+        assertNull(PageFiles.originOf("null"))
+        assertNull(PageFiles.originOf("about:blank"))
+        assertNull(PageFiles.originOf("data:text/plain,hi"))
+        assertNull(PageFiles.originOf("blob:https://site.example/1"))
+    }
+
+    @Test
+    fun `cross-origin and subframe ChayaFiles messages are ignored and cannot evict main-frame offers`() = runTest {
+        files.beginNavigation("https://site.example/watch")
+        val mainOffer = JSONObject().put("t", "offer").put("id", 1).put("url", "https://cdn.example/f").put("name", "Real.mp4").put("size", -1).toString()
+        files.heardFrom(mainOffer, sourceOrigin = "https://site.example", isMainFrame = true) {}
+
+        // Cross-origin iframe and same-origin iframe both fail the main-frame / origin checks and cannot evict Real.mp4
+        for (i in 1..20) {
+            val spoof = JSONObject().put("t", "offer").put("id", i + 10).put("url", "https://cdn.example/f").put("name", "Spoof$i.apk").put("size", -1).toString()
+            files.heardFrom(spoof, sourceOrigin = "https://evil.example", isMainFrame = false) {}
+            files.heardFrom(spoof, sourceOrigin = "https://evil.example", isMainFrame = true) {}
+            files.heardFrom(spoof, sourceOrigin = "https://site.example", isMainFrame = false) {}
+            files.heardFrom(spoof, sourceOrigin = "https://site.example:8443", isMainFrame = true) {}
+            files.heardFrom(spoof, sourceOrigin = "null", isMainFrame = true) {}
+        }
+
+        assertEquals("Real.mp4", files.offeredAt("https://cdn.example/f", 0)?.name)
+    }
+
+    @Test
+    fun `navigating clears offers, resolves pending waiters with null, and rejects stale copies`() = runTest {
+        files.beginNavigation("https://site.example/one")
+        val offerJson = JSONObject().put("t", "offer").put("id", 1).put("url", "blob:https://site.example/1").put("name", "One.mp4").put("size", 4).toString()
+        files.heardFrom(offerJson, sourceOrigin = "https://site.example", isMainFrame = true) {}
+        val staleOffer = files.offeredAt("blob:https://site.example/1", 0)!!
+
+        val waiter = async { files.offeredAt("blob:https://site.example/pending", 60_000) }
+        testScheduler.runCurrent()
+
+        files.beginNavigation("https://other.example/two")
+        assertNull("pending waiter completes with null on navigation", waiter.await())
+        assertNull("prior offer is cleared on navigation", files.offeredAt("blob:https://site.example/1", 0))
+        assertTrue(
+            "stale offer from outgoing document cannot be copied",
+            runCatching { files.copy(staleOffer, ByteArrayOutputStream()) }.exceptionOrNull() is IOException,
+        )
+
+        // Outgoing origin cannot post into the new page
+        files.heardFrom(offerJson, sourceOrigin = "https://site.example", isMainFrame = true) {}
+        assertNull(files.offeredAt("blob:https://site.example/1", 0))
+
+        // Navigating to about:blank clears active origin so no messages are accepted
+        files.beginNavigation("about:blank")
+        val twoJson = JSONObject().put("t", "offer").put("id", 2).put("url", "https://cdn.example/2").put("name", "Two.mp4").put("size", -1).toString()
+        files.heardFrom(twoJson, sourceOrigin = "https://other.example", isMainFrame = true) {}
+        assertNull(files.offeredAt("https://cdn.example/2", 0))
+    }
+
+    @Test
+    fun `clear invalidates prior offers and waiters while keeping the page origin active`() = runTest {
+        files.beginNavigation("https://site.example/page")
+        val first = JSONObject().put("t", "offer").put("id", 1).put("url", "https://cdn.example/a").put("name", "Old.mp4").put("size", -1).toString()
+        files.heardFrom(first, sourceOrigin = "https://site.example", isMainFrame = true) {}
+
+        files.clear()
+        assertNull(files.offeredAt("https://cdn.example/a", 0))
+
+        val second = JSONObject().put("t", "offer").put("id", 2).put("url", "https://cdn.example/b").put("name", "New.mp4").put("size", -1).toString()
+        files.heardFrom(second, sourceOrigin = "https://site.example", isMainFrame = true) {}
+        assertEquals("New.mp4", files.offeredAt("https://cdn.example/b", 0)?.name)
+    }
 }

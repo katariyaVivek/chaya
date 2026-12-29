@@ -7,6 +7,7 @@
 // a time, only when WebView says that a download really began (PageFiles.kt). Nothing is sent unless it asks.
 (function () {
   'use strict';
+  if (window.top && window !== window.top) return;
   var app = window.ChayaFiles;
   if (!app || typeof app.postMessage !== 'function') return;
 

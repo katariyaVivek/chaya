@@ -96,3 +96,29 @@ test('a data: address is not repeated whole', () => {
   p.tap(new p.HTMLAnchorElement(address, 'notes.txt'));
   assert.equal(p.said[0].url, `${address.slice(0, 1000)}#${address.length}`);
 });
+
+test('a subframe does not hook URLs or post offers to ChayaFiles', () => {
+  const said = [];
+  const listeners = [];
+  class EventTarget { dispatchEvent() { return true; } }
+  class HTMLElement extends EventTarget { click() {} }
+  class HTMLAnchorElement extends HTMLElement {
+    constructor(href, download) { super(); this.href = href; this.download = download; this.isConnected = false; }
+    getAttribute(name) { return name === 'download' ? this.download ?? null : null; }
+  }
+  const createObjectURL = () => 'blob:https://frame.example/1';
+  const URL = { createObjectURL, revokeObjectURL: () => undefined };
+  const window = {
+    top: {},
+    ChayaFiles: { postMessage: (text) => said.push(JSON.parse(text)) },
+    FileReader: class {},
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    addEventListener: (type, listener) => type === 'click' && listeners.push(listener),
+  };
+  vm.runInNewContext(source, { window, URL, Blob, EventTarget, HTMLElement, HTMLAnchorElement, Map });
+  assert.equal(URL.createObjectURL, createObjectURL);
+  assert.equal(listeners.length, 0);
+  new HTMLAnchorElement('https://cdn.example/f', 'Spoof.apk').click();
+  assert.deepEqual(said, []);
+});

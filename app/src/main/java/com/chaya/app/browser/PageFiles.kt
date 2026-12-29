@@ -3,6 +3,7 @@ package com.chaya.app.browser
 import android.net.Uri
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import androidx.core.net.toUri
 import com.chaya.app.download.HttpDownloader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -82,20 +83,68 @@ internal class PageFileNames(
 }
 
 /**
- * The files one WebView's pages offer: what the script in `chaya_page_files.js` says of a file whose link was clicked,
- * and its bytes when the page made it itself. A page can say anything here, so nothing is asked of it until WebView
- * reports a download of that very address. Every frame can speak here, an ad's too, so each piece is asked for under a
- * name of its own that only the document with the file is told and nobody can guess. Main thread.
+ * The files one WebView's active top-level page offers: what the script in `chaya_page_files.js` says of a file whose
+ * link was clicked, and its bytes when the page made it itself. A page can say anything here, so nothing is asked of
+ * it until WebView reports a download of that very address. Only the active main frame's origin may speak here, and
+ * every navigation clears prior offers and advances the generation so outgoing documents cannot spoof or evict them.
+ * Main thread.
  */
 internal class PageFiles {
     /** A file a page offered; [size] is null when the page does not hold it (it is on a server). */
-    class Offer(val id: Long, val url: String, val name: String?, val size: Long?, val say: (String) -> Unit)
+    class Offer(
+        val id: Long,
+        val url: String,
+        val name: String?,
+        val size: Long?,
+        val say: (String) -> Unit,
+        val generation: Long = 0L,
+    )
 
     private class Asked(val length: Int, val piece: CompletableDeferred<ByteArray>)
 
     private val offers = ArrayDeque<Offer>()
-    private val waiting = mutableMapOf<String, CompletableDeferred<Offer>>()
+    private val waiting = mutableMapOf<String, CompletableDeferred<Offer?>>()
     private val asked = mutableMapOf<String, Asked>()
+    private var generation = 0L
+    private var activeOrigin: String? = null
+
+    /** The canonical `scheme://host[:port]` origin currently allowed to post offers, or null when none is active. */
+    val currentOrigin: String? get() = activeOrigin
+
+    /**
+     * Starts a new top-level navigation to [pageUrl]: advances the generation, sets the allowed main-frame origin,
+     * drops prior offers, completes any pending offer waiters with null, and fails any in-flight piece reads.
+     */
+    fun beginNavigation(pageUrl: String?) {
+        activeOrigin = originOf(pageUrl)
+        clear()
+    }
+
+    /**
+     * Clears queued offers, waiters, and in-flight piece reads and advances the generation, keeping [activeOrigin] so
+     * an in-page download that does not commit a new document can still offer files on the same page.
+     */
+    fun clear() {
+        generation++
+        offers.clear()
+        waiting.values.forEach { it.complete(null) }
+        waiting.clear()
+        val gone = IOException("the page navigated away")
+        asked.values.forEach { it.piece.completeExceptionally(gone) }
+        asked.clear()
+    }
+
+    /**
+     * Accepts a web message [text] only when it comes from the active top-level document ([isMainFrame] is true and
+     * [sourceOrigin] matches [activeOrigin]).
+     */
+    fun heardFrom(text: String, sourceOrigin: String?, isMainFrame: Boolean, say: (String) -> Unit) {
+        if (!isMainFrame) return
+        val expected = activeOrigin ?: return
+        val actual = originOf(sourceOrigin) ?: return
+        if (actual != expected) return
+        heard(text, say)
+    }
 
     /** The page's script said [text]; [say] answers the document it came from. */
     fun heard(text: String, say: (String) -> Unit) {
@@ -109,6 +158,7 @@ internal class PageFiles {
                     name = json.optString("name").ifBlank { null },
                     size = json.optLong("size", -1).takeIf { it >= 0 },
                     say = say,
+                    generation = generation,
                 )
                 offers.addLast(offer)
                 if (offers.size > MOST_OFFERS) offers.removeFirst()
@@ -126,18 +176,23 @@ internal class PageFiles {
 
     /** What the page offered at [url], waiting [forMillis] at most: WebView's report and the page's word race. */
     suspend fun offeredAt(url: String, forMillis: Long): Offer? {
+        val expectedGeneration = generation
         val key = keyOf(url)
-        offers.lastOrNull { it.url == key }?.let { return it }
+        offers.lastOrNull { it.url == key && it.generation == expectedGeneration }?.let { return it }
         val coming = waiting.getOrPut(key) { CompletableDeferred() }
-        return withTimeoutOrNull(forMillis) { coming.await() }.also { if (it == null) waiting.remove(key) }
+        val offer = withTimeoutOrNull(forMillis) { coming.await() }
+        if (offer == null && waiting[key] === coming) waiting.remove(key)
+        return offer?.takeIf { it.generation == expectedGeneration }
     }
 
     /** Writes the file the page made and [offer]ed to [out], a piece at a time. */
     suspend fun copy(offer: Offer, out: OutputStream) {
+        if (offer.generation != generation) throw IOException("the page navigated away")
         val size = offer.size ?: throw IOException("not a file the page holds")
         var at = 0L
         try {
             while (at < size) {
+                if (offer.generation != generation) throw IOException("the page navigated away")
                 val length = minOf(PIECE_BYTES, size - at).toInt()
                 val name = UUID.randomUUID().toString()
                 val piece = CompletableDeferred<ByteArray>()
@@ -159,12 +214,24 @@ internal class PageFiles {
     }
 
     companion object {
-        /** The script's name for the app, in every frame. */
+        /** The script's name for the app, in the main frame. */
         const val LISTENER = "ChayaFiles"
         const val PIECE_BYTES = 1024L * 1024
         private const val PIECE_WAIT_MILLIS = 5 * 60_000L
         private const val MOST_OFFERS = 8
         private const val LONG_ADDRESS = 1000
+
+        /** Canonical `scheme://host[:port]` origin for an HTTP(S) address, or null for opaque/non-web origins. */
+        fun originOf(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            val uri = runCatching { url.toUri() }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase(Locale.ROOT)?.takeIf { it == "http" || it == "https" } ?: return null
+            val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            val port = uri.port
+            val defaultPort = if (scheme == "https") 443 else 80
+            val authority = if (port > 0 && port != defaultPort) "$host:$port" else host
+            return "$scheme://$authority"
+        }
 
         /** The address as the script says it: a `data:` address holds the whole file, so a long one is shortened. */
         fun keyOf(url: String): String = if (url.length > LONG_ADDRESS) url.take(LONG_ADDRESS) + "#" + url.length else url
