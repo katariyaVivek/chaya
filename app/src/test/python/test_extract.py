@@ -249,6 +249,9 @@ class _FakeYoutubeDL:
     def __exit__(self, *exc_info):
         return False
 
+    def add_info_extractor(self, ie):
+        pass
+
     def extract_info(self, url, download):
         assert download is False
         return type(self).result
@@ -1572,6 +1575,446 @@ def test_page_dedicated_extractor_preserves_cookie_file_for_signed_in_relookup(t
                                        cookie_file=str(cookies), page=True))
     assert 'media' in answer, answer
     assert seen_cookiefile == [str(cookies)]
+
+# endregion
+
+
+# region photo-only X quote tweets
+
+
+def _x_video_media(media_id='9990001', url='https://video.twimg.com/ext_tw_video/9990001/pu/vid/720x1280/clip.mp4'):
+    return {
+        'id_str': media_id,
+        'type': 'video',
+        'media_url_https': f'https://pbs.twimg.com/ext_tw_video_thumb/{media_id}/pu/img/thumb.jpg',
+        'video_info': {
+            'duration_millis': 12000,
+            'variants': [
+                {'bitrate': 832000, 'content_type': 'video/mp4', 'url': url},
+            ],
+        },
+    }
+
+
+def _x_photo_media(media_id, filename):
+    return {
+        'id_str': media_id,
+        'type': 'photo',
+        'media_url_https': f'https://pbs.twimg.com/media/{filename}',
+    }
+
+
+def _x_photo_quote_status(tweet_id='2000000001'):
+    return {
+        'id_str': tweet_id,
+        'full_text': 'Two photos quoting a video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {
+            'media': [
+                _x_photo_media('2001', 'photo1.jpg'),
+                _x_photo_media('2002', 'photo2.jpg'),
+            ],
+        },
+        'quoted_status': {
+            'id_str': '1000000001',
+            'full_text': 'Original video tweet',
+            'user': {'name': 'Bob', 'screen_name': 'bob'},
+            'extended_entities': {
+                'media': [_x_video_media()],
+            },
+        },
+    }
+
+
+def _x_syndication_photo_quote_payload(tweet_id='2000000001'):
+    return {
+        'id_str': tweet_id,
+        'text': 'Two photos quoting a video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'mediaDetails': [
+            _x_photo_media('2001', 'photo1.jpg'),
+            _x_photo_media('2002', 'photo2.jpg'),
+        ],
+        'quoted_tweet': {
+            'id_str': '1000000001',
+            'text': 'Original video tweet',
+            'user': {'name': 'Bob', 'screen_name': 'bob'},
+            'mediaDetails': [_x_video_media()],
+        },
+    }
+
+
+def test_keeping_twitter_extractor_replaces_yt_dlps_own():
+    from yt_dlp import YoutubeDL
+
+    keeping = engine._KeepingTwitterIE()
+    with YoutubeDL({'quiet': True}) as ydl:
+        ydl.add_info_extractor(keeping)
+        assert ydl.get_info_extractor('Twitter') is keeping
+    assert keeping.suitable('https://x.com/alice/status/2000000001')
+    assert keeping.suitable('https://twitter.com/alice/status/2000000001')
+    assert keeping.suitable('https://mobile.x.com/alice/status/2000000001')
+
+
+@pytest.mark.parametrize('url', [
+    'https://x.com/alice/status/2000000001',
+    'https://twitter.com/alice/status/2000000001',
+    'https://mobile.x.com/alice/status/2000000001',
+    'https://x.com/alice/status/2000000001/photo/1',
+])
+def test_photo_only_x_quote_tweet_routes_to_gallery_dl(tmp_path, monkeypatch, url):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda u: _tweet_photo_extractor('2000000001'))
+
+    answer = json.loads(engine.extract(url, str(tmp_path)))
+
+    assert 'media' in answer, answer
+    media = answer['media']
+    assert [item['url'] for item in media['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+    assert media['formats'] == []
+    assert media['uploader'] == 'alice'
+
+
+def test_photo_only_x_quote_tweet_works_through_cli(tmp_path, monkeypatch, capsys):
+    from yt_dlp.extractor.twitter import TwitterIE
+    from chaya_engine import cli
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda u: _tweet_photo_extractor('2000000001'))
+
+    code = cli.main(['extract', 'https://x.com/alice/status/2000000001', '--cache', str(tmp_path)])
+
+    assert code == 0
+    answer = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+    assert answer['media']['formats'] == []
+
+
+def test_tco_short_link_to_photo_only_x_quote_tweet_routes_to_gallery_dl(tmp_path, monkeypatch):
+    from gallery_dl.extractor.message import Message
+    from yt_dlp.extractor.twitter import TwitterIE, TwitterShortenerIE
+
+    _block_network(monkeypatch)
+    tweet_url = 'https://x.com/alice/status/2000000001'
+    tco_url = 'https://t.co/photoquote'
+
+    class _FakeResp:
+        url = tweet_url
+
+    monkeypatch.setattr(TwitterShortenerIE, '_request_webpage', lambda self, *a, **k: _FakeResp())
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+    extractors = {
+        tco_url: _FakeGalleryExtractor('tco', [(Message.Queue, tweet_url, {})]),
+        tweet_url: _tweet_photo_extractor('2000000001'),
+    }
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', extractors.get)
+
+    answer = json.loads(engine.extract(tco_url, str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+    assert answer['media']['formats'] == []
+
+
+def test_photo_only_x_quote_tweet_via_syndication_api_routes_to_gallery_dl(tmp_path, monkeypatch):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(
+        TwitterIE,
+        '_extract_status',
+        lambda self, twid: self._call_syndication_api(twid),
+    )
+    monkeypatch.setattr(
+        TwitterIE,
+        '_download_json',
+        lambda self, *a, **k: _x_syndication_photo_quote_payload('2000000001'),
+    )
+    monkeypatch.setattr(engine.posts.gdl_extractor, 'find', lambda u: _tweet_photo_extractor('2000000001'))
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/2000000001', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == [
+        'https://pbs.twimg.com/media/photo1.jpg?name=orig',
+        'https://pbs.twimg.com/media/photo2.jpg?name=orig',
+    ]
+    assert answer['media']['formats'] == []
+
+
+def test_photo_only_x_quote_tweet_page_mode_pins_public_and_screens_items(tmp_path, monkeypatch):
+    import ipaddress
+    from yt_dlp.extractor.twitter import TwitterIE
+    from chaya_engine import search
+
+    _block_network(monkeypatch)
+    seen_public = []
+
+    def fake_addresses(host):
+        if host == 'pbs.twimg.com':
+            return [ipaddress.ip_address('93.184.216.34')]
+        return [ipaddress.ip_address(host.strip('[]'))]
+
+    def fake_items_of(url, cache_dir, cookie_file=None, public=False):
+        seen_public.append(public)
+        return (
+            {'category': 'twitter', 'tweet_id': 2000000001, 'content': 'Photos', 'author': {'name': 'alice'}},
+            [
+                {'url': 'http://127.0.0.1/private.jpg', 'kind': 'image', 'ext': 'jpg', 'width': 800, 'height': 600, 'http_headers': {}},
+                {'url': 'https://pbs.twimg.com/media/photo1.jpg?name=orig', 'kind': 'image', 'ext': 'jpg', 'width': 1200, 'height': 900, 'http_headers': {}},
+            ],
+        )
+
+    monkeypatch.setattr(search, '_addresses', fake_addresses)
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+    monkeypatch.setattr(engine.posts, 'items_of', fake_items_of)
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/2000000001', str(tmp_path), page=True))
+
+    assert seen_public == [True]
+    assert 'media' in answer, answer
+    assert [item['url'] for item in answer['media']['items']] == ['https://pbs.twimg.com/media/photo1.jpg?name=orig']
+    assert answer['media']['formats'] == []
+
+
+@pytest.mark.parametrize('status', [
+    # Single-video tweet of its own
+    {
+        'id_str': '3001',
+        'full_text': 'Own video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {'media': [_x_video_media('300101')]},
+    },
+    # Mixed outer tweet (1 video + photos)
+    {
+        'id_str': '3002',
+        'full_text': 'Video and photo',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {'media': [_x_video_media('300201'), _x_photo_media('300202', 'p.jpg')]},
+    },
+    # Mixed outer tweet (1 animated_gif + photo)
+    {
+        'id_str': '3003',
+        'full_text': 'GIF and photo',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {
+            'media': [
+                {**_x_video_media('300301'), 'type': 'animated_gif'},
+                _x_photo_media('300302', 'p.jpg'),
+            ],
+        },
+    },
+    # Text-only tweet quoting a video (GraphQL/legacy)
+    {
+        'id_str': '3004',
+        'full_text': 'Look at this video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'quoted_status': {
+            'id_str': '1000000001',
+            'full_text': 'Original video',
+            'user': {'name': 'Bob', 'screen_name': 'bob'},
+            'extended_entities': {'media': [_x_video_media('300401')]},
+        },
+    },
+])
+def test_non_photo_only_x_tweets_keep_yt_dlp_formats_without_gallery_dl(tmp_path, monkeypatch, status):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: status)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run'))
+
+    answer = json.loads(engine.extract(f'https://x.com/alice/status/{status["id_str"]}', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert 'items' not in answer['media']
+    assert len(answer['media']['formats']) == 1
+
+
+@pytest.mark.parametrize('syndication_payload', [
+    # Text-only quote tweet via syndication API (quoted video merged into extended_entities.media)
+    {
+        'id_str': '3010',
+        'text': 'Look at this video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'quoted_tweet': {
+            'id_str': '1000000001',
+            'text': 'Original video',
+            'user': {'name': 'Bob', 'screen_name': 'bob'},
+            'mediaDetails': [_x_video_media('301001')],
+        },
+    },
+    # Mixed outer tweet (1 video + photo) via syndication API
+    {
+        'id_str': '3011',
+        'text': 'Video and photo',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'mediaDetails': [_x_video_media('301101'), _x_photo_media('301102', 'p.jpg')],
+    },
+])
+def test_syndication_text_only_quote_and_mixed_tweets_skip_gallery_dl(tmp_path, monkeypatch, syndication_payload):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: self._call_syndication_api(twid))
+    monkeypatch.setattr(TwitterIE, '_download_json', lambda self, *a, **k: syndication_payload)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run'))
+
+    answer = json.loads(engine.extract(f'https://x.com/alice/status/{syndication_payload["id_str"]}', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert 'items' not in answer['media']
+    assert len(answer['media']['formats']) == 1
+
+
+def test_explicit_video_index_x_url_skips_photo_only_override(tmp_path, monkeypatch):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    # Outer tweet has 1 photo and quotes a tweet with 1 video; /video/1 succeeds if TwitterIE returns the video.
+    status = {
+        'id_str': '2000000001',
+        'full_text': 'Photo quoting video',
+        'user': {'name': 'Alice', 'screen_name': 'alice'},
+        'extended_entities': {'media': [_x_photo_media('2001', 'photo1.jpg')]},
+        'quoted_status': {
+            'id_str': '1000000001',
+            'full_text': 'Quoted video',
+            'user': {'name': 'Bob', 'screen_name': 'bob'},
+            'extended_entities': {'media': [_x_video_media('9990001')]},
+        },
+    }
+
+    def fake_real_extract(self, url):
+        self._extract_status('2000000001')
+        return {
+            'id': '9990001',
+            'title': 'Alice - Photo quoting video',
+            'webpage_url': url,
+            'formats': [{'format_id': 'http-832', 'url': 'https://video.twimg.com/clip.mp4', 'ext': 'mp4'}],
+        }
+
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: status)
+    monkeypatch.setattr(TwitterIE, '_real_extract', fake_real_extract)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run on /video/1'))
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/2000000001/video/1', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert 'items' not in answer['media']
+    assert [f['format_id'] for f in answer['media']['formats']] == ['http-832']
+
+
+@pytest.mark.parametrize('gdl_error, with_cookies, expected_kind', [
+    (gdl_exception.AuthRequired('cookies', 'login required'), False, 'needs_login'),
+    (gdl_exception.AuthenticationError('Invalid credentials'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), False, 'needs_login'),
+    (gdl_exception.AuthorizationError('Forbidden'), True, 'private'),
+    (RuntimeError("Sign in to confirm you're not a bot"), False, 'bot_check'),
+    (RuntimeError('HTTP Error 429: Too Many Requests'), False, 'rate_limited'),
+    (RuntimeError('Connection timed out'), False, 'network'),
+    (gdl_exception.HttpError('503 Service Unavailable'), False, 'network'),
+])
+def test_photo_only_x_quote_tweet_surfaces_actionable_gallery_dl_errors(
+    tmp_path, monkeypatch, gdl_error, with_cookies, expected_kind,
+):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    cookie_file = None
+    if with_cookies:
+        cookie_path = tmp_path / 'cookies.txt'
+        cookie_path.write_text('# Netscape HTTP Cookie File\n')
+        cookie_file = str(cookie_path)
+
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+
+    def fail_items(*args, **kwargs):
+        raise gdl_error
+
+    monkeypatch.setattr(engine.posts, 'items_of', fail_items)
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/2000000001', str(tmp_path), cookie_file=cookie_file))
+
+    assert answer['error']['kind'] == expected_kind
+    assert 'media' not in answer
+
+
+@pytest.mark.parametrize('items_behavior', [
+    lambda *a, **k: None,
+    lambda *a, **k: ({}, []),
+    lambda *a, **k: (_ for _ in ()).throw(RuntimeError('something completely opaque')),
+])
+def test_photo_only_x_quote_tweet_falls_through_when_gallery_dl_empty_or_non_actionable(
+    tmp_path, monkeypatch, items_behavior,
+):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+    called = []
+
+    def fake_items(*args, **kwargs):
+        called.append(True)
+        return items_behavior(*args, **kwargs)
+
+    monkeypatch.setattr(TwitterIE, '_extract_status', lambda self, twid: _x_photo_quote_status('2000000001'))
+    monkeypatch.setattr(engine.posts, 'items_of', fake_items)
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/2000000001', str(tmp_path)))
+
+    assert called == [True]
+    assert 'media' in answer, answer
+    assert 'items' not in answer['media']
+    assert len(answer['media']['formats']) == 1
+
+
+@pytest.mark.parametrize('weird_status', [
+    None,
+    ['not', 'a', 'dict'],
+    {'id_str': '4001', 'attachments': [{'kind': 'image'}]},
+    {'id_str': '4002', 'extended_entities': 'not-a-dict'},
+    {'id_str': '4003', 'extended_entities': {'media': 'not-a-list'}},
+    {'id_str': '4004', 'extended_entities': {'media': ['not-a-dict']}},
+    {'id_str': '4005', 'extended_entities': {'media': [{'type': None}]}},
+    {'id_str': '4006', 'mediaDetails': 'not-a-list'},
+])
+def test_x_photo_only_falls_back_to_yt_dlp_when_yt_dlp_internals_change_shape(tmp_path, monkeypatch, weird_status):
+    from yt_dlp.extractor.twitter import TwitterIE
+
+    _block_network(monkeypatch)
+
+    def fake_real_extract(self, url):
+        if weird_status is not None:
+            self.status = weird_status
+        return {
+            'id': '9990001',
+            'title': 'Alice - Tweet',
+            'webpage_url': url,
+            'formats': [{'format_id': 'http-832', 'url': 'https://video.twimg.com/clip.mp4', 'ext': 'mp4'}],
+        }
+
+    monkeypatch.setattr(TwitterIE, '_real_extract', fake_real_extract)
+    monkeypatch.setattr(engine.posts, 'items_of', lambda *a, **k: pytest.fail('gallery-dl must not run on unknown shape'))
+
+    answer = json.loads(engine.extract('https://x.com/alice/status/4001', str(tmp_path)))
+
+    assert 'media' in answer, answer
+    assert 'items' not in answer['media']
+    assert [f['format_id'] for f in answer['media']['formats']] == ['http-832']
 
 # endregion
 
